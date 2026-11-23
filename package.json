@@ -1,0 +1,21 @@
+{
+  "name": "mircad",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "sh scripts/build-probe.sh && npm run build:app && npm run build:sketcher && node scripts/cache-offline.mjs",
+    "build:app": "tsc -p frontend && vite build frontend --outDir ../dist --emptyOutDir",
+    "build:sketcher": "sh scripts/build-embedded-sketcher.sh",
+    "typecheck": "tsc -p frontend"
+  },
+  "dependencies": {
+    "opentype.js": "2.0.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/opentype.js": "1.3.10",
+    "@types/three": "0.187.0",
+    "typescript": "5.9.3",
+    "vite": "5.4.21"
+  }
+}

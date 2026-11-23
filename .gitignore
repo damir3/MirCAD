@@ -1,0 +1,6 @@
+.DS_Store
+/target/
+/web/pkg/
+/build/
+/dist/
+/node_modules/

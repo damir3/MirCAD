@@ -1,0 +1,3 @@
+[submodule "vendor/svg-sketcher"]
+	path = vendor/svg-sketcher
+	url = https://github.com/damir3/SVGSketcher.git
