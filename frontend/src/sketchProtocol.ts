@@ -93,7 +93,6 @@ export type EditorRequest =
 export type EditorEvent =
   | { type: 'sketcher:projection-solved'; request: number; state: SketchState }
   | { type: 'sketcher:projection-error'; request: number; message: string }
-  | { type: 'sketcher:projection-types'; session: number; constructionEdges: string[]; state: SketchState }
   | { type: 'sketcher:ready' }
   | { type: 'sketcher:show-model' }
   | { type: 'sketcher:theme'; themeId: string }

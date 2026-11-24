@@ -79,45 +79,17 @@
             <h1 id="inspector-title" class="sidebar-title">Inspector &amp; Tree</h1>
           </header>
           <div class="sidebar-content">
-            <form id="new-sketch-settings" class="inspector-card" hidden>
+            <section id="new-sketch-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>New Sketch</h2>
-              <label class="inspector-param-row" for="new-sketch-plane">
-                <span class="inspector-param-label">Plane</span>
-                <select id="new-sketch-plane" class="mircad-field">
-                  <option>XY</option><option>XZ</option><option>YZ</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="new-sketch-offset">
-                <span class="inspector-param-label">Offset</span>
-                <span class="inspector-value-group mircad-unit-input">
-                  <input id="new-sketch-offset" class="mircad-field" type="number" step="any" value="0" required>
-                  <span>mm</span>
-                </span>
-              </label>
-              <button id="create-sketch" class="btn-header primary" type="submit">Create Sketch</button>
+              <p class="mircad-hint">Click an origin plane (XY, YZ, XZ) or a planar face in the viewport.</p>
               <button id="cancel-sketch" class="btn-header" type="button">Cancel</button>
-            </form>
+            </section>
             <section id="sketch-settings" class="inspector-card">
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>Sketch</h2>
               <label class="inspector-param-row" for="name">
                 <span class="inspector-param-label">Name</span>
                 <input id="name" class="mircad-field" value="Sketch 1" type="text" maxlength="120" disabled>
               </label>
-              <div id="sketch-face-row" class="inspector-row" hidden><span>Plane</span><strong id="sketch-face"></strong></div>
-              <label id="sketch-plane-row" class="inspector-param-row" for="sketch-plane">
-                <span class="inspector-param-label">Plane</span>
-                <select id="sketch-plane" class="mircad-field">
-                  <option>XY</option><option>XZ</option><option>YZ</option>
-                </select>
-              </label>
-              <label id="sketch-offset-row" class="inspector-param-row" for="sketch-offset">
-                <span class="inspector-param-label">Offset</span>
-                <span class="inspector-value-group mircad-unit-input">
-                  <input id="sketch-offset" class="mircad-field" type="number" step="any" value="0" required>
-                  <span>mm</span>
-                </span>
-              </label>
-              <button id="use-xy" class="btn-header" type="button" hidden>Use XY Plane</button>
               <button id="edit" class="btn-header" type="button" disabled>Edit Sketch</button>
             </section>
             <form id="extrusion" class="inspector-card" hidden>

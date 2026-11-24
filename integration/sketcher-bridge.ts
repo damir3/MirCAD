@@ -247,7 +247,6 @@ export function connectMirCAD({
   let session: number | undefined;
   let boundary: ProjectedEdge[] = [];
   let geometry = projectionGeometry([], []);
-  let boundaryError: string | undefined;
   function setTypes(types: string[]): void {
     geometry = projectionGeometry(boundary, types);
     sketch.setFixedReferences(geometry.primitives);
@@ -262,19 +261,12 @@ export function connectMirCAD({
     }
     redraw();
   }
-  const projection = createProjectionControls(sketch, svg, viewport, redraw, constructionEdges => {
-    if (session === undefined) return;
-    setTypes(constructionEdges);
-    const state = sketchState(sketch, geometry.curves);
-    projection.updateStatus(boundaryError ?? state.projectionError);
-    send({ type: 'sketcher:projection-types', session, constructionEdges, state });
-  }, getHoveredId);
+  const projection = createProjectionControls(sketch, svg, viewport, redraw, getHoveredId);
 
   function publish(replaced: boolean, edited = false): void {
     if (session === undefined) return;
     try {
       const state = sketchState(sketch, geometry.curves);
-      projection.updateStatus(boundaryError ?? state.projectionError);
       send({ type: 'sketcher:state', session, state, replaced, edited });
     } catch (error) {
       send({ type: 'sketcher:error', message: String(error) });
@@ -294,18 +286,15 @@ export function connectMirCAD({
         clearTimeout(timer);
         timer = 0;
         boundary = request.edges;
-        boundaryError = request.error;
-        projection.show(request.supported, boundary, request.constructionEdges, request.error);
+        projection.show(request.supported, boundary, request.constructionEdges);
         setTypes(request.constructionEdges);
         publish(false, edited);
+        if (request.error) send({ type: 'sketcher:error', message: request.error });
       }
       return;
     }
     if (request?.type === 'mircad:resolve-projection') {
       try {
-        if (request.constructionEdges.some(key => !request.edges.some(edge => edge.key === key))) {
-          throw new Error('A Construction edge is missing. Clear its type in Projected Edges.');
-        }
         const projected = projectionGeometry(request.edges, request.constructionEdges);
         const solved = solveLinkedSketch(request.snapshot as SketchSnapshot, request.links, request.edges, projected);
         const state = sketchState(solved, projected.curves);
@@ -361,7 +350,6 @@ export function connectMirCAD({
       sketch.clearHistory();
       session = request.session;
       boundary = [];
-      boundaryError = undefined;
       projection.show(false, [], []);
       setTypes([]);
       publish(true);

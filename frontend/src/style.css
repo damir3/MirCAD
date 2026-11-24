@@ -152,6 +152,13 @@
   width: 100%;
 }
 
+.mircad-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
 .mircad-example {
   align-self: flex-start;
 }

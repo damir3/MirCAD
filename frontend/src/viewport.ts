@@ -1,12 +1,20 @@
 import {
-  Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, EdgesGeometry, GridHelper, Group,
+  Box3, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, EdgesGeometry, GridHelper, Group,
   HemisphereLight, LineBasicMaterial, LineDashedMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Points, PointsMaterial,
-  DoubleSide, Matrix4, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
+  DoubleSide, Matrix4, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import type { BodyPick, DisplayBody, DisplaySketch, ModelMesh, SketchPlane } from './modelProtocol';
+import type { BodyPick, DatumAxis, DisplayBody, DisplaySketch, ModelMesh, SketchPlane } from './modelProtocol';
 import type { Coordinates } from './sketchProtocol';
+
+export type ViewportPickMode = 'none' | 'select' | 'sketch';
+export type SketchPickTarget =
+  | { kind: 'plane'; axis: DatumAxis }
+  | { kind: 'face'; pick: BodyPick };
+
+const ORIGIN_PLANE_PX = 100;
+const ORIGIN_AXES: readonly DatumAxis[] = ['XY', 'XZ', 'YZ'];
 
 function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): boolean {
   if (a === b) return true;
@@ -14,10 +22,15 @@ function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): bool
     && a.origin.every((value, i) => value === b.origin[i]));
 }
 
-export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect: (pick: BodyPick | undefined) => void) {
+export function createViewport(
+  host: HTMLElement,
+  initialTheme: Theme,
+  onSelect: (pick: BodyPick | undefined) => void,
+  onSketchPick: (target: SketchPickTarget) => void,
+) {
   let theme = initialTheme;
   let selection: BodyPick | undefined;
-  let facePicking = true;
+  let pickMode: ViewportPickMode = 'select';
   let selectedSketch: number | undefined;
   let bodiesVisible = true;
   let sketchesVisible = true;
@@ -46,6 +59,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     edges: LineSegments<BufferGeometry, LineBasicMaterial>;
     mesh: ModelMesh;
     faceTriangles: Map<number, number[]>;
+    sketchableFaces: ReadonlySet<number>;
   }>();
   const sketches = new Map<number, {
     data: DisplaySketch;
@@ -77,14 +91,116 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
   datum.visible = false;
   datum.add(datumFill, datumOutline);
   scene.add(datum);
+  const originPlaneGeometry = new PlaneGeometry(1, 1);
+  const originOutlineGeometry = new EdgesGeometry(originPlaneGeometry);
+  const originPlanes = new Group();
+  originPlanes.visible = false;
+  scene.add(originPlanes);
+  const originPlaneViews = ORIGIN_AXES.map(axis => {
+    const fill = new Mesh(originPlaneGeometry, new MeshBasicMaterial({
+      side: DoubleSide, transparent: true, opacity: 0.15, depthTest: false, depthWrite: false,
+    }));
+    fill.userData.axis = axis;
+    const outline = new LineSegments(originOutlineGeometry, new LineBasicMaterial({
+      transparent: true, opacity: 0.78, depthTest: false, depthWrite: false,
+    }));
+    if (axis === 'XZ') fill.rotation.x = outline.rotation.x = Math.PI / 2;
+    else if (axis === 'YZ') fill.rotation.y = outline.rotation.y = -Math.PI / 2;
+    const labelMaterial = new SpriteMaterial({
+      transparent: true, opacity: 0.85, depthTest: false, depthWrite: false,
+    });
+    const label = new Sprite(labelMaterial);
+    label.scale.set(0.28, 0.175, 1);
+    originPlanes.add(fill, outline, label);
+    return { axis, fill, outline, label, labelMaterial };
+  });
+  const originPlaneMeshes = originPlaneViews.map(view => view.fill);
+  const originSigns = { x: 1, y: -1, z: 1 };
+  const viewDirection = new Vector3();
   const hoverOverlay = makeOverlay(0.44);
   const selectedOverlay = makeOverlay(0.72);
   let hovered: BodyPick | undefined;
+  let hoveredPlane: DatumAxis | undefined;
   let grid: GridHelper | undefined;
   const raycaster = new Raycaster();
   let pointerStart: { id: number; x: number; y: number } | undefined;
   let hoverPosition: { x: number; y: number } | undefined;
   let hoverFrame = 0;
+
+  function makePlaneLabelTexture(axis: DatumAxis, color: string, halo: string): CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.font = '700 44px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = halo;
+      ctx.strokeText(axis, canvas.width / 2, canvas.height / 2 + 2);
+      ctx.fillStyle = color;
+      ctx.fillText(axis, canvas.width / 2, canvas.height / 2 + 2);
+    }
+    const texture = new CanvasTexture(canvas);
+    texture.colorSpace = SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  function alignOriginPlanes(): void {
+    if (camera.position.x !== 0) originSigns.x = camera.position.x > 0 ? 1 : -1;
+    if (camera.position.y !== 0) originSigns.y = camera.position.y > 0 ? 1 : -1;
+    if (camera.position.z !== 0) originSigns.z = camera.position.z > 0 ? 1 : -1;
+    for (const view of originPlaneViews) {
+      if (view.axis === 'XY') {
+        view.fill.position.set(0.5 * originSigns.x, 0.5 * originSigns.y, 0);
+        view.label.position.set(0.76 * originSigns.x, 0.76 * originSigns.y, 0);
+      } else if (view.axis === 'XZ') {
+        view.fill.position.set(0.5 * originSigns.x, 0, 0.5 * originSigns.z);
+        view.label.position.set(0.76 * originSigns.x, 0, 0.76 * originSigns.z);
+      } else {
+        view.fill.position.set(0, 0.5 * originSigns.y, 0.5 * originSigns.z);
+        view.label.position.set(0, 0.76 * originSigns.y, 0.76 * originSigns.z);
+      }
+      view.outline.position.copy(view.fill.position);
+    }
+  }
+
+  function syncOriginPlanes(): void {
+    if (!originPlanes.visible) return;
+    const height = host.clientHeight;
+    if (!height) return;
+    camera.updateMatrixWorld();
+    alignOriginPlanes();
+    camera.getWorldDirection(viewDirection);
+    const depth = -camera.position.dot(viewDirection);
+    const effectiveDepth = depth > camera.near ? depth : Math.max(camera.near * 10, camera.position.length());
+    const worldHeight = 2 * effectiveDepth * Math.tan(Math.PI * camera.fov / 360);
+    const size = ORIGIN_PLANE_PX * worldHeight / height;
+    originPlanes.scale.setScalar(size);
+    originPlanes.updateMatrixWorld(true);
+  }
+
+  function syncOriginPlaneStyles(): void {
+    const idleFillOpacity = theme.colorScheme === 'dark' ? 0.2 : 0.15;
+    const hoverFillOpacity = theme.colorScheme === 'dark' ? 0.42 : 0.36;
+    for (const view of originPlaneViews) {
+      const active = pickMode === 'sketch' && hoveredPlane === view.axis;
+      view.fill.material.opacity = active ? hoverFillOpacity : idleFillOpacity;
+      view.outline.material.opacity = active ? 1 : 0.78;
+      view.labelMaterial.opacity = active ? 1 : 0.85;
+      view.fill.renderOrder = active ? 12 : 10;
+      view.outline.renderOrder = active ? 13 : 11;
+      view.label.renderOrder = active ? 15 : 14;
+    }
+  }
+
+  function syncCursor(): void {
+    const interactive = pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined);
+    renderer.domElement.style.cursor = interactive ? 'pointer' : '';
+  }
 
   function makeOverlay(opacity: number) {
     const material = new MeshBasicMaterial({
@@ -102,10 +218,25 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     return a?.body === b?.body && a?.face === b?.face;
   }
 
-  function pickAt(x: number, y: number): BodyPick | undefined {
+  function pointerNdc(x: number, y: number): Vector2 | undefined {
     const rect = renderer.domElement.getBoundingClientRect();
     if (!rect.width || !rect.height || x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return;
-    const pointer = new Vector2((x - rect.left) / rect.width * 2 - 1, 1 - (y - rect.top) / rect.height * 2);
+    return new Vector2((x - rect.left) / rect.width * 2 - 1, 1 - (y - rect.top) / rect.height * 2);
+  }
+
+  function pickOriginPlaneAt(x: number, y: number): DatumAxis | undefined {
+    if (!originPlanes.visible) return;
+    const pointer = pointerNdc(x, y);
+    if (!pointer) return;
+    syncOriginPlanes();
+    raycaster.setFromCamera(pointer, camera);
+    const hit = raycaster.intersectObjects(originPlaneMeshes, false)[0];
+    return hit?.object.userData.axis as DatumAxis | undefined;
+  }
+
+  function pickAt(x: number, y: number): BodyPick | undefined {
+    const pointer = pointerNdc(x, y);
+    if (!pointer) return;
     const surfaces = [...models.values()].map(model => model.surface).filter(surface => surface.visible);
     camera.updateMatrixWorld();
     raycaster.setFromCamera(pointer, camera);
@@ -113,6 +244,10 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     if (!hit) return;
     const body = hit.object.userData.body as number;
     return { body, face: hit.faceIndex == null ? undefined : models.get(body)?.mesh.faces[hit.faceIndex] };
+  }
+
+  function isSketchableFace(pick: BodyPick | undefined): boolean {
+    return pick?.face !== undefined && Boolean(models.get(pick.body)?.sketchableFaces.has(pick.face));
   }
 
   function paintOverlay(overlay: typeof hoverOverlay, pick: BodyPick | undefined): boolean {
@@ -152,18 +287,37 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
 
   function clearHover(): void {
     hoverPosition = undefined;
+    const planeChanged = hoveredPlane !== undefined;
+    hoveredPlane = undefined;
     hovered = undefined;
-    if (syncFaceHighlights()) render();
+    if (planeChanged) syncOriginPlaneStyles();
+    syncCursor();
+    if (syncFaceHighlights() || planeChanged) render();
   }
 
   function scheduleHover(): void {
-    if (!facePicking || !hoverPosition || hoverFrame) return;
+    if (pickMode === 'none' || !hoverPosition || hoverFrame) return;
     hoverFrame = requestAnimationFrame(() => {
       hoverFrame = 0;
-      if (!facePicking || !hoverPosition) return;
+      if (pickMode === 'none' || !hoverPosition) return;
       const { x, y } = hoverPosition;
-      hovered = pickAt(x, y);
-      if (syncFaceHighlights()) render();
+      const previousPlane = hoveredPlane;
+      if (pickMode === 'sketch') {
+        hoveredPlane = pickOriginPlaneAt(x, y);
+        if (hoveredPlane) {
+          hovered = undefined;
+        } else {
+          const candidate = pickAt(x, y);
+          hovered = isSketchableFace(candidate) ? candidate : undefined;
+        }
+      } else {
+        hoveredPlane = undefined;
+        hovered = pickAt(x, y);
+      }
+      const planeChanged = hoveredPlane !== previousPlane;
+      if (planeChanged) syncOriginPlaneStyles();
+      syncCursor();
+      if (syncFaceHighlights() || planeChanged) render();
     });
   }
 
@@ -193,14 +347,26 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
       hoverPosition = { x: event.clientX, y: event.clientY };
       scheduleHover();
     }
-    if (!facePicking || !start || start.id !== event.pointerId) return;
+    if (pickMode === 'none' || !start || start.id !== event.pointerId) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4) {
-      onSelect(pickAt(event.clientX, event.clientY));
+      if (pickMode === 'sketch') {
+        const axis = pickOriginPlaneAt(event.clientX, event.clientY);
+        if (axis) {
+          onSketchPick({ kind: 'plane', axis });
+          return;
+        }
+        const bodyPick = pickAt(event.clientX, event.clientY);
+        if (bodyPick) onSketchPick({ kind: 'face', pick: bodyPick });
+      } else {
+        onSelect(pickAt(event.clientX, event.clientY));
+      }
     }
   });
 
   function render(): void {
-    if (host.clientWidth && host.clientHeight) renderer.render(scene, camera);
+    if (!host.clientWidth || !host.clientHeight) return;
+    syncOriginPlanes();
+    renderer.render(scene, camera);
   }
 
   function contentBounds(): Box3 {
@@ -309,7 +475,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
 
   function update(bodies: DisplayBody[], refit: boolean): void {
     releaseModels();
-    for (const { id, mesh } of bodies) {
+    for (const { id, mesh, faces } of bodies) {
       const geometry = new BufferGeometry();
       geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
       geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
@@ -327,7 +493,11 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
         if (group) group.push(triangle * 3);
         else faceTriangles.set(face, [triangle * 3]);
       });
-      models.set(id, { surface, edges, mesh, faceTriangles });
+      const sketchableFaces = new Set<number>();
+      faces.forEach((face, index) => {
+        if (face) sketchableFaces.add(index);
+      });
+      models.set(id, { surface, edges, mesh, faceTriangles, sketchableFaces });
       scene.add(surface, edges);
     }
     syncSelection();
@@ -445,12 +615,17 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     }
   }
 
-  function setSelection(pick: BodyPick | undefined, sketch: number | undefined, canPick: boolean): void {
-    if (samePick(selection, pick) && sketch === selectedSketch && canPick === facePicking) return;
+  function setSelection(pick: BodyPick | undefined, sketch: number | undefined, mode: ViewportPickMode): void {
+    if (samePick(selection, pick) && sketch === selectedSketch && mode === pickMode) return;
     selection = pick;
     selectedSketch = sketch;
-    facePicking = canPick;
-    if (!canPick) hovered = undefined;
+    pickMode = mode;
+    originPlanes.visible = mode === 'sketch';
+    if (mode !== 'sketch') hoveredPlane = undefined;
+    if (mode === 'none') hovered = undefined;
+    if (mode === 'sketch' && !isSketchableFace(hovered)) hovered = undefined;
+    syncOriginPlaneStyles();
+    syncCursor();
     syncSelection();
     render();
     scheduleHover();
@@ -468,6 +643,20 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     selectedOverlay.surface.material.color.set(theme.canvas.primary);
     datumFill.material.color.set(theme.canvas.primary);
     datumOutline.material.color.set(theme.canvas.primary);
+    const planeColors: Record<DatumAxis, string> = {
+      XY: theme.ui['cad-blue'],
+      XZ: theme.ui['cad-green'],
+      YZ: theme.ui['cad-red'],
+    };
+    for (const view of originPlaneViews) {
+      const color = planeColors[view.axis];
+      view.fill.material.color.set(color);
+      view.outline.material.color.set(color);
+      view.labelMaterial.map?.dispose();
+      view.labelMaterial.map = makePlaneLabelTexture(view.axis, color, theme.canvas.background);
+      view.labelMaterial.needsUpdate = true;
+    }
+    syncOriginPlaneStyles();
     for (const paint of [sketchLines, sketchConstruction, sketchPoints]) paint.color.set(theme.canvas.primary);
     for (const paint of [highlightedLines, highlightedConstruction, highlightedPoints]) paint.color.set(theme.canvas.selected);
     resetGrid();

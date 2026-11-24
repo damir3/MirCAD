@@ -172,7 +172,6 @@ export function createProjectionControls(
   svg: SVGSVGElement,
   viewport: Viewport,
   redraw: () => void,
-  changed: (constructionEdges: string[]) => void,
   getHoveredId: () => string | null,
 ) {
   const layer = document.createElementNS(svgNamespace, 'svg');
@@ -180,33 +179,15 @@ export function createProjectionControls(
   layer.setAttribute('aria-hidden', 'true');
   svg.parentElement!.append(layer);
 
-  const sidebar = document.getElementById('sidebar')!;
-  const column = document.createElement('div');
-  column.className = 'mircad-projection-column';
-  sidebar.replaceWith(column);
-  const panel = document.createElement('section');
-  panel.className = 'inspector-card mircad-projection-card';
-  panel.hidden = true;
-  panel.innerHTML = `
-    <h2 class="inspector-card-title">Projected Edges</h2>
-    <p class="panel-card-desc">Fixed geometry</p>
-    <div class="mircad-projection-list"></div>
-    <button type="button" id="projection-fit" class="btn-header">Fit Projection</button>
-    <p class="panel-card-desc" role="status"></p>
-  `;
-  column.append(panel, sidebar);
-  const list = panel.querySelector<HTMLElement>('.mircad-projection-list')!;
-  const fit = panel.querySelector<HTMLButtonElement>('#projection-fit')!;
-  const status = panel.querySelector<HTMLElement>('[role="status"]')!;
-
+  let visible = false;
   let edges: ProjectedEdge[] = [];
   let construction = new Set<string>();
-  let highlighted: string | undefined;
   let geometry: ProjectionGeometry | undefined;
 
   function render(): void {
-    if (panel.hidden && !layer.childElementCount) return;
+    if (!visible && !layer.childElementCount) return;
     layer.replaceChildren();
+    if (!visible) return;
     const hovered = getHoveredId();
     const { lineIds, arcIds, circleIds, splineIds, pointIds } = sketch.selection;
     for (const edge of edges) {
@@ -218,7 +199,7 @@ export function createProjectionControls(
       path.classList.toggle('construction', construction.has(edge.key));
       const selected = geometry?.edgeCurves.get(edge.key)?.some(id =>
         id === hovered || lineIds.has(id) || arcIds.has(id) || circleIds.has(id) || splineIds.has(id));
-      path.classList.toggle('highlighted', highlighted === edge.key || Boolean(selected));
+      path.classList.toggle('highlighted', Boolean(selected));
       path.dataset.edge = edge.key;
       layer.append(path);
     }
@@ -252,58 +233,12 @@ export function createProjectionControls(
     redraw();
   }
 
-  fit.onclick = fitProjection;
-
-  function typeRow(key: string, name: string, missing = false): HTMLElement {
-    const row = document.createElement('label');
-    row.className = 'inspector-param-row';
-    const label = document.createElement('span');
-    label.className = 'inspector-param-label';
-    label.textContent = name;
-    const type = document.createElement('select');
-    type.setAttribute('aria-label', `${name} line type`);
-    type.dataset.edge = key;
-    type.append(new Option('Solid', 'solid'), new Option('Construction', 'construction'));
-    type.value = construction.has(key) ? 'construction' : 'solid';
-    type.onchange = () => {
-      if (type.value === 'construction') construction.add(key);
-      else construction.delete(key);
-      if (missing) row.remove();
-      render();
-      changed([...construction]);
-    };
-    row.onpointerenter = () => {
-      highlighted = key;
-      render();
-    };
-    row.onpointerleave = () => {
-      highlighted = undefined;
-      render();
-    };
-    row.append(label, type);
-    return row;
-  }
-
-  function show(supported: boolean, projection: ProjectedEdge[], types: string[], error?: string): void {
-    panel.hidden = !supported;
+  function show(supported: boolean, projection: ProjectedEdge[], types: string[]): void {
+    visible = supported;
     edges = projection;
     construction = new Set(types);
-    highlighted = undefined;
-    fit.disabled = !edges.some(edge => edge.points.length);
-    updateStatus(error);
-    const missing = types.filter(key => !edges.some(edge => edge.key === key));
-    list.replaceChildren(...edges.map((edge, index) => {
-      const kind = edge.approximate ? 'Polyline'
-        : edge.segments[0]?.type === 'line' ? 'Line' : edge.segments[0]?.type === 'arc' ? 'Arc' : 'Curve';
-      return typeRow(edge.key, `Edge ${index + 1} · ${kind}`);
-    }), ...missing.map((key, index) => typeRow(key, `Missing edge ${index + 1}`, true)));
     render();
     if (supported && sketch.points.size === 0) requestAnimationFrame(fitProjection);
-  }
-
-  function updateStatus(error?: string): void {
-    status.textContent = error ?? ([...construction].some(key => !edges.some(edge => edge.key === key))
-      ? 'Set a missing edge’s type to Solid to clear its Construction setting.' : '');
   }
 
   function setGeometry(next: ProjectionGeometry): void {
@@ -311,5 +246,5 @@ export function createProjectionControls(
     render();
   }
 
-  return { show, setGeometry, updateStatus };
+  return { show, setGeometry };
 }

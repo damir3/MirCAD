@@ -8,7 +8,7 @@ import type { BodyPick, BodySummary, DatumAxis, DatumPlane, DisplaySketch, FaceK
 import { bodyIdsBefore, emptyProject, FeatureChain, readProject, resolvedRegion } from './project';
 import type { ExtrusionFeature, Feature, Project, SketchFeature, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport } from './viewport';
+import { createViewport, type SketchPickTarget, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -42,18 +42,12 @@ const notice = element('view-notice');
 const themeButton = button('theme');
 const extrudeTool = button('extrude-tool');
 const selectTool = button('select-tool');
-const newSketchSettings = element<HTMLFormElement>('new-sketch-settings');
-const newSketchPlane = select('new-sketch-plane');
-const newSketchOffset = input('new-sketch-offset');
-const createSketch = button('create-sketch');
+const newSketchSettings = element('new-sketch-settings');
 const sketchSettings = element('sketch-settings');
-const sketchPlane = select('sketch-plane');
-const sketchOffset = input('sketch-offset');
 const extrusionSettings = element<HTMLFormElement>('extrusion');
 const solidSettings = element('solid-settings');
 const edit = button('edit');
 const nameField = input('name');
-const useXy = button('use-xy');
 const faceSketch = button('face-sketch');
 const reattach = button('reattach');
 const open = button('open');
@@ -77,7 +71,7 @@ initTheme();
 
 let view: ReturnType<typeof createViewport> | undefined;
 try {
-  view = createViewport(element('viewport'), getTheme(), selectFace);
+  view = createViewport(element('viewport'), getTheme(), selectFace, pickSketchTarget);
 } catch {
   notice.textContent = 'WebGL 2 is unavailable.';
   notice.hidden = false;
@@ -130,29 +124,12 @@ function datumFrame({ axis, offset }: DatumPlane): SketchPlane {
   return { origin, ...datumAxes[axis] };
 }
 
-function readDatumControls(axis: HTMLSelectElement, offset: HTMLInputElement): DatumPlane | undefined {
-  const value = offset.valueAsNumber;
-  if (Number.isFinite(value)) return { axis: axis.value as DatumAxis, offset: value };
-}
-
 function updatePlanePreview(): void {
   const sketch = currentSketch();
   const visible = sketch && sketch.id === selectedSketch() && visibility.sketches.group
     && !visibility.sketches.hidden.has(sketch.id);
-  const datum = tool === 'sketch' ? readDatumControls(newSketchPlane, newSketchOffset)
-    : visible && !sketch.support ? sketch.plane ?? defaultPlane : undefined;
+  const datum = visible && !sketch.support ? sketch.plane ?? defaultPlane : undefined;
   view?.setDatumPlane(datum && datumFrame(datum));
-}
-
-function updateSketchPlaneFields(sketch: SketchFeature | undefined): void {
-  const plane = sketch?.plane ?? defaultPlane;
-  sketchPlane.value = plane.axis;
-  sketchOffset.value = String(plane.offset);
-  const key = sketch?.support;
-  element('sketch-face').textContent = key ? faceName(key) : '';
-  element('sketch-face-row').hidden = !key;
-  element('sketch-plane-row').hidden = element('sketch-offset-row').hidden = Boolean(key);
-  useXy.hidden = !key;
 }
 let placements = new Map<number, { support: FaceKey; projection: FaceProjection }>();
 const visibility = {
@@ -505,10 +482,6 @@ function updateInspector(): void {
   solidSettings.hidden = !body;
   unionSettings.hidden = !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
   sketchMode.disabled = creating || !sketch || sketch.snapshot === undefined || Boolean(opening);
-  for (const control of [sketchPlane, sketchOffset]) control.disabled = Boolean(opening);
-  createSketch.disabled = Boolean(opening) || !Number.isFinite(newSketchOffset.valueAsNumber);
-  useXy.disabled = Boolean(sketch?.links.length || currentState()?.hasProjectionConstraints);
-  useXy.title = useXy.disabled ? 'Remove constraints to the supporting face before moving this sketch to XY.' : '';
   save.disabled = Boolean(opening) || !project.sketches.length || project.sketches.some(sketch => sketch.snapshot === undefined);
   const key = pickedFace();
   faceSketch.hidden = pick?.face === undefined;
@@ -528,7 +501,8 @@ function updateInspector(): void {
     control.classList.toggle('active', pressed);
     control.setAttribute('aria-pressed', String(pressed));
   }
-  view?.setSelection(pick, selectedSketch(), tool === 'select' && !opening);
+  const pickMode: ViewportPickMode = opening ? 'none' : creating ? 'sketch' : tool === 'select' ? 'select' : 'none';
+  view?.setSelection(pick, selectedSketch(), pickMode);
   updateSketchViewport();
   updatePlanePreview();
   updateTree();
@@ -540,6 +514,18 @@ function selectFace(next: BodyPick | undefined): void {
   currentUnion = undefined;
   updateUnion();
   updateInspector();
+}
+
+function pickSketchTarget(target: SketchPickTarget): void {
+  if (tool !== 'sketch' || !editorReady || opening) return;
+  if (target.kind === 'plane') {
+    addSketch(null, { axis: target.axis, offset: 0 });
+    return;
+  }
+  const body = bodies.find(entry => entry.id === target.pick.body);
+  const key = target.pick.face === undefined ? undefined : body?.faces[target.pick.face]?.key;
+  if (key) addSketch(key);
+  else show('Select an origin plane or a planar face.', true);
 }
 
 function bodyOptions(control: HTMLSelectElement, ids: number[], selected: number | null | undefined, prompt: string): void {
@@ -611,7 +597,6 @@ function chooseSketch(id: number | undefined, mode: 'select' | 'extrude'): void 
   nameField.value = sketch?.name ?? '';
   nameField.disabled = !sketch;
   edit.disabled = !sketch || sketch.snapshot === undefined;
-  updateSketchPlaneFields(sketch);
   depth.value = String(feature?.depth ?? 12);
   reverse.checked = feature?.reverse ?? false;
   const candidates = extrusionTargets();
@@ -841,13 +826,13 @@ function addSketch(support: FaceKey | null, plane?: DatumPlane, example = false)
   if (!example) mode('sketch');
 }
 
-function beginDatumSketch(): void {
+function beginNewSketch(): void {
+  if (!editorReady || opening) return;
   tool = 'sketch';
   pick = undefined;
   currentUnion = undefined;
-  newSketchSettings.reset();
   updateInspector();
-  newSketchPlane.focus();
+  show('Select an origin plane (XY, YZ, XZ) or a planar face.');
 }
 
 function replacePart(example: boolean, ask = true): void {
@@ -865,9 +850,8 @@ function replacePart(example: boolean, ask = true): void {
   clearModel();
   if (example) addSketch(null, undefined, true);
   else {
-    beginDatumSketch();
     view?.fit();
-    show('Choose a plane for the new sketch.');
+    beginNewSketch();
   }
 }
 
@@ -906,23 +890,19 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
       else pending?.reject(new Error(data.message));
       break;
     }
-    case 'sketcher:projection-types':
     case 'sketcher:state': {
       if (data.session !== editorSession) break;
       const sketch = project.sketches.find(entry => entry.id === loadedId);
       if (!sketch) break;
-      const replaced = data.type === 'sketcher:state' && data.replaced;
+      const replaced = data.replaced;
       const snapshotChanged = JSON.stringify(data.state.snapshot) !== JSON.stringify(sketch.snapshot);
-      if (data.type === 'sketcher:projection-types') sketch.constructionEdges = data.constructionEdges;
-      else if (!replaced && JSON.stringify(data.state) === JSON.stringify(states.get(sketch.id))) break;
+      if (!replaced && JSON.stringify(data.state) === JSON.stringify(states.get(sketch.id))) break;
       sketch.snapshot = data.state.snapshot;
       loadedSnapshot = sketch.snapshot;
       states.set(sketch.id, data.state);
       updateSketchViewport();
-      if (sketchEdit?.id === sketch.id) {
-        if (data.type === 'sketcher:projection-types' || (!replaced && data.edited && snapshotChanged)) {
-          sketchEdit.changed = true;
-        }
+      if (sketchEdit?.id === sketch.id && !replaced && data.edited && snapshotChanged) {
+        sketchEdit.changed = true;
       }
       if (replaced && !frame.hidden) void showProjection(sketch);
       if (sketch.id === currentId) {
@@ -1082,56 +1062,17 @@ window.addEventListener('keydown', event => {
   if (event.code === 'KeyZ') view?.fit();
   if (event.key === 'Escape') chooseSketch(currentId, 'select');
 });
-newSketch.onclick = () => pickedFace() ? addOnPickedFace() : beginDatumSketch();
+newSketch.onclick = beginNewSketch;
 button('cancel-sketch').onclick = () => {
   chooseSketch(currentId, 'select');
   if (!project.sketches.length) show('New part.');
 };
-newSketchPlane.onchange = updatePlanePreview;
-newSketchOffset.oninput = () => {
-  createSketch.disabled = Boolean(opening) || !Number.isFinite(newSketchOffset.valueAsNumber);
-  updatePlanePreview();
-};
-newSketchSettings.onsubmit = event => {
-  event.preventDefault();
-  const plane = readDatumControls(newSketchPlane, newSketchOffset);
-  if (plane && !opening) addSketch(null, plane);
-};
-
-function applySketchPlane(): void {
-  const sketch = currentSketch();
-  if (!sketch || sketch.support || opening) return;
-  const plane = readDatumControls(sketchPlane, sketchOffset);
-  if (!plane) {
-    updateSketchPlaneFields(sketch);
-    return;
-  }
-  const previous = sketch.plane ?? defaultPlane;
-  if (previous.axis === plane.axis && previous.offset === plane.offset) return;
-  const before = checkpoint();
-  sketch.plane = plane;
-  history.record(before);
-  updateInspector();
-  void rebuild();
-}
-
-sketchPlane.onchange = sketchOffset.onchange = applySketchPlane;
 faceSketch.onclick = addOnPickedFace;
 reattach.onclick = () => {
   const sketch = currentSketch(), key = pickedFace();
   if (!sketch || !key || opening || sameFace(sketch.support, key)) return;
   const before = checkpoint();
   sketch.support = key;
-  history.record(before);
-  chooseSketch(sketch.id, 'select');
-  rebuild();
-};
-useXy.onclick = () => {
-  const sketch = currentSketch();
-  if (!sketch?.support || useXy.disabled || opening) return;
-  const before = checkpoint();
-  sketch.support = null;
-  sketch.constructionEdges = [];
   history.record(before);
   chooseSketch(sketch.id, 'select');
   rebuild();

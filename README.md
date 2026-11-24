@@ -25,12 +25,12 @@ return to the app.
 
 ## Model a part
 
-- **New Part** starts a blank document. **New Sketch** previews XY, XZ or YZ
-  with a signed offset in millimetres. Positive offsets move toward +Z, +Y
-  and +X respectively. Click **Create Sketch** to start drawing. Adjust the
-  plane or offset later in the sketch inspector to rebuild dependent features.
-- With a supported planar face selected, **New Sketch** starts a sketch on
-  that face. You can also click **New Sketch on Face** in the inspector.
+- **New Part** starts a blank document. **New Sketch** displays the XY, YZ
+  and XZ origin planes at `(0, 0, 0)` on top of the scene and lets you click
+  an origin plane or any supported planar body face to create a sketch and
+  start drawing immediately.
+- With a supported planar face selected in **Select** mode, you can also
+  click **New Sketch on Face** in the inspector.
 - Draw a closed contour, then use **Model** in the Sketcher header to return.
   Select **Extrude** to choose a profile and depth in the right-hand inspector.
   Use **New Solid** to add a body, or choose a **Target Body** for **Join** or
@@ -47,7 +47,7 @@ return to the app.
 - Changing a sketch or earlier feature rebuilds the operations in order.
   Sketches can attach to extrusion caps or planar sides with a unique source
   edge. If the support disappears or splits ambiguously, MirCAD displays the
-  last completed stage. Select a replacement face for the sketch or use XY.
+  last completed stage. Select a replacement face for the sketch.
 - In **Model**, use **Undo** and **Redo** to step through changes. Changes
   made in **Sketch** are recorded as one step when you return to **Model**.
 - Pause an operation from its **Features** row to suppress it. Dependent
@@ -60,20 +60,12 @@ return to the app.
 ### Projected edges in a face sketch
 
 MirCAD inserts the entire supporting boundary automatically, including inner
-loops. Projected edges are fixed and start as **Solid**, so they participate in
-closed profiles. In the **Projected Edges** panel, change an edge to
-**Construction** to exclude it from profiles. Hover over its row to identify it
-on the canvas. **Fit Projection** frames both the sketch and the boundary.
-Drawing and point dragging snap to projected curves and vertices, including
-Construction edges, and create the corresponding sketch constraints.
+loops. Projected edges are fixed and participate in closed profiles.
+Drawing and point dragging snap to projected curves and vertices and create
+the corresponding sketch constraints.
 Constraint tools can also use a projected vertex or edge as a fixed reference.
 The sketch stores these constraints and resolves the references against the
 supporting face when the project is opened or rebuilt.
-
-Edge types are stored with the sketch. If a Construction edge is no longer
-present after a rebuild, change the missing edge’s type to Solid to clear its
-old setting. The label **Polyline** identifies a curve represented by sampled
-line segments when an exact sketch curve cannot be recovered.
 
 Each sketch can drive one extrusion. The example includes an editable,
 constrained hole.
