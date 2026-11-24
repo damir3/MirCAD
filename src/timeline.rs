@@ -3,11 +3,13 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use solidcore_ops::boolean::{boolean, union_copies};
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
-use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges};
+use solidcore_ops::offset::draft;
+use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges, region_area};
 use solidcore_ops::spline_projection::split_spline;
+use solidcore_ops::sweep::{Curve as SweepCurve, DraftCorner, extrude as sweep_extrude};
 use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::brep::{Brep, Loop, Surface};
-use solidcore_record::{Plane, Region2, Seg2, Vec2, Vec3};
+use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::model::{Solid, at, write_step};
 
@@ -60,11 +62,15 @@ pub struct ExtrusionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
     pub plane: Option<DatumPlane>,
-    pub profile: Region2,
+    #[serde(default)]
+    pub profile: Option<Region2>,
     pub depth: f64,
+    #[serde(default)]
+    pub taper_angle: f64,
     pub operation: Operation,
     pub target: Option<u32>,
     pub reverse: bool,
+    #[serde(default)]
     pub sides: Vec<Side>,
 }
 
@@ -114,6 +120,7 @@ pub struct ModelBody {
 pub(crate) struct FaceProjection {
     pub frame: Plane,
     pub edges: Vec<ProjectedEdge>,
+    pub region: Option<Region2>,
 }
 
 #[derive(Serialize)]
@@ -191,6 +198,7 @@ impl Part {
         Ok(FaceProjection {
             frame: support.frame,
             edges: body.projection(index, support)?,
+            region: body.face_region(index, support.frame).ok(),
         })
     }
 
@@ -239,11 +247,29 @@ impl Part {
         if !step.depth.is_finite() || step.depth <= 0.0 {
             return Err("Depth must be positive".into());
         }
-        let plane = match (&step.support, step.plane) {
-            (Some(key), None) => self.support(key)?.2.frame,
-            (None, Some(datum)) => datum.frame()?,
-            (None, None) => Plane::XY,
-            (Some(_), Some(_)) => return Err("A face sketch cannot also use a datum plane.".into()),
+        if !step.taper_angle.is_finite() || step.taper_angle.abs() >= 89.9 {
+            return Err("Taper angle must be between -89° and +89°.".into());
+        }
+        let (plane, profile, sides) = match (&step.support, step.plane, step.profile) {
+            (Some(key), None, Some(profile)) => (self.support(key)?.2.frame, profile, step.sides),
+            (Some(key), None, None) => {
+                let (source_body, index, named) = self.support(key)?;
+                let profile = source_body.face_region(index, named.frame)?;
+                let sides = if step.sides.is_empty() {
+                    source_body.face_sides(index, named.frame, &profile)
+                } else {
+                    step.sides
+                };
+                (named.frame, profile, sides)
+            }
+            (None, Some(datum), Some(profile)) => (datum.frame()?, profile, step.sides),
+            (None, None, Some(profile)) => (Plane::XY, profile, step.sides),
+            (Some(_), Some(_), _) => {
+                return Err("A face sketch cannot also use a datum plane.".into());
+            }
+            (None, _, None) => {
+                return Err("Choose a sketch profile or a planar face to extrude.".into());
+            }
         };
         let target = match step.operation {
             Operation::New => None,
@@ -251,9 +277,14 @@ impl Part {
         };
         let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
         let end = if negative { -step.depth } else { step.depth };
-        let candidates = face_candidates(plane, end, &step.sides);
-        let tool = extrude_planar_regions(&plane, &[step.profile], end.min(0.0), end.max(0.0))
-            .map_err(at("Extrude sketch"))?;
+        let normal = cross(plane.x, plane.y);
+        let pull = if negative { -normal } else { normal };
+        let tool = build_extrusion_tool(plane, &profile, end, step.depth, pull, step.taper_angle)?;
+        let candidates = if step.taper_angle.abs() < 1e-6 {
+            face_candidates(plane, end, &sides)
+        } else {
+            drafted_face_candidates(&tool, plane, end, &sides)?
+        };
         let id = target.map_or(step.id, |target| target.id);
         let body;
         let history;
@@ -279,6 +310,191 @@ impl Part {
 }
 
 impl ModelBody {
+    fn face_region(&self, index: usize, frame: Plane) -> Result<Region2, String> {
+        let (record, order) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read face boundary"))?;
+        let face = record
+            .faces
+            .get(index)
+            .ok_or_else(|| "Supporting face index is out of range.".to_string())?;
+        let mut seen = HashSet::new();
+        let indices: Vec<usize> = face
+            .loops
+            .iter()
+            .flat_map(|boundary| match boundary {
+                Loop::Edges { edges } => edges.as_slice(),
+                _ => &[],
+            })
+            .map(|edge| edge.edge as usize)
+            .filter(|edge| seen.insert(*edge))
+            .collect();
+        if indices.is_empty() {
+            return Err("Face has no boundary edges.".into());
+        }
+        let exact = planar_edges(&self.solid.body, &order, &frame, &indices)
+            .map_err(at("Project face boundary"))?;
+        let mut mesh_cache = None;
+        let project = |p: Vec3| {
+            let p = p - frame.origin;
+            Vec2::new(dot(frame.x, p), dot(frame.y, p))
+        };
+        let mut edge_segs: HashMap<usize, Vec<Seg2>> = HashMap::new();
+        for (edge_id, pieces) in indices.into_iter().zip(exact.pieces) {
+            let exact_segments = pieces
+                .and_then(|pieces| {
+                    pieces
+                        .into_iter()
+                        .map(editable_segments)
+                        .collect::<Option<Vec<_>>>()
+                        .map(|spans| spans.into_iter().flatten().collect::<Vec<_>>())
+                })
+                .filter(|segments| !segments.is_empty());
+            let segments = if let Some(segments) = exact_segments {
+                segments
+            } else {
+                let mesh = match &mesh_cache {
+                    Some(mesh) => mesh,
+                    None => mesh_cache.insert(self.solid.mesh()?),
+                };
+                let mut points: Vec<Vec2> = mesh
+                    .edges
+                    .get(edge_id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .map(project)
+                    .collect();
+                if points.len() < 2 {
+                    let edge = &record.edges[edge_id];
+                    points = edge
+                        .vertices
+                        .iter()
+                        .map(|&v| project(Vec3::from(record.vertices[v as usize].point)))
+                        .collect();
+                }
+                points
+                    .windows(2)
+                    .filter(|pair| pair[0] != pair[1])
+                    .map(|pair| Seg2::Line {
+                        a: pair[0],
+                        b: pair[1],
+                    })
+                    .collect()
+            };
+            edge_segs.insert(edge_id, segments);
+        }
+
+        let mut loops = Vec::new();
+        for boundary in &face.loops {
+            let Loop::Edges { edges } = boundary else {
+                continue;
+            };
+            let mut segs = Vec::new();
+            for oriented in edges {
+                let Some(raw) = edge_segs.get(&(oriented.edge as usize)) else {
+                    continue;
+                };
+                if oriented.forward {
+                    segs.extend(raw.iter().copied());
+                } else {
+                    segs.extend(raw.iter().rev().copied().map(reverse_seg2));
+                }
+            }
+            if segs.is_empty() {
+                continue;
+            }
+            let lp = Loop2 { segs };
+            let area = loop_signed_area(&lp);
+            loops.push((area, lp));
+        }
+        if loops.is_empty() {
+            return Err("Face has no closed boundary loops.".into());
+        }
+        let outer_index = loops
+            .iter()
+            .enumerate()
+            .max_by(|(_, (a, _)), (_, (b, _))| a.abs().total_cmp(&b.abs()))
+            .map(|(i, _)| i)
+            .unwrap();
+        let (outer_area, mut outer) = loops.remove(outer_index);
+        if outer_area < 0.0 {
+            outer = reverse_loop(outer);
+        }
+        let holes = loops
+            .into_iter()
+            .map(|(area, lp)| if area > 0.0 { reverse_loop(lp) } else { lp })
+            .collect();
+        Ok(Region2 { outer, holes })
+    }
+
+    fn face_sides(&self, index: usize, frame: Plane, profile: &Region2) -> Vec<Side> {
+        let mut sides = Vec::new();
+        if let Ok((record, _)) = self.solid.body.to_record() {
+            if let Some(face) = record.faces.get(index) {
+                let project = |p: Vec3| {
+                    let p = p - frame.origin;
+                    Vec2::new(dot(frame.x, p), dot(frame.y, p))
+                };
+                let mut neighbour_counts: HashMap<FaceKey, usize> = HashMap::new();
+                let mut seen = HashSet::new();
+                let mut raw_edges = Vec::new();
+                for boundary in &face.loops {
+                    let Loop::Edges { edges } = boundary else {
+                        continue;
+                    };
+                    for oriented in edges {
+                        let edge_id = oriented.edge as usize;
+                        if !seen.insert(edge_id) {
+                            continue;
+                        }
+                        let edge = &record.edges[edge_id];
+                        let [v0, v1] = edge
+                            .vertices
+                            .map(|v| Vec3::from(record.vertices[v as usize].point));
+                        let mut others = edge
+                            .uses
+                            .iter()
+                            .filter(|usage| usage.face as usize != index);
+                        let neighbour = others
+                            .next()
+                            .filter(|_| others.next().is_none())
+                            .and_then(|usage| self.faces[usage.face as usize].as_ref());
+                        if let Some(neighbour) = neighbour {
+                            let tangent = cross(
+                                cross(frame.x, frame.y),
+                                cross(neighbour.frame.x, neighbour.frame.y),
+                            );
+                            if dot(tangent, tangent) >= 1e-12 && dot(v1 - v0, v1 - v0) >= 1e-14 {
+                                *neighbour_counts.entry(neighbour.key.clone()).or_insert(0) += 1;
+                                raw_edges.push((neighbour.key.clone(), project(v0), project(v1)));
+                            }
+                        }
+                    }
+                }
+                for (key, a, b) in raw_edges {
+                    if neighbour_counts.get(&key) == Some(&1) {
+                        sides.push(Side {
+                            id: format!("face:{}:{}", key.feature, key.role),
+                            a,
+                            b,
+                        });
+                    }
+                }
+            }
+        }
+        // Supplement any straight profile segments that did not come from a unique named neighbour.
+        for candidate in profile_line_sides(profile) {
+            let already = sides.iter().any(|existing| same_line_segment(existing, &candidate));
+            if !already {
+                sides.push(candidate);
+            }
+        }
+        sides
+    }
+
     fn projection(&self, index: usize, support: &NamedFace) -> Result<Vec<ProjectedEdge>, String> {
         let (record, order) = self
             .solid
@@ -606,6 +822,268 @@ fn geometry_key(segments: &[Seg2]) -> String {
     format!("boundary:{hash:016x}")
 }
 
+fn sweep_tapered_loop(
+    lp: &Loop2,
+    plane: &Plane,
+    dir: [f64; 3],
+    depth: f64,
+    draft_rad: f64,
+) -> Result<Body, String> {
+    let curves = lp
+        .segs
+        .iter()
+        .map(|seg| SweepCurve::from_seg2(seg, plane))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "Unsupported curve segment in tapered profile.".to_string())?;
+    sweep_extrude(&curves, dir, depth, draft_rad, DraftCorner::Curvature, true)
+        .map_err(at("Tapered extrude"))
+}
+
+fn build_extrusion_tool(
+    plane: Plane,
+    profile: &Region2,
+    end: f64,
+    depth: f64,
+    pull: Vec3,
+    taper_angle: f64,
+) -> Result<Body, String> {
+    let tool = extrude_planar_regions(&plane, std::slice::from_ref(profile), end.min(0.0), end.max(0.0))
+        .map_err(at("Extrude sketch"))?;
+    if taper_angle.abs() < 1e-6 {
+        return Ok(tool);
+    }
+    let draft_rad = -taper_angle.to_radians();
+    let (record, order) = tool.to_record().map_err(at("Read extrusion faces"))?;
+    let end_plane = Plane {
+        origin: plane.origin + cross(plane.x, plane.y) * end,
+        ..plane
+    };
+    let side_faces: Vec<usize> = record
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| {
+            !lies_on_plane(&record, &face.surface, &plane)
+                && !lies_on_plane(&record, &face.surface, &end_plane)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if side_faces.is_empty() {
+        return Ok(tool);
+    }
+    let origin = [plane.origin.x, plane.origin.y, plane.origin.z];
+    let dir = [pull.x, pull.y, pull.z];
+    match draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad) {
+        Ok(()) => Ok(tool),
+        Err(draft_err) => {
+            let mut body = sweep_tapered_loop(&profile.outer, &plane, dir, depth, draft_rad)
+                .map_err(|_| format!("Tapered extrude: {draft_err}"))?;
+            for hole in &profile.holes {
+                let plug = sweep_tapered_loop(hole, &plane, dir, depth, -draft_rad)?;
+                body = boolean(body, plug, BooleanOp::Subtract)
+                    .map_err(at("Subtract tapered hole"))?
+                    .ok_or_else(|| "Tapered hole removed the entire extrusion.".to_string())?;
+            }
+            Ok(body)
+        }
+    }
+}
+
+fn drafted_face_candidates(
+    tool: &Body,
+    plane: Plane,
+    end: f64,
+    sides: &[Side],
+) -> Result<Vec<(String, Plane)>, String> {
+    let normal = cross(plane.x, plane.y);
+    let mut candidates = vec![
+        ("start".into(), plane),
+        (
+            "end".into(),
+            Plane {
+                origin: plane.origin + normal * end,
+                ..plane
+            },
+        ),
+    ];
+    if sides.is_empty() {
+        return Ok(candidates);
+    }
+    let (record, _) = tool.to_record().map_err(at("Read tapered extrusion faces"))?;
+    let tol = record.tolerance.max(1e-6);
+    for side in sides {
+        let p_a = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
+        let p_b = plane.origin + plane.x * side.b.x + plane.y * side.b.y;
+        let Some(x) = unit(p_b - p_a) else {
+            continue;
+        };
+        let mut matched: Option<Vec3> = None;
+        let mut count = 0usize;
+        for face in &record.faces {
+            let Some((f_origin, f_normal)) = surface_plane(&face.surface) else {
+                continue;
+            };
+            if dot(f_normal, normal).abs() > 1.0 - 1e-6 {
+                continue;
+            }
+            if dot(f_normal, p_a - f_origin).abs() <= tol
+                && dot(f_normal, p_b - f_origin).abs() <= tol
+            {
+                matched = Some(f_normal);
+                count += 1;
+            }
+        }
+        if count == 1 {
+            if let Some(f_normal) = matched {
+                if let Some(y) = unit(cross(f_normal, x)) {
+                    candidates.push((
+                        format!("side:{}", side.id),
+                        Plane {
+                            origin: p_a,
+                            x,
+                            y,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+fn surface_plane(surface: &Surface) -> Option<(Vec3, Vec3)> {
+    let (origin, u, v) = match *surface {
+        Surface::Plane {
+            origin,
+            u_axis,
+            v_axis,
+        } => (origin.into(), u_axis.into(), v_axis.into()),
+        Surface::PlaneThrough {
+            origin,
+            u_point,
+            v_point,
+        } => (
+            origin.into(),
+            Vec3::from(u_point) - origin.into(),
+            Vec3::from(v_point) - origin.into(),
+        ),
+        _ => return None,
+    };
+    Some((origin, unit(cross(u, v))?))
+}
+
+fn reverse_seg2(seg: Seg2) -> Seg2 {
+    match seg {
+        Seg2::Line { a, b } => Seg2::Line { a: b, b: a },
+        Seg2::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => Seg2::Arc {
+            center,
+            radius,
+            start: start + sweep,
+            sweep: -sweep,
+        },
+        Seg2::Cubic { p0, p1, p2, p3 } => Seg2::Cubic {
+            p0: p3,
+            p1: p2,
+            p2: p1,
+            p3: p0,
+        },
+        Seg2::Conic { a, apex, b, w } => Seg2::Conic { a: b, apex, b: a, w },
+        Seg2::Bezier { n, mut p } => {
+            let count = (n as usize + 1).min(p.len());
+            p[..count].reverse();
+            Seg2::Bezier { n, p }
+        }
+    }
+}
+
+fn reverse_loop(lp: Loop2) -> Loop2 {
+    Loop2 {
+        segs: lp.segs.into_iter().rev().map(reverse_seg2).collect(),
+    }
+}
+
+fn loop_signed_area(lp: &Loop2) -> f64 {
+    if let Ok(area) = region_area(&Region2 {
+        outer: lp.clone(),
+        holes: vec![],
+    }) {
+        return area.value;
+    }
+    let mut sum = 0.0;
+    for seg in &lp.segs {
+        match *seg {
+            Seg2::Line { a, b } => sum += a.x * b.y - b.x * a.y,
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let steps = ((sweep.abs() / (std::f64::consts::PI / 16.0)).ceil() as usize).max(4);
+                for i in 0..steps {
+                    let t0 = start + sweep * (i as f64 / steps as f64);
+                    let t1 = start + sweep * ((i + 1) as f64 / steps as f64);
+                    let a = center + Vec2::new(t0.cos(), t0.sin()) * radius;
+                    let b = center + Vec2::new(t1.cos(), t1.sin()) * radius;
+                    sum += a.x * b.y - b.x * a.y;
+                }
+            }
+            Seg2::Cubic { p0, p1, p2, p3 } => {
+                let steps = 16;
+                let mut prev = p0;
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    let mt = 1.0 - t;
+                    let cur = p0 * (mt * mt * mt)
+                        + p1 * (3.0 * mt * mt * t)
+                        + p2 * (3.0 * mt * t * t)
+                        + p3 * (t * t * t);
+                    sum += prev.x * cur.y - cur.x * prev.y;
+                    prev = cur;
+                }
+            }
+            Seg2::Conic { a, b, .. } => sum += a.x * b.y - b.x * a.y,
+            Seg2::Bezier { n, p } => {
+                let a = p[0];
+                let b = p[(n as usize).min(p.len() - 1)];
+                sum += a.x * b.y - b.x * a.y;
+            }
+        }
+    }
+    0.5 * sum
+}
+
+fn profile_line_sides(profile: &Region2) -> Vec<Side> {
+    let mut sides = Vec::new();
+    for (loop_index, lp) in std::iter::once(&profile.outer)
+        .chain(&profile.holes)
+        .enumerate()
+    {
+        for (seg_index, seg) in lp.segs.iter().enumerate() {
+            if let Seg2::Line { a, b } = *seg {
+                if (b.x - a.x).hypot(b.y - a.y) > 1e-7 {
+                    sides.push(Side {
+                        id: format!("seg:{loop_index}:{seg_index}"),
+                        a,
+                        b,
+                    });
+                }
+            }
+        }
+    }
+    sides
+}
+
+fn same_line_segment(x: &Side, y: &Side) -> bool {
+    let near = |p: Vec2, q: Vec2| (p.x - q.x).hypot(p.y - q.y) <= 1e-5;
+    (near(x.a, y.a) && near(x.b, y.b)) || (near(x.a, y.b) && near(x.b, y.a))
+}
+
 fn face_candidates(plane: Plane, end: f64, sides: &[Side]) -> Vec<(String, Plane)> {
     let normal = cross(plane.x, plane.y);
     let mut candidates = vec![
@@ -731,8 +1209,9 @@ mod tests {
                     id: 1,
                     support: None,
                     plane: Some(DatumPlane { axis, offset }),
-                    profile: rectangle(0.0, 0.0, 12.0, 10.0),
+                    profile: Some(rectangle(0.0, 0.0, 12.0, 10.0)),
                     depth: 5.0,
+                    taper_angle: 0.0,
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -742,8 +1221,9 @@ mod tests {
                     id: 2,
                     support: Some(end.clone()),
                     plane: None,
-                    profile: rectangle(2.0, 3.0, 3.0, 3.0),
+                    profile: Some(rectangle(2.0, 3.0, 3.0, 3.0)),
                     depth: 2.0,
+                    taper_angle: 0.0,
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -779,8 +1259,9 @@ mod tests {
                     id: 1,
                     support: None,
                     plane: None,
-                    profile: rectangle(0.0, 0.0, 60.0, 40.0),
+                    profile: Some(rectangle(0.0, 0.0, 60.0, 40.0)),
                     depth,
+                    taper_angle: 0.0,
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -794,8 +1275,9 @@ mod tests {
                     id: 2,
                     support: Some(top.clone()),
                     plane: None,
-                    profile: rectangle(40.0, 6.0, 12.0, 12.0),
+                    profile: Some(rectangle(40.0, 6.0, 12.0, 12.0)),
                     depth: 5.0,
+                    taper_angle: 0.0,
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -805,8 +1287,9 @@ mod tests {
                     id: 3,
                     support: Some(top.clone()),
                     plane: None,
-                    profile: rectangle(8.0, 8.0, 6.0, 6.0),
+                    profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
                     depth: 30.0,
+                    taper_angle: 0.0,
                     operation: Operation::Cut,
                     target: Some(1),
                     reverse: false,
@@ -855,8 +1338,9 @@ mod tests {
             id: 1,
             support: None,
             plane: None,
-            profile: rectangle(0.0, 0.0, 60.0, 40.0),
+            profile: Some(rectangle(0.0, 0.0, 60.0, 40.0)),
             depth: 12.0,
+            taper_angle: 0.0,
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -869,8 +1353,9 @@ mod tests {
                 role: "side:deleted".into(),
             }),
             plane: None,
-            profile: rectangle(8.0, 8.0, 6.0, 6.0),
+            profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
             depth: 30.0,
+            taper_angle: 0.0,
             operation: Operation::Cut,
             target: Some(1),
             reverse: false,
@@ -889,8 +1374,9 @@ mod tests {
                 id: 1,
                 support: None,
                 plane: None,
-                profile: rectangle(0.0, 0.0, width, 40.0),
+                profile: Some(rectangle(0.0, 0.0, width, 40.0)),
                 depth: 12.0,
+                taper_angle: 0.0,
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -954,8 +1440,9 @@ mod tests {
             id: 1,
             support: None,
             plane: None,
-            profile,
+            profile: Some(profile),
             depth: 12.0,
+            taper_angle: 0.0,
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -994,8 +1481,9 @@ mod tests {
             id,
             support: None,
             plane: None,
-            profile,
+            profile: Some(profile),
             depth,
+            taper_angle: 0.0,
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -1008,8 +1496,9 @@ mod tests {
             id,
             support: Some(support),
             plane: None,
-            profile,
+            profile: Some(profile),
             depth: 30.0,
+            taper_angle: 0.0,
             operation: Operation::Cut,
             target: Some(target),
             reverse: false,
@@ -1096,8 +1585,9 @@ mod tests {
                 id: 3,
                 support: Some(support),
                 plane: None,
-                profile: rectangle(26.0, 6.0, 2.0, 2.0),
+                profile: Some(rectangle(26.0, 6.0, 2.0, 2.0)),
                 depth: 6.0,
+                taper_angle: 0.0,
                 operation: Operation::Join,
                 target: Some(2),
                 reverse: false,
@@ -1116,5 +1606,97 @@ mod tests {
             .len(),
             4
         );
+    }
+
+    #[test]
+    fn extrudes_with_positive_and_negative_taper_angles() {
+        // 20x20 base, height 5, +45 deg flares outward to 30x30: V = 5/3 * (400 + 900 + 600)
+        let outward = Part::build(vec![Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: Some(rectangle(0.0, 0.0, 20.0, 20.0)),
+            depth: 5.0,
+            taper_angle: 45.0,
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })])
+        .unwrap();
+        let expected_outward = 5.0 / 3.0 * (400.0 + 900.0 + 600.0);
+        assert!((outward.body(1).unwrap().solid.volume().unwrap() - expected_outward).abs() < 1e-2);
+
+        // 20x20 base, height 5, -45 deg tapers inward to 10x10: V = 5/3 * (400 + 100 + 200)
+        let inward = Part::build(vec![Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: Some(rectangle(0.0, 0.0, 20.0, 20.0)),
+            depth: 5.0,
+            taper_angle: -45.0,
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })])
+        .unwrap();
+        let expected_inward = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
+        assert!((inward.body(1).unwrap().solid.volume().unwrap() - expected_inward).abs() < 1e-2);
+    }
+
+    #[test]
+    fn extrudes_a_body_face_directly_with_taper() {
+        let mut profile = rectangle(0.0, 0.0, 60.0, 40.0);
+        profile.holes.push(Loop2 {
+            segs: vec![Seg2::Arc {
+                center: Vec2::new(18.0, 20.0),
+                radius: 5.0,
+                start: 0.0,
+                sweep: -std::f64::consts::TAU,
+            }],
+        });
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let part = Part::build(vec![
+            new_solid(1, profile, 12.0),
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: Some(top),
+                plane: None,
+                profile: None,
+                depth: 4.0,
+                taper_angle: -15.0,
+                operation: Operation::Join,
+                target: Some(1),
+                reverse: false,
+                sides: vec![],
+            }),
+        ])
+        .unwrap();
+        let base_vol = (2400.0 - 25.0 * std::f64::consts::PI) * 12.0;
+        let total_vol = part.body(1).unwrap().solid.volume().unwrap();
+        assert!(total_vol > base_vol);
+        assert!(total_vol < base_vol + (2400.0 - 25.0 * std::f64::consts::PI) * 4.0);
+        // All 4 tilted side faces plus the end cap of the direct face extrusion should be named.
+        let feature_two_faces: Vec<_> = part
+            .body(1)
+            .unwrap()
+            .faces
+            .iter()
+            .flatten()
+            .filter(|face| face.key.feature == 2)
+            .collect();
+        assert!(
+            feature_two_faces.iter().any(|face| face.key.role == "end"),
+            "end cap missing"
+        );
+        let side_count = feature_two_faces
+            .iter()
+            .filter(|face| face.key.role.starts_with("side:"))
+            .count();
+        assert_eq!(side_count, 4, "expected 4 named tapered side faces, got {side_count}");
     }
 }

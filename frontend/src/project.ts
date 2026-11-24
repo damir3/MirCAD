@@ -20,10 +20,12 @@ export interface ExtrusionFeature {
   kind: 'extrusion';
   id: number;
   suppressed?: boolean;
-  sketch: number;
+  sketch: number | null;
+  face?: FaceKey | null;
   operation: Operation;
   target: number | null;
   depth: number;
+  taperAngle?: number;
   reverse: boolean;
   region: RegionRef | null;
 }
@@ -76,7 +78,8 @@ export function bodyIdsBefore(project: Project, end: number): number[] {
   for (const feature of project.features.slice(0, end)) {
     if (feature.suppressed) continue;
     const support = feature.kind === 'extrusion'
-      ? project.sketches.find(sketch => sketch.id === feature.sketch)?.support : null;
+      ? (feature.face ?? (feature.sketch !== null ? project.sketches.find(sketch => sketch.id === feature.sketch)?.support : null) ?? null)
+      : null;
     if (!chain.missingInput(feature, support)) chain.add(feature);
   }
   return [...chain.bodies];
@@ -97,6 +100,14 @@ function id(value: unknown): number {
 function depth(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.001) throw new Error('Invalid extrusion depth.');
   return value;
+}
+
+function readTaperAngle(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) >= 89.9) {
+    throw new Error('Invalid extrusion taper angle.');
+  }
+  return Math.abs(value) < 1e-9 ? undefined : value;
 }
 
 function snapshot(value: unknown): unknown {
@@ -209,10 +220,20 @@ export function readProject(text: string): Project {
       return { kind, id: featureId, target, source, suppressed };
     }
     if (kind !== 'extrusion') throw new Error('Invalid operation.');
-    const sketchId = id(feature.sketch);
-    const sketch = sketches.find(candidate => candidate.id === sketchId);
-    if (!sketch || extruded.has(sketchId) || (sketch.support && !priorExtrusions.has(sketch.support.feature))) {
-      throw new Error('Invalid extrusion order or sketch dependency.');
+    let sketchId: number | null = null;
+    let face: FaceKey | null | undefined;
+    if (feature.sketch === null && !legacy) {
+      const faceObj = object(feature.face);
+      if (typeof faceObj.role !== 'string') throw new Error('Invalid extruded face.');
+      face = { feature: id(faceObj.feature), role: faceObj.role };
+      if (!priorExtrusions.has(face.feature)) throw new Error('Invalid extrusion face dependency.');
+    } else {
+      sketchId = id(feature.sketch);
+      const sketch = sketches.find(candidate => candidate.id === sketchId);
+      if (!sketch || (legacy && extruded.has(sketchId)) || (sketch.support && !priorExtrusions.has(sketch.support.feature))) {
+        throw new Error('Invalid extrusion order or sketch dependency.');
+      }
+      extruded.add(sketchId);
     }
     const operation = feature.operation;
     if ((operation !== 'new' && operation !== 'join' && operation !== 'cut')
@@ -222,10 +243,11 @@ export function readProject(text: string): Project {
     if (operation !== 'new') target = legacy ? legacyBody : body(feature.target);
     else if (legacy) legacyBody = featureId;
     else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
-    extruded.add(sketchId);
     priorExtrusions.add(featureId);
-    return { kind, id: featureId, sketch: sketchId, operation, target, suppressed,
-      depth: depth(feature.depth), reverse: feature.reverse, region: region(feature.region) };
+    const taperAngle = readTaperAngle(feature.taperAngle);
+    return { kind, id: featureId, sketch: sketchId, ...(face ? { face } : {}), operation, target, suppressed,
+      depth: depth(feature.depth), ...(taperAngle !== undefined ? { taperAngle } : {}),
+      reverse: feature.reverse, region: sketchId === null ? null : region(feature.region) };
   });
   if (sketches.some(sketch => sketch.support && !priorExtrusions.has(sketch.support.feature))) {
     throw new Error('A sketch refers to an unknown operation.');

@@ -159,6 +159,12 @@
   color: var(--text-secondary);
 }
 
+.mircad-extrude-params {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .mircad-example {
   align-self: flex-start;
 }
@@ -166,10 +172,126 @@
 .mircad-viewport {
   position: absolute;
   inset: 0;
+  overflow: hidden;
 }
 
 .mircad-viewport canvas {
   display: block;
+}
+
+.mircad-extrude-gizmo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 4;
+}
+
+.mircad-taper-track {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-opacity: 0.7;
+}
+
+.mircad-taper-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 18;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.mircad-taper-sweep {
+  fill: none;
+  stroke: var(--cad-blue);
+  stroke-width: 2.5;
+}
+
+.mircad-extrude-gizmo.is-cut .mircad-taper-sweep {
+  stroke: var(--cad-red);
+}
+
+.mircad-taper-radial {
+  stroke: var(--cad-blue);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.75;
+}
+
+.mircad-extrude-gizmo.is-cut .mircad-taper-radial {
+  stroke: var(--cad-red);
+}
+
+.mircad-taper-tick {
+  stroke: var(--text-muted);
+  stroke-width: 1.25;
+  stroke-opacity: 0.75;
+}
+
+.mircad-taper-tick.major {
+  stroke: var(--text-secondary);
+  stroke-width: 1.75;
+  stroke-opacity: 0.9;
+}
+
+.mircad-taper-tick.active {
+  stroke: var(--cad-blue);
+  stroke-width: 2.25;
+  stroke-opacity: 1;
+}
+
+.mircad-extrude-gizmo.is-cut .mircad-taper-tick.active {
+  stroke: var(--cad-red);
+}
+
+.mircad-taper-handle-hit {
+  fill: transparent;
+  pointer-events: fill;
+  cursor: grab;
+}
+
+.mircad-taper-handle-hit:active {
+  cursor: grabbing;
+}
+
+.mircad-taper-handle {
+  fill: var(--bg-surface);
+  stroke: var(--cad-blue);
+  stroke-width: 2.5;
+  transition: r 0.08s ease;
+}
+
+.mircad-taper-handle.active {
+  fill: var(--cad-blue-soft);
+}
+
+.mircad-taper-handle.snapped {
+  stroke-width: 3;
+}
+
+.mircad-extrude-gizmo.is-cut .mircad-taper-handle {
+  stroke: var(--cad-red);
+}
+
+.mircad-extrude-gizmo.is-cut .mircad-taper-handle.active {
+  fill: var(--cad-red-soft);
+}
+
+.mircad-gizmo-pill rect {
+  fill: var(--bg-surface);
+  fill-opacity: 0.92;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.mircad-gizmo-pill text {
+  fill: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .mircad-view-notice {

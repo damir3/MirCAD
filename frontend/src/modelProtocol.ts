@@ -17,8 +17,9 @@ export type ModelStep =
       id: number;
       support: FaceKey | null;
       plane?: DatumPlane;
-      profile: Profile;
+      profile: Profile | null;
       depth: number;
+      taperAngle?: number;
       operation: Operation;
       target: number | null;
       reverse: boolean;
@@ -57,6 +58,7 @@ export interface SketchPlane {
 export interface FaceProjection {
   frame: SketchPlane;
   edges: ProjectedEdge[];
+  region?: Profile | null;
 }
 
 export interface SketchSupport {
@@ -68,10 +70,18 @@ export interface SketchPlacement extends SketchSupport {
   projection: FaceProjection | null;
 }
 
+export interface DisplayRegion {
+  index: number;
+  profile: Profile;
+  area: number;
+  signature: string;
+}
+
 export interface DisplaySketch {
   id: number;
   plane: SketchPlane;
   drawing: SketchDrawing;
+  regions?: readonly DisplayRegion[];
   projection?: FaceProjection;
   constructionEdges: readonly string[];
 }

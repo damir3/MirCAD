@@ -29,13 +29,15 @@ return to the app.
   and XZ origin planes at `(0, 0, 0)` on top of the scene and lets you click
   an origin plane or any supported planar body face to create a sketch and
   start drawing immediately.
-- With a supported planar face selected in **Select** mode, you can also
-  click **New Sketch on Face** in the inspector.
+- With a supported planar face already selected in **Select** mode, clicking
+  **New Sketch** immediately creates a sketch on that face.
 - Draw a closed contour, then use **Model** in the Sketcher header to return.
-  Select **Extrude** to choose a profile and depth in the right-hand inspector.
-  Use **New Solid** to add a body, or choose a **Target Body** for **Join** or
-  **Cut**. A cut goes into the supporting face by default. **Reverse Direction**
-  flips the extrusion. Each resulting body must remain a connected solid.
+  Select **Extrude** and click a closed sketch profile or a planar body face
+  in the 3D view. Drag the 3D arrow to adjust the signed distance, or drag the
+  handle along the 2D semicircle to adjust the taper angle (with snapping at
+  0°, ±15°, ±22.5°, ±30°, ±45°, ±60°, ±75°). Use **New Solid** to add a body,
+  or choose a **Target Body** for **Join** or **Cut**. Each resulting body
+  must remain a connected solid.
 - Select a body in the **Bodies** tree or the viewport to inspect it. In
   **Union**, choose the target and the body to merge into it. The target keeps
   its identity. The union must connect both bodies, and its operands can be
