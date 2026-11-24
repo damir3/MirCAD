@@ -1,18 +1,22 @@
-import type { FaceKey, NamedSide, Profile, ProjectedEdge } from './sketchProtocol';
+import type { FaceKey, NamedSide, Profile, ProjectedEdge, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
 
 export type Operation = 'new' | 'join' | 'cut';
 
-export interface ModelStep {
-  id: number;
-  support: FaceKey | null;
-  profile: Profile;
-  depth: number;
-  operation: Operation;
-  reverse: boolean;
-  sides: NamedSide[];
-}
+export type ModelStep =
+  | {
+      kind: 'extrusion';
+      id: number;
+      support: FaceKey | null;
+      profile: Profile;
+      depth: number;
+      operation: Operation;
+      target: number | null;
+      reverse: boolean;
+      sides: NamedSide[];
+    }
+  | { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
   positions: Float32Array;
@@ -21,15 +25,58 @@ export interface ModelMesh {
   faces: Uint32Array;
 }
 
+export interface BodySummary {
+  id: number;
+  volume: number;
+  faces: ({ key: FaceKey } | null)[];
+}
+
+export interface DisplayBody extends BodySummary {
+  mesh: ModelMesh;
+}
+
+export interface BodyPick {
+  body: number;
+  face?: number;
+}
+
+export interface SketchPlane {
+  origin: readonly [number, number, number];
+  x_dir: readonly [number, number, number];
+  y_dir: readonly [number, number, number];
+}
+
+export interface FaceProjection {
+  frame: SketchPlane;
+  edges: ProjectedEdge[];
+}
+
+export interface SketchSupport {
+  id: number;
+  support: FaceKey;
+}
+
+export interface SketchPlacement extends SketchSupport {
+  projection: FaceProjection | null;
+}
+
+export interface DisplaySketch {
+  id: number;
+  plane: SketchPlane;
+  drawing: SketchDrawing;
+  projection?: FaceProjection;
+  constructionEdges: readonly string[];
+}
+
 export type ModelRequest =
   | { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
-  | { type: 'rebuild'; revision: number; steps: ModelStep[]; incomplete?: string }
+  | { type: 'rebuild'; revision: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
   | { type: 'export'; revision: number }
   | { type: 'clear' };
 
 export type ModelResult =
-  | { type: 'projection'; request: number; edges: ProjectedEdge[] }
+  | { type: 'projection'; request: number; projection: FaceProjection }
   | { type: 'projection-error'; request: number; message: string }
-  | { type: 'mesh'; revision: number; mesh: ModelMesh; volume: number; faces: ({ key: FaceKey } | null)[]; failure?: string }
+  | { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; failure?: string }
   | { type: 'step'; revision: number; contents: string }
   | { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

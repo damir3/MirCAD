@@ -98,7 +98,7 @@ pub fn run_probe() -> Result<KernelProbe, String> {
     }
 
     let mesh = mesh_body(&part)?;
-    let step = write_step(&part, "mircad-kernel-probe")?;
+    let step = write_step(&[("mircad-kernel-probe", &part)], "mircad-kernel-probe")?;
     Ok(KernelProbe {
         volumes,
         mesh,

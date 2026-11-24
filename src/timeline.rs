@@ -1,15 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use solidcore_ops::boolean::boolean;
-use solidcore_ops::history::{FaceOrigin, Made, recorded_into};
+use solidcore_ops::boolean::{boolean, union_copies};
+use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges};
 use solidcore_ops::spline_projection::split_spline;
-use solidcore_ops::{BooleanOp, Error};
+use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::brep::{Brep, Loop, Surface};
 use solidcore_record::{Plane, Region2, Seg2, Vec2, Vec3};
 
-use crate::model::{Solid, at};
+use crate::model::{Solid, at, write_step};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FaceKey {
@@ -27,14 +27,31 @@ pub enum Operation {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Step {
+pub struct ExtrusionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
     pub profile: Region2,
     pub depth: f64,
     pub operation: Operation,
+    pub target: Option<u32>,
     pub reverse: bool,
     pub sides: Vec<Side>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Step {
+    Extrusion(ExtrusionStep),
+    Union { id: u32, target: u32, source: u32 },
+}
+
+impl Step {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Extrusion(step) => step.id,
+            Self::Union { id, .. } => *id,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -51,10 +68,22 @@ pub struct NamedFace {
     frame: Plane,
 }
 
+#[derive(Default)]
 pub struct Part {
+    pub bodies: Vec<ModelBody>,
+}
+
+pub struct ModelBody {
+    pub id: u32,
     pub solid: Solid,
     /// Entries are in the same face order as the display mesh.
     pub faces: Vec<Option<NamedFace>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct FaceProjection {
+    pub frame: Plane,
+    pub edges: Vec<ProjectedEdge>,
 }
 
 #[derive(Serialize)]
@@ -84,32 +113,141 @@ impl Part {
     }
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
-        let mut part = None;
+        let mut part = Self::default();
         let mut used_ids = HashSet::new();
-        for step in steps {
-            let id = step.id;
+        let failure = steps.into_iter().find_map(|step| {
+            let id = step.id();
             if !used_ids.insert(id) {
-                return (part, Some(format!("Duplicate operation {id}")));
+                return Some(format!("Duplicate operation {id}"));
             }
-            match Self::apply(part.as_ref(), step) {
-                Ok(built) => part = Some(built),
-                Err(message) => return (part, Some(format!("Operation {id}: {message}"))),
-            }
+            part.apply(step)
+                .err()
+                .map(|message| format!("Operation {id}: {message}"))
+        });
+        ((!part.bodies.is_empty()).then_some(part), failure)
+    }
+
+    pub(crate) fn body(&self, id: u32) -> Result<&ModelBody, String> {
+        self.bodies
+            .iter()
+            .find(|body| body.id == id)
+            .ok_or_else(|| format!("Body #{id} is unavailable. Choose an existing body."))
+    }
+
+    fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, &NamedFace), String> {
+        // A face key identifies the feature that made it, independently of the body that owns it.
+        let mut matches = self.bodies.iter().flat_map(|body| {
+            body.faces
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, face)| {
+                    face.as_ref()
+                        .filter(|face| &face.key == key)
+                        .map(|face| (body, index, face))
+                })
+        });
+        match (matches.next(), matches.next()) {
+            (Some(support), None) => Ok(support),
+            _ => Err("The supporting face is missing or ambiguous.".into()),
         }
-        (part, None)
     }
 
     pub fn projection(&self, support: &FaceKey) -> Result<Vec<ProjectedEdge>, String> {
-        let (index, support) = self
-            .faces
+        Ok(self.face_projection(support)?.edges)
+    }
+
+    pub(crate) fn face_projection(&self, support: &FaceKey) -> Result<FaceProjection, String> {
+        let (body, index, support) = self.support(support)?;
+        Ok(FaceProjection {
+            frame: support.frame,
+            edges: body.projection(index, support)?,
+        })
+    }
+
+    pub fn step(&self) -> Result<String, String> {
+        let names = self
+            .bodies
             .iter()
-            .enumerate()
-            .find_map(|(index, face)| {
-                face.as_ref()
-                    .filter(|face| &face.key == support)
-                    .map(|face| (index, face))
-            })
-            .ok_or("The supporting face is missing or ambiguous.")?;
+            .map(|body| format!("Body {}", body.id))
+            .collect::<Vec<_>>();
+        let bodies = names
+            .iter()
+            .zip(&self.bodies)
+            .map(|(name, body)| (name.as_str(), &body.solid.body))
+            .collect::<Vec<_>>();
+        write_step(&bodies, "MirCAD part")
+    }
+
+    fn apply(&mut self, step: Step) -> Result<(), String> {
+        match step {
+            Step::Extrusion(step) => {
+                let body = self.extrude(step)?;
+                if let Some(target) = self.bodies.iter_mut().find(|present| present.id == body.id) {
+                    *target = body;
+                } else {
+                    self.bodies.push(body);
+                }
+            }
+            Step::Union { target, source, .. } => {
+                if target == source {
+                    return Err("Choose two different bodies for Union.".into());
+                }
+                let joined = self.body(target)?.union(self.body(source)?)?;
+                let target = self
+                    .bodies
+                    .iter_mut()
+                    .find(|body| body.id == target)
+                    .unwrap();
+                *target = joined;
+                self.bodies.retain(|body| body.id != source);
+            }
+        }
+        Ok(())
+    }
+
+    fn extrude(&self, step: ExtrusionStep) -> Result<ModelBody, String> {
+        if !step.depth.is_finite() || step.depth <= 0.0 {
+            return Err("Depth must be positive".into());
+        }
+        let plane = match &step.support {
+            Some(key) => self.support(key)?.2.frame,
+            None => Plane::XY,
+        };
+        let target = match step.operation {
+            Operation::New => None,
+            _ => Some(self.body(step.target.ok_or("Choose a target body for Join or Cut.")?)?),
+        };
+        let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
+        let end = if negative { -step.depth } else { step.depth };
+        let candidates = face_candidates(plane, end, &step.sides);
+        let tool = extrude_planar_regions(&plane, &[step.profile], end.min(0.0), end.max(0.0))
+            .map_err(at("Extrude sketch"))?;
+        let id = target.map_or(step.id, |target| target.id);
+        let body;
+        let history;
+        if let Some(target) = target {
+            let base = &target.solid.body;
+            let (_, order) = base.to_record().map_err(at("Read Boolean input"))?;
+            let operation = if matches!(step.operation, Operation::Cut) {
+                BooleanOp::Subtract
+            } else {
+                BooleanOp::Union
+            };
+            let result = recorded_into(base, &order, Made::Plain, || {
+                boolean(base.copy()?, tool, operation)?.ok_or(Error::Empty)
+            });
+            (body, history) = result
+                .map(|(body, history)| (body, Some(history)))
+                .map_err(at("Combine with target"))?;
+        } else {
+            (body, history) = (tool, None);
+        }
+        finish_body(id, body, target.zip(history.as_ref()), step.id, &candidates)
+    }
+}
+
+impl ModelBody {
+    fn projection(&self, index: usize, support: &NamedFace) -> Result<Vec<ProjectedEdge>, String> {
         let (record, order) = self
             .solid
             .body
@@ -241,107 +379,122 @@ impl Part {
         Ok(result)
     }
 
-    fn apply(previous: Option<&Self>, step: Step) -> Result<Self, String> {
-        if !step.depth.is_finite() || step.depth <= 0.0 {
-            return Err("Depth must be positive".into());
-        }
-        let plane = match &step.support {
-            Some(key) => previous
-                .as_ref()
-                .and_then(|part| {
-                    part.faces
-                        .iter()
-                        .flatten()
-                        .find(|face| face.key == *key)
-                        .map(|face| face.frame)
-                })
-                .ok_or("The supporting face is missing or ambiguous. Pick a new face or use XY.")?,
-            None => Plane::XY,
-        };
-        let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
-        let end = if negative { -step.depth } else { step.depth };
-        let candidates = face_candidates(plane, end, &step.sides);
-        let tool = extrude_planar_regions(&plane, &[step.profile], end.min(0.0), end.max(0.0))
-            .map_err(at("Extrude sketch"))?;
-        let (body, inherited) = match (previous, step.operation) {
-            (None, Operation::New) => (tool, Vec::new()),
-            (Some(previous), operation @ (Operation::Join | Operation::Cut)) => {
-                let base = &previous.solid.body;
-                let (_, order) = base.to_record().map_err(at("Read Boolean input"))?;
-                let operation = match operation {
-                    Operation::Cut => BooleanOp::Subtract,
-                    _ => BooleanOp::Union,
-                };
-                let (body, history) = recorded_into(base, &order, Made::Plain, || {
-                    boolean(base.copy()?, tool, operation)?.ok_or(Error::Empty)
-                })
-                .map_err(at("Combine bodies"))?;
-                if body.solid_count().map_err(at("Count solids"))? != 1 {
-                    return Err("The operation must leave one connected solid".into());
-                }
-                let inherited = history
-                    .faces
-                    .into_iter()
-                    .map(|face| {
-                        let label = match face.origins.as_slice() {
-                            [FaceOrigin::Face(index)] => {
-                                previous.faces.get(*index).cloned().flatten()
-                            }
-                            _ => None,
-                        };
-                        (label, face.origins.is_empty())
-                    })
-                    .collect();
-                (body, inherited)
-            }
-            (None, _) => return Err("Create a base solid before Join or Cut".into()),
-            (Some(_), Operation::New) => {
-                return Err("Choose Join or Cut for a part with an existing solid".into());
-            }
-        };
-        let (record, order) = body.to_record().map_err(at("Read operation faces"))?;
-        let mut faces = Vec::with_capacity(record.faces.len());
-        for (index, face) in record.faces.iter().enumerate() {
-            let inherited_face = inherited.get(index);
-            if let Some((Some(named), _)) = inherited_face {
-                faces.push(Some(named.clone()));
-                continue;
-            }
-            if matches!(inherited_face, Some((None, false))) {
-                faces.push(None);
-                continue;
-            }
-            let matching = matching_plane(&record, &face.surface, &candidates);
-            let named = if let Some((role, candidate)) = matching {
-                let normal = body
-                    .face_plane_normal(&order, index)
-                    .map_err(at("Orient sketch plane"))?;
-                normal.map(|normal| NamedFace {
-                    key: FaceKey {
-                        feature: step.id,
-                        role: role.clone(),
-                    },
-                    frame: orient(candidate, normal.value.into()),
-                })
-            } else {
-                None
-            };
-            faces.push(named);
-        }
-
-        let mut counts = HashMap::new();
-        for face in faces.iter().flatten() {
-            *counts.entry(face.key.clone()).or_insert(0) += 1;
-        }
-        for face in &mut faces {
-            if face.as_ref().is_some_and(|named| counts[&named.key] != 1) {
-                *face = None;
-            }
-        }
-        Ok(Self {
-            solid: Solid { body },
-            faces,
+    fn union(&self, source: &Self) -> Result<Self, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read Union target"))?;
+        let (body, history) = recorded_into(base, &order, Made::Plain, || {
+            union_copies(base, &source.solid.body)?.ok_or(Error::Empty)
         })
+        .map_err(at("Union"))?;
+
+        let (source_record, _) = source
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read Union source"))?;
+        let candidates = source
+            .faces
+            .iter()
+            .flatten()
+            .filter_map(|named| {
+                // The kernel reports history for the target. Match source planes only where the
+                // source itself has a single face on that plane.
+                let planes = [(named.key.role.clone(), named.frame)];
+                let count = source_record
+                    .faces
+                    .iter()
+                    .filter(|face| matching_plane(&source_record, &face.surface, &planes).is_some())
+                    .count();
+                (count == 1).then_some((named.key.clone(), named.frame))
+            })
+            .collect::<Vec<_>>();
+        let mut built = finish_body(self.id, body, Some((self, &history)), 0, &[])?;
+        let (record, order) = built
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read Union result"))?;
+        for ((index, output), origin) in built.faces.iter_mut().enumerate().zip(&history.faces) {
+            if !origin.origins.is_empty() {
+                continue;
+            }
+            let mut matching = candidates
+                .iter()
+                .filter(|(_, plane)| lies_on_plane(&record, &record.faces[index].surface, plane));
+            if let (Some((key, frame)), None) = (matching.next(), matching.next()) {
+                *output = oriented_face(&built.solid.body, &order, index, key.clone(), *frame)?;
+            }
+        }
+        clear_ambiguous_faces(&mut built.faces);
+        Ok(built)
+    }
+}
+
+fn oriented_face(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    index: usize,
+    key: FaceKey,
+    frame: Plane,
+) -> Result<Option<NamedFace>, String> {
+    let normal = body
+        .face_plane_normal(order, index)
+        .map_err(at("Orient sketch plane"))?;
+    Ok(normal.map(|normal| NamedFace {
+        key,
+        frame: orient(frame, normal.value.into()),
+    }))
+}
+
+fn finish_body(
+    id: u32,
+    body: Body,
+    previous: Option<(&ModelBody, &History)>,
+    feature: u32,
+    candidates: &[(String, Plane)],
+) -> Result<ModelBody, String> {
+    if body.solid_count().map_err(at("Count solids"))? != 1 {
+        return Err("Each operation must leave its target as one connected solid.".into());
+    }
+    let (record, order) = body.to_record().map_err(at("Read operation faces"))?;
+    let mut faces = Vec::with_capacity(record.faces.len());
+    for (index, face) in record.faces.iter().enumerate() {
+        let inherited = previous.and_then(|(previous, history)| {
+            history
+                .faces
+                .get(index)
+                .map(|face| (previous, face.origins.as_slice()))
+        });
+        let named = match inherited {
+            Some((previous, [FaceOrigin::Face(index)])) => previous.faces[*index].clone(),
+            Some((_, [_, ..])) => None,
+            _ => {
+                if let Some((role, frame)) = matching_plane(&record, &face.surface, candidates) {
+                    oriented_face(&body, &order, index, FaceKey { feature, role }, frame)?
+                } else {
+                    None
+                }
+            }
+        };
+        faces.push(named);
+    }
+    clear_ambiguous_faces(&mut faces);
+    Ok(ModelBody {
+        id,
+        solid: Solid { body },
+        faces,
+    })
+}
+
+fn clear_ambiguous_faces(faces: &mut [Option<NamedFace>]) {
+    let mut counts = HashMap::new();
+    for face in faces.iter().flatten() {
+        *counts.entry(face.key.clone()).or_insert(0) += 1;
+    }
+    for face in faces {
+        if face.as_ref().is_some_and(|named| counts[&named.key] != 1) {
+            *face = None;
+        }
     }
 }
 
@@ -455,6 +608,18 @@ fn matching_plane(
     surface: &Surface,
     candidates: &[(String, Plane)],
 ) -> Option<(String, Plane)> {
+    let mut matching = candidates
+        .iter()
+        .filter(|(_, plane)| lies_on_plane(record, surface, plane));
+    let candidate = matching.next()?;
+    if matching.next().is_some() {
+        None
+    } else {
+        Some(candidate.clone())
+    }
+}
+
+fn lies_on_plane(record: &Brep, surface: &Surface, candidate: &Plane) -> bool {
     let (origin, u, v) = match *surface {
         Surface::Plane {
             origin,
@@ -470,21 +635,15 @@ fn matching_plane(
             Vec3::from(u_point) - origin.into(),
             Vec3::from(v_point) - origin.into(),
         ),
-        _ => return None,
+        _ => return false,
     };
-    let normal = unit(cross(u, v))?;
+    let Some(normal) = unit(cross(u, v)) else {
+        return false;
+    };
     let tol = record.tolerance.max(1e-7);
-    let mut matching = candidates.iter().filter(|(_, candidate)| {
-        let candidate_normal = cross(candidate.x, candidate.y);
-        dot(normal, candidate_normal).abs() > 1.0 - 1e-9
-            && dot(normal, candidate.origin - origin).abs() <= tol
-    });
-    let candidate = matching.next()?;
-    if matching.next().is_some() {
-        None
-    } else {
-        Some(candidate.clone())
-    }
+    let candidate_normal = cross(candidate.x, candidate.y);
+    dot(normal, candidate_normal).abs() > 1.0 - 1e-9
+        && dot(normal, candidate.origin - origin).abs() <= tol
 }
 
 fn orient(mut frame: Plane, outward: Vec3) -> Plane {
@@ -532,12 +691,13 @@ mod tests {
         };
         for depth in [12.0, 20.0] {
             let steps = vec![
-                Step {
+                ExtrusionStep {
                     id: 1,
                     support: None,
                     profile: rectangle(0.0, 0.0, 60.0, 40.0),
                     depth,
                     operation: Operation::New,
+                    target: None,
                     reverse: false,
                     sides: vec![Side {
                         id: "Line-1".into(),
@@ -545,50 +705,56 @@ mod tests {
                         b: Vec2::new(60.0, 0.0),
                     }],
                 },
-                Step {
+                ExtrusionStep {
                     id: 2,
                     support: Some(top.clone()),
                     profile: rectangle(40.0, 6.0, 12.0, 12.0),
                     depth: 5.0,
                     operation: Operation::Join,
+                    target: Some(1),
                     reverse: false,
                     sides: vec![],
                 },
-                Step {
+                ExtrusionStep {
                     id: 3,
                     support: Some(top.clone()),
                     profile: rectangle(8.0, 8.0, 6.0, 6.0),
                     depth: 30.0,
                     operation: Operation::Cut,
+                    target: Some(1),
                     reverse: false,
                     sides: vec![],
                 },
             ];
-            let part = Part::build(steps).unwrap();
+            let part = Part::build(steps.into_iter().map(Step::Extrusion).collect()).unwrap();
             let expected = (60.0 * 40.0 - 36.0) * depth + 720.0;
-            assert!((part.solid.volume().unwrap() - expected).abs() < 1e-3);
+            assert!((part.bodies[0].solid.volume().unwrap() - expected).abs() < 1e-3);
             assert_eq!(
-                part.solid
+                part.bodies[0]
+                    .solid
                     .body
                     .classify_point([46.0, 12.0, depth + 2.0])
                     .unwrap(),
                 PointClass::Inside
             );
             assert_eq!(
-                part.solid
+                part.bodies[0]
+                    .solid
                     .body
                     .classify_point([10.0, 10.0, depth / 2.0])
                     .unwrap(),
                 PointClass::Outside
             );
             assert!(
-                part.faces
+                part.bodies[0]
+                    .faces
                     .iter()
                     .flatten()
                     .any(|face| face.key.role == "side:Line-1")
             );
             assert!(
-                part.faces
+                part.bodies[0]
+                    .faces
                     .iter()
                     .flatten()
                     .any(|face| face.key.feature == 2 && face.key.role == "end")
@@ -598,16 +764,17 @@ mod tests {
 
     #[test]
     fn unavailable_face_keeps_the_completed_prefix() {
-        let base = Step {
+        let base = ExtrusionStep {
             id: 1,
             support: None,
             profile: rectangle(0.0, 0.0, 60.0, 40.0),
             depth: 12.0,
             operation: Operation::New,
+            target: None,
             reverse: false,
             sides: vec![],
         };
-        let cut = Step {
+        let cut = ExtrusionStep {
             id: 2,
             support: Some(FaceKey {
                 feature: 1,
@@ -616,38 +783,51 @@ mod tests {
             profile: rectangle(8.0, 8.0, 6.0, 6.0),
             depth: 30.0,
             operation: Operation::Cut,
+            target: Some(1),
             reverse: false,
             sides: vec![],
         };
-        let (part, failure) = Part::replay(vec![base, cut]);
+        let (part, failure) = Part::replay(vec![Step::Extrusion(base), Step::Extrusion(cut)]);
         assert!(failure.unwrap().contains("supporting face"));
-        assert!((part.unwrap().solid.volume().unwrap() - 28_800.0).abs() < 1e-3);
+        assert!((part.unwrap().bodies[0].solid.volume().unwrap() - 28_800.0).abs() < 1e-3);
     }
 
     #[test]
     fn projected_edge_follows_the_same_side_when_the_base_widens() {
         let mut measured = Vec::new();
         for width in [60.0, 80.0] {
-            let part = Part::build(vec![Step {
+            let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
                 id: 1,
                 support: None,
                 profile: rectangle(0.0, 0.0, width, 40.0),
                 depth: 12.0,
                 operation: Operation::New,
+                target: None,
                 reverse: false,
                 sides: vec![Side {
                     id: "right".into(),
                     a: Vec2::new(width, 0.0),
                     b: Vec2::new(width, 40.0),
                 }],
-            }])
+            })])
             .unwrap();
             let projection = part
-                .projection(&FaceKey {
+                .face_projection(&FaceKey {
                     feature: 1,
                     role: "end".into(),
                 })
                 .unwrap();
+            assert_eq!(projection.frame.origin, Vec3::new(0.0, 0.0, 12.0));
+            let side = part
+                .face_projection(&FaceKey {
+                    feature: 1,
+                    role: "side:right".into(),
+                })
+                .unwrap();
+            assert_eq!(side.frame.origin.x, width);
+            assert_eq!(side.frame.x.x, 0.0);
+            assert_eq!(side.frame.y.x, 0.0);
+            let projection = projection.edges;
             assert_eq!(projection.len(), 4);
             let corners = [[0.0, 0.0], [width, 0.0], [width, 40.0], [0.0, 40.0]];
             for corner in corners {
@@ -680,15 +860,16 @@ mod tests {
                 sweep: -std::f64::consts::TAU,
             }],
         });
-        let part = Part::build(vec![Step {
+        let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
             id: 1,
             support: None,
             profile,
             depth: 12.0,
             operation: Operation::New,
+            target: None,
             reverse: false,
             sides: vec![],
-        }])
+        })])
         .unwrap();
         let edges = part
             .projection(&FaceKey {
@@ -714,6 +895,132 @@ mod tests {
                 .iter()
                 .flat_map(|edge| &edge.segments)
                 .any(|seg| matches!(seg, Seg2::Arc { radius, .. } if (*radius - 5.0).abs() < 1e-7))
+        );
+    }
+
+    fn new_solid(id: u32, profile: Region2, depth: f64) -> Step {
+        Step::Extrusion(ExtrusionStep {
+            id,
+            support: None,
+            profile,
+            depth,
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })
+    }
+
+    fn cut(id: u32, support: FaceKey, target: u32, profile: Region2) -> Step {
+        Step::Extrusion(ExtrusionStep {
+            id,
+            support: Some(support),
+            profile,
+            depth: 30.0,
+            operation: Operation::Cut,
+            target: Some(target),
+            reverse: false,
+            sides: vec![],
+        })
+    }
+
+    #[test]
+    fn targets_one_body_and_replays_union_and_face_sketches_after_a_resize() {
+        for width in [30.0, 32.0] {
+            let second_cap = FaceKey {
+                feature: 2,
+                role: "end".into(),
+            };
+            let make_bodies = || {
+                vec![
+                    new_solid(1, rectangle(0.0, 0.0, width, 20.0), 12.0),
+                    new_solid(2, rectangle(24.0, 4.0, 20.0, 10.0), 8.0),
+                    // The tool passes through both volumes. Only body 1 may change.
+                    cut(3, second_cap.clone(), 1, rectangle(25.0, 6.0, 2.0, 2.0)),
+                ]
+            };
+            let part = Part::build(make_bodies()).unwrap();
+            assert_eq!(
+                part.bodies.iter().map(|body| body.id).collect::<Vec<_>>(),
+                [1, 2]
+            );
+            assert!(
+                (part.body(1).unwrap().solid.volume().unwrap() - (width * 240.0 - 32.0)).abs()
+                    < 1e-3
+            );
+            assert!((part.body(2).unwrap().solid.volume().unwrap() - 1600.0).abs() < 1e-3);
+            assert_eq!(part.projection(&second_cap).unwrap().len(), 4);
+            let contents = part.step().unwrap();
+            assert_eq!(contents.matches("MANIFOLD_SOLID_BREP(").count(), 2);
+            assert!(
+                contents.contains("MANIFOLD_SOLID_BREP('Body 1'")
+                    && contents.contains("MANIFOLD_SOLID_BREP('Body 2'")
+            );
+
+            let mut steps = make_bodies();
+            steps.push(Step::Union {
+                id: 4,
+                target: 1,
+                source: 2,
+            });
+            steps.push(cut(5, second_cap, 1, rectangle(36.0, 6.0, 2.0, 2.0)));
+            let joined = Part::build(steps).unwrap();
+            assert_eq!(joined.bodies.len(), 1);
+            assert_eq!(joined.bodies[0].id, 1);
+            let expected = width * 240.0 + 1600.0 - (width - 24.0) * 80.0 - 32.0;
+            assert!((joined.bodies[0].solid.volume().unwrap() - expected).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_union_that_cannot_connect_bodies_keeps_both_inputs() {
+        let (part, failure) = Part::replay(vec![
+            new_solid(1, rectangle(0.0, 0.0, 8.0, 6.0), 4.0),
+            new_solid(2, rectangle(20.0, 0.0, 6.0, 5.0), 3.0),
+            Step::Union {
+                id: 3,
+                target: 1,
+                source: 2,
+            },
+        ]);
+        assert!(failure.unwrap().contains("Operation 3"));
+        let part = part.unwrap();
+        assert_eq!(part.bodies.len(), 2);
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - 192.0).abs() < 1e-3);
+        assert!((part.body(2).unwrap().solid.volume().unwrap() - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn joins_only_the_requested_body_when_the_tool_intersects_two() {
+        let support = FaceKey {
+            feature: 2,
+            role: "end".into(),
+        };
+        let part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0),
+            new_solid(2, rectangle(24.0, 4.0, 20.0, 10.0), 8.0),
+            Step::Extrusion(ExtrusionStep {
+                id: 3,
+                support: Some(support),
+                profile: rectangle(26.0, 6.0, 2.0, 2.0),
+                depth: 6.0,
+                operation: Operation::Join,
+                target: Some(2),
+                reverse: false,
+                sides: vec![],
+            }),
+        ])
+        .unwrap();
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - 7200.0).abs() < 1e-3);
+        assert!((part.body(2).unwrap().solid.volume().unwrap() - 1624.0).abs() < 1e-3);
+        assert_eq!(
+            part.projection(&FaceKey {
+                feature: 3,
+                role: "end".into()
+            })
+            .unwrap()
+            .len(),
+            4
         );
     }
 }

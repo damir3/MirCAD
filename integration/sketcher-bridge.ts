@@ -4,11 +4,13 @@ import type { SketcherApp } from './app';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
 import { getGeometryKernel } from './kernel';
+import { pointsAtCurveParameters } from './math/curvePath';
 import { getAllGeoCurves } from './math/intersection';
+import { isQueryableCurve } from './math/queries';
 import type { GeoArc, GeoCircle, GeoCurve, GeoSegment } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import type { Coordinates, EditorEvent, EditorRequest, Loop, NamedSide, Point2, ProjectedEdge, Segment, SketchState } from './mircad-protocol';
+import type { Coordinates, EditorEvent, EditorRequest, Loop, NamedSide, Point2, ProjectedEdge, Segment, SketchDrawing, SketchState } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -131,8 +133,29 @@ function findSides(loops: Loop[], lines: GeoSegment[]): NamedSide[] {
   return [...sides.values()];
 }
 
+function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawing {
+  const used = new Set([...sketch.getCurvePrimitives()].flatMap(primitive => primitive.getPointIds(sketch)));
+  const points = [...sketch.points.values()]
+    .filter(point => !used.has(point.id) && Number.isFinite(point.x) && Number.isFinite(point.y))
+    .map(coordinates);
+  const paths = curves.flatMap(curve => {
+    if (!isQueryableCurve(curve)) return [];
+    const construction = Boolean(curve.isConstruction);
+    if (curve.type === 'segment') {
+      return [{ construction, points: [coordinates(curve.p1), coordinates(curve.p2)] }];
+    }
+    const range = curve.type === 'circle' || curve.type === 'ellipse' ? tau : 1;
+    const segments = curve.type === 'spline' ? 20 * curve.bezierSegments.length : 64;
+    if (!segments) return [];
+    const parameters = Array.from({ length: segments + 1 }, (_, i) => i * range / segments);
+    return [{ construction, points: pointsAtCurveParameters(curve, parameters).map(coordinates) }];
+  });
+  return { paths, points };
+}
+
 function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): SketchState {
-  const local = getAllGeoCurves(sketch).filter(curve => !curve.isConstruction);
+  const authored = getAllGeoCurves(sketch);
+  const local = authored.filter(curve => !curve.isConstruction);
   const solid = projected.filter(curve => !curve.isConstruction);
   const curves = [...local, ...solid];
   const lines = curves.filter(curve => curve.type === 'segment');
@@ -155,7 +178,7 @@ function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): Sketch
   regions.sort((a, b) => priority(b.area) - priority(a.area) || b.area - a.area);
   const hasProjectionConstraints = [...sketch.constraints.values()].some(c =>
     c.entityIds.some(isFixedReferenceId));
-  return { snapshot: sketch.takeSnapshot(), regions, skippedRegions,
+  return { snapshot: sketch.takeSnapshot(), drawing: sketchDrawing(sketch, authored), regions, skippedRegions,
     hasProjectionConstraints, projectionError: projectionConstraintError(sketch) };
 }
 

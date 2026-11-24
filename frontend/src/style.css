@@ -77,6 +77,52 @@
   white-space: nowrap;
 }
 
+.mircad-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#model-shell .mircad-tree-row .tree-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-eye {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.tree-eye svg {
+  width: 16px;
+  height: 16px;
+}
+
+.tree-eye:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.tree-eye:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+.tree-eye[aria-pressed="false"],
+#model-shell .mircad-tree-row[data-hidden] .tree-item:not(.selected) {
+  color: var(--text-muted);
+}
+
 .mircad-field {
   width: 65%;
   min-width: 0;

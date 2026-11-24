@@ -61,8 +61,19 @@ export interface Region {
   sides: NamedSide[];
 }
 
+export interface SketchPath {
+  points: Coordinates[];
+  construction: boolean;
+}
+
+export interface SketchDrawing {
+  paths: SketchPath[];
+  points: Coordinates[];
+}
+
 export interface SketchState {
   snapshot: unknown;
+  drawing: SketchDrawing;
   regions: Region[];
   skippedRegions: number;
   hasProjectionConstraints: boolean;

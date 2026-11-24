@@ -3,9 +3,10 @@ import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme 
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
-import type { FaceKey, ModelRequest, ModelResult, ModelStep, Operation } from './modelProtocol';
-import { emptyProject, readProject, resolvedRegion } from './project';
-import type { Project, SketchFeature } from './project';
+import type { BodyPick, BodySummary, DisplaySketch, FaceKey, FaceProjection, ModelRequest, ModelResult, ModelStep,
+  Operation, SketchPlane, SketchSupport } from './modelProtocol';
+import { bodyIdsBefore, emptyProject, readProject, resolvedRegion } from './project';
+import type { ExtrusionFeature, Project, SketchFeature, UnionFeature } from './project';
 import { createViewport } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -22,6 +23,8 @@ const depth = input('depth');
 const reverse = input('reverse');
 const profile = select('profile');
 const operation = select('operation');
+const extrusionTarget = select('extrusion-target');
+const extrusionTargetRow = element('extrusion-target-row');
 const extrude = button('extrude');
 const newSketch = button('new');
 const newPart = button('new-part');
@@ -46,6 +49,16 @@ const faceSketch = button('face-sketch');
 const reattach = button('reattach');
 const open = button('open');
 const tree = element('tree');
+const bodyTree = element('body-tree');
+const bodyTreeSection = element('body-tree-section');
+const sketchTree = element('sketch-tree');
+const sketchTreeSection = element('sketch-tree-section');
+const bodyVisibility = button('body-visibility');
+const sketchVisibility = button('sketch-visibility');
+const unionSettings = element<HTMLFormElement>('union-settings');
+const unionTarget = select('union-target');
+const unionSource = select('union-source');
+const unionButton = button('union');
 
 for (const icon of Array.from(document.querySelectorAll<HTMLElement>('[data-icon]'))) {
   icon.innerHTML = mircadIcons[icon.dataset.icon as keyof typeof mircadIcons];
@@ -81,19 +94,71 @@ let solidRevision: number | undefined;
 let lastRequest = '';
 let buildSequence = 0;
 let builtSteps: ModelStep[] = [];
-const projectionRequests = new Map<number, { resolve: (edges: ProjectedEdge[]) => void; reject: (error: Error) => void }>();
+const projectionRequests = new Map<number, { resolve: (projection: FaceProjection) => void; reject: (error: Error) => void }>();
 const projectedStateRequests = new Map<number, { resolve: (state: SketchState) => void; reject: (error: Error) => void }>();
 let refit = true;
 let dirty = false;
 let tool: 'select' | 'extrude' = 'select';
-let faceIndex: number | undefined;
-let faces: Extract<ModelResult, {type: 'mesh'}>['faces'] = [];
+let pick: BodyPick | undefined;
+let bodies: BodySummary[] = [];
+const xyPlane: SketchPlane = { origin: [0, 0, 0], x_dir: [1, 0, 0], y_dir: [0, 1, 0] };
+let placements = new Map<number, { support: FaceKey; projection: FaceProjection }>();
+const visibility = {
+  bodies: { group: true, hidden: new Set<number>() },
+  sketches: { group: true, hidden: new Set<number>() },
+};
+type VisibilityGroup = keyof typeof visibility;
+let currentUnion: UnionFeature | undefined;
 
 const currentSketch = () => project.sketches.find(sketch => sketch.id === currentId);
-const currentExtrusion = () => project.extrusions.find(feature => feature.sketch === currentId);
+const currentExtrusion = () => project.features.find((feature): feature is ExtrusionFeature =>
+  feature.kind === 'extrusion' && feature.sketch === currentId);
+const extrusionIndex = (sketch: number | undefined) => project.features.findIndex(feature =>
+  feature.kind === 'extrusion' && feature.sketch === sketch);
 const currentState = () => currentId === undefined ? undefined : states.get(currentId);
-const pickedFace = () => faceIndex === undefined ? undefined : faces[faceIndex]?.key;
-const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.extrusions.map(feature => feature.id)) + 1;
+const selectedBody = () => bodies.find(body => body.id === pick?.body);
+const pickedFace = () => pick?.face === undefined ? undefined : selectedBody()?.faces[pick.face]?.key;
+const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id)) + 1;
+const bodyName = (id: number) => `Body ${id}`;
+const displayVolume = (value: number) => `${number.format(value)} mm³`;
+
+function sameFace(a: FaceKey | null, b: FaceKey): boolean {
+  return a?.feature === b.feature && a.role === b.role;
+}
+
+function selectedSketch(): number | undefined {
+  return tool === 'select' && !pick && !currentUnion ? currentId : undefined;
+}
+
+function updateSketchViewport(): void {
+  if (!view) return;
+  const drawings = project.sketches.flatMap((sketch): DisplaySketch[] => {
+    const state = states.get(sketch.id);
+    const placement = placements.get(sketch.id);
+    const projection = placement && sameFace(sketch.support, placement.support) ? placement.projection : undefined;
+    const plane = sketch.support ? projection?.frame : xyPlane;
+    return state && plane ? [{
+      id: sketch.id, plane, drawing: state.drawing, projection, constructionEdges: sketch.constructionEdges,
+    }] : [];
+  });
+  view.updateSketches(drawings);
+}
+
+function updateVisibility(): void {
+  if (pick && (!visibility.bodies.group || visibility.bodies.hidden.has(pick.body))) {
+    pick = { body: pick.body };
+  }
+  view?.setVisibility(visibility.bodies.group, visibility.sketches.group, visibility.bodies.hidden, visibility.sketches.hidden);
+  updateInspector();
+}
+
+function resetVisibility(): void {
+  for (const layer of Object.values(visibility)) {
+    layer.group = true;
+    layer.hidden.clear();
+  }
+  view?.setVisibility(true, true, visibility.bodies.hidden, visibility.sketches.hidden);
+}
 
 function show(message: string, error = false): void {
   status.textContent = message;
@@ -112,7 +177,7 @@ function updateTheme(): void {
 }
 
 function faceName(key: FaceKey): string {
-  const i = project.extrusions.findIndex(feature => feature.id === key.feature);
+  const i = project.features.findIndex(feature => feature.id === key.feature);
   const role = key.role === 'start' ? 'Start cap' : key.role === 'end' ? 'End cap' : key.role.replace('side:', '');
   return `${i + 1} · ${role}`;
 }
@@ -127,7 +192,7 @@ function mode(value: 'model' | 'sketch'): void {
   });
 }
 
-function askProjection(support: FaceKey, steps: ModelStep[]): Promise<ProjectedEdge[]> {
+function askProjection(support: FaceKey, steps: ModelStep[]): Promise<FaceProjection> {
   return new Promise((resolve, reject) => {
     const request = ++requestId;
     projectionRequests.set(request, { resolve, reject });
@@ -146,7 +211,7 @@ function askProjectedState(snapshot: unknown, links: PointLink[], edges: Project
 async function showProjection(sketch: SketchFeature): Promise<void> {
   const session = editorSession;
   const selected = () => session === editorSession && sketch.id === loadedId && !frame.hidden;
-  const featureIndex = project.extrusions.findIndex(feature => feature.sketch === sketch.id);
+  const featureIndex = extrusionIndex(sketch.id);
   const steps = featureIndex >= 0 ? builtSteps.slice(0, featureIndex) : builtSteps;
   if (!sketch.support) {
     editorSend({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
@@ -154,9 +219,15 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
   }
   let edges: ProjectedEdge[] = [];
   let failure: string | undefined;
+  let positioned = false;
   try {
-    edges = await askProjection(sketch.support, steps);
-    if (!selected()) return;
+    const support = sketch.support;
+    const projected = await askProjection(support, steps);
+    if (!selected() || !sameFace(sketch.support, support)) return;
+    edges = projected.edges;
+    placements.set(sketch.id, { support, projection: projected });
+    positioned = true;
+    updateSketchViewport();
     if (featureIndex < 0 && sketch.links.length) {
       const state = await askProjectedState(sketch.snapshot, sketch.links, edges, sketch.constructionEdges);
       if (!selected()) return;
@@ -168,6 +239,9 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
       }
     }
   } catch (error) {
+    if (!selected()) return;
+    if (!positioned) placements.delete(sketch.id);
+    updateSketchViewport();
     failure = error instanceof Error ? error.message : String(error);
   }
   if (selected()) editorSend({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure });
@@ -207,62 +281,160 @@ function treeItem(label: string, icon: 'extrude' | 'sketch', meta: string, activ
   return item;
 }
 
+function setEye(control: HTMLButtonElement, name: string, visible: boolean): void {
+  const state = String(visible);
+  if (control.getAttribute('aria-pressed') !== state || !control.firstElementChild) {
+    control.innerHTML = visible ? mircadIcons.eye : mircadIcons.eyeOff;
+  }
+  control.setAttribute('aria-label', `Show ${name}`);
+  control.setAttribute('aria-pressed', state);
+  control.title = `${visible ? 'Hide' : 'Show'} ${name}`;
+}
+
+function visibleTreeRow(row: HTMLButtonElement, kind: VisibilityGroup, id: number, name: string): HTMLElement {
+  const layer = visibility[kind];
+  const wrapper = document.createElement('div');
+  wrapper.className = 'mircad-tree-row';
+  wrapper.toggleAttribute('data-hidden', !layer.group || layer.hidden.has(id));
+  const eye = document.createElement('button');
+  eye.type = 'button';
+  eye.className = 'tree-eye';
+  eye.id = `${kind}-visibility-${id}`;
+  setEye(eye, name, !layer.hidden.has(id));
+  eye.onclick = () => {
+    if (layer.hidden.has(id)) layer.hidden.delete(id);
+    else layer.hidden.add(id);
+    updateVisibility();
+  };
+  wrapper.append(row, eye);
+  return wrapper;
+}
+
 function updateTree(): void {
-  const rows: HTMLButtonElement[] = [];
-  const used = new Set<number>();
-  function addSketch(sketch: SketchFeature): void {
-    const row = treeItem(sketch.name, 'sketch', sketch.support ? 'Face' : 'XY',
-      sketch.id === currentId && tool === 'select' && faceIndex === undefined);
+  const focus = document.activeElement?.id;
+  bodyTreeSection.hidden = !bodies.length;
+  sketchTreeSection.hidden = !project.sketches.length;
+  setEye(bodyVisibility, 'bodies', visibility.bodies.group);
+  setEye(sketchVisibility, 'sketches', visibility.sketches.group);
+  bodyTree.replaceChildren(...bodies.map(body => {
+    const name = bodyName(body.id);
+    const row = treeItem(name, 'extrude', displayVolume(body.volume), body.id === pick?.body);
+    row.dataset.body = String(body.id);
+    row.onclick = () => {
+      tool = 'select';
+      selectFace({ body: body.id });
+    };
+    return visibleTreeRow(row, 'bodies', body.id, name);
+  }));
+  sketchTree.replaceChildren(...project.sketches.map(sketch => {
+    const row = treeItem(sketch.name, 'sketch', sketch.support ? 'Face' : 'XY', sketch.id === selectedSketch());
     row.dataset.sketch = String(sketch.id);
     row.onclick = () => chooseSketch(sketch.id, 'select');
     row.ondblclick = editSketch;
-    rows.push(row);
-  }
-  project.extrusions.forEach((feature, index) => {
-    const sketch = project.sketches.find(entry => entry.id === feature.sketch)!;
-    addSketch(sketch);
-    used.add(sketch.id);
-    const label = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
-    const row = treeItem(`${label} ${index + 1}`, 'extrude', `${number.format(feature.depth)} mm`,
-      sketch.id === currentId && tool === 'extrude');
+    return visibleTreeRow(row, 'sketches', sketch.id, sketch.name);
+  }));
+  const rows: HTMLButtonElement[] = [];
+  project.features.forEach((feature, index) => {
+    let row: HTMLButtonElement;
+    if (feature.kind === 'union') {
+      row = treeItem(`Union ${index + 1}`, 'extrude', bodyName(feature.target), currentUnion === feature);
+      row.onclick = () => {
+        currentUnion = feature;
+        currentId = undefined;
+        tool = 'select';
+        pick = undefined;
+        updateUnion();
+        updateInspector();
+      };
+    } else {
+      const sketch = project.sketches.find(entry => entry.id === feature.sketch)!;
+      const label = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
+      row = treeItem(`${label} ${index + 1}`, 'extrude', `${number.format(feature.depth)} mm`,
+        sketch.id === currentId && tool === 'extrude');
+      row.onclick = () => chooseSketch(sketch.id, 'extrude');
+    }
     row.dataset.feature = String(feature.id);
-    row.onclick = () => chooseSketch(sketch.id, 'extrude');
     rows.push(row);
   });
-  project.sketches.filter(sketch => !used.has(sketch.id)).forEach(addSketch);
   tree.replaceChildren(...rows);
+  if (focus?.startsWith('bodies-visibility-') || focus?.startsWith('sketches-visibility-')) {
+    document.getElementById(focus)?.focus({ preventScroll: true });
+  }
 }
 
 function updateInspector(): void {
   const sketch = currentSketch();
+  const body = selectedBody();
   for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
   const extruding = tool === 'extrude';
-  sketchSettings.hidden = extruding || faceIndex !== undefined || !sketch;
+  sketchSettings.hidden = extruding || !!body || !sketch;
   extrusionSettings.hidden = !extruding || !sketch;
-  solidSettings.hidden = faceIndex === undefined;
+  solidSettings.hidden = !body;
+  unionSettings.hidden = !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
   sketchMode.disabled = !sketch || sketch.snapshot === undefined || Boolean(opening);
   useXy.disabled = Boolean(sketch?.links.length || currentState()?.hasProjectionConstraints);
   useXy.title = useXy.disabled ? 'Remove constraints to the supporting face before moving this sketch to XY.' : '';
   save.disabled = Boolean(opening) || !project.sketches.length || project.sketches.some(sketch => sketch.snapshot === undefined);
   const key = pickedFace();
+  faceSketch.hidden = pick?.face === undefined;
   faceSketch.disabled = !key || Boolean(opening);
   reattach.disabled = Boolean(opening);
-  const index = project.extrusions.findIndex(feature => feature.sketch === currentId);
-  const owner = key ? project.extrusions.findIndex(feature => feature.id === key.feature) : -1;
+  const index = extrusionIndex(currentId);
+  const owner = key ? project.features.findIndex(feature => feature.id === key.feature) : -1;
   reattach.hidden = !key || !sketch?.support || owner < 0 || (index >= 0 && owner >= index);
+  element('face-info').hidden = pick?.face === undefined;
   element('selected-face').textContent = key ? faceName(key) : 'Unavailable for sketching';
+  element('selected-body').textContent = body ? bodyName(body.id) : '';
+  element('solid-volume').textContent = body ? displayVolume(body.volume) : '';
+  updateUnionButton();
   for (const [control, pressed] of [[selectTool, !extruding], [extrudeTool, extruding]] as const) {
     control.classList.toggle('active', pressed);
     control.setAttribute('aria-pressed', String(pressed));
   }
+  view?.setSelection(pick, selectedSketch(), !extruding && !opening);
+  updateSketchViewport();
   updateTree();
 }
 
-function selectFace(index: number | undefined): void {
-  if (tool !== 'select' && index !== undefined) return;
-  faceIndex = index;
-  view?.setSelected(index !== undefined);
+function selectFace(next: BodyPick | undefined): void {
+  if (tool !== 'select' && next) return;
+  pick = next;
+  currentUnion = undefined;
+  updateUnion();
   updateInspector();
+}
+
+function bodyOptions(control: HTMLSelectElement, ids: number[], selected: number | null | undefined, prompt: string): void {
+  control.replaceChildren(new Option(prompt, ''), ...ids.map(id => new Option(bodyName(id), String(id))));
+  control.value = selected !== undefined && selected !== null && ids.includes(selected) ? String(selected) : '';
+}
+
+function unionBodies(): number[] {
+  const feature = currentUnion;
+  if (!feature) return bodies.map(body => body.id);
+  return bodyIdsBefore(project.features, project.features.indexOf(feature));
+}
+
+function updateUnion(): void {
+  const ids = unionBodies();
+  const target = currentUnion?.target ?? pick?.body;
+  bodyOptions(unionTarget, ids, target, 'Choose a target');
+  const candidates = ids.filter(id => id !== target);
+  bodyOptions(unionSource, candidates, currentUnion?.source ?? candidates[0], 'Choose a body to merge');
+  unionButton.textContent = currentUnion ? 'Update Union' : 'Union';
+  updateUnionButton();
+}
+
+function updateUnionButton(): void {
+  unionButton.disabled = Boolean(opening) || (!currentUnion && solidRevision !== revision)
+    || unionTarget.value === '' || unionSource.value === '' || unionTarget.value === unionSource.value;
+}
+
+function updateExtrudeButton(): void {
+  const needsTarget = operation.value !== 'new';
+  extrusionTargetRow.hidden = !needsTarget;
+  extrude.disabled = Boolean(opening) || profile.value === '' || !depth.validity.valid
+    || (needsTarget && extrusionTarget.value === '');
 }
 
 function updateProfiles(): void {
@@ -277,14 +449,15 @@ function updateProfiles(): void {
     }));
   profile.value = target && regions.includes(target) ? String(regions.indexOf(target)) : '';
   profile.disabled = !regions.length;
-  extrude.disabled = profile.value === '' || !depth.validity.valid;
+  updateExtrudeButton();
 }
 
 function chooseSketch(id: number | undefined, mode: typeof tool): void {
+  const preferredBody = pick?.body;
   currentId = id;
+  currentUnion = undefined;
   tool = mode;
-  faceIndex = undefined;
-  view?.setSelected(false);
+  pick = undefined;
   const sketch = currentSketch();
   const feature = currentExtrusion();
   nameField.value = sketch?.name ?? '';
@@ -294,9 +467,15 @@ function chooseSketch(id: number | undefined, mode: typeof tool): void {
   element('sketch-plane').textContent = sketch?.support ? faceName(sketch.support) : 'XY';
   depth.value = String(feature?.depth ?? 12);
   reverse.checked = feature?.reverse ?? false;
-  const base = !project.extrusions.length || project.extrusions[0].sketch === id;
-  for (const option of Array.from(operation.options)) option.disabled = base ? option.value !== 'new' : option.value === 'new';
-  operation.value = feature?.operation ?? (base ? 'new' : 'join');
+  const index = extrusionIndex(id);
+  const candidates = bodyIdsBefore(project.features, index < 0 ? project.features.length : index);
+  for (const option of Array.from(operation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+  operation.value = feature?.operation ?? (candidates.length ? 'join' : 'new');
+  const support = sketch?.support;
+  const owner = support && bodies.find(body => body.faces.some(face =>
+    face?.key.feature === support.feature && face.key.role === support.role));
+  const defaultTarget = owner?.id ?? preferredBody ?? (candidates.length === 1 ? candidates[0] : undefined);
+  bodyOptions(extrusionTarget, candidates, feature?.target ?? defaultTarget, 'Choose a target');
   extrude.textContent = feature ? 'Update' : 'Extrude';
   updateProfiles();
   updateInspector();
@@ -312,15 +491,26 @@ async function updateDraftProjection(): Promise<void> {
   const selected = () => sequence === buildSequence && !opening && sketch === currentSketch()
     && frame.hidden && tool === 'extrude' && !currentExtrusion() && support === sketch.support
     && snapshot === sketch.snapshot && constructionEdges === sketch.constructionEdges;
+  let positioned = false;
   try {
-    const edges = await askProjection(support, builtSteps);
+    const projected = await askProjection(support, builtSteps);
     if (!selected()) return;
-    const state = await askProjectedState(snapshot, links, edges, constructionEdges);
+    placements.set(sketch.id, { support, projection: projected });
+    positioned = true;
+    const state = await askProjectedState(snapshot, links, projected.edges, constructionEdges);
     if (!selected()) return;
     states.set(sketch.id, state);
+    updateSketchViewport();
     updateProfiles();
   } catch (error) {
-    if (selected()) show(error instanceof Error ? error.message : String(error), true);
+    if (!selected()) return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (!positioned) placements.delete(sketch.id);
+    updateSketchViewport();
+    const state = states.get(sketch.id);
+    if (state) states.set(sketch.id, { ...state, projectionError: message });
+    updateProfiles();
+    show(message, true);
   }
 }
 
@@ -330,13 +520,15 @@ function invalidate(): void {
   exportStep.disabled = true;
   volume.hidden = true;
   delete volume.dataset.value;
-  faces = [];
-  selectFace(undefined);
+  bodies = [];
+  pick = undefined;
+  updateInspector();
 }
 
 function clearModel(): void {
   buildSequence++;
   builtSteps = [];
+  placements.clear();
   invalidate();
   view?.clear();
   workerSend({ type: 'clear' });
@@ -346,16 +538,21 @@ function clearModel(): void {
 
 async function rebuild(): Promise<void> {
   const sequence = ++buildSequence;
-  if (!project.extrusions.length) {
+  if (!project.features.length) {
     clearModel();
     return;
   }
   const steps: ModelStep[] = [];
+  const applied = new Map<number, { support: FaceKey; projection: FaceProjection }>();
   let incomplete: string | undefined;
   let resolvingProjection = false;
   const priorStatus = status.textContent ?? '';
   const priorError = status.hasAttribute('data-error');
-  for (const feature of project.extrusions) {
+  for (const feature of project.features) {
+    if (feature.kind === 'union') {
+      steps.push({ ...feature });
+      continue;
+    }
     const sketch = project.sketches.find(entry => entry.id === feature.sketch)!;
     let state = states.get(sketch.id);
     if (!state) return;
@@ -367,9 +564,11 @@ async function rebuild(): Promise<void> {
       }
       try {
         if (!sketch.support) throw new Error('Restore the linked sketch to a supported face.');
-        const edges = await askProjection(sketch.support, steps);
+        const support = sketch.support;
+        const projected = await askProjection(support, steps);
         if (sequence !== buildSequence) return;
-        state = await askProjectedState(sketch.snapshot, sketch.links, edges, sketch.constructionEdges);
+        applied.set(sketch.id, { support, projection: projected });
+        state = await askProjectedState(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
         if (sequence !== buildSequence) return;
         if (JSON.stringify(states.get(sketch.id)) !== JSON.stringify(state)) {
           states.set(sketch.id, state);
@@ -392,8 +591,8 @@ async function rebuild(): Promise<void> {
       break;
     }
     steps.push({
-      id: feature.id, support: sketch.support, operation: feature.operation, depth: feature.depth,
-      reverse: feature.reverse, profile: region.profile, sides: region.sides,
+      kind: 'extrusion', id: feature.id, support: sketch.support, operation: feature.operation, depth: feature.depth,
+      target: feature.target, reverse: feature.reverse, profile: region.profile, sides: region.sides,
     });
   }
   if (!steps.length) {
@@ -401,27 +600,36 @@ async function rebuild(): Promise<void> {
     show(incomplete ?? 'Choose a closed profile first.', true);
     return;
   }
+  const drafts = project.sketches.flatMap((sketch): SketchSupport[] =>
+    sketch.support && extrusionIndex(sketch.id) < 0 ? [{ id: sketch.id, support: sketch.support }] : []);
+  for (const draft of drafts) {
+    const placement = placements.get(draft.id);
+    if (placement && sameFace(draft.support, placement.support)) applied.set(draft.id, placement);
+  }
+  placements = applied;
   builtSteps = steps;
   void updateDraftProjection();
-  const next = JSON.stringify([steps, incomplete]);
+  const next = JSON.stringify([steps, incomplete, drafts]);
   if (next === lastRequest) {
     if (resolvingProjection) {
       exportStep.disabled = solidRevision === undefined;
       show(priorStatus, priorError);
     }
+    updateSketchViewport();
     return;
   }
   invalidate();
   lastRequest = next;
   show('Rebuilding part…');
-  workerSend({ type: 'rebuild', revision, steps, incomplete });
+  workerSend({ type: 'rebuild', revision, steps, drafts, incomplete });
 }
 
 function addSketch(support: FaceKey | null, example = false): void {
   const sketch = { id: newId(), name: `Sketch ${project.sketches.length + 1}`, support, snapshot: undefined, links: [] as PointLink[], constructionEdges: [] as string[] };
   project.sketches.push(sketch);
-  if (example) project.extrusions.push({
-    id: newId(), sketch: sketch.id, operation: 'new', depth: 12, reverse: false, region: null,
+  if (example) project.features.push({
+    kind: 'extrusion', id: newId(), sketch: sketch.id, operation: 'new', target: null,
+    depth: 12, reverse: false, region: null,
   });
   dirty = !example;
   chooseSketch(sketch.id, 'select');
@@ -434,9 +642,11 @@ function addSketch(support: FaceKey | null, example = false): void {
 function replacePart(example: boolean, ask = true): void {
   if (ask && dirty && !confirm('Discard unsaved changes?')) return;
   project = emptyProject();
+  resetVisibility();
   states.clear();
   loadedId = undefined;
   currentId = undefined;
+  currentUnion = undefined;
   opening = undefined;
   clearModel();
   if (example) addSketch(null, true);
@@ -488,6 +698,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
       sketch.snapshot = data.state.snapshot;
       loadedSnapshot = sketch.snapshot;
       states.set(sketch.id, data.state);
+      updateSketchViewport();
       dirty ||= !replaced && (snapshotChanged || data.type === 'sketcher:projection-types');
       if (replaced && !frame.hidden) void showProjection(sketch);
       if (sketch.id === currentId) {
@@ -495,7 +706,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
         updateProfiles();
         updateInspector();
       }
-      if (project.extrusions.some(feature => feature.sketch === sketch.id)) rebuild();
+      if (extrusionIndex(sketch.id) >= 0) rebuild();
       else if (data.state.projectionError) show(data.state.projectionError, true);
       else show(data.state.regions.length ? 'Choose a profile and extrude it.'
         : data.state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
@@ -505,6 +716,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
     case 'sketcher:resolved': {
       if (opening?.request !== data.request) break;
       project = opening.project;
+      resetVisibility();
       opening = undefined;
       loadedId = undefined;
       editorSession++;
@@ -514,8 +726,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
       clearModel();
       chooseSketch(project.sketches.at(-1)?.id, 'select');
       mode('model');
-      if (project.extrusions.length) rebuild();
-      else show('Part opened.');
+      if (project.features.length) rebuild();
+      else {
+        view?.fit();
+        show('Part opened.');
+      }
       break;
     }
     case 'sketcher:resolve-error':
@@ -534,7 +749,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
   if (data.type === 'projection' || data.type === 'projection-error') {
     const pending = projectionRequests.get(data.request);
     projectionRequests.delete(data.request);
-    if (data.type === 'projection') pending?.resolve(data.edges);
+    if (data.type === 'projection') pending?.resolve(data.projection);
     else pending?.reject(new Error(data.message));
     return;
   }
@@ -550,14 +765,20 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
     show(data.message, true);
   } else if (data.type === 'mesh') {
     solidRevision = data.failure ? undefined : data.revision;
-    faces = data.faces;
+    bodies = data.bodies.map(({ id, volume, faces }) => ({ id, volume, faces }));
+    for (const placed of data.placements) {
+      const sketch = project.sketches.find(candidate => candidate.id === placed.id);
+      if (!sketch || extrusionIndex(placed.id) >= 0 || !sameFace(sketch.support, placed.support)) continue;
+      if (placed.projection) placements.set(placed.id, { support: placed.support, projection: placed.projection });
+      else placements.delete(placed.id);
+    }
     exportStep.disabled = Boolean(data.failure);
-    const formatted = `${number.format(data.volume)} mm³`;
-    volume.value = `${data.failure ? 'Partial volume' : 'Volume'} ${formatted}`;
-    volume.dataset.value = String(data.volume);
+    const total = bodies.reduce((sum, body) => sum + body.volume, 0);
+    volume.value = `${data.failure ? 'Partial volume' : 'Volume'} ${displayVolume(total)}`;
+    volume.dataset.value = String(total);
     volume.hidden = false;
-    element('solid-volume').textContent = formatted;
-    view?.update(data.mesh, refit);
+    updateInspector();
+    view?.update(data.bodies, refit);
     refit = false;
     show(data.failure ?? 'Part built.', Boolean(data.failure));
   } else {
@@ -582,6 +803,14 @@ function download(contents: string, name: string, type: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+bodyVisibility.onclick = () => {
+  visibility.bodies.group = !visibility.bodies.group;
+  updateVisibility();
+};
+sketchVisibility.onclick = () => {
+  visibility.sketches.group = !visibility.sketches.group;
+  updateVisibility();
+};
 button('model-mode').onclick = () => mode('model');
 sketchMode.onclick = edit.onclick = editSketch;
 extrudeTool.onclick = () => {
@@ -609,7 +838,7 @@ window.addEventListener('keydown', event => {
   if (event.code === 'KeyZ') view?.fit();
   if (event.key === 'Escape') chooseSketch(currentId, 'select');
 });
-newSketch.onclick = () => faceIndex === undefined ? addSketch(null) : addOnPickedFace();
+newSketch.onclick = () => pick?.face === undefined ? addSketch(null) : addOnPickedFace();
 faceSketch.onclick = addOnPickedFace;
 reattach.onclick = () => {
   const sketch = currentSketch(), key = pickedFace();
@@ -633,27 +862,52 @@ sample.onclick = () => replacePart(true);
 
 function applyExtrusion(): void {
   const sketch = currentSketch();
-  if (opening || !sketch || profile.value === '' || !depth.validity.valid) return;
+  if (!sketch || extrude.disabled) return;
   const region = currentState()?.regions[Number(profile.value)];
   if (!region) return;
   const feature = currentExtrusion();
   const params = {
-    operation: operation.value as Operation, depth: depth.valueAsNumber, reverse: reverse.checked,
+    operation: operation.value as Operation,
+    target: operation.value === 'new' ? null : Number(extrusionTarget.value),
+    depth: depth.valueAsNumber, reverse: reverse.checked,
     region: { signature: region.signature, area: region.area },
   };
   if (feature) Object.assign(feature, params);
-  else project.extrusions.push({ id: newId(), sketch: sketch.id, ...params });
+  else project.features.push({ kind: 'extrusion', id: newId(), sketch: sketch.id, ...params });
   dirty = true;
   extrude.textContent = 'Update';
   updateInspector();
   rebuild();
 }
 
-for (const control of [depth, profile, operation, reverse]) control.onchange = () => {
-  extrude.disabled = profile.value === '' || !depth.validity.valid;
+for (const control of [depth, profile, operation, reverse, extrusionTarget]) control.onchange = () => {
+  updateExtrudeButton();
   if (currentExtrusion()) applyExtrusion();
 };
 extrusionSettings.onsubmit = event => { event.preventDefault(); applyExtrusion(); };
+
+unionTarget.onchange = () => {
+  const selected = unionSource.value ? Number(unionSource.value) : undefined;
+  bodyOptions(unionSource, unionBodies().filter(id => String(id) !== unionTarget.value), selected, 'Choose a body to merge');
+  updateUnionButton();
+};
+unionSource.onchange = updateUnionButton;
+unionSettings.onsubmit = event => {
+  event.preventDefault();
+  if (unionButton.disabled) return;
+  const target = Number(unionTarget.value), source = Number(unionSource.value);
+  if (currentUnion) Object.assign(currentUnion, { target, source });
+  else {
+    currentUnion = { kind: 'union', id: newId(), target, source };
+    project.features.push(currentUnion);
+  }
+  dirty = true;
+  currentId = undefined;
+  pick = undefined;
+  updateUnion();
+  updateInspector();
+  void rebuild();
+};
 open.onclick = () => fileInput.click();
 fileInput.onchange = async () => {
   const file = fileInput.files?.[0];

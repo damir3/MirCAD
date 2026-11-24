@@ -98,6 +98,10 @@
                   <option value="cut">Cut</option>
                 </select>
               </label>
+              <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="extrusion-target" class="mircad-field"></select>
+              </label>
               <label class="inspector-param-row" for="depth">
                 <span class="inspector-param-label">Depth</span>
                 <span class="inspector-value-group mircad-unit-input">
@@ -112,11 +116,37 @@
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
             </form>
             <section id="solid-settings" class="inspector-card" hidden>
-              <h2 class="inspector-card-title">Solid</h2>
+              <h2 id="selected-body" class="inspector-card-title">Body</h2>
               <div class="inspector-row"><span>Volume</span><strong id="solid-volume"></strong></div>
-              <div class="inspector-row"><span>Face</span><strong id="selected-face"></strong></div>
+              <div id="face-info" class="inspector-row"><span>Face</span><strong id="selected-face"></strong></div>
               <button id="face-sketch" class="btn-header" type="button">New Sketch on Face</button>
               <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
+            </section>
+            <form id="union-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">Union</h2>
+              <label class="inspector-param-row" for="union-target">
+                <span class="inspector-param-label">Target Body</span>
+                <select id="union-target" class="mircad-field"></select>
+              </label>
+              <label class="inspector-param-row" for="union-source">
+                <span class="inspector-param-label">Body to Merge</span>
+                <select id="union-source" class="mircad-field"></select>
+              </label>
+              <button id="union" class="btn-header primary" type="submit" disabled>Union</button>
+            </form>
+            <section id="body-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Bodies</h2>
+                <button id="body-visibility" class="tree-eye" type="button" aria-label="Show bodies" aria-pressed="true"></button>
+              </div>
+              <div id="body-tree" class="tree-list"></div>
+            </section>
+            <section id="sketch-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Sketches</h2>
+                <button id="sketch-visibility" class="tree-eye" type="button" aria-label="Show sketches" aria-pressed="true"></button>
+              </div>
+              <div id="sketch-tree" class="tree-list"></div>
             </section>
             <section class="tree-group">
               <div class="tree-header"><h2 class="tree-title">Features</h2></div>

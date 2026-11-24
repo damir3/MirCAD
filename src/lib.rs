@@ -2,14 +2,15 @@ mod model;
 mod probe;
 mod timeline;
 
-pub use timeline::{FaceKey, Operation, Part, Step};
+pub use timeline::{ExtrusionStep, FaceKey, Operation, Part, Step};
 
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use crate::{Part, model, probe};
+    use crate::{Part, model, probe, timeline::NamedFace};
+    use serde::Serialize;
     use solidcore_tess::Mesh;
     use wasm_bindgen::prelude::*;
 
@@ -44,12 +45,12 @@ mod browser {
     }
 
     #[wasm_bindgen]
-    pub struct Extrusion {
+    pub struct Model {
         part: Option<Part>,
         failure: Option<String>,
     }
 
-    impl Extrusion {
+    impl Model {
         fn part(&self) -> Result<&Part, JsError> {
             self.part
                 .as_ref()
@@ -58,22 +59,21 @@ mod browser {
     }
 
     #[wasm_bindgen]
-    impl Extrusion {
-        pub fn mesh(&self) -> Result<DisplayMesh, JsError> {
-            self.part()?.solid.mesh().map(DisplayMesh).map_err(js_error)
-        }
-
-        pub fn volume(&self) -> Result<f64, JsError> {
-            self.part()?.solid.volume().map_err(js_error)
+    impl Model {
+        pub fn mesh(&self, body: u32) -> Result<DisplayMesh, JsError> {
+            self.part()?
+                .body(body)
+                .map_err(js_error)?
+                .solid
+                .mesh()
+                .map(DisplayMesh)
+                .map_err(js_error)
         }
 
         pub fn step(&self) -> Result<String, JsError> {
-            self.part()?.solid.step().map_err(js_error)
+            self.part()?.step().map_err(js_error)
         }
-    }
 
-    #[wasm_bindgen]
-    impl Extrusion {
         pub fn has_part(&self) -> bool {
             self.part.is_some()
         }
@@ -86,26 +86,45 @@ mod browser {
             let reference = serde_json::from_str(reference)
                 .map_err(model::at("Read face reference"))
                 .map_err(js_error)?;
-            let edges = self.part()?.projection(&reference).map_err(js_error)?;
-            serde_json::to_string(&edges)
+            let projection = self.part()?.face_projection(&reference).map_err(js_error)?;
+            serde_json::to_string(&projection)
                 .map_err(model::at("Write face projection"))
                 .map_err(js_error)
         }
 
-        pub fn faces(&self) -> Result<String, JsError> {
-            serde_json::to_string(&self.part()?.faces)
-                .map_err(model::at("Write face references"))
+        pub fn bodies(&self) -> Result<String, JsError> {
+            #[derive(Serialize)]
+            struct DisplayBody<'a> {
+                id: u32,
+                volume: f64,
+                faces: &'a [Option<NamedFace>],
+            }
+            let bodies = self
+                .part()?
+                .bodies
+                .iter()
+                .map(|body| {
+                    Ok(DisplayBody {
+                        id: body.id,
+                        volume: body.solid.volume()?,
+                        faces: &body.faces,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(js_error)?;
+            serde_json::to_string(&bodies)
+                .map_err(model::at("Write display bodies"))
                 .map_err(js_error)
         }
     }
 
     #[wasm_bindgen]
-    pub fn rebuild_part(steps: &str) -> Result<Extrusion, JsError> {
+    pub fn rebuild_part(steps: &str) -> Result<Model, JsError> {
         let steps = serde_json::from_str(steps)
             .map_err(model::at("Read operations"))
             .map_err(js_error)?;
         let (part, failure) = Part::replay(steps);
-        Ok(Extrusion { part, failure })
+        Ok(Model { part, failure })
     }
 
     #[wasm_bindgen]

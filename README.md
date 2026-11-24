@@ -30,17 +30,24 @@ return to the app.
   **New Sketch on Face** in the inspector.
 - Draw a closed contour, then use **Model** in the Sketcher header to return.
   Select **Extrude** to choose a profile and depth in the right-hand inspector.
-  Select **New Solid** for the first extrusion and **Join** or **Cut** for the
-  next. Cut goes into the supporting face by default. **Reverse Direction**
-  flips the extrusion.
-- Click any feature in the tree to edit its depth or open its sketch.
-  Changing a sketch or earlier feature rebuilds the operations in order.
+  Use **New Solid** to add a body, or choose a **Target Body** for **Join** or
+  **Cut**. A cut goes into the supporting face by default. **Reverse Direction**
+  flips the extrusion. Each resulting body must remain a connected solid.
+- Select a body in the **Bodies** tree or the viewport to inspect it. In
+  **Union**, choose the target and the body to merge into it. The target keeps
+  its identity. The union must connect both bodies, and its operands can be
+  edited from the feature tree.
+- Use **Sketches** to select or open an editable sketch and **Features** to
+  edit operations. Sketches appear on their planes in the 3D view. The eye
+  buttons control the visibility of individual sketches and bodies or their
+  entire groups. Selection in either list highlights the item in 3D.
+- Changing a sketch or earlier feature rebuilds the operations in order.
   Sketches can attach to extrusion caps or planar sides with a unique source
   edge. If the support disappears or splits ambiguously, MirCAD displays the
   last completed stage. Select a replacement face for the sketch or use XY.
 - **Save** writes the editable feature history to a `.mircad` file. **Open**
-  also accepts files from the original single-extrusion version.
-  **Export STEP** exports the current complete solid as STEP AP242.
+  also accepts older single-body files. **Export STEP** writes all current
+  bodies as separately named solids in one STEP AP242 file.
 
 ### Projected edges in a face sketch
 
@@ -60,8 +67,8 @@ present after a rebuild, change the missing edge’s type to Solid to clear its
 old setting. The label **Polyline** identifies a curve represented by sampled
 line segments when an exact sketch curve cannot be recovered.
 
-MirCAD currently models one connected solid per document, with one extrusion
-per sketch. The example includes an editable, constrained hole.
+Each sketch can drive one extrusion. The example includes an editable,
+constrained hole.
 
 The Model workspace uses styles, icons, and themes from the pinned SVG Sketcher
 submodule. The embedded editor starts through SVG Sketcher’s `startSketcher`

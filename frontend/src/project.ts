@@ -16,22 +16,43 @@ export interface SketchFeature {
 }
 
 export interface ExtrusionFeature {
+  kind: 'extrusion';
   id: number;
   sketch: number;
   operation: Operation;
+  target: number | null;
   depth: number;
   reverse: boolean;
   region: RegionRef | null;
 }
 
-export interface Project {
-  format: 'mircad';
-  version: 2;
-  sketches: SketchFeature[];
-  extrusions: ExtrusionFeature[];
+export interface UnionFeature {
+  kind: 'union';
+  id: number;
+  target: number;
+  source: number;
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 2, sketches: [], extrusions: [] });
+export type Feature = ExtrusionFeature | UnionFeature;
+
+export interface Project {
+  format: 'mircad';
+  version: 3;
+  sketches: SketchFeature[];
+  features: Feature[];
+}
+
+export const emptyProject = (): Project => ({ format: 'mircad', version: 3, sketches: [], features: [] });
+
+/** Body IDs are the IDs of the extrusions that created them. Union keeps its target ID. */
+export function bodyIdsBefore(features: readonly Feature[], end: number): number[] {
+  const bodies = new Set<number>();
+  for (const feature of features.slice(0, end)) {
+    if (feature.kind === 'extrusion' && feature.operation === 'new') bodies.add(feature.id);
+    if (feature.kind === 'union' && bodies.has(feature.target)) bodies.delete(feature.source);
+  }
+  return [...bodies];
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid MirCAD document.');
@@ -97,11 +118,13 @@ export function readProject(text: string): Project {
     return {
       ...emptyProject(),
       sketches: [{ id: 1, name: name(data.sketchName), support: null, snapshot: snapshot(data.sketch), links: [], constructionEdges: [] }],
-      extrusions: legacy ? [{ id: 2, sketch: 1, operation: 'new', depth: depth(legacy.depth), reverse: false,
+      features: legacy ? [{ kind: 'extrusion', id: 2, sketch: 1, operation: 'new', target: null, depth: depth(legacy.depth), reverse: false,
         region: region(legacy.region) }] : [],
     };
   }
-  if (data.version !== 2 || !Array.isArray(data.sketches) || !Array.isArray(data.extrusions)) {
+  const legacy = data.version === 2;
+  const entries = legacy ? data.extrusions : data.features;
+  if ((!legacy && data.version !== 3) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
     throw new Error('Unsupported MirCAD file version.');
   }
   const allIds = new Set<number>();
@@ -126,27 +149,46 @@ export function readProject(text: string): Project {
     };
   });
   const extruded = new Set<number>();
-  const built = new Set<number>();
-  const extrusions: ExtrusionFeature[] = data.extrusions.map((value, i) => {
-    const extrusion = object(value);
-    const sketchId = id(extrusion.sketch);
+  const priorExtrusions = new Set<number>();
+  let legacyBody: number | null = null;
+  function body(value: unknown): number {
+    const candidate = id(value);
+    if (!priorExtrusions.has(candidate)) throw new Error('An operation refers to an unknown body.');
+    return candidate;
+  }
+
+  const features = entries.map((value, i): Feature => {
+    const feature = object(value);
+    const featureId = unique(feature.id);
+    const kind = legacy ? 'extrusion' : feature.kind;
+    if (kind === 'union') {
+      const target = body(feature.target), source = body(feature.source);
+      if (target === source) throw new Error('Union requires two different bodies.');
+      return { kind, id: featureId, target, source };
+    }
+    if (kind !== 'extrusion') throw new Error('Invalid operation.');
+    const sketchId = id(feature.sketch);
     const sketch = sketches.find(candidate => candidate.id === sketchId);
-    if (!sketch || extruded.has(sketchId) || (sketch.support && !built.has(sketch.support.feature))) {
+    if (!sketch || extruded.has(sketchId) || (sketch.support && !priorExtrusions.has(sketch.support.feature))) {
       throw new Error('Invalid extrusion order or sketch dependency.');
     }
-    const operation = extrusion.operation;
-    if ((i === 0 ? operation !== 'new' : operation !== 'join' && operation !== 'cut')
-      || typeof extrusion.reverse !== 'boolean') throw new Error('Invalid extrusion operation.');
-    const feature = unique(extrusion.id);
+    const operation = feature.operation;
+    if ((operation !== 'new' && operation !== 'join' && operation !== 'cut')
+      || (legacy && (i === 0 ? operation !== 'new' : operation === 'new'))
+      || typeof feature.reverse !== 'boolean') throw new Error('Invalid extrusion operation.');
+    let target: number | null = null;
+    if (operation !== 'new') target = legacy ? legacyBody : body(feature.target);
+    else if (legacy) legacyBody = featureId;
+    else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
     extruded.add(sketchId);
-    built.add(feature);
-    return { id: feature, sketch: sketchId, operation: operation as Operation, depth: depth(extrusion.depth),
-      reverse: extrusion.reverse, region: region(extrusion.region) };
+    priorExtrusions.add(featureId);
+    return { kind, id: featureId, sketch: sketchId, operation, target,
+      depth: depth(feature.depth), reverse: feature.reverse, region: region(feature.region) };
   });
-  if (sketches.some(sketch => sketch.support && !built.has(sketch.support.feature))) {
+  if (sketches.some(sketch => sketch.support && !priorExtrusions.has(sketch.support.feature))) {
     throw new Error('A sketch refers to an unknown operation.');
   }
-  return { ...emptyProject(), sketches, extrusions };
+  return { ...emptyProject(), sketches, features };
 }
 
 export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {

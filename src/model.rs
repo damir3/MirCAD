@@ -28,7 +28,7 @@ impl Solid {
     }
 
     pub fn step(&self) -> Result<String, String> {
-        write_step(&self.body, "MirCAD part")
+        write_step(&[("MirCAD part", &self.body)], "MirCAD part")
     }
 }
 
@@ -63,13 +63,13 @@ pub(crate) fn mesh_body(body: &Body) -> Result<Mesh, String> {
     Ok(mesh)
 }
 
-pub(crate) fn write_step(body: &Body, name: &str) -> Result<String, String> {
+pub(crate) fn write_step(bodies: &[(&str, &Body)], name: &str) -> Result<String, String> {
     let header = Header {
         file_name: format!("{name}.step"),
         originating_system: "MirCAD".into(),
         ..Header::default()
     };
-    solidcore_bodies(&[(name, body)], &header).map_err(at("Write STEP"))
+    solidcore_bodies(bodies, &header).map_err(at("Write STEP"))
 }
 
 pub(crate) fn at<E: Display>(operation: &str) -> impl FnOnce(E) -> String + '_ {
