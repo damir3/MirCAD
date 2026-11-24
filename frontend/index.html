@@ -3,62 +3,140 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f7fa">
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <title>MirCAD</title>
 </head>
 <body>
-  <div class="shell">
-    <header class="app-bar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>MirCAD</div>
-      <nav class="modes" aria-label="Workspace">
-        <button id="model-mode" type="button" aria-pressed="true">Model</button>
-        <button id="sketch-mode" type="button" aria-pressed="false">Sketch</button>
-      </nav>
-      <div class="file-actions">
-        <button id="open" type="button">Open</button>
-        <button id="save" type="button" disabled>Save</button>
-        <button id="export" type="button" disabled>Export STEP</button>
-        <input id="file" type="file" accept=".mircad,application/json" hidden>
+  <div id="app">
+    <div id="model-shell">
+      <header class="cad-header">
+        <div class="mircad-header-start">
+          <div class="brand">
+            <div class="brand-icon mircad-brand-icon">
+              <img src="./favicon.svg" alt="" width="28" height="28">
+            </div>
+            <div class="brand-title">MirCAD</div>
+          </div>
+          <nav class="mircad-mode-switch" aria-label="Workspace">
+            <button id="model-mode" class="btn-header active" type="button" aria-pressed="true">Model</button>
+            <button id="sketch-mode" class="btn-header" type="button" aria-pressed="false" disabled>Sketch</button>
+          </nav>
+        </div>
+        <div class="header-actions">
+          <button id="fit" class="btn-header btn-icon" type="button" data-icon="fit"
+            title="Fit to View (Z)" aria-label="Fit to View"></button>
+          <div class="header-divider"></div>
+          <button id="open" class="btn-header" type="button" title="Open MirCAD document" disabled>
+            <span class="mircad-icon" data-icon="open"></span>Open
+          </button>
+          <button id="save" class="btn-header" type="button" title="Save MirCAD document" disabled>
+            <span class="mircad-icon" data-icon="save"></span>Save
+          </button>
+          <button id="export" class="btn-header primary" type="button" title="Export as STEP" disabled>
+            <span class="mircad-icon" data-icon="export"></span>Export STEP
+          </button>
+          <input id="file" type="file" accept=".mircad,application/json" hidden>
+          <button id="theme" class="btn-header btn-icon" type="button"></button>
+          <a class="btn-header btn-icon" data-icon="github" href="https://github.com/damir3/MirCAD"
+            target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"></a>
+        </div>
+      </header>
+
+      <div class="cad-workspace">
+        <aside class="cad-toolbar" aria-label="Modelling tools">
+          <section class="toolbar-section">
+            <h2 class="toolbar-title">Create</h2>
+            <div class="toolbar-grid">
+              <button id="new" class="tool-btn" type="button" data-icon="new" disabled
+                title="New Sketch" aria-label="New Sketch"></button>
+              <button id="extrude-tool" class="tool-btn" type="button" data-icon="extrude"
+                title="Extrude" aria-label="Extrude" aria-pressed="false"></button>
+            </div>
+          </section>
+          <div class="toolbar-divider"></div>
+          <section class="toolbar-section">
+            <h2 class="toolbar-title">Tools</h2>
+            <div class="toolbar-grid">
+              <button id="select-tool" class="tool-btn active" type="button" data-icon="select"
+                title="Select" aria-label="Select" aria-pressed="true"></button>
+            </div>
+          </section>
+        </aside>
+
+        <main class="cad-canvas-container" aria-label="Model">
+          <div id="viewport" class="mircad-viewport"></div>
+          <p id="view-notice" class="mircad-view-notice" hidden></p>
+        </main>
+
+        <aside class="cad-sidebar" aria-labelledby="inspector-title">
+          <header class="sidebar-header">
+            <h1 id="inspector-title" class="sidebar-title">Inspector &amp; Tree</h1>
+          </header>
+          <div class="sidebar-content">
+            <section id="sketch-settings" class="inspector-card">
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>Sketch</h2>
+              <label class="inspector-param-row" for="name">
+                <span class="inspector-param-label">Name</span>
+                <input id="name" class="mircad-field" value="Sketch 1" type="text" maxlength="120" disabled>
+              </label>
+              <div class="inspector-row"><span>Plane</span><strong id="sketch-plane">XY</strong></div>
+              <button id="use-xy" class="btn-header" type="button" hidden>Use XY Plane</button>
+              <button id="edit" class="btn-header" type="button" disabled>Edit Sketch</button>
+            </section>
+            <form id="extrusion" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span>Extrude</h2>
+              <label class="inspector-param-row" for="profile">
+                <span class="inspector-param-label">Profile</span>
+                <select id="profile" class="mircad-field" disabled><option value="">No closed profile</option></select>
+              </label>
+              <label class="inspector-param-row" for="operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="operation" class="mircad-field">
+                  <option value="new">New Solid</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="depth">
+                <span class="inspector-param-label">Depth</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="depth" class="mircad-field" type="number" min="0.001" step="any" value="12" required>
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row">
+                <span class="inspector-param-label">Reverse Direction</span>
+                <input id="reverse" type="checkbox">
+              </label>
+              <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
+            </form>
+            <section id="solid-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">Solid</h2>
+              <div class="inspector-row"><span>Volume</span><strong id="solid-volume"></strong></div>
+              <div class="inspector-row"><span>Face</span><strong id="selected-face"></strong></div>
+              <button id="face-sketch" class="btn-header" type="button">New Sketch on Face</button>
+              <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
+            </section>
+            <section class="tree-group">
+              <div class="tree-header"><h2 class="tree-title">Features</h2></div>
+              <div id="tree" class="tree-list"></div>
+            </section>
+            <button id="new-part" class="btn-header mircad-example" type="button" disabled>New Part</button>
+            <button id="sample" class="btn-header mircad-example" type="button" disabled>Load Example</button>
+          </div>
+        </aside>
       </div>
-    </header>
-    <main class="workspace">
-      <aside class="panel" aria-label="Part">
-        <section>
-          <h1>Part</h1>
-          <div class="feature">
-            <strong>Sketch 1</strong><span>XY plane</span>
-            <button id="edit" type="button">Edit sketch</button>
-          </div>
-          <div class="sketch-actions">
-            <button id="new" type="button" disabled>New sketch</button>
-            <button id="sample" type="button" disabled>Load example</button>
-          </div>
-        </section>
-        <form id="extrusion">
-          <h2>Extrude</h2>
-          <label for="profile">Profile</label>
-          <select id="profile" disabled><option value="">No closed profile</option></select>
-          <label for="depth">Depth</label>
-          <div class="depth-control">
-            <input id="depth" type="number" min="0.001" step="any" value="12" required>
-            <span>mm</span>
-          </div>
-          <button id="extrude" class="primary" type="submit" disabled>Extrude</button>
-        </form>
-        <div class="readout">
-          <p id="status" role="status">Loading SVG Sketcher…</p>
-          <p id="offline-status" class="offline" hidden>Available offline</p>
+
+      <footer class="cad-footer">
+        <span id="status" role="status">Loading SVG Sketcher…</span>
+        <div class="footer-status">
+          <span id="offline-status" hidden>Available offline</span>
           <output id="volume" hidden></output>
         </div>
-      </aside>
-      <section id="main-view" class="main-view" aria-label="Model">
-        <div id="viewport" class="viewport"></div>
-        <button id="fit" class="fit" type="button">Fit view</button>
-        <p id="view-notice" class="view-notice" hidden></p>
-      </section>
-      <iframe id="sketch-frame" class="sketch-frame" title="SVG Sketcher" hidden></iframe>
-    </main>
+      </footer>
+    </div>
+    <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>
   <script type="module" src="./src/main.ts"></script>
 </body>

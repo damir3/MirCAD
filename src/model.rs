@@ -6,7 +6,7 @@ use solidcore_tess::{Mesh, MeshTolerance, plan};
 use std::fmt::Display;
 
 pub struct Solid {
-    body: Body,
+    pub(crate) body: Body,
 }
 
 impl Solid {

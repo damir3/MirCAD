@@ -1,19 +1,22 @@
 import {
   BufferAttribute, BufferGeometry, Color, DirectionalLight, EdgesGeometry, GridHelper,
   HemisphereLight, LineBasicMaterial, LineSegments, Mesh, MeshStandardMaterial,
-  PerspectiveCamera, Scene, Vector3, WebGLRenderer,
+  PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import type { ModelMesh } from './modelProtocol';
 
-export function createViewport(host: HTMLElement) {
+export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect: (face: number | undefined) => void) {
+  let theme = initialTheme;
+  let selected = false;
   const renderer = new WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.domElement.setAttribute('aria-label', '3D model viewport');
   host.append(renderer.domElement);
 
   const scene = new Scene();
-  scene.background = new Color(0xe8eef4);
+  scene.background = new Color(theme.canvas.background);
   const camera = new PerspectiveCamera(35, 1, 0.01, 10_000);
   camera.up.set(0, 0, 1);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -26,21 +29,43 @@ export function createViewport(host: HTMLElement) {
   let model: Mesh | undefined;
   let edges: LineSegments | undefined;
   let grid: GridHelper | undefined;
+  const raycaster = new Raycaster();
+  let pointerStart: { id: number; x: number; y: number } | undefined;
+
+  renderer.domElement.addEventListener('pointerdown', event => {
+    if (event.isPrimary && event.button === 0) pointerStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  renderer.domElement.addEventListener('pointercancel', () => { pointerStart = undefined; });
+  renderer.domElement.addEventListener('pointerup', event => {
+    const start = pointerStart;
+    pointerStart = undefined;
+    if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const pointer = new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2);
+    raycaster.setFromCamera(pointer, camera);
+    const hit = model && raycaster.intersectObject(model)[0];
+    const triangleFaces = model?.userData.triangleFaces as Uint32Array | undefined;
+    onSelect(hit?.faceIndex == null ? undefined : triangleFaces?.[hit.faceIndex]);
+  });
 
   function render(): void {
     if (host.clientWidth && host.clientHeight) renderer.render(scene, camera);
   }
 
-  function resetGrid(size: number, x = 0, y = 0): void {
+  function resetGrid(): void {
     if (grid) {
       scene.remove(grid);
       grid.dispose();
     }
+    const bounds = model?.geometry.boundingBox;
+    const center = bounds?.getCenter(new Vector3());
+    const size = bounds ? Math.max(10, bounds.getSize(new Vector3()).length() * 2) : 120;
     const step = 10 ** Math.floor(Math.log10(size / 6));
     const divisions = Math.min(40, Math.max(6, Math.ceil(size / step)));
-    grid = new GridHelper(step * divisions, divisions, 0x98abc1, 0xbac8d7);
+    grid = new GridHelper(step * divisions, divisions, theme.ui['border-strong'], theme.ui['border-color']);
     grid.rotation.x = Math.PI / 2;
-    grid.position.set(x, y, -0.04);
+    grid.position.set(center?.x ?? 0, center?.y ?? 0, -0.04);
     scene.add(grid);
   }
 
@@ -70,7 +95,7 @@ export function createViewport(host: HTMLElement) {
     render();
   });
   observer.observe(host);
-  resetGrid(120);
+  setTheme(theme);
   fit();
 
   function clear(): void {
@@ -98,12 +123,25 @@ export function createViewport(host: HTMLElement) {
     model.userData.triangleFaces = mesh.faces;
     edges = new LineSegments(new EdgesGeometry(geometry, 24), edgeMaterial);
     scene.add(model, edges);
-    const bounds = geometry.boundingBox!;
-    const center = bounds.getCenter(new Vector3());
-    resetGrid(Math.max(10, bounds.getSize(new Vector3()).length() * 2), center.x, center.y);
+    resetGrid();
     if (refit) fit();
     else render();
   }
 
-  return { clear, fit, update };
+  function setSelected(value: boolean): void {
+    selected = value;
+    const dark = theme.colorScheme === 'dark';
+    material.color.set(selected ? theme.canvas.selected : dark ? '#557f9e' : '#8eb3d4');
+    edgeMaterial.color.set(selected ? theme.canvas.primary : dark ? '#a5c6df' : '#294966');
+    render();
+  }
+
+  function setTheme(value: Theme): void {
+    theme = value;
+    scene.background = new Color(theme.canvas.background);
+    resetGrid();
+    setSelected(selected);
+  }
+
+  return { clear, fit, update, setSelected, setTheme };
 }

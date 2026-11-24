@@ -25,21 +25,48 @@ return to the app.
 
 ## Model a part
 
-- **New sketch** opens a blank XY sketch in the embedded editor.
-- Draw a closed contour and select it under **Profile**. A nested loop can be
-  included as a hole by selecting the surrounding area.
-- Enter a depth and click **Extrude**. An existing extrusion rebuilds when the
-  sketch or depth changes. If a profile reference becomes ambiguous, choose
-  the intended profile again.
-- **Save** creates an editable `.mircad` file. **Open** restores its sketch and
-  extrusion. **Export STEP** exports the current solid as STEP AP242.
+- **New Part** starts a blank document. **New Sketch** adds a sketch on XY or
+  on the selected planar face. You can also select a face and click
+  **New Sketch on Face** in the inspector.
+- Draw a closed contour, then use **Model** in the Sketcher header to return.
+  Select **Extrude** to choose a profile and depth in the right-hand inspector.
+  Select **New Solid** for the first extrusion and **Join** or **Cut** for the
+  next. Cut goes into the supporting face by default. **Reverse Direction**
+  flips the extrusion.
+- Click any feature in the tree to edit its depth or open its sketch.
+  Changing a sketch or earlier feature rebuilds the operations in order.
+  Sketches can attach to extrusion caps or planar sides with a unique source
+  edge. If the support disappears or splits ambiguously, MirCAD displays the
+  last completed stage. Select a replacement face for the sketch or use XY.
+- **Save** writes the editable feature history to a `.mircad` file. **Open**
+  also accepts files from the original single-extrusion version.
+  **Export STEP** exports the current complete solid as STEP AP242.
 
-The example part shows a constrained hole. Double-click its Ø10 dimension in
-**Sketch**, enter a new diameter, and return to **Model**. This milestone
-supports one XY sketch and one extrusion.
+### Projected edges in a face sketch
 
-The SVG Sketcher submodule is pinned. The build applies the embed hook and a
-relative assets adjustment to a temporary copy of that revision.
+MirCAD inserts the entire supporting boundary automatically, including inner
+loops. Projected edges are fixed and start as **Solid**, so they participate in
+closed profiles. In the **Projected Edges** panel, change an edge to
+**Construction** to exclude it from profiles. Hover over its row to identify it
+on the canvas. **Fit Projection** frames both the sketch and the boundary.
+Drawing and point dragging snap to projected curves and vertices, including
+Construction edges, and create the corresponding sketch constraints.
+Constraint tools can also use a projected vertex or edge as a fixed reference.
+The sketch stores these constraints and resolves the references against the
+supporting face when the project is opened or rebuilt.
+
+Edge types are stored with the sketch. If a Construction edge is no longer
+present after a rebuild, change the missing edge’s type to Solid to clear its
+old setting. The label **Polyline** identifies a curve represented by sampled
+line segments when an exact sketch curve cannot be recovered.
+
+MirCAD currently models one connected solid per document, with one extrusion
+per sketch. The example includes an editable, constrained hole.
+
+The Model workspace uses styles, icons, and themes from the pinned SVG Sketcher
+submodule. The embedded editor starts through SVG Sketcher’s `startSketcher`
+API. To test another compatible committed revision, set `SVG_SKETCHER_SOURCE`
+to its checkout before running `npm run build`.
 
 ## Checks
 

@@ -1,4 +1,18 @@
-import type { Profile } from './sketchProtocol';
+import type { FaceKey, NamedSide, Profile, ProjectedEdge } from './sketchProtocol';
+
+export type { FaceKey } from './sketchProtocol';
+
+export type Operation = 'new' | 'join' | 'cut';
+
+export interface ModelStep {
+  id: number;
+  support: FaceKey | null;
+  profile: Profile;
+  depth: number;
+  operation: Operation;
+  reverse: boolean;
+  sides: NamedSide[];
+}
 
 export interface ModelMesh {
   positions: Float32Array;
@@ -8,11 +22,14 @@ export interface ModelMesh {
 }
 
 export type ModelRequest =
-  | { type: 'extrude'; revision: number; depth: number; profile: Profile }
+  | { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
+  | { type: 'rebuild'; revision: number; steps: ModelStep[]; incomplete?: string }
   | { type: 'export'; revision: number }
   | { type: 'clear' };
 
 export type ModelResult =
-  | { type: 'mesh'; revision: number; mesh: ModelMesh; volume: number }
+  | { type: 'projection'; request: number; edges: ProjectedEdge[] }
+  | { type: 'projection-error'; request: number; message: string }
+  | { type: 'mesh'; revision: number; mesh: ModelMesh; volume: number; faces: ({ key: FaceKey } | null)[]; failure?: string }
   | { type: 'step'; revision: number; contents: string }
-  | { type: 'error'; revision: number; operation: 'extrude' | 'export'; message: string };
+  | { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

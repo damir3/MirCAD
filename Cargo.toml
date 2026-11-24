@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 solidcore-ops = { git = "https://github.com/tangency-labs/solidcore.git", rev = "80739bb1d4b5f6e5475a5a34f00e9a33c2cf0eed" }
 solidcore-record = { git = "https://github.com/tangency-labs/solidcore.git", rev = "80739bb1d4b5f6e5475a5a34f00e9a33c2cf0eed" }
