@@ -123,6 +123,14 @@
   color: var(--text-muted);
 }
 
+#model-shell .mircad-tree-row[data-suppressed] .tree-item:not(.selected) {
+  color: var(--text-muted);
+}
+
+#model-shell .mircad-tree-row[data-blocked] .tree-meta {
+  color: var(--cad-red);
+}
+
 .mircad-field {
   width: 65%;
   min-width: 0;

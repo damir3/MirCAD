@@ -5,8 +5,9 @@ import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 import type { BodyPick, BodySummary, DisplaySketch, FaceKey, FaceProjection, ModelRequest, ModelResult, ModelStep,
   Operation, SketchPlane, SketchSupport } from './modelProtocol';
-import { bodyIdsBefore, emptyProject, readProject, resolvedRegion } from './project';
-import type { ExtrusionFeature, Project, SketchFeature, UnionFeature } from './project';
+import { bodyIdsBefore, emptyProject, FeatureChain, readProject, resolvedRegion } from './project';
+import type { ExtrusionFeature, Feature, Project, SketchFeature, UnionFeature } from './project';
+import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { createViewport } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -35,6 +36,8 @@ const fileInput = input('file');
 const status = element('status');
 const volume = element<HTMLOutputElement>('volume');
 const fit = button('fit');
+const undo = button('undo');
+const redo = button('redo');
 const notice = element('view-notice');
 const themeButton = button('theme');
 const extrudeTool = button('extrude-tool');
@@ -88,7 +91,11 @@ let loadedSnapshot: unknown;
 let editorSession = 0;
 let editorReady = false;
 let requestId = 0;
-let opening: { request: number; project: Project } | undefined;
+let opening: {
+  request: number;
+  project: Project;
+  restore?: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
+} | undefined;
 let revision = 0;
 let solidRevision: number | undefined;
 let lastRequest = '';
@@ -97,7 +104,9 @@ let builtSteps: ModelStep[] = [];
 const projectionRequests = new Map<number, { resolve: (projection: FaceProjection) => void; reject: (error: Error) => void }>();
 const projectedStateRequests = new Map<number, { resolve: (state: SketchState) => void; reject: (error: Error) => void }>();
 let refit = true;
-let dirty = false;
+const history = new ProjectHistory();
+let sketchEdit: { id: number; before?: HistoryEntry; changed: boolean } | undefined;
+let blockedFeatures = new Map<number, string>();
 let tool: 'select' | 'extrude' = 'select';
 let pick: BodyPick | undefined;
 let bodies: BodySummary[] = [];
@@ -160,6 +169,41 @@ function resetVisibility(): void {
   view?.setVisibility(true, true, visibility.bodies.hidden, visibility.sketches.hidden);
 }
 
+function checkpoint(): HistoryEntry {
+  return history.checkpoint(project, currentId);
+}
+
+function updateHistoryButtons(): void {
+  const locked = Boolean(opening || sketchEdit) || project.sketches.some(sketch => sketch.snapshot === undefined);
+  undo.disabled = locked || !history.peek('undo');
+  redo.disabled = locked || !history.peek('redo');
+}
+
+function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore']): void {
+  opening = { request: ++requestId, project: next, restore };
+  updateInspector();
+  show(restore ? (restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
+  editorSend({ type: 'mircad:resolve', request: opening.request, sketches: next.sketches });
+}
+
+function restoreHistory(direction: HistoryDirection): void {
+  if (!frame.hidden || (direction === 'undo' ? undo.disabled : redo.disabled)) return;
+  const entry = history.peek(direction);
+  if (entry) beginOpen(structuredClone(entry.project), { direction, entry, current: checkpoint() });
+}
+
+function finishSketchEdit(): void {
+  const edit = sketchEdit;
+  sketchEdit = undefined;
+  if (!edit?.changed || !edit.before) return;
+  const previous = edit.before.project.sketches.find(sketch => sketch.id === edit.id);
+  const current = project.sketches.find(sketch => sketch.id === edit.id);
+  if (current && (JSON.stringify(previous?.snapshot) !== JSON.stringify(current.snapshot)
+    || JSON.stringify(previous?.constructionEdges) !== JSON.stringify(current.constructionEdges))) {
+    history.record(edit.before);
+  }
+}
+
 function show(message: string, error = false): void {
   status.textContent = message;
   status.toggleAttribute('data-error', error);
@@ -212,7 +256,8 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
   const session = editorSession;
   const selected = () => session === editorSession && sketch.id === loadedId && !frame.hidden;
   const featureIndex = extrusionIndex(sketch.id);
-  const steps = featureIndex >= 0 ? builtSteps.slice(0, featureIndex) : builtSteps;
+  const earlier = featureIndex < 0 ? null : new Set(project.features.slice(0, featureIndex).map(feature => feature.id));
+  const steps = earlier ? builtSteps.filter(step => earlier.has(step.id)) : builtSteps;
   if (!sketch.support) {
     editorSend({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
     return;
@@ -249,7 +294,9 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
 
 function editSketch(): void {
   const sketch = currentSketch();
-  if (!editorReady || !sketch || sketch.snapshot === undefined || opening) return;
+  if (!editorReady || !sketch || sketch.snapshot === undefined || opening || sketchEdit) return;
+  sketchEdit = { id: sketch.id, before: checkpoint(), changed: false };
+  updateHistoryButtons();
   const restore = loadedId !== sketch.id || loadedSnapshot !== sketch.snapshot;
   if (restore) {
     loadedId = sketch.id;
@@ -310,6 +357,38 @@ function visibleTreeRow(row: HTMLButtonElement, kind: VisibilityGroup, id: numbe
   return wrapper;
 }
 
+function featureTreeRow(row: HTMLButtonElement, feature: Feature, name: string): HTMLElement {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'mircad-tree-row';
+  wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
+  wrapper.toggleAttribute('data-blocked', blockedFeatures.has(feature.id));
+  const control = document.createElement('button');
+  control.type = 'button';
+  control.className = 'tree-eye';
+  control.id = `suppress-feature-${feature.id}`;
+  control.innerHTML = feature.suppressed ? mircadIcons.resume : mircadIcons.pause;
+  control.title = `${feature.suppressed ? 'Enable' : 'Suppress'} ${name}`;
+  control.setAttribute('aria-label', control.title);
+  control.setAttribute('aria-pressed', String(feature.suppressed === true));
+  control.disabled = Boolean(opening);
+  control.onclick = () => {
+    if (opening) return;
+    const before = checkpoint();
+    feature.suppressed = feature.suppressed ? undefined : true;
+    blockedFeatures.delete(feature.id);
+    history.record(before);
+    if (tool === 'extrude') {
+      const target = extrusionTarget.value ? Number(extrusionTarget.value) : currentExtrusion()?.target;
+      setExtrusionTargets(extrusionTargets(), target);
+    }
+    updateUnion();
+    updateInspector();
+    void rebuild();
+  };
+  wrapper.append(row, control);
+  return wrapper;
+}
+
 function updateTree(): void {
   const focus = document.activeElement?.id;
   bodyTreeSection.hidden = !bodies.length;
@@ -333,11 +412,15 @@ function updateTree(): void {
     row.ondblclick = editSketch;
     return visibleTreeRow(row, 'sketches', sketch.id, sketch.name);
   }));
-  const rows: HTMLButtonElement[] = [];
+  const rows: HTMLElement[] = [];
   project.features.forEach((feature, index) => {
     let row: HTMLButtonElement;
+    let label: string;
+    const blocked = blockedFeatures.get(feature.id);
+    const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
     if (feature.kind === 'union') {
-      row = treeItem(`Union ${index + 1}`, 'extrude', bodyName(feature.target), currentUnion === feature);
+      label = `Union ${index + 1}`;
+      row = treeItem(label, 'extrude', status ?? bodyName(feature.target), currentUnion === feature);
       row.onclick = () => {
         currentUnion = feature;
         currentId = undefined;
@@ -348,16 +431,19 @@ function updateTree(): void {
       };
     } else {
       const sketch = project.sketches.find(entry => entry.id === feature.sketch)!;
-      const label = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
-      row = treeItem(`${label} ${index + 1}`, 'extrude', `${number.format(feature.depth)} mm`,
+      const operation = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
+      label = `${operation} ${index + 1}`;
+      row = treeItem(label, 'extrude', status ?? `${number.format(feature.depth)} mm`,
         sketch.id === currentId && tool === 'extrude');
       row.onclick = () => chooseSketch(sketch.id, 'extrude');
     }
     row.dataset.feature = String(feature.id);
-    rows.push(row);
+    if (blocked) row.title = blocked;
+    rows.push(featureTreeRow(row, feature, label));
   });
   tree.replaceChildren(...rows);
-  if (focus?.startsWith('bodies-visibility-') || focus?.startsWith('sketches-visibility-')) {
+  if (focus?.startsWith('bodies-visibility-') || focus?.startsWith('sketches-visibility-')
+    || focus?.startsWith('suppress-feature-')) {
     document.getElementById(focus)?.focus({ preventScroll: true });
   }
 }
@@ -387,6 +473,8 @@ function updateInspector(): void {
   element('selected-body').textContent = body ? bodyName(body.id) : '';
   element('solid-volume').textContent = body ? displayVolume(body.volume) : '';
   updateUnionButton();
+  updateExtrudeButton();
+  updateHistoryButtons();
   for (const [control, pressed] of [[selectTool, !extruding], [extrudeTool, extruding]] as const) {
     control.classList.toggle('active', pressed);
     control.setAttribute('aria-pressed', String(pressed));
@@ -412,7 +500,7 @@ function bodyOptions(control: HTMLSelectElement, ids: number[], selected: number
 function unionBodies(): number[] {
   const feature = currentUnion;
   if (!feature) return bodies.map(body => body.id);
-  return bodyIdsBefore(project.features, project.features.indexOf(feature));
+  return bodyIdsBefore(project, project.features.indexOf(feature));
 }
 
 function updateUnion(): void {
@@ -452,6 +540,16 @@ function updateProfiles(): void {
   updateExtrudeButton();
 }
 
+function extrusionTargets(): number[] {
+  const index = extrusionIndex(currentId);
+  return bodyIdsBefore(project, index < 0 ? project.features.length : index);
+}
+
+function setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
+  for (const option of Array.from(operation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+  bodyOptions(extrusionTarget, candidates, target, 'Choose a target');
+}
+
 function chooseSketch(id: number | undefined, mode: typeof tool): void {
   const preferredBody = pick?.body;
   currentId = id;
@@ -467,15 +565,13 @@ function chooseSketch(id: number | undefined, mode: typeof tool): void {
   element('sketch-plane').textContent = sketch?.support ? faceName(sketch.support) : 'XY';
   depth.value = String(feature?.depth ?? 12);
   reverse.checked = feature?.reverse ?? false;
-  const index = extrusionIndex(id);
-  const candidates = bodyIdsBefore(project.features, index < 0 ? project.features.length : index);
-  for (const option of Array.from(operation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+  const candidates = extrusionTargets();
   operation.value = feature?.operation ?? (candidates.length ? 'join' : 'new');
   const support = sketch?.support;
   const owner = support && bodies.find(body => body.faces.some(face =>
     face?.key.feature === support.feature && face.key.role === support.role));
   const defaultTarget = owner?.id ?? preferredBody ?? (candidates.length === 1 ? candidates[0] : undefined);
-  bodyOptions(extrusionTarget, candidates, feature?.target ?? defaultTarget, 'Choose a target');
+  setExtrusionTargets(candidates, feature?.target ?? defaultTarget);
   extrude.textContent = feature ? 'Update' : 'Extrude';
   updateProfiles();
   updateInspector();
@@ -485,8 +581,13 @@ function chooseSketch(id: number | undefined, mode: typeof tool): void {
 async function updateDraftProjection(): Promise<void> {
   const sketch = currentSketch();
   if (!frame.hidden || tool !== 'extrude' || !sketch?.support || sketch.snapshot === undefined || currentExtrusion()) return;
-  if (!builtSteps.some(step => step.id === sketch.support?.feature)) return;
   const { snapshot, constructionEdges, links, support } = sketch;
+  if (!builtSteps.some(step => step.id === support.feature)) {
+    const state = states.get(sketch.id);
+    if (state) states.set(sketch.id, { ...state, projectionError: `Supporting operation #${support.feature} is unavailable.` });
+    updateProfiles();
+    return;
+  }
   const sequence = buildSequence;
   const selected = () => sequence === buildSequence && !opening && sketch === currentSketch()
     && frame.hidden && tool === 'extrude' && !currentExtrusion() && support === sketch.support
@@ -544,16 +645,41 @@ async function rebuild(): Promise<void> {
   }
   const steps: ModelStep[] = [];
   const applied = new Map<number, { support: FaceKey; projection: FaceProjection }>();
+  const chain = new FeatureChain();
+  const blocked = new Map<number, string>();
+  const hasSuppression = project.features.some(feature => feature.suppressed);
   let incomplete: string | undefined;
   let resolvingProjection = false;
   const priorStatus = status.textContent ?? '';
   const priorError = status.hasAttribute('data-error');
   for (const feature of project.features) {
-    if (feature.kind === 'union') {
-      steps.push({ ...feature });
+    const sketch = feature.kind === 'extrusion' ? project.sketches.find(entry => entry.id === feature.sketch)! : undefined;
+    const missing = chain.missingInput(feature, sketch?.support);
+    if (feature.suppressed) {
+      // A suppressed feature can still have a visible sketch on its original support.
+      if (sketch?.support && chain.extrusions.has(sketch.support.feature)) {
+        try {
+          const support = sketch.support;
+          const projection = await askProjection(support, steps);
+          if (sequence !== buildSequence) return;
+          applied.set(sketch.id, { support, projection });
+        } catch {
+          if (sequence !== buildSequence) return;
+        }
+      }
       continue;
     }
-    const sketch = project.sketches.find(entry => entry.id === feature.sketch)!;
+    if (missing) {
+      blocked.set(feature.id, missing);
+      continue;
+    }
+    if (feature.kind === 'union') {
+      const { kind, id, target, source } = feature;
+      steps.push({ kind, id, target, source });
+      chain.add(feature);
+      continue;
+    }
+    if (!sketch) return;
     let state = states.get(sketch.id);
     if (!state) return;
     if (sketch.support || sketch.links.length) {
@@ -562,12 +688,27 @@ async function rebuild(): Promise<void> {
         exportStep.disabled = true;
         show('Updating projected edges…');
       }
+      const support = sketch.support;
+      if (!support) {
+        incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
+        break;
+      }
+      let projected: FaceProjection;
       try {
-        if (!sketch.support) throw new Error('Restore the linked sketch to a supported face.');
-        const support = sketch.support;
-        const projected = await askProjection(support, steps);
+        projected = await askProjection(support, steps);
         if (sequence !== buildSequence) return;
-        applied.set(sketch.id, { support, projection: projected });
+      } catch (error) {
+        if (sequence !== buildSequence) return;
+        const message = error instanceof Error ? error.message : String(error);
+        if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+          blocked.set(feature.id, message);
+          continue;
+        }
+        incomplete = `${sketch.name}: ${message}`;
+        break;
+      }
+      applied.set(sketch.id, { support, projection: projected });
+      try {
         state = await askProjectedState(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
         if (sequence !== buildSequence) return;
         if (JSON.stringify(states.get(sketch.id)) !== JSON.stringify(state)) {
@@ -594,10 +735,18 @@ async function rebuild(): Promise<void> {
       kind: 'extrusion', id: feature.id, support: sketch.support, operation: feature.operation, depth: feature.depth,
       target: feature.target, reverse: feature.reverse, profile: region.profile, sides: region.sides,
     });
+    chain.add(feature);
+  }
+  blockedFeatures = blocked;
+  if (!incomplete && blocked.size) {
+    const [id, message] = blocked.entries().next().value!;
+    incomplete = `Operation ${id} is blocked: ${message}`;
   }
   if (!steps.length) {
     clearModel();
-    show(incomplete ?? 'Choose a closed profile first.', true);
+    void updateDraftProjection();
+    if (project.features.every(feature => feature.suppressed)) show('All operations are suppressed.');
+    else show(incomplete ?? 'Choose a closed profile first.', true);
     return;
   }
   const drafts = project.sketches.flatMap((sketch): SketchSupport[] =>
@@ -615,7 +764,7 @@ async function rebuild(): Promise<void> {
       exportStep.disabled = solidRevision === undefined;
       show(priorStatus, priorError);
     }
-    updateSketchViewport();
+    updateInspector();
     return;
   }
   invalidate();
@@ -624,14 +773,15 @@ async function rebuild(): Promise<void> {
   workerSend({ type: 'rebuild', revision, steps, drafts, incomplete });
 }
 
-function addSketch(support: FaceKey | null, example = false): void {
+function addSketch(support: FaceKey | null, example = false, initial = false): void {
+  const before = initial ? undefined : checkpoint();
   const sketch = { id: newId(), name: `Sketch ${project.sketches.length + 1}`, support, snapshot: undefined, links: [] as PointLink[], constructionEdges: [] as string[] };
   project.sketches.push(sketch);
   if (example) project.features.push({
     kind: 'extrusion', id: newId(), sketch: sketch.id, operation: 'new', target: null,
     depth: 12, reverse: false, region: null,
   });
-  dirty = !example;
+  if (!example) sketchEdit = { id: sketch.id, before, changed: !initial };
   chooseSketch(sketch.id, 'select');
   loadedId = sketch.id;
   editorSend({ type: 'mircad:reset', session: ++editorSession, example });
@@ -640,8 +790,11 @@ function addSketch(support: FaceKey | null, example = false): void {
 }
 
 function replacePart(example: boolean, ask = true): void {
-  if (ask && dirty && !confirm('Discard unsaved changes?')) return;
+  if (ask && history.dirty && !confirm('Discard unsaved changes?')) return;
   project = emptyProject();
+  history.reset();
+  sketchEdit = undefined;
+  blockedFeatures.clear();
   resetVisibility();
   states.clear();
   loadedId = undefined;
@@ -649,8 +802,7 @@ function replacePart(example: boolean, ask = true): void {
   currentUnion = undefined;
   opening = undefined;
   clearModel();
-  if (example) addSketch(null, true);
-  else addSketch(null);
+  addSketch(null, example, true);
 }
 
 function addOnPickedFace(): void {
@@ -669,8 +821,10 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
       replacePart(true, false);
       break;
     case 'sketcher:show-model':
+      finishSketchEdit();
       if (!currentExtrusion()) chooseSketch(currentId, 'extrude');
       mode('model');
+      updateHistoryButtons();
       sketchMode.focus();
       break;
     case 'sketcher:theme': {
@@ -699,7 +853,12 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
       loadedSnapshot = sketch.snapshot;
       states.set(sketch.id, data.state);
       updateSketchViewport();
-      dirty ||= !replaced && (snapshotChanged || data.type === 'sketcher:projection-types');
+      if (sketchEdit?.id === sketch.id) {
+        if (!sketchEdit.before && replaced) sketchEdit.before = checkpoint();
+        if (data.type === 'sketcher:projection-types' || (!replaced && data.edited && snapshotChanged)) {
+          sketchEdit.changed = true;
+        }
+      }
       if (replaced && !frame.hidden) void showProjection(sketch);
       if (sketch.id === currentId) {
         edit.disabled = false;
@@ -715,16 +874,24 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
     }
     case 'sketcher:resolved': {
       if (opening?.request !== data.request) break;
+      const restore = opening.restore;
       project = opening.project;
-      resetVisibility();
       opening = undefined;
+      sketchEdit = undefined;
+      blockedFeatures.clear();
+      if (restore) history.restore(restore.direction, restore.current);
+      else {
+        history.reset();
+        resetVisibility();
+      }
       loadedId = undefined;
       editorSession++;
       states.clear();
       for (const sketch of data.sketches) states.set(sketch.id, sketch.state);
-      dirty = false;
       clearModel();
-      chooseSketch(project.sketches.at(-1)?.id, 'select');
+      const candidate = restore?.entry.sketch;
+      const restoredSketch = project.sketches.some(sketch => sketch.id === candidate) ? candidate : project.sketches.at(-1)?.id;
+      chooseSketch(restoredSketch, 'select');
       mode('model');
       if (project.features.length) rebuild();
       else {
@@ -812,6 +979,8 @@ sketchVisibility.onclick = () => {
   updateVisibility();
 };
 button('model-mode').onclick = () => mode('model');
+undo.onclick = () => restoreHistory('undo');
+redo.onclick = () => restoreHistory('redo');
 sketchMode.onclick = edit.onclick = editSketch;
 extrudeTool.onclick = () => {
   if (!currentSketch()) return;
@@ -820,11 +989,14 @@ extrudeTool.onclick = () => {
 selectTool.onclick = () => chooseSketch(currentId, 'select');
 nameField.onchange = () => {
   const sketch = currentSketch();
-  if (!sketch) return;
+  if (!sketch || opening) return;
   const name = nameField.value.trim() || sketch.name;
-  dirty ||= name !== sketch.name;
-  sketch.name = name;
   nameField.value = name;
+  if (name === sketch.name) return;
+  const before = checkpoint();
+  sketch.name = name;
+  history.record(before);
+  updateHistoryButtons();
   if (loadedId === sketch.id) editorSend({ type: 'mircad:name', name });
   updateTree();
 };
@@ -833,8 +1005,15 @@ themeButton.onclick = () => editorSend({ type: 'mircad:theme', themeId: cycleThe
 onThemeChange(updateTheme);
 updateTheme();
 window.addEventListener('keydown', event => {
-  if (modelShell.hidden || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (modelShell.hidden || event.altKey) return;
   if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
+  if (event.ctrlKey || event.metaKey) {
+    if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
+      event.preventDefault();
+      restoreHistory(event.shiftKey || event.code === 'KeyY' ? 'redo' : 'undo');
+    }
+    return;
+  }
   if (event.code === 'KeyZ') view?.fit();
   if (event.key === 'Escape') chooseSketch(currentId, 'select');
 });
@@ -842,18 +1021,20 @@ newSketch.onclick = () => pick?.face === undefined ? addSketch(null) : addOnPick
 faceSketch.onclick = addOnPickedFace;
 reattach.onclick = () => {
   const sketch = currentSketch(), key = pickedFace();
-  if (!sketch || !key) return;
+  if (!sketch || !key || opening || sameFace(sketch.support, key)) return;
+  const before = checkpoint();
   sketch.support = key;
-  dirty = true;
+  history.record(before);
   chooseSketch(sketch.id, 'select');
   rebuild();
 };
 useXy.onclick = () => {
   const sketch = currentSketch();
-  if (!sketch || useXy.disabled) return;
+  if (!sketch?.support || useXy.disabled || opening) return;
+  const before = checkpoint();
   sketch.support = null;
   sketch.constructionEdges = [];
-  dirty = true;
+  history.record(before);
   chooseSketch(sketch.id, 'select');
   rebuild();
 };
@@ -872,9 +1053,13 @@ function applyExtrusion(): void {
     depth: depth.valueAsNumber, reverse: reverse.checked,
     region: { signature: region.signature, area: region.area },
   };
+  if (feature && feature.operation === params.operation && feature.target === params.target
+    && feature.depth === params.depth && feature.reverse === params.reverse
+    && feature.region?.signature === params.region.signature && feature.region.area === params.region.area) return;
+  const before = checkpoint();
   if (feature) Object.assign(feature, params);
   else project.features.push({ kind: 'extrusion', id: newId(), sketch: sketch.id, ...params });
-  dirty = true;
+  history.record(before);
   extrude.textContent = 'Update';
   updateInspector();
   rebuild();
@@ -896,12 +1081,14 @@ unionSettings.onsubmit = event => {
   event.preventDefault();
   if (unionButton.disabled) return;
   const target = Number(unionTarget.value), source = Number(unionSource.value);
+  if (currentUnion?.target === target && currentUnion.source === source) return;
+  const before = checkpoint();
   if (currentUnion) Object.assign(currentUnion, { target, source });
   else {
     currentUnion = { kind: 'union', id: newId(), target, source };
     project.features.push(currentUnion);
   }
-  dirty = true;
+  history.record(before);
   currentId = undefined;
   pick = undefined;
   updateUnion();
@@ -915,11 +1102,8 @@ fileInput.onchange = async () => {
   if (!editorReady || !file) return;
   try {
     const next = readProject(await file.text());
-    if (dirty && !confirm('Discard unsaved changes?')) return;
-    opening = { request: ++requestId, project: next };
-    updateInspector();
-    show('Opening part…');
-    editorSend({ type: 'mircad:resolve', request: opening.request, sketches: next.sketches });
+    if (opening || (history.dirty && !confirm('Discard unsaved changes?'))) return;
+    beginOpen(next);
   } catch (error) {
     show(error instanceof Error ? error.message : String(error), true);
   }
@@ -927,7 +1111,7 @@ fileInput.onchange = async () => {
 save.onclick = () => {
   if (save.disabled) return;
   download(JSON.stringify(project), 'part.mircad', 'application/json');
-  dirty = false;
+  history.save();
 };
 exportStep.onclick = () => {
   if (solidRevision === undefined) return;

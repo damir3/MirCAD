@@ -97,7 +97,7 @@ export type EditorEvent =
   | { type: 'sketcher:ready' }
   | { type: 'sketcher:show-model' }
   | { type: 'sketcher:theme'; themeId: string }
-  | { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean }
+  | { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean }
   | { type: 'sketcher:resolved'; request: number; sketches: { id: number; state: SketchState }[] }
   | { type: 'sketcher:resolve-error'; request: number; message: string }
   | { type: 'sketcher:error'; message: string };

@@ -45,9 +45,14 @@ return to the app.
   Sketches can attach to extrusion caps or planar sides with a unique source
   edge. If the support disappears or splits ambiguously, MirCAD displays the
   last completed stage. Select a replacement face for the sketch or use XY.
-- **Save** writes the editable feature history to a `.mircad` file. **Open**
-  also accepts older single-body files. **Export STEP** writes all current
-  bodies as separately named solids in one STEP AP242 file.
+- In **Model**, use **Undo** and **Redo** to step through changes. Changes
+  made in **Sketch** are recorded as one step when you return to **Model**.
+- Pause an operation from its **Features** row to suppress it. Dependent
+  operations with unavailable inputs are marked **Blocked** while independent
+  operations rebuild. Use the same control to enable a suppressed operation.
+- **Save** writes the editable feature history and suppression states to a
+  `.mircad` file. **Open** also accepts older single-body files. **Export STEP**
+  writes all current bodies as separately named solids in one STEP AP242 file.
 
 ### Projected edges in a face sketch
 

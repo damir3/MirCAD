@@ -18,6 +18,7 @@ export interface SketchFeature {
 export interface ExtrusionFeature {
   kind: 'extrusion';
   id: number;
+  suppressed?: boolean;
   sketch: number;
   operation: Operation;
   target: number | null;
@@ -29,6 +30,7 @@ export interface ExtrusionFeature {
 export interface UnionFeature {
   kind: 'union';
   id: number;
+  suppressed?: boolean;
   target: number;
   source: number;
 }
@@ -44,14 +46,39 @@ export interface Project {
 
 export const emptyProject = (): Project => ({ format: 'mircad', version: 3, sketches: [], features: [] });
 
-/** Body IDs are the IDs of the extrusions that created them. Union keeps its target ID. */
-export function bodyIdsBefore(features: readonly Feature[], end: number): number[] {
-  const bodies = new Set<number>();
-  for (const feature of features.slice(0, end)) {
-    if (feature.kind === 'extrusion' && feature.operation === 'new') bodies.add(feature.id);
-    if (feature.kind === 'union' && bodies.has(feature.target)) bodies.delete(feature.source);
+/** Track the inputs available after each successfully scheduled operation. */
+export class FeatureChain {
+  readonly bodies = new Set<number>();
+  readonly extrusions = new Set<number>();
+
+  missingInput(feature: Feature, support?: FaceKey | null): string | undefined {
+    if (support && !this.extrusions.has(support.feature)) {
+      return `Supporting operation #${support.feature} is unavailable.`;
+    }
+    const target = feature.target;
+    if (target !== null && !this.bodies.has(target)) return `Target Body ${target} is unavailable.`;
+    if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `Body ${feature.source} is unavailable.`;
   }
-  return [...bodies];
+
+  add(feature: Feature): void {
+    if (feature.kind === 'union') {
+      this.bodies.delete(feature.source);
+    } else {
+      this.extrusions.add(feature.id);
+      if (feature.operation === 'new') this.bodies.add(feature.id);
+    }
+  }
+}
+
+export function bodyIdsBefore(project: Project, end: number): number[] {
+  const chain = new FeatureChain();
+  for (const feature of project.features.slice(0, end)) {
+    if (feature.suppressed) continue;
+    const support = feature.kind === 'extrusion'
+      ? project.sketches.find(sketch => sketch.id === feature.sketch)?.support : null;
+    if (!chain.missingInput(feature, support)) chain.add(feature);
+  }
+  return [...chain.bodies];
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -161,10 +188,14 @@ export function readProject(text: string): Project {
     const feature = object(value);
     const featureId = unique(feature.id);
     const kind = legacy ? 'extrusion' : feature.kind;
+    if (!legacy && feature.suppressed !== undefined && typeof feature.suppressed !== 'boolean') {
+      throw new Error('Invalid operation suppression state.');
+    }
+    const suppressed = !legacy && feature.suppressed === true ? true : undefined;
     if (kind === 'union') {
       const target = body(feature.target), source = body(feature.source);
       if (target === source) throw new Error('Union requires two different bodies.');
-      return { kind, id: featureId, target, source };
+      return { kind, id: featureId, target, source, suppressed };
     }
     if (kind !== 'extrusion') throw new Error('Invalid operation.');
     const sketchId = id(feature.sketch);
@@ -182,7 +213,7 @@ export function readProject(text: string): Project {
     else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
     extruded.add(sketchId);
     priorExtrusions.add(featureId);
-    return { kind, id: featureId, sketch: sketchId, operation, target,
+    return { kind, id: featureId, sketch: sketchId, operation, target, suppressed,
       depth: depth(feature.depth), reverse: feature.reverse, region: region(feature.region) };
   });
   if (sketches.some(sketch => sketch.support && !priorExtrusions.has(sketch.support.feature))) {

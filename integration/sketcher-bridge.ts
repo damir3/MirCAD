@@ -230,7 +230,7 @@ export function connectMirCAD({
     if (timer) {
       clearTimeout(timer);
       timer = 0;
-      publish(false);
+      publish(false, true);
     }
     send({ type: 'sketcher:show-model' });
   };
@@ -253,7 +253,13 @@ export function connectMirCAD({
     sketch.setFixedReferences(geometry.primitives);
     setReferenceGeometry(geometry);
     projection.setGeometry(geometry);
-    sketch.solve();
+    const wasRestoring = restoring;
+    restoring = true;
+    try {
+      sketch.solve();
+    } finally {
+      restoring = wasRestoring;
+    }
     redraw();
   }
   const projection = createProjectionControls(sketch, svg, viewport, redraw, constructionEdges => {
@@ -264,12 +270,12 @@ export function connectMirCAD({
     send({ type: 'sketcher:projection-types', session, constructionEdges, state });
   }, getHoveredId);
 
-  function publish(replaced: boolean): void {
+  function publish(replaced: boolean, edited = false): void {
     if (session === undefined) return;
     try {
       const state = sketchState(sketch, geometry.curves);
       projection.updateStatus(boundaryError ?? state.projectionError);
-      send({ type: 'sketcher:state', session, state, replaced });
+      send({ type: 'sketcher:state', session, state, replaced, edited });
     } catch (error) {
       send({ type: 'sketcher:error', message: String(error) });
     }
@@ -277,18 +283,21 @@ export function connectMirCAD({
   sketch.onChange(() => {
     if (restoring) return;
     clearTimeout(timer);
-    timer = window.setTimeout(() => { timer = 0; publish(false); }, 130);
+    timer = window.setTimeout(() => { timer = 0; publish(false, true); }, 130);
   });
   window.addEventListener('message', (event: MessageEvent<EditorRequest>) => {
     if (event.origin !== location.origin || event.source !== parent) return;
     const request = event.data;
     if (request?.type === 'mircad:projection') {
       if (session === request.session) {
+        const edited = Boolean(timer);
+        clearTimeout(timer);
+        timer = 0;
         boundary = request.edges;
         boundaryError = request.error;
         projection.show(request.supported, boundary, request.constructionEdges, request.error);
         setTypes(request.constructionEdges);
-        publish(false);
+        publish(false, edited);
       }
       return;
     }
