@@ -4,11 +4,19 @@ export type { FaceKey } from './sketchProtocol';
 
 export type Operation = 'new' | 'join' | 'cut';
 
+export type DatumAxis = 'XY' | 'XZ' | 'YZ';
+
+export interface DatumPlane {
+  axis: DatumAxis;
+  offset: number;
+}
+
 export type ModelStep =
   | {
       kind: 'extrusion';
       id: number;
       support: FaceKey | null;
+      plane?: DatumPlane;
       profile: Profile;
       depth: number;
       operation: Operation;

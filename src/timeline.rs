@@ -25,11 +25,41 @@ pub enum Operation {
     Cut,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DatumAxis {
+    Xy,
+    Xz,
+    Yz,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct DatumPlane {
+    pub axis: DatumAxis,
+    pub offset: f64,
+}
+
+impl DatumPlane {
+    fn frame(self) -> Result<Plane, String> {
+        if !self.offset.is_finite() {
+            return Err("Sketch plane offset must be finite.".into());
+        }
+        let mut plane = match self.axis {
+            DatumAxis::Xy => Plane::XY,
+            DatumAxis::Xz => Plane::XZ,
+            DatumAxis::Yz => Plane::YZ,
+        };
+        plane.origin = cross(plane.x, plane.y) * self.offset;
+        Ok(plane)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtrusionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
+    pub plane: Option<DatumPlane>,
     pub profile: Region2,
     pub depth: f64,
     pub operation: Operation,
@@ -209,9 +239,11 @@ impl Part {
         if !step.depth.is_finite() || step.depth <= 0.0 {
             return Err("Depth must be positive".into());
         }
-        let plane = match &step.support {
-            Some(key) => self.support(key)?.2.frame,
-            None => Plane::XY,
+        let plane = match (&step.support, step.plane) {
+            (Some(key), None) => self.support(key)?.2.frame,
+            (None, Some(datum)) => datum.frame()?,
+            (None, None) => Plane::XY,
+            (Some(_), Some(_)) => return Err("A face sketch cannot also use a datum plane.".into()),
         };
         let target = match step.operation {
             Operation::New => None,
@@ -684,6 +716,58 @@ mod tests {
     }
 
     #[test]
+    fn extrudes_offset_datum_planes_and_keeps_their_caps_as_sketch_supports() {
+        let end = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        for (axis, normal, inside) in [
+            (DatumAxis::Xy, Vec3::Z, Vec3::new(3.0, 4.0, 0.0)),
+            (DatumAxis::Xz, Vec3::Y, Vec3::new(3.0, 0.0, -4.0)),
+            (DatumAxis::Yz, Vec3::X, Vec3::new(0.0, 3.0, 4.0)),
+        ] {
+            for offset in [-7.5, 19.0] {
+                let base = Step::Extrusion(ExtrusionStep {
+                    id: 1,
+                    support: None,
+                    plane: Some(DatumPlane { axis, offset }),
+                    profile: rectangle(0.0, 0.0, 12.0, 10.0),
+                    depth: 5.0,
+                    operation: Operation::New,
+                    target: None,
+                    reverse: false,
+                    sides: vec![],
+                });
+                let join = Step::Extrusion(ExtrusionStep {
+                    id: 2,
+                    support: Some(end.clone()),
+                    plane: None,
+                    profile: rectangle(2.0, 3.0, 3.0, 3.0),
+                    depth: 2.0,
+                    operation: Operation::Join,
+                    target: Some(1),
+                    reverse: false,
+                    sides: vec![],
+                });
+                let part = Part::build(vec![base, join]).unwrap();
+                let solid = &part.body(1).unwrap().solid;
+                assert!((solid.volume().unwrap() - 618.0).abs() < 1e-3);
+                let joined = inside + normal * (offset + 6.0);
+                assert_eq!(
+                    solid
+                        .body
+                        .classify_point([joined.x, joined.y, joined.z])
+                        .unwrap(),
+                    PointClass::Inside
+                );
+                let projection = part.face_projection(&end).unwrap();
+                assert_eq!(projection.frame.origin, normal * (offset + 5.0));
+                assert!(!projection.edges.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn joins_and_cuts_on_stable_caps_after_base_depth_changes() {
         let top = FaceKey {
             feature: 1,
@@ -694,6 +778,7 @@ mod tests {
                 ExtrusionStep {
                     id: 1,
                     support: None,
+                    plane: None,
                     profile: rectangle(0.0, 0.0, 60.0, 40.0),
                     depth,
                     operation: Operation::New,
@@ -708,6 +793,7 @@ mod tests {
                 ExtrusionStep {
                     id: 2,
                     support: Some(top.clone()),
+                    plane: None,
                     profile: rectangle(40.0, 6.0, 12.0, 12.0),
                     depth: 5.0,
                     operation: Operation::Join,
@@ -718,6 +804,7 @@ mod tests {
                 ExtrusionStep {
                     id: 3,
                     support: Some(top.clone()),
+                    plane: None,
                     profile: rectangle(8.0, 8.0, 6.0, 6.0),
                     depth: 30.0,
                     operation: Operation::Cut,
@@ -767,6 +854,7 @@ mod tests {
         let base = ExtrusionStep {
             id: 1,
             support: None,
+            plane: None,
             profile: rectangle(0.0, 0.0, 60.0, 40.0),
             depth: 12.0,
             operation: Operation::New,
@@ -780,6 +868,7 @@ mod tests {
                 feature: 1,
                 role: "side:deleted".into(),
             }),
+            plane: None,
             profile: rectangle(8.0, 8.0, 6.0, 6.0),
             depth: 30.0,
             operation: Operation::Cut,
@@ -799,6 +888,7 @@ mod tests {
             let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
                 id: 1,
                 support: None,
+                plane: None,
                 profile: rectangle(0.0, 0.0, width, 40.0),
                 depth: 12.0,
                 operation: Operation::New,
@@ -863,6 +953,7 @@ mod tests {
         let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
             id: 1,
             support: None,
+            plane: None,
             profile,
             depth: 12.0,
             operation: Operation::New,
@@ -902,6 +993,7 @@ mod tests {
         Step::Extrusion(ExtrusionStep {
             id,
             support: None,
+            plane: None,
             profile,
             depth,
             operation: Operation::New,
@@ -915,6 +1007,7 @@ mod tests {
         Step::Extrusion(ExtrusionStep {
             id,
             support: Some(support),
+            plane: None,
             profile,
             depth: 30.0,
             operation: Operation::Cut,
@@ -1002,6 +1095,7 @@ mod tests {
             Step::Extrusion(ExtrusionStep {
                 id: 3,
                 support: Some(support),
+                plane: None,
                 profile: rectangle(26.0, 6.0, 2.0, 2.0),
                 depth: 6.0,
                 operation: Operation::Join,

@@ -25,9 +25,12 @@ return to the app.
 
 ## Model a part
 
-- **New Part** starts a blank document. **New Sketch** adds a sketch on XY or
-  on the selected planar face. You can also select a face and click
-  **New Sketch on Face** in the inspector.
+- **New Part** starts a blank document. **New Sketch** previews XY, XZ or YZ
+  with a signed offset in millimetres. Positive offsets move toward +Z, +Y
+  and +X respectively. Click **Create Sketch** to start drawing. Adjust the
+  plane or offset later in the sketch inspector to rebuild dependent features.
+- With a supported planar face selected, **New Sketch** starts a sketch on
+  that face. You can also click **New Sketch on Face** in the inspector.
 - Draw a closed contour, then use **Model** in the Sketcher header to return.
   Select **Extrude** to choose a profile and depth in the right-hand inspector.
   Use **New Solid** to add a body, or choose a **Target Body** for **Join** or
@@ -51,7 +54,7 @@ return to the app.
   operations with unavailable inputs are marked **Blocked** while independent
   operations rebuild. Use the same control to enable a suppressed operation.
 - **Save** writes the editable feature history and suppression states to a
-  `.mircad` file. **Open** also accepts older single-body files. **Export STEP**
+  `.mircad` file. **Open** also accepts versions 1–3. **Export STEP**
   writes all current bodies as separately named solids in one STEP AP242 file.
 
 ### Projected edges in a face sketch

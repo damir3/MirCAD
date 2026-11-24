@@ -1,12 +1,18 @@
 import {
   Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, EdgesGeometry, GridHelper, Group,
   HemisphereLight, LineBasicMaterial, LineDashedMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Points, PointsMaterial,
-  PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
+  DoubleSide, Matrix4, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import type { BodyPick, DisplayBody, DisplaySketch, ModelMesh } from './modelProtocol';
+import type { BodyPick, DisplayBody, DisplaySketch, ModelMesh, SketchPlane } from './modelProtocol';
 import type { Coordinates } from './sketchProtocol';
+
+function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): boolean {
+  if (a === b) return true;
+  return Boolean(a && b && a.x_dir === b.x_dir && a.y_dir === b.y_dir
+    && a.origin.every((value, i) => value === b.origin[i]));
+}
 
 export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect: (pick: BodyPick | undefined) => void) {
   let theme = initialTheme;
@@ -59,6 +65,18 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
   highlightedLines.opacity = 1;
   highlightedConstruction.opacity = 1;
   highlightedPoints.size = 6;
+  let datumPlane: SketchPlane | undefined;
+  const datumGeometry = new PlaneGeometry(1, 1);
+  const datumFill = new Mesh(datumGeometry, new MeshBasicMaterial({
+    side: DoubleSide, transparent: true, opacity: 0.12, depthWrite: false,
+  }));
+  const datumOutline = new LineSegments(new EdgesGeometry(datumGeometry), new LineBasicMaterial({
+    transparent: true, opacity: 0.8, depthWrite: false,
+  }));
+  const datum = new Group();
+  datum.visible = false;
+  datum.add(datumFill, datumOutline);
+  scene.add(datum);
   const hoverOverlay = makeOverlay(0.44);
   const selectedOverlay = makeOverlay(0.72);
   let hovered: BodyPick | undefined;
@@ -199,6 +217,28 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     return bounds;
   }
 
+  function syncDatumPlane(): void {
+    if (!datumPlane) return;
+    const bounds = contentBounds();
+    const origin = new Vector3(...datumPlane.origin);
+    const u = new Vector3(...datumPlane.x_dir);
+    const v = new Vector3(...datumPlane.y_dir);
+    const normal = new Vector3().crossVectors(u, v);
+    const center = bounds.getCenter(new Vector3()).sub(origin);
+    const size = bounds.isEmpty() ? 55 : Math.max(20, 1.1 * bounds.getSize(new Vector3()).length());
+    datum.position.copy(origin).addScaledVector(u, center.dot(u)).addScaledVector(v, center.dot(v));
+    datum.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(u, v, normal));
+    datum.scale.set(size, size, 1);
+  }
+
+  function setDatumPlane(plane: SketchPlane | undefined): void {
+    if (samePlane(datumPlane, plane)) return;
+    datumPlane = plane;
+    datum.visible = Boolean(plane);
+    syncDatumPlane();
+    render();
+  }
+
   function resetGrid(): void {
     if (grid) {
       scene.remove(grid);
@@ -217,6 +257,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
 
   function fit(): void {
     const bounds = contentBounds();
+    if (datum.visible) bounds.expandByObject(datum);
     const center = bounds.getCenter(new Vector3());
     const extent = bounds.isEmpty() ? 60 : Math.max(1, bounds.getSize(new Vector3()).length());
     const verticalHalfAngle = Math.PI * camera.fov / 360;
@@ -261,6 +302,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
 
   function clear(): void {
     releaseModels();
+    syncDatumPlane();
     resetGrid();
     render();
   }
@@ -289,6 +331,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
       scene.add(surface, edges);
     }
     syncSelection();
+    syncDatumPlane();
     resetGrid();
     if (refit) fit();
     else render();
@@ -348,7 +391,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     }
     for (const drawing of drawings) {
       const view = sketches.get(drawing.id);
-      if (view?.data.drawing === drawing.drawing && view.data.plane === drawing.plane
+      if (view?.data.drawing === drawing.drawing && samePlane(view.data.plane, drawing.plane)
         && view.data.projection === drawing.projection && view.data.constructionEdges === drawing.constructionEdges) continue;
       if (view) disposeSketch(view);
       sketches.set(drawing.id, makeSketch(drawing));
@@ -357,6 +400,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     if (!changed) return;
     syncVisibility();
     syncSelection();
+    syncDatumPlane();
     if (wasEmpty && !contentBounds().isEmpty()) {
       resetGrid();
       fit();
@@ -380,6 +424,7 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     hiddenSketches = sketchesHidden;
     syncVisibility();
     syncFaceHighlights();
+    syncDatumPlane();
     render();
     scheduleHover();
   }
@@ -421,11 +466,13 @@ export function createViewport(host: HTMLElement, initialTheme: Theme, onSelect:
     selectedEdges.color.set(theme.canvas.primary);
     hoverOverlay.surface.material.color.set(theme.canvas.selectedHover);
     selectedOverlay.surface.material.color.set(theme.canvas.primary);
+    datumFill.material.color.set(theme.canvas.primary);
+    datumOutline.material.color.set(theme.canvas.primary);
     for (const paint of [sketchLines, sketchConstruction, sketchPoints]) paint.color.set(theme.canvas.primary);
     for (const paint of [highlightedLines, highlightedConstruction, highlightedPoints]) paint.color.set(theme.canvas.selected);
     resetGrid();
     render();
   }
 
-  return { clear, fit, update, updateSketches, setSelection, setVisibility, setTheme };
+  return { clear, fit, update, updateSketches, setSelection, setVisibility, setDatumPlane, setTheme };
 }

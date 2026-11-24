@@ -2,7 +2,7 @@ mod model;
 mod probe;
 mod timeline;
 
-pub use timeline::{ExtrusionStep, FaceKey, Operation, Part, Step};
+pub use timeline::{DatumAxis, DatumPlane, ExtrusionStep, FaceKey, Operation, Part, Step};
 
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};

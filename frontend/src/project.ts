@@ -1,4 +1,4 @@
-import type { FaceKey, Operation } from './modelProtocol';
+import type { DatumPlane, FaceKey, Operation } from './modelProtocol';
 import type { PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -10,6 +10,7 @@ export interface SketchFeature {
   id: number;
   name: string;
   support: FaceKey | null;
+  plane?: DatumPlane;
   snapshot: unknown;
   links: PointLink[];
   constructionEdges: string[];
@@ -39,12 +40,12 @@ export type Feature = ExtrusionFeature | UnionFeature;
 
 export interface Project {
   format: 'mircad';
-  version: 3;
+  version: 4;
   sketches: SketchFeature[];
   features: Feature[];
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 3, sketches: [], features: [] });
+export const emptyProject = (): Project => ({ format: 'mircad', version: 4, sketches: [], features: [] });
 
 /** Track the inputs available after each successfully scheduled operation. */
 export class FeatureChain {
@@ -119,6 +120,14 @@ function region(value: unknown): RegionRef | null {
   return { signature: data.signature, area: data.area };
 }
 
+function readPlane(value: unknown): DatumPlane {
+  const { axis, offset } = object(value);
+  if ((axis !== 'XY' && axis !== 'XZ' && axis !== 'YZ') || typeof offset !== 'number' || !Number.isFinite(offset)) {
+    throw new Error('Invalid sketch plane.');
+  }
+  return { axis, offset };
+}
+
 function readLinks(value: unknown): PointLink[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error('Invalid projected edge links.');
@@ -151,7 +160,7 @@ export function readProject(text: string): Project {
   }
   const legacy = data.version === 2;
   const entries = legacy ? data.extrusions : data.features;
-  if ((!legacy && data.version !== 3) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
+  if ((!legacy && data.version !== 3 && data.version !== 4) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
     throw new Error('Unsupported MirCAD file version.');
   }
   const allIds = new Set<number>();
@@ -165,6 +174,8 @@ export function readProject(text: string): Project {
     const sketch = object(value);
     const reference = sketch.support === null ? null : object(sketch.support);
     if (reference && typeof reference.role !== 'string') throw new Error('Invalid supporting face.');
+    const plane = sketch.plane === undefined ? undefined : readPlane(sketch.plane);
+    if (reference && plane) throw new Error('A face sketch cannot also use a datum plane.');
     const construction = sketch.constructionEdges ?? [];
     if (!Array.isArray(construction) || construction.some(key => typeof key !== 'string')) {
       throw new Error('Invalid projected edge type.');
@@ -172,7 +183,7 @@ export function readProject(text: string): Project {
     return {
       constructionEdges: [...new Set(construction)] as string[],
       id: unique(sketch.id), name: name(sketch.name), snapshot: snapshot(sketch.snapshot), links: readLinks(sketch.links),
-      support: reference ? { feature: id(reference.feature), role: reference.role as string } : null,
+      support: reference ? { feature: id(reference.feature), role: reference.role as string } : null, plane,
     };
   });
   const extruded = new Set<number>();
