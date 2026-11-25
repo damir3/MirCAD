@@ -4,6 +4,9 @@ import {
   DoubleSide, Matrix4, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
 import type { BodyPick, DatumAxis, DisplayBody, DisplaySketch, ModelMesh, SketchPlane } from './modelProtocol';
@@ -14,12 +17,44 @@ export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude';
 export type SketchPickTarget =
   | { kind: 'plane'; axis: DatumAxis }
   | { kind: 'face'; pick: BodyPick };
-export type ExtrudePickTarget =
-  | { kind: 'profile'; sketchId: number; regionIndex: number }
-  | { kind: 'face'; pick: BodyPick };
+export type ProfilePick = { kind: 'profile'; sketchId: number; regionIndex: number };
+export type ModelPickTarget = ProfilePick | { kind: 'face'; pick: BodyPick };
+export type SketchRegionSelection = number | 'all';
 
-const ORIGIN_PLANE_PX = 100;
+const ORIGIN_PLANE_PX = 200;
+const ORIGIN_PLANE_RENDER_ORDER = 10;
 const ORIGIN_AXES: readonly DatumAxis[] = ['XY', 'XZ', 'YZ'];
+const originLabelPositions: Record<DatumAxis, [number, number, number]> = {
+  XY: [0.36, -0.36, 0],
+  XZ: [-0.36, 0, 0.36],
+  YZ: [0, 0.36, 0.36],
+};
+
+type SketchRegionView = {
+  index: number;
+  mesh: Mesh<BufferGeometry, MeshBasicMaterial>;
+  outline?: LineSegments2 | null;
+};
+
+function boundaryPositions(geometry: BufferGeometry): Float32Array {
+  // Edges shared by triangles of the same face are internal to its contour.
+  const edges = new EdgesGeometry(geometry, 180);
+  const positions = edges.getAttribute('position').array as Float32Array;
+  edges.dispose();
+  return positions;
+}
+
+function highlightOutlineMaterial(): LineMaterial {
+  return new LineMaterial({
+    linewidth: 2.5, transparent: true, depthWrite: false, alphaToCoverage: true,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+  });
+}
+
+function halfSpaceOrder(coordinate: number, viewer: number): number {
+  if (coordinate === 0) return 1;
+  return (coordinate > 0) === (viewer >= 0) ? 2 : 0;
+}
 
 function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): boolean {
   if (a === b) return true;
@@ -30,9 +65,9 @@ function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): bool
 export function createViewport(
   host: HTMLElement,
   initialTheme: Theme,
-  onSelect: (pick: BodyPick | undefined) => void,
+  onSelect: (target: ModelPickTarget | undefined) => void,
   onSketchPick: (target: SketchPickTarget) => void,
-  onExtrudePick: (target: ExtrudePickTarget) => void,
+  onExtrudePick: (target: ModelPickTarget) => void,
   onExtrudeDistance: (signedDistance: number, commit: boolean) => void,
   onExtrudeTaper: (taperAngle: number, commit: boolean) => void,
 ) {
@@ -40,6 +75,7 @@ export function createViewport(
   let selection: BodyPick | undefined;
   let pickMode: ViewportPickMode = 'select';
   let selectedSketch: number | undefined;
+  let selectedRegions: SketchRegionSelection | undefined;
   let bodiesVisible = true;
   let sketchesVisible = true;
   let hiddenBodies: ReadonlySet<number> = new Set();
@@ -67,6 +103,7 @@ export function createViewport(
     edges: LineSegments<BufferGeometry, LineBasicMaterial>;
     mesh: ModelMesh;
     faceTriangles: Map<number, number[]>;
+    faceBoundaries: Map<number, Float32Array>;
     sketchableFaces: ReadonlySet<number>;
   }>();
   const sketches = new Map<number, {
@@ -75,20 +112,22 @@ export function createViewport(
     lines: LineSegments<BufferGeometry, LineBasicMaterial>;
     construction: LineSegments<BufferGeometry, LineDashedMaterial>;
     points: Points<BufferGeometry, PointsMaterial>;
-    profiles: Mesh<BufferGeometry, MeshBasicMaterial>[];
+    profiles: SketchRegionView[];
   }>();
   const profileIdleMaterial = new MeshBasicMaterial({
     side: DoubleSide, transparent: true, opacity: 0.16, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
   });
   const profileHoverMaterial = new MeshBasicMaterial({
-    side: DoubleSide, transparent: true, opacity: 0.44, depthWrite: false,
+    side: DoubleSide, transparent: true, opacity: 0.50, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   const profileSelectedMaterial = new MeshBasicMaterial({
-    side: DoubleSide, transparent: true, opacity: 0.34, depthWrite: false,
+    side: DoubleSide, transparent: true, opacity: 0.64, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
+  const profileOutlineMaterial = highlightOutlineMaterial();
+  const faceOutlineMaterial = highlightOutlineMaterial();
   const sketchLines = new LineBasicMaterial({ transparent: true, opacity: 0.9, depthTest: false, depthWrite: false });
   const sketchConstruction = new LineDashedMaterial({ transparent: true, opacity: 0.65,
     depthTest: false, depthWrite: false, dashSize: 1.6, gapSize: 0.8 });
@@ -112,37 +151,55 @@ export function createViewport(
   datum.visible = false;
   datum.add(datumFill, datumOutline);
   scene.add(datum);
-  const originPlaneGeometry = new PlaneGeometry(1, 1);
-  const originOutlineGeometry = new EdgesGeometry(originPlaneGeometry);
+  const originQuadrantGeometry = new PlaneGeometry(0.5, 0.5);
+  const originOutlineGeometry = new EdgesGeometry(originQuadrantGeometry);
   const originPlanes = new Group();
   originPlanes.visible = false;
   scene.add(originPlanes);
   const originPlaneViews = ORIGIN_AXES.map(axis => {
-    const fill = new Mesh(originPlaneGeometry, new MeshBasicMaterial({
-      side: DoubleSide, transparent: true, opacity: 0.15, depthTest: false, depthWrite: false,
+    const fillMaterial = new MeshBasicMaterial({
+      side: DoubleSide, transparent: true, depthTest: false, depthWrite: false,
+    });
+    const outlineMaterial = new LineBasicMaterial({
+      transparent: true, depthTest: false, depthWrite: false,
+    });
+    const quadrants = [-0.25, 0.25].flatMap(u => [-0.25, 0.25].map(v => {
+      const fill = new Mesh(originQuadrantGeometry, fillMaterial);
+      fill.userData.axis = axis;
+      if (axis === 'XZ') {
+        fill.rotation.x = Math.PI / 2;
+        fill.position.set(u, 0, v);
+      } else if (axis === 'YZ') {
+        fill.rotation.y = -Math.PI / 2;
+        fill.position.set(0, v, u);
+      } else {
+        fill.position.set(u, v, 0);
+      }
+      const outline = new LineSegments(originOutlineGeometry, outlineMaterial);
+      outline.rotation.copy(fill.rotation);
+      outline.position.copy(fill.position);
+      originPlanes.add(fill, outline);
+      return { fill, outline };
     }));
-    fill.userData.axis = axis;
-    const outline = new LineSegments(originOutlineGeometry, new LineBasicMaterial({
-      transparent: true, opacity: 0.78, depthTest: false, depthWrite: false,
-    }));
-    if (axis === 'XZ') fill.rotation.x = outline.rotation.x = Math.PI / 2;
-    else if (axis === 'YZ') fill.rotation.y = outline.rotation.y = -Math.PI / 2;
     const labelMaterial = new SpriteMaterial({
       transparent: true, opacity: 0.85, depthTest: false, depthWrite: false,
     });
     const label = new Sprite(labelMaterial);
-    label.scale.set(0.28, 0.175, 1);
-    originPlanes.add(fill, outline, label);
-    return { axis, fill, outline, label, labelMaterial };
+    label.userData.axis = axis;
+    label.position.set(...originLabelPositions[axis]);
+    label.scale.set(28 / ORIGIN_PLANE_PX, 17.5 / ORIGIN_PLANE_PX, 1);
+    label.renderOrder = ORIGIN_PLANE_RENDER_ORDER + 2 * 27;
+    originPlanes.add(label);
+    return { axis, quadrants, fillMaterial, outlineMaterial, label, labelMaterial };
   });
-  const originPlaneMeshes = originPlaneViews.map(view => view.fill);
-  const originSigns = { x: 1, y: -1, z: 1 };
-  const viewDirection = new Vector3();
-  const hoverOverlay = makeOverlay(0.44);
-  const selectedOverlay = makeOverlay(0.72);
+  const originPlaneQuadrants = originPlaneViews.flatMap(view => view.quadrants);
+  const originPlaneMeshes = originPlaneQuadrants.map(quadrant => quadrant.fill);
+  const originPlaneLabels = originPlaneViews.map(view => view.label);
+  const hoverOverlay = makeOverlay(0.48);
+  const selectedOverlay = makeOverlay(0.85);
   let hovered: BodyPick | undefined;
   let hoveredPlane: DatumAxis | undefined;
-  let hoveredProfile: { sketchId: number; regionIndex: number } | undefined;
+  let hoveredProfile: ProfilePick | undefined;
   let grid: GridHelper | undefined;
   const raycaster = new Raycaster();
   let pointerStart: { id: number; x: number; y: number } | undefined;
@@ -177,51 +234,33 @@ export function createViewport(
     return texture;
   }
 
-  function alignOriginPlanes(): void {
-    if (camera.position.x !== 0) originSigns.x = camera.position.x > 0 ? 1 : -1;
-    if (camera.position.y !== 0) originSigns.y = camera.position.y > 0 ? 1 : -1;
-    if (camera.position.z !== 0) originSigns.z = camera.position.z > 0 ? 1 : -1;
-    for (const view of originPlaneViews) {
-      if (view.axis === 'XY') {
-        view.fill.position.set(0.5 * originSigns.x, 0.5 * originSigns.y, 0);
-        view.label.position.set(0.76 * originSigns.x, 0.76 * originSigns.y, 0);
-      } else if (view.axis === 'XZ') {
-        view.fill.position.set(0.5 * originSigns.x, 0, 0.5 * originSigns.z);
-        view.label.position.set(0.76 * originSigns.x, 0, 0.76 * originSigns.z);
-      } else {
-        view.fill.position.set(0, 0.5 * originSigns.y, 0.5 * originSigns.z);
-        view.label.position.set(0, 0.76 * originSigns.y, 0.76 * originSigns.z);
-      }
-      view.outline.position.copy(view.fill.position);
+  function syncOriginPlanes(): void {
+    const height = host.clientHeight;
+    if (!originPlanes.visible || !height) return;
+    camera.updateMatrixWorld();
+    const depth = Math.max(camera.near, -camera.matrixWorldInverse.elements[14]);
+    const worldUnitsPerPixel = (2 * depth) / (height * camera.projectionMatrix.elements[5]);
+    originPlanes.scale.setScalar(ORIGIN_PLANE_PX * worldUnitsPerPixel);
+    originPlanes.updateMatrixWorld(true);
+    // The axes split the quadrants into half-spaces. Draw the far side of each
+    // split, its plane, then the near side so intersecting fills blend in order.
+    const viewer = camera.position;
+    for (const { fill, outline } of originPlaneQuadrants) {
+      const { x, y, z } = fill.position;
+      const order = 9 * halfSpaceOrder(x, viewer.x) + 3 * halfSpaceOrder(y, viewer.y) + halfSpaceOrder(z, viewer.z);
+      fill.renderOrder = ORIGIN_PLANE_RENDER_ORDER + 2 * order;
+      outline.renderOrder = fill.renderOrder + 1;
     }
   }
 
-  function syncOriginPlanes(): void {
-    if (!originPlanes.visible) return;
-    const height = host.clientHeight;
-    if (!height) return;
-    camera.updateMatrixWorld();
-    alignOriginPlanes();
-    camera.getWorldDirection(viewDirection);
-    const depth = -camera.position.dot(viewDirection);
-    const effectiveDepth = depth > camera.near ? depth : Math.max(camera.near * 10, camera.position.length());
-    const worldHeight = 2 * effectiveDepth * Math.tan(Math.PI * camera.fov / 360);
-    const size = ORIGIN_PLANE_PX * worldHeight / height;
-    originPlanes.scale.setScalar(size);
-    originPlanes.updateMatrixWorld(true);
-  }
-
   function syncOriginPlaneStyles(): void {
-    const idleFillOpacity = theme.colorScheme === 'dark' ? 0.2 : 0.15;
-    const hoverFillOpacity = theme.colorScheme === 'dark' ? 0.42 : 0.36;
+    const idleFillOpacity = theme.colorScheme === 'dark' ? 0.3 : 0.26;
+    const hoverFillOpacity = theme.colorScheme === 'dark' ? 0.52 : 0.46;
     for (const view of originPlaneViews) {
       const active = pickMode === 'sketch' && hoveredPlane === view.axis;
-      view.fill.material.opacity = active ? hoverFillOpacity : idleFillOpacity;
-      view.outline.material.opacity = active ? 1 : 0.78;
+      view.fillMaterial.opacity = active ? hoverFillOpacity : idleFillOpacity;
+      view.outlineMaterial.opacity = active ? 1 : 0.78;
       view.labelMaterial.opacity = active ? 1 : 0.85;
-      view.fill.renderOrder = active ? 12 : 10;
-      view.outline.renderOrder = active ? 13 : 11;
-      view.label.renderOrder = active ? 15 : 14;
     }
   }
 
@@ -235,7 +274,7 @@ export function createViewport(
       return;
     }
     const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined))
-      || (pickMode === 'extrude' && (hoveredProfile !== undefined || hovered !== undefined));
+      || (pickMode === 'extrude' && hovered !== undefined) || hoveredProfile !== undefined;
     renderer.domElement.style.cursor = interactive ? 'pointer' : '';
   }
 
@@ -247,23 +286,43 @@ export function createViewport(
   }
 
   function syncProfileHighlights(): boolean {
-    const showProfiles = pickMode === 'extrude';
-    const selected = extrudeGizmo.getState()?.selectedProfiles ?? [];
+    const extruding = pickMode === 'extrude';
+    const selecting = pickMode === 'select';
+    const extrudeProfiles = extrudeGizmo.getState()?.selectedProfiles ?? [];
     let changed = false;
     for (const view of sketches.values()) {
-      for (const mesh of view.profiles) {
-        if (mesh.visible !== showProfiles) {
-          mesh.visible = showProfiles;
+      for (const profile of view.profiles) {
+        const { mesh } = profile;
+        const ref = { sketchId: view.data.id, regionIndex: profile.index };
+        const isSel = extruding ? extrudeProfiles.some(entry => sameProfilePick(entry, ref))
+          : selecting && ref.sketchId === selectedSketch && (selectedRegions === 'all' || selectedRegions === ref.regionIndex);
+        const isHov = (extruding || selecting) && !isSel && sameProfilePick(hoveredProfile, ref);
+        const highlighted = isSel || isHov;
+        const visible = extruding || highlighted;
+        if (mesh.visible !== visible) {
+          mesh.visible = visible;
           changed = true;
         }
-        const ref = { sketchId: mesh.userData.sketchId as number, regionIndex: mesh.userData.regionIndex as number };
-        const isSel = showProfiles && selected.some(entry => sameProfilePick(entry, ref));
-        const isHov = showProfiles && !isSel && sameProfilePick(hoveredProfile, ref);
         const targetMat = isSel ? profileSelectedMaterial : isHov ? profileHoverMaterial : profileIdleMaterial;
-        const targetOrder = isSel || isHov ? 5 : 2;
+        const targetOrder = highlighted ? 5 : 2;
         if (mesh.material !== targetMat || mesh.renderOrder !== targetOrder) {
           mesh.material = targetMat;
           mesh.renderOrder = targetOrder;
+          changed = true;
+        }
+        if (highlighted && profile.outline === undefined) {
+          const positions = boundaryPositions(mesh.geometry);
+          profile.outline = positions.length
+            ? new LineSegments2(new LineSegmentsGeometry().setPositions(positions), profileOutlineMaterial)
+            : null;
+          if (profile.outline) {
+            profile.outline.renderOrder = 8;
+            mesh.add(profile.outline);
+            changed = true;
+          }
+        }
+        if (profile.outline && profile.outline.visible !== highlighted) {
+          profile.outline.visible = highlighted;
           changed = true;
         }
       }
@@ -295,7 +354,7 @@ export function createViewport(
     return dist <= 1e-2;
   }
 
-  function isTargetCompatibleWithExtrudePlane(target: ExtrudePickTarget): boolean {
+  function isTargetCompatibleWithExtrudePlane(target: ModelPickTarget): boolean {
     const activePlane = extrudeGizmo.getState()?.plane;
     if (!activePlane) return true;
     if (target.kind === 'profile') {
@@ -305,7 +364,7 @@ export function createViewport(
     return isSketchableFace(target.pick) && faceCoplanarWithPlane(target.pick, activePlane);
   }
 
-  function pickExtrudeTargetAt(x: number, y: number): ExtrudePickTarget | undefined {
+  function pickModelTargetAt(x: number, y: number): ModelPickTarget | undefined {
     const pointer = pointerNdc(x, y);
     if (!pointer) return;
     camera.updateMatrixWorld();
@@ -314,9 +373,8 @@ export function createViewport(
     const profileMeshes: Mesh[] = [];
     for (const view of sketches.values()) {
       if (!view.group.visible) continue;
-      for (const mesh of view.profiles) {
-        if (mesh.visible) profileMeshes.push(mesh);
-      }
+      // Idle regions are still pickable in Select even when their fill is hidden.
+      for (const { mesh } of view.profiles) profileMeshes.push(mesh);
     }
     const profileHit = profileMeshes.length ? raycaster.intersectObjects(profileMeshes, false)[0] : undefined;
 
@@ -348,8 +406,11 @@ export function createViewport(
     const surface = new Mesh(new BufferGeometry(), material);
     surface.visible = false;
     surface.renderOrder = 1;
-    scene.add(surface);
-    return { surface, signature: '' };
+    const outline = new LineSegments2(new LineSegmentsGeometry(), faceOutlineMaterial);
+    outline.visible = false;
+    outline.renderOrder = 3;
+    scene.add(surface, outline);
+    return { surface, outline, signature: '' };
   }
 
   function samePick(a: BodyPick | undefined, b: BodyPick | undefined): boolean {
@@ -368,7 +429,8 @@ export function createViewport(
     if (!pointer) return;
     syncOriginPlanes();
     raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObjects(originPlaneMeshes, false)[0];
+    const hit = raycaster.intersectObjects(originPlaneLabels, false)[0]
+      ?? raycaster.intersectObjects(originPlaneMeshes, false)[0];
     return hit?.object.userData.axis as DatumAxis | undefined;
   }
 
@@ -389,25 +451,30 @@ export function createViewport(
   }
 
   function paintOverlays(overlay: typeof hoverOverlay, picks: readonly BodyPick[]): boolean {
-    const groups: { model: NonNullable<ReturnType<typeof models.get>>; triangles: number[]; key: string }[] = [];
+    const groups: { model: NonNullable<ReturnType<typeof models.get>>; face: number; triangles: number[]; key: string }[] = [];
     for (const pick of picks) {
       const model = models.get(pick.body);
       if (pick.face === undefined || !model?.surface.visible) continue;
       const triangles = model.faceTriangles.get(pick.face);
-      if (triangles?.length) groups.push({ model, triangles, key: `${pick.body}:${pick.face}` });
+      if (triangles?.length) groups.push({ model, face: pick.face, triangles, key: `${pick.body}:${pick.face}` });
     }
     const signature = groups.map(g => g.key).join(',');
     if (overlay.signature === signature) return false;
-    const { surface } = overlay;
+    const { surface, outline } = overlay;
     surface.geometry.dispose();
     surface.geometry = new BufferGeometry();
     surface.visible = groups.length > 0;
+    outline.geometry.dispose();
+    outline.geometry = new LineSegmentsGeometry();
+    outline.visible = false;
     overlay.signature = signature;
     if (groups.length) {
       const totalTriangles = groups.reduce((sum, g) => sum + g.triangles.length, 0);
       const vertices = new Float32Array(totalTriangles * 9);
+      const boundaries: Float32Array[] = [];
       let offset = 0;
-      for (const { model, triangles } of groups) {
+      for (const { model, face, triangles } of groups) {
+        const start = offset;
         const { indices, positions } = model.mesh;
         for (const index of triangles) {
           for (let i = 0; i < 3; i++) {
@@ -417,8 +484,27 @@ export function createViewport(
             vertices[offset++] = positions[point + 2];
           }
         }
+        let boundary = model.faceBoundaries.get(face);
+        if (!boundary) {
+          const geometry = new BufferGeometry();
+          geometry.setAttribute('position', new BufferAttribute(vertices.subarray(start, offset), 3));
+          boundary = boundaryPositions(geometry);
+          model.faceBoundaries.set(face, boundary);
+          geometry.dispose();
+        }
+        boundaries.push(boundary);
       }
       surface.geometry.setAttribute('position', new BufferAttribute(vertices, 3));
+      const outlineVertices = new Float32Array(boundaries.reduce((sum, boundary) => sum + boundary.length, 0));
+      offset = 0;
+      for (const boundary of boundaries) {
+        outlineVertices.set(boundary, offset);
+        offset += boundary.length;
+      }
+      if (outlineVertices.length) {
+        outline.geometry.setPositions(outlineVertices);
+        outline.visible = true;
+      }
     }
     return true;
   }
@@ -466,34 +552,15 @@ export function createViewport(
           const candidate = pickAt(x, y);
           hovered = isSketchableFace(candidate) ? candidate : undefined;
         }
-      } else if (pickMode === 'extrude') {
-        hoveredPlane = undefined;
-        const ndc = pointerNdc(x, y);
-        if (ndc && extrudeGizmo.isArrowHit(ndc)) {
-          arrowChanged = extrudeGizmo.setArrowHovered(true);
-          hoveredProfile = undefined;
-          hovered = undefined;
-        } else {
-          arrowChanged = extrudeGizmo.setArrowHovered(false);
-          const target = pickExtrudeTargetAt(x, y);
-          if (target && isTargetCompatibleWithExtrudePlane(target)) {
-            if (target.kind === 'profile') {
-              hoveredProfile = { sketchId: target.sketchId, regionIndex: target.regionIndex };
-              hovered = undefined;
-            } else {
-              hoveredProfile = undefined;
-              hovered = target.pick;
-            }
-          } else {
-            hoveredProfile = undefined;
-            hovered = undefined;
-          }
-        }
       } else {
-        arrowChanged = extrudeGizmo.setArrowHovered(false);
         hoveredPlane = undefined;
-        hoveredProfile = undefined;
-        hovered = pickAt(x, y);
+        const ndc = pickMode === 'extrude' ? pointerNdc(x, y) : undefined;
+        const overArrow = Boolean(ndc && extrudeGizmo.isArrowHit(ndc));
+        arrowChanged = extrudeGizmo.setArrowHovered(overArrow);
+        const target = overArrow ? undefined : pickModelTargetAt(x, y);
+        const hit = target && (pickMode === 'select' || isTargetCompatibleWithExtrudePlane(target)) ? target : undefined;
+        hoveredProfile = hit?.kind === 'profile' ? hit : undefined;
+        hovered = hit?.kind === 'face' ? hit.pick : undefined;
       }
       const planeChanged = hoveredPlane !== previousPlane;
       const profileChanged = !sameProfilePick(hoveredProfile, previousProfile);
@@ -583,11 +650,10 @@ export function createViewport(
         }
         const bodyPick = pickAt(event.clientX, event.clientY);
         if (bodyPick) onSketchPick({ kind: 'face', pick: bodyPick });
-      } else if (pickMode === 'extrude') {
-        const target = pickExtrudeTargetAt(event.clientX, event.clientY);
-        if (target) onExtrudePick(target);
       } else {
-        onSelect(pickAt(event.clientX, event.clientY));
+        const target = pickModelTargetAt(event.clientX, event.clientY);
+        if (pickMode === 'select') onSelect(target);
+        else if (target) onExtrudePick(target);
       }
     }
   });
@@ -685,13 +751,14 @@ export function createViewport(
   setTheme(theme);
   fit();
 
-  function releaseModels(): void {
-    for (const { surface, edges } of models.values()) {
+  function releaseModels(keep?: ReadonlySet<number>): void {
+    for (const [id, { surface, edges }] of models) {
+      if (keep?.has(id)) continue;
       scene.remove(surface, edges);
       surface.geometry.dispose();
       edges.geometry.dispose();
+      models.delete(id);
     }
-    models.clear();
     hovered = undefined;
     syncFaceHighlights();
   }
@@ -704,8 +771,9 @@ export function createViewport(
   }
 
   function update(bodies: DisplayBody[], refit: boolean): void {
-    releaseModels();
+    releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
     for (const { id, mesh, faces } of bodies) {
+      if (!mesh) continue;
       const geometry = new BufferGeometry();
       geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
       geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
@@ -727,7 +795,7 @@ export function createViewport(
       faces.forEach((face, index) => {
         if (face) sketchableFaces.add(index);
       });
-      models.set(id, { surface, edges, mesh, faceTriangles, sketchableFaces });
+      models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), sketchableFaces });
       scene.add(surface, edges);
     }
     syncSelection();
@@ -743,7 +811,10 @@ export function createViewport(
     view.lines.geometry.dispose();
     view.construction.geometry.dispose();
     view.points.geometry.dispose();
-    for (const mesh of view.profiles) mesh.geometry.dispose();
+    for (const { mesh, outline } of view.profiles) {
+      mesh.geometry.dispose();
+      outline?.geometry.dispose();
+    }
   }
 
   function makeSketch(data: DisplaySketch) {
@@ -774,7 +845,7 @@ export function createViewport(
     const lines = new LineSegments(makeGeometry(linePositions), sketchLines);
     const construction = new LineSegments(makeGeometry(dashedPositions), sketchConstruction).computeLineDistances();
     const points = new Points(makeGeometry(pointPositions), sketchPoints);
-    const profiles: Mesh<BufferGeometry, MeshBasicMaterial>[] = [];
+    const profiles: SketchRegionView[] = [];
     for (const region of data.regions ?? []) {
       const geom = profileToWorldGeometry(data.plane, region.profile);
       if (!geom) continue;
@@ -782,10 +853,10 @@ export function createViewport(
       mesh.userData = { sketchId: data.id, regionIndex: region.index };
       mesh.visible = pickMode === 'extrude';
       mesh.renderOrder = 2;
-      profiles.push(mesh);
+      profiles.push({ index: region.index, mesh });
     }
     const group = new Group();
-    group.add(lines, construction, points, ...profiles);
+    group.add(lines, construction, points, ...profiles.map(profile => profile.mesh));
     scene.add(group);
     return { data, group, lines, construction, points, profiles };
   }
@@ -858,17 +929,16 @@ export function createViewport(
     }
   }
 
-  function setSelection(pick: BodyPick | undefined, sketch: number | undefined, mode: ViewportPickMode): void {
-    if (samePick(selection, pick) && sketch === selectedSketch && mode === pickMode) return;
+  function setSelection(pick: BodyPick | undefined, sketch: number | undefined, mode: ViewportPickMode, regions: SketchRegionSelection | undefined): void {
+    if (samePick(selection, pick) && sketch === selectedSketch && mode === pickMode && selectedRegions === regions) return;
     selection = pick;
     selectedSketch = sketch;
+    selectedRegions = regions;
     pickMode = mode;
     originPlanes.visible = mode === 'sketch';
     if (mode !== 'sketch') hoveredPlane = undefined;
-    if (mode !== 'extrude') {
-      hoveredProfile = undefined;
-      extrudeGizmo.setArrowHovered(false);
-    }
+    if (mode !== 'extrude') extrudeGizmo.setArrowHovered(false);
+    if (mode !== 'extrude' && mode !== 'select') hoveredProfile = undefined;
     if (mode === 'none') hovered = undefined;
     if ((mode === 'sketch' || mode === 'extrude') && !isSketchableFace(hovered)) hovered = undefined;
     syncOriginPlaneStyles();
@@ -893,11 +963,13 @@ export function createViewport(
     edgeMaterial.color.set(dark ? '#a5c6df' : '#294966');
     selectedMaterial.color.set(theme.canvas.selected);
     selectedEdges.color.set(theme.canvas.primary);
-    hoverOverlay.surface.material.color.set(theme.canvas.selectedHover);
-    selectedOverlay.surface.material.color.set(theme.canvas.primary);
+    hoverOverlay.surface.material.color.set(dark ? '#ffdd82' : '#f3b63f');
+    selectedOverlay.surface.material.color.set(dark ? '#ffcb4f' : '#e5a11b');
+    faceOutlineMaterial.color.set(dark ? '#fff0c4' : '#704508');
     profileIdleMaterial.color.set(theme.canvas.primary);
-    profileHoverMaterial.color.set(theme.canvas.selectedHover);
-    profileSelectedMaterial.color.set(theme.canvas.selected);
+    profileHoverMaterial.color.set(dark ? '#ffab86' : '#ff996d');
+    profileSelectedMaterial.color.set(dark ? '#ff854f' : '#ff7639');
+    profileOutlineMaterial.color.set(dark ? '#ffd0aa' : '#812c16');
     datumFill.material.color.set(theme.canvas.primary);
     datumOutline.material.color.set(theme.canvas.primary);
     const planeColors: Record<DatumAxis, string> = {
@@ -907,8 +979,8 @@ export function createViewport(
     };
     for (const view of originPlaneViews) {
       const color = planeColors[view.axis];
-      view.fill.material.color.set(color);
-      view.outline.material.color.set(color);
+      view.fillMaterial.color.set(color);
+      view.outlineMaterial.color.set(color);
       view.labelMaterial.map?.dispose();
       view.labelMaterial.map = makePlaneLabelTexture(view.axis, color, theme.canvas.background);
       view.labelMaterial.needsUpdate = true;

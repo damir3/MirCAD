@@ -1,11 +1,11 @@
 import init, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
-import type { BodySummary, FaceKey, FaceProjection, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
+import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
 let generation = 0;
-let current: { revision: number; part: Model } | undefined;
+let current: { revision: number; part: Model; steps: string[]; bodies: BodySummary[] } | undefined;
 
 function clear(): void {
   current?.part.free();
@@ -20,6 +20,10 @@ function projectFace(part: Model, support: FaceKey): FaceProjection {
   return JSON.parse(part.projection(JSON.stringify(support))) as FaceProjection;
 }
 
+function matchesPrefix(prefix: string[], steps: string[]): boolean {
+  return prefix.length <= steps.length && prefix.every((step, index) => step === steps[index]);
+}
+
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
   if (data.type === 'clear') {
     generation++;
@@ -29,12 +33,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
   if (data.type === 'projection') {
     try {
       await (initialization ??= init());
-      const part = rebuild_part(JSON.stringify(data.steps));
+      const steps = data.steps.map(step => JSON.stringify(step));
+      const cached = current && current.steps.length === steps.length && matchesPrefix(current.steps, steps)
+        ? current.part : undefined;
+      const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
       try {
         if (!part.has_part()) throw new Error(part.failure() ?? 'No supporting solid.');
         send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
       } finally {
-        part.free();
+        if (!cached) part.free();
       }
     } catch (error) {
       send({ type: 'projection-error', request: data.request,
@@ -52,13 +59,31 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
     const requested = ++generation;
     await (initialization ??= init());
     if (requested !== generation) return;
-    clear();
-    const part = rebuild_part(JSON.stringify(data.steps));
+    const steps = data.steps.map(step => JSON.stringify(step));
+    const previous = current && steps.length <= current.steps.length + 1 && matchesPrefix(current.steps, steps)
+      ? current : undefined;
+    if (!previous) clear();
+    const part = previous?.part ?? rebuild_part(`[${steps.join(',')}]`);
+    current = undefined;
     try {
-      const failure = part.failure() ?? data.incomplete;
+      const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
+      const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : part.failure();
+      const failure = operationFailure ?? data.incomplete;
       if (!part.has_part()) throw new Error(failure ?? 'No solid was built');
+
+      // Mesh buffers can be omitted only when the viewport has the same base revision.
+      const baseBodies = previous && previous.revision === data.baseRevision ? previous.bodies : undefined;
+      const changed = appended && !operationFailure ? appended : undefined;
+      const changedId = changed ? changed.target ?? changed.id : undefined;
+      const removedId = changed?.kind === 'union' ? changed.source : undefined;
+      const summaries = new Map(baseBodies?.filter(body => body.id !== removedId).map(body => [body.id, body]));
+      if (!baseBodies || changedId !== undefined) {
+        const updated = JSON.parse(part.bodies(baseBodies ? changedId : undefined)) as BodySummary[];
+        for (const body of updated) summaries.set(body.id, body);
+      }
       const transfer: Transferable[] = [];
-      const bodies = (JSON.parse(part.bodies()) as BodySummary[]).map(body => {
+      const bodies = [...summaries.values()].map((body): DisplayBody => {
+        if (baseBodies && body.id !== changedId) return body;
         const result = part.mesh(body.id);
         try {
           const mesh = {
@@ -87,7 +112,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
         return { ...draft, projection: cached.get(key) ?? null };
       });
       send({ type: 'mesh', revision: data.revision, bodies, placements, failure }, transfer);
-      if (!failure) current = { revision: data.revision, part };
+      if (!failure) current = { revision: data.revision, part, steps, bodies: [...summaries.values()] };
     } finally {
       if (current?.part !== part) part.free();
     }

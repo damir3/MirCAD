@@ -38,12 +38,12 @@ export interface ModelMesh {
 
 export interface BodySummary {
   id: number;
-  volume: number;
   faces: ({ key: FaceKey } | null)[];
 }
 
 export interface DisplayBody extends BodySummary {
-  mesh: ModelMesh;
+  /** Omitted when this body can reuse its existing viewport mesh. */
+  mesh?: ModelMesh;
 }
 
 export interface BodyPick {
@@ -90,7 +90,7 @@ export interface DisplaySketch {
 
 export type ModelRequest =
   | { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
-  | { type: 'rebuild'; revision: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
+  | { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
   | { type: 'export'; revision: number }
   | { type: 'clear' };
 

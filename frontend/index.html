@@ -104,14 +104,6 @@
               <p class="mircad-hint">Click an origin plane (XY, YZ, XZ) or a planar face in the viewport.</p>
               <button id="cancel-sketch" class="btn-header" type="button">Cancel</button>
             </section>
-            <section id="sketch-settings" class="inspector-card">
-              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>Sketch</h2>
-              <label class="inspector-param-row" for="name">
-                <span class="inspector-param-label">Name</span>
-                <input id="name" class="mircad-field" value="Sketch 1" type="text" maxlength="120" disabled>
-              </label>
-              <button id="edit" class="btn-header" type="button" disabled>Edit Sketch</button>
-            </section>
             <form id="extrusion" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span>Extrude</h2>
               <div class="inspector-param-row">
@@ -151,12 +143,7 @@
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>
             </form>
-            <section id="solid-settings" class="inspector-card" hidden>
-              <h2 id="selected-body" class="inspector-card-title">Body</h2>
-              <div class="inspector-row"><span>Volume</span><strong id="solid-volume"></strong></div>
-              <div id="face-info" class="inspector-row"><span>Face</span><strong id="selected-face"></strong></div>
-              <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
-            </section>
+            <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
             <form id="union-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">Union</h2>
               <label class="inspector-param-row" for="union-target">
@@ -179,7 +166,7 @@
         <span id="status" role="status">Loading SVG Sketcher…</span>
         <div class="footer-status">
           <span id="offline-status" hidden>Available offline</span>
-          <output id="volume" hidden></output>
+          <output id="build-time" hidden></output>
         </div>
       </footer>
     </div>

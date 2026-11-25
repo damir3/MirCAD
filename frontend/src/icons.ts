@@ -12,6 +12,7 @@ export const mircadIcons = {
   redo: ICONS.redo,
   pause: icon('<path d="M9 5v14M15 5v14" stroke-width="2.5"/>'),
   resume: icon('<path d="m9 5 11 7-11 7z"/>'),
+  rename: icon('<path d="m4 20 1-5 12-12 4 4L9 19l-5 1Zm11-15 4 4"/>'),
   export: ICONS.export,
   fit: ICONS.fitView,
   github: ICONS.github,

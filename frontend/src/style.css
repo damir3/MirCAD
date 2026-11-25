@@ -417,7 +417,7 @@
   color: var(--cad-red);
 }
 
-#volume {
+#build-time {
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }

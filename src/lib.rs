@@ -82,6 +82,17 @@ mod browser {
             self.failure.clone()
         }
 
+        pub fn append_step(&mut self, step: &str) -> Result<Option<String>, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read operation"))
+                .map_err(js_error)?;
+            let part = self
+                .part
+                .as_mut()
+                .ok_or_else(|| JsError::new("No solid was built"))?;
+            Ok(part.apply_step(step).err())
+        }
+
         pub fn projection(&self, reference: &str) -> Result<String, JsError> {
             let reference = serde_json::from_str(reference)
                 .map_err(model::at("Read face reference"))
@@ -92,26 +103,22 @@ mod browser {
                 .map_err(js_error)
         }
 
-        pub fn bodies(&self) -> Result<String, JsError> {
+        pub fn bodies(&self, only: Option<u32>) -> Result<String, JsError> {
             #[derive(Serialize)]
             struct DisplayBody<'a> {
                 id: u32,
-                volume: f64,
                 faces: &'a [Option<NamedFace>],
             }
-            let bodies = self
-                .part()?
-                .bodies
+            let part = self.part()?;
+            let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
+            let bodies = selected
+                .map_or(part.bodies.as_slice(), std::slice::from_ref)
                 .iter()
-                .map(|body| {
-                    Ok(DisplayBody {
-                        id: body.id,
-                        volume: body.solid.volume()?,
-                        faces: &body.faces,
-                    })
+                .map(|body| DisplayBody {
+                    id: body.id,
+                    faces: &body.faces,
                 })
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(js_error)?;
+                .collect::<Vec<_>>();
             serde_json::to_string(&bodies)
                 .map_err(model::at("Write display bodies"))
                 .map_err(js_error)

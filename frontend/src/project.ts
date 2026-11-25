@@ -1,4 +1,4 @@
-import type { DatumPlane, FaceKey, Operation } from './modelProtocol';
+import type { DatumPlane, FaceKey, ModelStep, Operation } from './modelProtocol';
 import type { PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -78,7 +78,7 @@ export class FeatureChain {
     if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `Body ${feature.source} is unavailable.`;
   }
 
-  add(feature: Feature): void {
+  add(feature: Feature | ModelStep): void {
     if (feature.kind === 'union') {
       this.bodies.delete(feature.source);
     } else {

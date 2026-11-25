@@ -111,6 +111,7 @@ pub struct NamedFace {
 #[derive(Default)]
 pub struct Part {
     pub bodies: Vec<ModelBody>,
+    used_ids: HashSet<u32>,
 }
 
 pub struct ModelBody {
@@ -155,17 +156,21 @@ impl Part {
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
         let mut part = Self::default();
-        let mut used_ids = HashSet::new();
-        let failure = steps.into_iter().find_map(|step| {
-            let id = step.id();
-            if !used_ids.insert(id) {
-                return Some(format!("Duplicate operation {id}"));
-            }
-            part.apply(step)
-                .err()
-                .map(|message| format!("Operation {id}: {message}"))
-        });
+        let failure = steps
+            .into_iter()
+            .find_map(|step| part.apply_step(step).err());
         ((!part.bodies.is_empty()).then_some(part), failure)
+    }
+
+    pub(crate) fn apply_step(&mut self, step: Step) -> Result<(), String> {
+        let id = step.id();
+        if self.used_ids.contains(&id) {
+            return Err(format!("Duplicate operation {id}"));
+        }
+        self.apply(step)
+            .map_err(|message| format!("Operation {id}: {message}"))?;
+        self.used_ids.insert(id);
+        Ok(())
     }
 
     pub(crate) fn body(&self, id: u32) -> Result<&ModelBody, String> {
@@ -1674,6 +1679,33 @@ mod tests {
         assert_eq!(part.bodies.len(), 2);
         assert!((part.body(1).unwrap().solid.volume().unwrap() - 192.0).abs() < 1e-3);
         assert!((part.body(2).unwrap().solid.volume().unwrap() - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn appending_an_operation_preserves_the_prefix_on_error() {
+        let mut part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 8.0, 6.0), 4.0),
+            new_solid(2, rectangle(20.0, 0.0, 6.0, 5.0), 3.0),
+        ])
+        .unwrap();
+        let failure = part
+            .apply_step(Step::Union {
+                id: 3,
+                target: 1,
+                source: 2,
+            })
+            .unwrap_err();
+        assert!(failure.starts_with("Operation 3:"));
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - 192.0).abs() < 1e-3);
+        assert!((part.body(2).unwrap().solid.volume().unwrap() - 90.0).abs() < 1e-3);
+
+        part.apply_step(new_solid(3, rectangle(40.0, 0.0, 4.0, 4.0), 2.0))
+            .unwrap();
+        assert!((part.body(3).unwrap().solid.volume().unwrap() - 32.0).abs() < 1e-3);
+        let duplicate = part
+            .apply_step(new_solid(1, rectangle(60.0, 0.0, 2.0, 2.0), 2.0))
+            .unwrap_err();
+        assert_eq!(duplicate, "Duplicate operation 1");
     }
 
     #[test]
