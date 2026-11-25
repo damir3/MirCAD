@@ -864,8 +864,16 @@ fn sweep_tapered_loop(
         .map(|seg| SweepCurve::from_seg2(seg, plane))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| "Unsupported curve segment in tapered profile.".to_string())?;
-    sweep_extrude(&curves, dir, depth, draft_rad, DraftCorner::Curvature, true)
-        .map_err(at("Tapered extrude"))
+    // Curvature extension only handles lines and circular arcs at sharp corners.
+    let corner = if curves
+        .iter()
+        .any(|curve| matches!(curve, SweepCurve::Nurbs { .. }))
+    {
+        DraftCorner::Tangent
+    } else {
+        DraftCorner::Curvature
+    };
+    sweep_extrude(&curves, dir, depth, draft_rad, corner, true).map_err(at("Tapered extrude"))
 }
 
 fn coplanar_planes(a: Plane, b: Plane) -> bool {
@@ -910,9 +918,8 @@ fn build_single_tapered_tool(
     let dir = [pull.x, pull.y, pull.z];
     match draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad) {
         Ok(()) => Ok(tool),
-        Err(draft_err) => {
-            let mut body = sweep_tapered_loop(&profile.outer, &plane, dir, depth, draft_rad)
-                .map_err(|_| format!("Tapered extrude: {draft_err}"))?;
+        Err(_) => {
+            let mut body = sweep_tapered_loop(&profile.outer, &plane, dir, depth, draft_rad)?;
             for hole in &profile.holes {
                 let plug = sweep_tapered_loop(hole, &plane, dir, depth, -draft_rad)?;
                 body = boolean(body, plug, BooleanOp::Subtract)
@@ -1785,6 +1792,49 @@ mod tests {
         .unwrap();
         let expected_inward = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
         assert!((inward.body(1).unwrap().solid.volume().unwrap() - expected_inward).abs() < 1e-2);
+    }
+
+    #[test]
+    fn extrudes_a_spline_profile_with_taper() {
+        let mut profile = rectangle(0.0, 0.0, 20.0, 20.0);
+        let Seg2::Line { a, b } = profile.outer.segs[2] else {
+            unreachable!()
+        };
+        profile.outer.segs[2] = Seg2::Cubic {
+            p0: a,
+            p1: a + (b - a) * (1.0 / 3.0) + Vec2::new(0.0, 4.0),
+            p2: a + (b - a) * (2.0 / 3.0) + Vec2::new(0.0, 4.0),
+            p3: b,
+        };
+        for (taper_angle, reverse) in [(-10.0, false), (10.0, false), (-10.0, true)] {
+            let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(profile.clone()),
+                depth: 5.0,
+                profiles: vec![],
+                faces: vec![],
+                taper_angle,
+                operation: Operation::New,
+                target: None,
+                reverse,
+                sides: profile_line_sides(&profile),
+            })])
+            .unwrap_or_else(|err| panic!("Taper {taper_angle}: {err}"));
+            let solid = &part.body(1).unwrap().solid;
+            // The straight volume is (400 + 40) * 5, including the area under the cubic.
+            assert!((solid.volume().unwrap() - 2200.0) * taper_angle > 0.0);
+            solid.mesh().unwrap();
+            let cap = part
+                .face_projection(&FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                })
+                .unwrap();
+            let cap_height = if reverse { -5.0 } else { 5.0 };
+            assert!((cap.frame.origin.z - cap_height).abs() < 1e-6);
+        }
     }
 
     #[test]
