@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use solidcore_ops::boolean::{boolean, union_copies};
+use solidcore_ops::boolean::{boolean, union_all, union_copies};
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::offset::draft;
 use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges, region_area};
@@ -64,6 +64,10 @@ pub struct ExtrusionStep {
     pub plane: Option<DatumPlane>,
     #[serde(default)]
     pub profile: Option<Region2>,
+    #[serde(default)]
+    pub profiles: Vec<Region2>,
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
     pub depth: f64,
     #[serde(default)]
     pub taper_angle: f64,
@@ -250,27 +254,47 @@ impl Part {
         if !step.taper_angle.is_finite() || step.taper_angle.abs() >= 89.9 {
             return Err("Taper angle must be between -89° and +89°.".into());
         }
-        let (plane, profile, sides) = match (&step.support, step.plane, step.profile) {
-            (Some(key), None, Some(profile)) => (self.support(key)?.2.frame, profile, step.sides),
-            (Some(key), None, None) => {
-                let (source_body, index, named) = self.support(key)?;
-                let profile = source_body.face_region(index, named.frame)?;
-                let sides = if step.sides.is_empty() {
-                    source_body.face_sides(index, named.frame, &profile)
-                } else {
-                    step.sides
-                };
-                (named.frame, profile, sides)
+        if step.support.is_some() && step.plane.is_some() {
+            return Err("A face sketch cannot also use a datum plane.".into());
+        }
+        let mut profiles = step.profiles;
+        if let Some(profile) = step.profile {
+            profiles.push(profile);
+        }
+        let mut face_keys = step.faces;
+        if profiles.is_empty() && face_keys.is_empty() {
+            if let Some(key) = &step.support {
+                face_keys.push(key.clone());
             }
-            (None, Some(datum), Some(profile)) => (datum.frame()?, profile, step.sides),
-            (None, None, Some(profile)) => (Plane::XY, profile, step.sides),
-            (Some(_), Some(_), _) => {
-                return Err("A face sketch cannot also use a datum plane.".into());
-            }
-            (None, _, None) => {
-                return Err("Choose a sketch profile or a planar face to extrude.".into());
-            }
+        }
+        let plane = if let Some(key) = &step.support {
+            self.support(key)?.2.frame
+        } else if let Some(datum) = step.plane {
+            datum.frame()?
+        } else if let Some(first_face) = face_keys.first() {
+            self.support(first_face)?.2.frame
+        } else {
+            Plane::XY
         };
+        let mut sides = step.sides;
+        for key in &face_keys {
+            let (source_body, index, named) = self.support(key)?;
+            if !coplanar_planes(plane, named.frame) {
+                return Err("All extruded profiles and faces must lie on the same plane.".into());
+            }
+            let region = source_body.face_region(index, plane)?;
+            if sides.is_empty() || !face_keys.is_empty() {
+                for side in source_body.face_sides(index, plane, &region) {
+                    if !sides.iter().any(|existing| same_line_segment(existing, &side)) {
+                        sides.push(side);
+                    }
+                }
+            }
+            profiles.push(region);
+        }
+        if profiles.is_empty() {
+            return Err("Choose a sketch profile or a planar face to extrude.".into());
+        }
         let target = match step.operation {
             Operation::New => None,
             _ => Some(self.body(step.target.ok_or("Choose a target body for Join or Cut.")?)?),
@@ -279,7 +303,7 @@ impl Part {
         let end = if negative { -step.depth } else { step.depth };
         let normal = cross(plane.x, plane.y);
         let pull = if negative { -normal } else { normal };
-        let tool = build_extrusion_tool(plane, &profile, end, step.depth, pull, step.taper_angle)?;
+        let tool = build_extrusion_tool(plane, &profiles, end, step.depth, pull, step.taper_angle)?;
         let candidates = if step.taper_angle.abs() < 1e-6 {
             face_candidates(plane, end, &sides)
         } else {
@@ -839,20 +863,26 @@ fn sweep_tapered_loop(
         .map_err(at("Tapered extrude"))
 }
 
-fn build_extrusion_tool(
+fn coplanar_planes(a: Plane, b: Plane) -> bool {
+    let Some(na) = unit(cross(a.x, a.y)) else {
+        return false;
+    };
+    let Some(nb) = unit(cross(b.x, b.y)) else {
+        return false;
+    };
+    dot(na, nb).abs() > 1.0 - 1e-6 && dot(na, b.origin - a.origin).abs() <= 1e-4
+}
+
+fn build_single_tapered_tool(
     plane: Plane,
     profile: &Region2,
     end: f64,
     depth: f64,
     pull: Vec3,
-    taper_angle: f64,
+    draft_rad: f64,
 ) -> Result<Body, String> {
     let tool = extrude_planar_regions(&plane, std::slice::from_ref(profile), end.min(0.0), end.max(0.0))
         .map_err(at("Extrude sketch"))?;
-    if taper_angle.abs() < 1e-6 {
-        return Ok(tool);
-    }
-    let draft_rad = -taper_angle.to_radians();
     let (record, order) = tool.to_record().map_err(at("Read extrusion faces"))?;
     let end_plane = Plane {
         origin: plane.origin + cross(plane.x, plane.y) * end,
@@ -887,6 +917,58 @@ fn build_extrusion_tool(
             Ok(body)
         }
     }
+}
+
+fn build_extrusion_tool(
+    plane: Plane,
+    profiles: &[Region2],
+    end: f64,
+    depth: f64,
+    pull: Vec3,
+    taper_angle: f64,
+) -> Result<Body, String> {
+    if taper_angle.abs() < 1e-6 {
+        return extrude_planar_regions(&plane, profiles, end.min(0.0), end.max(0.0))
+            .map_err(at("Extrude sketch"));
+    }
+    let draft_rad = -taper_angle.to_radians();
+    if profiles.len() == 1 {
+        return build_single_tapered_tool(plane, &profiles[0], end, depth, pull, draft_rad);
+    }
+    // Try drafting the combined straight extrusion first (handles overlapping/touching profiles),
+    // falling back to per-profile tapered solids united together.
+    if let Ok(tool) = extrude_planar_regions(&plane, profiles, end.min(0.0), end.max(0.0)) {
+        if let Ok((record, order)) = tool.to_record() {
+            let end_plane = Plane {
+                origin: plane.origin + cross(plane.x, plane.y) * end,
+                ..plane
+            };
+            let side_faces: Vec<usize> = record
+                .faces
+                .iter()
+                .enumerate()
+                .filter(|(_, face)| {
+                    !lies_on_plane(&record, &face.surface, &plane)
+                        && !lies_on_plane(&record, &face.surface, &end_plane)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if !side_faces.is_empty() {
+                let origin = [plane.origin.x, plane.origin.y, plane.origin.z];
+                let dir = [pull.x, pull.y, pull.z];
+                if draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad).is_ok() {
+                    return Ok(tool);
+                }
+            }
+        }
+    }
+    let mut solids = Vec::with_capacity(profiles.len());
+    for profile in profiles {
+        solids.push(build_single_tapered_tool(
+            plane, profile, end, depth, pull, draft_rad,
+        )?);
+    }
+    union_all(solids).map_err(at("Combine tapered profiles"))
 }
 
 fn drafted_face_candidates(
@@ -1211,7 +1293,9 @@ mod tests {
                     plane: Some(DatumPlane { axis, offset }),
                     profile: Some(rectangle(0.0, 0.0, 12.0, 10.0)),
                     depth: 5.0,
-                    taper_angle: 0.0,
+                    profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -1223,7 +1307,9 @@ mod tests {
                     plane: None,
                     profile: Some(rectangle(2.0, 3.0, 3.0, 3.0)),
                     depth: 2.0,
-                    taper_angle: 0.0,
+                    profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -1261,7 +1347,9 @@ mod tests {
                     plane: None,
                     profile: Some(rectangle(0.0, 0.0, 60.0, 40.0)),
                     depth,
-                    taper_angle: 0.0,
+                    profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -1277,7 +1365,9 @@ mod tests {
                     plane: None,
                     profile: Some(rectangle(40.0, 6.0, 12.0, 12.0)),
                     depth: 5.0,
-                    taper_angle: 0.0,
+                    profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -1289,7 +1379,9 @@ mod tests {
                     plane: None,
                     profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
                     depth: 30.0,
-                    taper_angle: 0.0,
+                    profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                     operation: Operation::Cut,
                     target: Some(1),
                     reverse: false,
@@ -1340,6 +1432,8 @@ mod tests {
             plane: None,
             profile: Some(rectangle(0.0, 0.0, 60.0, 40.0)),
             depth: 12.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 0.0,
             operation: Operation::New,
             target: None,
@@ -1355,6 +1449,8 @@ mod tests {
             plane: None,
             profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
             depth: 30.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 0.0,
             operation: Operation::Cut,
             target: Some(1),
@@ -1376,7 +1472,9 @@ mod tests {
                 plane: None,
                 profile: Some(rectangle(0.0, 0.0, width, 40.0)),
                 depth: 12.0,
-                taper_angle: 0.0,
+                profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -1442,6 +1540,8 @@ mod tests {
             plane: None,
             profile: Some(profile),
             depth: 12.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 0.0,
             operation: Operation::New,
             target: None,
@@ -1483,6 +1583,8 @@ mod tests {
             plane: None,
             profile: Some(profile),
             depth,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 0.0,
             operation: Operation::New,
             target: None,
@@ -1498,6 +1600,8 @@ mod tests {
             plane: None,
             profile: Some(profile),
             depth: 30.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 0.0,
             operation: Operation::Cut,
             target: Some(target),
@@ -1587,7 +1691,9 @@ mod tests {
                 plane: None,
                 profile: Some(rectangle(26.0, 6.0, 2.0, 2.0)),
                 depth: 6.0,
-                taper_angle: 0.0,
+                profiles: vec![],
+            faces: vec![],
+            taper_angle: 0.0,
                 operation: Operation::Join,
                 target: Some(2),
                 reverse: false,
@@ -1617,6 +1723,8 @@ mod tests {
             plane: None,
             profile: Some(rectangle(0.0, 0.0, 20.0, 20.0)),
             depth: 5.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: 45.0,
             operation: Operation::New,
             target: None,
@@ -1634,6 +1742,8 @@ mod tests {
             plane: None,
             profile: Some(rectangle(0.0, 0.0, 20.0, 20.0)),
             depth: 5.0,
+            profiles: vec![],
+            faces: vec![],
             taper_angle: -45.0,
             operation: Operation::New,
             target: None,
@@ -1668,7 +1778,9 @@ mod tests {
                 plane: None,
                 profile: None,
                 depth: 4.0,
-                taper_angle: -15.0,
+                profiles: vec![],
+            faces: vec![],
+            taper_angle: -15.0,
                 operation: Operation::Join,
                 target: Some(1),
                 reverse: false,
@@ -1698,5 +1810,36 @@ mod tests {
             .filter(|face| face.key.role.starts_with("side:"))
             .count();
         assert_eq!(side_count, 4, "expected 4 named tapered side faces, got {side_count}");
+    }
+
+    #[test]
+    fn extrudes_multiple_profiles_in_one_operation() {
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 60.0, 40.0), 10.0),
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: Some(top),
+                plane: None,
+                profile: None,
+                profiles: vec![rectangle(5.0, 5.0, 10.0, 10.0), rectangle(35.0, 15.0, 12.0, 8.0)],
+                faces: vec![],
+                depth: 5.0,
+                taper_angle: -15.0,
+                operation: Operation::Join,
+                target: Some(1),
+                reverse: false,
+                sides: vec![],
+            }),
+        ])
+        .unwrap();
+        let base_vol = 60.0 * 40.0 * 10.0;
+        let straight_add = (100.0 + 96.0) * 5.0;
+        let vol = part.body(1).unwrap().solid.volume().unwrap();
+        assert!(vol > base_vol);
+        assert!(vol < base_vol + straight_add);
     }
 }

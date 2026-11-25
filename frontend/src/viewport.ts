@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
+import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
 import type { BodyPick, DatumAxis, DisplayBody, DisplaySketch, ModelMesh, SketchPlane } from './modelProtocol';
 import type { Coordinates } from './sketchProtocol';
 
@@ -248,7 +248,7 @@ export function createViewport(
 
   function syncProfileHighlights(): boolean {
     const showProfiles = pickMode === 'extrude';
-    const selected = extrudeGizmo.getState()?.selectedProfile;
+    const selected = extrudeGizmo.getState()?.selectedProfiles ?? [];
     let changed = false;
     for (const view of sketches.values()) {
       for (const mesh of view.profiles) {
@@ -257,7 +257,7 @@ export function createViewport(
           changed = true;
         }
         const ref = { sketchId: mesh.userData.sketchId as number, regionIndex: mesh.userData.regionIndex as number };
-        const isSel = showProfiles && sameProfilePick(selected, ref);
+        const isSel = showProfiles && selected.some(entry => sameProfilePick(entry, ref));
         const isHov = showProfiles && !isSel && sameProfilePick(hoveredProfile, ref);
         const targetMat = isSel ? profileSelectedMaterial : isHov ? profileHoverMaterial : profileIdleMaterial;
         const targetOrder = isSel || isHov ? 5 : 2;
@@ -269,6 +269,40 @@ export function createViewport(
       }
     }
     return changed;
+  }
+
+  function faceCoplanarWithPlane(pick: BodyPick, plane: SketchPlane): boolean {
+    const model = models.get(pick.body);
+    if (!model || pick.face === undefined) return false;
+    const triangles = model.faceTriangles.get(pick.face);
+    if (!triangles?.length) return false;
+    const { indices, positions } = model.mesh;
+    const tri = triangles[0];
+    const i0 = indices[tri] * 3, i1 = indices[tri + 1] * 3, i2 = indices[tri + 2] * 3;
+    const a = new Vector3(positions[i0], positions[i0 + 1], positions[i0 + 2]);
+    const b = new Vector3(positions[i1], positions[i1 + 1], positions[i1 + 2]);
+    const c = new Vector3(positions[i2], positions[i2 + 1], positions[i2 + 2]);
+    const faceNormal = b.sub(a).cross(c.sub(a));
+    if (faceNormal.lengthSq() < 1e-12) return false;
+    faceNormal.normalize();
+    const planeNormal = new Vector3(...plane.x_dir).cross(new Vector3(...plane.y_dir)).normalize();
+    if (Math.abs(faceNormal.dot(planeNormal)) < 1 - 1e-4) return false;
+    const dist = Math.abs(
+      (a.x - plane.origin[0]) * planeNormal.x
+      + (a.y - plane.origin[1]) * planeNormal.y
+      + (a.z - plane.origin[2]) * planeNormal.z,
+    );
+    return dist <= 1e-2;
+  }
+
+  function isTargetCompatibleWithExtrudePlane(target: ExtrudePickTarget): boolean {
+    const activePlane = extrudeGizmo.getState()?.plane;
+    if (!activePlane) return true;
+    if (target.kind === 'profile') {
+      const view = sketches.get(target.sketchId);
+      return Boolean(view && coplanarPlanes(view.data.plane, activePlane));
+    }
+    return isSketchableFace(target.pick) && faceCoplanarWithPlane(target.pick, activePlane);
   }
 
   function pickExtrudeTargetAt(x: number, y: number): ExtrudePickTarget | undefined {
@@ -315,7 +349,7 @@ export function createViewport(
     surface.visible = false;
     surface.renderOrder = 1;
     scene.add(surface);
-    return { surface, pick: undefined as BodyPick | undefined };
+    return { surface, signature: '' };
   }
 
   function samePick(a: BodyPick | undefined, b: BodyPick | undefined): boolean {
@@ -354,28 +388,34 @@ export function createViewport(
     return pick?.face !== undefined && Boolean(models.get(pick.body)?.sketchableFaces.has(pick.face));
   }
 
-  function paintOverlay(overlay: typeof hoverOverlay, pick: BodyPick | undefined): boolean {
-    const model = pick && models.get(pick.body);
-    const triangles = pick?.face === undefined || !model?.surface.visible
-      ? undefined : model.faceTriangles.get(pick.face);
-    const active = triangles ? pick : undefined;
-    if (samePick(overlay.pick, active)) return false;
+  function paintOverlays(overlay: typeof hoverOverlay, picks: readonly BodyPick[]): boolean {
+    const groups: { model: NonNullable<ReturnType<typeof models.get>>; triangles: number[]; key: string }[] = [];
+    for (const pick of picks) {
+      const model = models.get(pick.body);
+      if (pick.face === undefined || !model?.surface.visible) continue;
+      const triangles = model.faceTriangles.get(pick.face);
+      if (triangles?.length) groups.push({ model, triangles, key: `${pick.body}:${pick.face}` });
+    }
+    const signature = groups.map(g => g.key).join(',');
+    if (overlay.signature === signature) return false;
     const { surface } = overlay;
     surface.geometry.dispose();
     surface.geometry = new BufferGeometry();
-    surface.visible = Boolean(triangles);
-    overlay.pick = active;
-    if (triangles && model) {
-      // All triangles of the B-rep face, including non-contiguous triangles in the mesh.
-      const { indices, positions } = model.mesh;
-      const vertices = new Float32Array(triangles.length * 9);
+    surface.visible = groups.length > 0;
+    overlay.signature = signature;
+    if (groups.length) {
+      const totalTriangles = groups.reduce((sum, g) => sum + g.triangles.length, 0);
+      const vertices = new Float32Array(totalTriangles * 9);
       let offset = 0;
-      for (const index of triangles) {
-        for (let i = 0; i < 3; i++) {
-          const point = indices[index + i] * 3;
-          vertices[offset++] = positions[point];
-          vertices[offset++] = positions[point + 1];
-          vertices[offset++] = positions[point + 2];
+      for (const { model, triangles } of groups) {
+        const { indices, positions } = model.mesh;
+        for (const index of triangles) {
+          for (let i = 0; i < 3; i++) {
+            const point = indices[index + i] * 3;
+            vertices[offset++] = positions[point];
+            vertices[offset++] = positions[point + 1];
+            vertices[offset++] = positions[point + 2];
+          }
         }
       }
       surface.geometry.setAttribute('position', new BufferAttribute(vertices, 3));
@@ -384,9 +424,12 @@ export function createViewport(
   }
 
   function syncFaceHighlights(): boolean {
-    const activeSelection = pickMode === 'extrude' ? extrudeGizmo.getState()?.selectedFace : selection;
-    const hoverChanged = paintOverlay(hoverOverlay, samePick(hovered, activeSelection) ? undefined : hovered);
-    const selectionChanged = paintOverlay(selectedOverlay, activeSelection);
+    const activeSelections: readonly BodyPick[] = pickMode === 'extrude'
+      ? (extrudeGizmo.getState()?.selectedFaces ?? [])
+      : selection ? [selection] : [];
+    const hoverActive = hovered && !activeSelections.some(entry => samePick(hovered, entry)) ? [hovered] : [];
+    const hoverChanged = paintOverlays(hoverOverlay, hoverActive);
+    const selectionChanged = paintOverlays(selectedOverlay, activeSelections);
     return hoverChanged || selectionChanged;
   }
 
@@ -433,12 +476,14 @@ export function createViewport(
         } else {
           arrowChanged = extrudeGizmo.setArrowHovered(false);
           const target = pickExtrudeTargetAt(x, y);
-          if (target?.kind === 'profile') {
-            hoveredProfile = { sketchId: target.sketchId, regionIndex: target.regionIndex };
-            hovered = undefined;
-          } else if (target?.kind === 'face' && isSketchableFace(target.pick)) {
-            hoveredProfile = undefined;
-            hovered = target.pick;
+          if (target && isTargetCompatibleWithExtrudePlane(target)) {
+            if (target.kind === 'profile') {
+              hoveredProfile = { sketchId: target.sketchId, regionIndex: target.regionIndex };
+              hovered = undefined;
+            } else {
+              hoveredProfile = undefined;
+              hovered = target.pick;
+            }
           } else {
             hoveredProfile = undefined;
             hovered = undefined;

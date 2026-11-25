@@ -17,12 +17,79 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface ExtrudeGizmoState {
   plane: SketchPlane;
-  profile: Profile;
+  profiles: readonly Profile[];
   signedDistance: number;
   taperAngle: number;
   isCut: boolean;
-  selectedProfile?: { sketchId: number; regionIndex: number };
-  selectedFace?: BodyPick;
+  selectedProfiles: readonly { sketchId: number; regionIndex: number }[];
+  selectedFaces: readonly BodyPick[];
+}
+
+export function coplanarPlanes(a: SketchPlane, b: SketchPlane): boolean {
+  const na = new Vector3(...a.x_dir).cross(new Vector3(...a.y_dir));
+  const nb = new Vector3(...b.x_dir).cross(new Vector3(...b.y_dir));
+  const la = na.length(), lb = nb.length();
+  if (la < 1e-9 || lb < 1e-9) return false;
+  na.divideScalar(la);
+  nb.divideScalar(lb);
+  if (Math.abs(na.dot(nb)) < 1 - 1e-5) return false;
+  const dx = b.origin[0] - a.origin[0];
+  const dy = b.origin[1] - a.origin[1];
+  const dz = b.origin[2] - a.origin[2];
+  return Math.abs(dx * na.x + dy * na.y + dz * na.z) <= 1e-3;
+}
+
+export function reprojectProfile(profile: Profile, from: SketchPlane, to: SketchPlane): Profile {
+  if (from === to) return profile;
+  const sameOrigin = from.origin.every((v, i) => Math.abs(v - to.origin[i]) <= 1e-9);
+  const sameX = from.x_dir.every((v, i) => Math.abs(v - to.x_dir[i]) <= 1e-9);
+  const sameY = from.y_dir.every((v, i) => Math.abs(v - to.y_dir[i]) <= 1e-9);
+  if (sameOrigin && sameX && sameY) return profile;
+
+  const mapPoint = ([u, v]: Coordinates): Coordinates => {
+    const wx = from.origin[0] + u * from.x_dir[0] + v * from.y_dir[0] - to.origin[0];
+    const wy = from.origin[1] + u * from.x_dir[1] + v * from.y_dir[1] - to.origin[1];
+    const wz = from.origin[2] + u * from.x_dir[2] + v * from.y_dir[2] - to.origin[2];
+    return [
+      wx * to.x_dir[0] + wy * to.x_dir[1] + wz * to.x_dir[2],
+      wx * to.y_dir[0] + wy * to.y_dir[1] + wz * to.y_dir[2],
+    ];
+  };
+  const dot3 = (a: readonly [number, number, number], b: readonly [number, number, number]) =>
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const det = dot3(from.x_dir, to.x_dir) * dot3(from.y_dir, to.y_dir)
+    - dot3(from.x_dir, to.y_dir) * dot3(from.y_dir, to.x_dir);
+  const flip = det < 0;
+
+  const mapSeg = (seg: Loop['segs'][number]): Loop['segs'][number] => {
+    if (seg.type === 'line') {
+      const a = mapPoint(seg.a), b = mapPoint(seg.b);
+      return flip ? { type: 'line', a: b, b: a } : { type: 'line', a, b };
+    }
+    if (seg.type === 'cubic') {
+      const p0 = mapPoint(seg.p0), p1 = mapPoint(seg.p1), p2 = mapPoint(seg.p2), p3 = mapPoint(seg.p3);
+      return flip ? { type: 'cubic', p0: p3, p1: p2, p2: p1, p3: p0 } : { type: 'cubic', p0, p1, p2, p3 };
+    }
+    const center = mapPoint(seg.center);
+    const sPt = mapPoint([
+      seg.center[0] + seg.radius * Math.cos(seg.start),
+      seg.center[1] + seg.radius * Math.sin(seg.start),
+    ]);
+    const mappedStart = Math.atan2(sPt[1] - center[1], sPt[0] - center[0]);
+    if (!flip) {
+      return { type: 'arc', center, radius: seg.radius, start: mappedStart, sweep: seg.sweep };
+    }
+    const ePt = mapPoint([
+      seg.center[0] + seg.radius * Math.cos(seg.start + seg.sweep),
+      seg.center[1] + seg.radius * Math.sin(seg.start + seg.sweep),
+    ]);
+    const mappedEnd = Math.atan2(ePt[1] - center[1], ePt[0] - center[0]);
+    return { type: 'arc', center, radius: seg.radius, start: mappedEnd, sweep: seg.sweep };
+  };
+  const mapLoop = (loop: Loop): Loop => ({
+    segs: flip ? loop.segs.map(mapSeg).reverse() : loop.segs.map(mapSeg),
+  });
+  return { outer: mapLoop(profile.outer), holes: profile.holes.map(mapLoop) };
 }
 
 export interface ExtrudeGizmoCallbacks {
@@ -168,21 +235,30 @@ function offsetRing2D(pts: readonly [number, number][], offset: number): [number
   });
 }
 
+export function profilesCentroid2D(profiles: readonly Profile[]): [number, number] {
+  let totalArea = 0, sumX = 0, sumY = 0;
+  for (const profile of profiles) {
+    const pts = loopToPoints2D(profile.outer);
+    const area = Math.abs(signedArea2D(pts));
+    const [cx, cy] = profileCentroid2D(profile);
+    const weight = area > 1e-9 ? area : 1;
+    totalArea += weight;
+    sumX += cx * weight;
+    sumY += cy * weight;
+  }
+  return totalArea > 0 ? [sumX / totalArea, sumY / totalArea] : [0, 0];
+}
+
 function buildExtrudePreviewGeometry(
   plane: SketchPlane,
-  profile: Profile,
+  profiles: readonly Profile[],
   signedDistance: number,
   taperAngleDeg: number,
 ): BufferGeometry | undefined {
   const absDist = Math.abs(signedDistance);
-  if (absDist < 1e-4) return undefined;
-  const outer = orientRing(loopToPoints2D(profile.outer), true);
-  if (outer.length < 3) return undefined;
-  const holes = profile.holes.map(hole => orientRing(loopToPoints2D(hole), false)).filter(h => h.length >= 3);
+  if (absDist < 1e-4 || !profiles.length) return undefined;
   const clampedAngle = Math.max(-TAPER_MAX_DEG, Math.min(TAPER_MAX_DEG, taperAngleDeg));
   const offset = absDist * Math.tan(clampedAngle * Math.PI / 180);
-  const outerTop = offsetRing2D(outer, offset);
-  const holesTop = holes.map(hole => offsetRing2D(hole, offset));
 
   const ox = plane.origin[0], oy = plane.origin[1], oz = plane.origin[2];
   const ux = plane.x_dir[0], uy = plane.x_dir[1], uz = plane.x_dir[2];
@@ -210,37 +286,46 @@ function buildExtrudePreviewGeometry(
   };
 
   const flipBase = signedDistance > 0;
-  appendCap(ringsToShapeGeometry(outer, holes), 0, flipBase);
-  appendCap(ringsToShapeGeometry(outerTop, holesTop), signedDistance, !flipBase);
+  for (const profile of profiles) {
+    const outer = orientRing(loopToPoints2D(profile.outer), true);
+    if (outer.length < 3) continue;
+    const holes = profile.holes.map(hole => orientRing(loopToPoints2D(hole), false)).filter(h => h.length >= 3);
+    const outerTop = offsetRing2D(outer, offset);
+    const holesTop = holes.map(hole => offsetRing2D(hole, offset));
 
-  const ringPairs: [readonly [number, number][], readonly [number, number][]][] = [
-    [outer, outerTop],
-    ...holes.map((h, i): [readonly [number, number][], readonly [number, number][]] => [h, holesTop[i]]),
-  ];
-  for (const [baseRing, topRing] of ringPairs) {
-    const count = baseRing.length;
-    for (let i = 0; i < count; i++) {
-      const next = (i + 1) % count;
-      const b0 = baseRing[i], b1 = baseRing[next];
-      const t0 = topRing[i], t1 = topRing[next];
-      if (signedDistance > 0) {
-        push3D(b0[0], b0[1], 0);
-        push3D(b1[0], b1[1], 0);
-        push3D(t1[0], t1[1], signedDistance);
-        push3D(b0[0], b0[1], 0);
-        push3D(t1[0], t1[1], signedDistance);
-        push3D(t0[0], t0[1], signedDistance);
-      } else {
-        push3D(b0[0], b0[1], 0);
-        push3D(t1[0], t1[1], signedDistance);
-        push3D(b1[0], b1[1], 0);
-        push3D(b0[0], b0[1], 0);
-        push3D(t0[0], t0[1], signedDistance);
-        push3D(t1[0], t1[1], signedDistance);
+    appendCap(ringsToShapeGeometry(outer, holes), 0, flipBase);
+    appendCap(ringsToShapeGeometry(outerTop, holesTop), signedDistance, !flipBase);
+
+    const ringPairs: [readonly [number, number][], readonly [number, number][]][] = [
+      [outer, outerTop],
+      ...holes.map((h, i): [readonly [number, number][], readonly [number, number][]] => [h, holesTop[i]]),
+    ];
+    for (const [baseRing, topRing] of ringPairs) {
+      const count = baseRing.length;
+      for (let i = 0; i < count; i++) {
+        const next = (i + 1) % count;
+        const b0 = baseRing[i], b1 = baseRing[next];
+        const t0 = topRing[i], t1 = topRing[next];
+        if (signedDistance > 0) {
+          push3D(b0[0], b0[1], 0);
+          push3D(b1[0], b1[1], 0);
+          push3D(t1[0], t1[1], signedDistance);
+          push3D(b0[0], b0[1], 0);
+          push3D(t1[0], t1[1], signedDistance);
+          push3D(t0[0], t0[1], signedDistance);
+        } else {
+          push3D(b0[0], b0[1], 0);
+          push3D(t1[0], t1[1], signedDistance);
+          push3D(b1[0], b1[1], 0);
+          push3D(b0[0], b0[1], 0);
+          push3D(t0[0], t0[1], signedDistance);
+          push3D(t1[0], t1[1], signedDistance);
+        }
       }
     }
   }
 
+  if (!positions.length) return undefined;
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
   geometry.computeVertexNormals();
@@ -390,17 +475,17 @@ export function createExtrudeGizmo(
   }
 
   function rebuildPreview(): void {
-    if (!state) {
+    if (!state || !state.profiles.length) {
       previewGroup.visible = false;
       previewSignature = '';
       return;
     }
-    const sig = `${state.signedDistance.toFixed(4)}|${state.taperAngle.toFixed(3)}|${state.isCut}|${state.plane.origin.join(',')}`;
+    const sig = `${state.signedDistance.toFixed(4)}|${state.taperAngle.toFixed(3)}|${state.isCut}|${state.plane.origin.join(',')}|${state.profiles.length}`;
     if (sig === previewSignature && previewMesh.geometry.getAttribute('position')) return;
     previewSignature = sig;
     previewMesh.geometry.dispose();
     previewEdges.geometry.dispose();
-    const geom = buildExtrudePreviewGeometry(state.plane, state.profile, state.signedDistance, state.taperAngle);
+    const geom = buildExtrudePreviewGeometry(state.plane, state.profiles, state.signedDistance, state.taperAngle);
     if (!geom) {
       previewMesh.geometry = new BufferGeometry();
       previewEdges.geometry = new BufferGeometry();
@@ -559,11 +644,14 @@ export function createExtrudeGizmo(
   }
 
   function setState(next: ExtrudeGizmoState | undefined): void {
-    const profileChanged = !state || !next || state.profile !== next.profile || state.plane !== next.plane;
-    state = next ? { ...next } : undefined;
+    const profilesChanged = !state || !next
+      || state.plane !== next.plane
+      || state.profiles.length !== next.profiles.length
+      || state.profiles.some((p, i) => p !== next.profiles[i]);
+    state = next && next.profiles.length ? { ...next } : undefined;
     if (state) {
-      if (profileChanged) {
-        const [cu, cv] = profileCentroid2D(state.profile);
+      if (profilesChanged) {
+        const [cu, cv] = profilesCentroid2D(state.profiles);
         const { origin, x_dir: x, y_dir: y } = state.plane;
         anchor3D.set(
           origin[0] + cu * x[0] + cv * y[0],

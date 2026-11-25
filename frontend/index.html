@@ -94,37 +94,41 @@
             </section>
             <form id="extrusion" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span>Extrude</h2>
-              <p id="extrude-hint" class="mircad-hint">Click a sketch profile or a planar body face in the viewport.</p>
-              <div id="extrude-params" class="mircad-extrude-params" hidden>
-                <div class="inspector-row"><span>Source</span><strong id="extrude-source"></strong></div>
-                <label class="inspector-param-row" for="operation">
-                  <span class="inspector-param-label">Operation</span>
-                  <select id="operation" class="mircad-field">
-                    <option value="new">New Solid</option>
-                    <option value="join">Join</option>
-                    <option value="cut">Cut</option>
-                  </select>
-                </label>
-                <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
-                  <span class="inspector-param-label">Target Body</span>
-                  <select id="extrusion-target" class="mircad-field"></select>
-                </label>
-                <label class="inspector-param-row" for="depth">
-                  <span class="inspector-param-label">Distance</span>
-                  <span class="inspector-value-group mircad-unit-input">
-                    <input id="depth" class="mircad-field" type="number" step="any" value="12" required>
-                    <span>mm</span>
-                  </span>
-                </label>
-                <label class="inspector-param-row" for="taper-angle">
-                  <span class="inspector-param-label">Taper Angle</span>
-                  <span class="inspector-value-group mircad-unit-input">
-                    <input id="taper-angle" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" required>
-                    <span>°</span>
-                  </span>
-                </label>
-                <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Profiles</span>
+                <span class="mircad-profile-picker">
+                  <span id="extrude-profiles-status" class="mircad-profile-status empty">Select</span>
+                  <button id="extrude-clear-profiles" class="mircad-clear-btn" type="button"
+                    title="Clear selection" aria-label="Clear selection" hidden>&times;</button>
+                </span>
               </div>
+              <label class="inspector-param-row" for="operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="operation" class="mircad-field">
+                  <option value="new">New Solid</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                </select>
+              </label>
+              <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="extrusion-target" class="mircad-field"></select>
+              </label>
+              <label class="inspector-param-row" for="depth">
+                <span class="inspector-param-label">Distance</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="depth" class="mircad-field" type="number" step="any" value="12" required>
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="taper-angle">
+                <span class="inspector-param-label">Taper Angle</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="taper-angle" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </label>
+              <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>
             </form>
             <section id="solid-settings" class="inspector-card" hidden>

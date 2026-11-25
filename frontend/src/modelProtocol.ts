@@ -18,6 +18,8 @@ export type ModelStep =
       support: FaceKey | null;
       plane?: DatumPlane;
       profile: Profile | null;
+      profiles?: Profile[];
+      faces?: FaceKey[];
       depth: number;
       taperAngle?: number;
       operation: Operation;
