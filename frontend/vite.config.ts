@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: './',
-  worker: { format: 'es' },
+	base: './',
+	worker: { format: 'es' },
 });
