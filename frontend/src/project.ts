@@ -23,6 +23,7 @@ export type ProfileSourceRef =
 export interface ExtrusionFeature {
 	kind: 'extrusion';
 	id: number;
+	name?: string;
 	suppressed?: boolean;
 	sketch: number | null;
 	face?: FaceKey | null;
@@ -42,6 +43,7 @@ export type RevolveDirection = 'one' | 'two' | 'symmetric';
 export interface RevolutionFeature {
 	kind: 'revolution';
 	id: number;
+	name?: string;
 	suppressed?: boolean;
 	sources: ProfileSourceRef[];
 	axis: AxisRef;
@@ -79,6 +81,7 @@ export function profileSources(feature: ExtrusionFeature | RevolutionFeature): P
 export interface UnionFeature {
 	kind: 'union';
 	id: number;
+	name?: string;
 	suppressed?: boolean;
 	target: number;
 	source: number;
@@ -91,6 +94,7 @@ export interface Project {
 	version: 5;
 	sketches: SketchFeature[];
 	features: Feature[];
+	bodyNames?: Record<number, string>;
 }
 
 export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [] });
@@ -188,6 +192,12 @@ function name(value: unknown): string {
 	return value.trim().slice(0, 120) || 'Sketch 1';
 }
 
+function optionalName(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'string') throw new Error('Invalid item name.');
+	return value.trim().slice(0, 120) || undefined;
+}
+
 function region(value: unknown): RegionRef | null {
 	if (value === null) return null;
 	const data = object(value);
@@ -277,6 +287,7 @@ export function readProject(text: string): Project {
 		const feature = object(value);
 		const featureId = unique(feature.id);
 		const kind = legacy ? 'extrusion' : feature.kind;
+		const customName = legacy ? undefined : optionalName(feature.name);
 		if (!legacy && feature.suppressed !== undefined && typeof feature.suppressed !== 'boolean') {
 			throw new Error('Invalid operation suppression state.');
 		}
@@ -285,7 +296,7 @@ export function readProject(text: string): Project {
 			const target = body(feature.target), source = body(feature.source);
 			if (target === source) throw new Error('Union requires two different bodies.');
 			priorFeatures.add(featureId);
-			return { kind, id: featureId, target, source, suppressed };
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, source, suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution') throw new Error('Invalid operation.');
 		function readFace(value: unknown): FaceKey {
@@ -340,7 +351,10 @@ export function readProject(text: string): Project {
 			const target = operation === 'new' ? null : body(feature.target);
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
-			return { kind, id: featureId, suppressed, sources, axis, extent, direction, angle, angle2, operation, target };
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				suppressed, sources, axis, extent, direction, angle, angle2, operation, target,
+			};
 		}
 		if (sources) {
 			const first = sources[0];
@@ -377,7 +391,9 @@ export function readProject(text: string): Project {
 			? sources[0].region
 			: sketchId === null ? null : region(feature.region);
 		return {
-			kind, id: featureId, sketch: sketchId,
+			kind, id: featureId,
+			...(customName ? { name: customName } : {}),
+			sketch: sketchId,
 			...(face ? { face } : {}),
 			...(sources ? { sources } : {}),
 			operation, target, suppressed,
@@ -390,7 +406,17 @@ export function readProject(text: string): Project {
 	if (sketches.some(sketch => sketch.support && !priorFeatures.has(sketch.support.feature))) {
 		throw new Error('A sketch refers to an unknown operation.');
 	}
-	return { ...emptyProject(), sketches, features };
+	let bodyNames: Record<number, string> | undefined;
+	if (!legacy && data.bodyNames !== undefined) {
+		for (const [key, value] of Object.entries(object(data.bodyNames))) {
+			const bodyId = id(Number(key));
+			const custom = optionalName(value);
+			if (custom && custom !== `Body ${bodyId}`) {
+				(bodyNames ??= {})[bodyId] = custom;
+			}
+		}
+	}
+	return { ...emptyProject(), sketches, features, ...(bodyNames ? { bodyNames } : {}) };
 }
 
 export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {

@@ -29,6 +29,7 @@ export const mircadIcons = {
 	redo,
 	pause,
 	resume,
+	edit: rename,
 	rename,
 	export: exportStep,
 	fit,

@@ -115,7 +115,7 @@
 }
 
 #model-shell .tool-btn:disabled,
-#model-shell .tree-item:disabled {
+#model-shell .tree-item:has(.tree-item-button:disabled) {
   opacity: 0.35;
   cursor: not-allowed;
   pointer-events: none;
@@ -123,6 +123,7 @@
 
 #model-shell .tree-item {
   width: 100%;
+  padding: 0;
   background-color: transparent;
   color: var(--text-primary);
   text-align: start;
@@ -138,10 +139,119 @@
   border-color: var(--cad-blue-border);
 }
 
+#model-shell .tree-item.is-renaming {
+  background-color: var(--bg-surface);
+  border-color: var(--cad-blue);
+  box-shadow: 0 0 0 1px var(--cad-blue);
+}
+
+.tree-item-button {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+#model-shell .tree-item:has(.tree-edit:not([hidden])) .tree-item-button {
+  padding-right: 4px;
+}
+
+.tree-item-button:focus-visible {
+  outline: none;
+}
+
+#model-shell .tree-item:has(.tree-item-button:focus-visible) {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+#model-shell .tree-item-info {
+  flex: 1;
+  min-width: 0;
+}
+
 #model-shell .tree-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+#model-shell .tree-meta {
+  flex-shrink: 0;
+}
+
+.tree-edit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.tree-edit svg {
+  width: 15px;
+  height: 15px;
+}
+
+.tree-edit:hover,
+.tree-edit.active {
+  color: var(--cad-blue);
+  background: var(--cad-blue-soft-hover);
+}
+
+.tree-edit:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+.tree-edit:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.tree-rename-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 8px;
+}
+
+.tree-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 2px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  user-select: text;
 }
 
 .mircad-tree-row {

@@ -17,7 +17,12 @@
   gap: 4px;
 }
 
-@media (max-width: 1100px) {
+.mircad-finish-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (max-width: 1180px) {
   .mircad-sketcher .cad-header {
     height: auto;
     min-height: var(--header-height);

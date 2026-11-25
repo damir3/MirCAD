@@ -219,14 +219,7 @@ export function connectMirCAD({
 	brandIcon.replaceChildren(logo);
 
 	const headerActions = document.querySelector('.header-actions')!;
-	const modes = document.createElement('nav');
-	modes.className = 'mircad-mode-switch';
-	modes.setAttribute('aria-label', 'Workspace');
-	modes.innerHTML = `
-    <button id="return-to-model" class="btn-header" type="button" aria-pressed="false">Model</button>
-    <button class="btn-header active" type="button" aria-pressed="true">Sketch</button>
-  `;
-	modes.querySelector('button')!.onclick = () => {
+	const finishSketch = () => {
 		if (timer) {
 			clearTimeout(timer);
 			timer = 0;
@@ -234,10 +227,28 @@ export function connectMirCAD({
 		}
 		send({ type: 'sketcher:show-model' });
 	};
+	const modes = document.createElement('nav');
+	modes.className = 'mircad-mode-switch';
+	modes.setAttribute('aria-label', 'Workspace');
+	modes.innerHTML = `
+    <button id="return-to-model" class="btn-header" type="button" aria-pressed="false">Model</button>
+    <button class="btn-header active" type="button" aria-pressed="true">Sketch</button>
+  `;
+	modes.querySelector('button')!.onclick = finishSketch;
 	const brand = document.querySelector('.brand')!;
 	const modeDivider = document.createElement('div');
 	modeDivider.className = 'header-divider';
 	brand.after(modes, modeDivider);
+	const finishDivider = document.createElement('div');
+	finishDivider.className = 'header-divider';
+	const finishButton = document.createElement('button');
+	finishButton.id = 'finish-sketch';
+	finishButton.className = 'btn-header primary mircad-finish-btn';
+	finishButton.type = 'button';
+	finishButton.title = 'Finish sketch and return to Model';
+	finishButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Finish';
+	finishButton.onclick = finishSketch;
+	document.getElementById('btn-redo')!.after(finishDivider, finishButton);
 	const github = headerActions.querySelector<HTMLAnchorElement>('a[aria-label="GitHub"]')!;
 	github.href = 'https://github.com/damir3/MirCAD';
 	onThemeChange(theme => send({ type: 'sketcher:theme', themeId: theme.id }));

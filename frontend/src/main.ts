@@ -205,7 +205,18 @@ const featureIndexById = (id: number | undefined) => id === undefined ? -1 : pro
 const selectedBody = () => bodies.find(body => body.id === pick?.body);
 const pickedFace = () => pick?.face === undefined ? undefined : selectedBody()?.faces[pick.face]?.key;
 const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id)) + 1;
-const bodyName = (id: number) => `Body ${id}`;
+const bodyName = (id: number) => project.bodyNames?.[id] ?? `Body ${id}`;
+
+function defaultFeatureName(feature: Feature, index: number): string {
+	if (feature.kind === 'union') return `Union ${index + 1}`;
+	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
+	const opLabel = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
+	return `${opLabel} ${index + 1}`;
+}
+
+function featureName(feature: Feature, index = project.features.indexOf(feature)): string {
+	return feature.name ?? defaultFeatureName(feature, index);
+}
 
 function sketchProjection(sketch: SketchFeature): FaceProjection | undefined {
 	const placement = placements.get(sketch.id);
@@ -276,6 +287,7 @@ function updateHistoryButtons(): void {
 }
 
 function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore']): void {
+	finishInlineRename(false, false);
 	opening = { request: ++requestId, project: next, restore };
 	updateInspector();
 	show(restore ? (restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
@@ -318,6 +330,7 @@ function updateTheme(): void {
 
 function mode(value: 'model' | 'sketch'): void {
 	const editing = value === 'sketch';
+	if (editing) finishInlineRename(true, false);
 	frame.hidden = !editing;
 	modelShell.hidden = editing;
 	if (editing) requestAnimationFrame(() => {
@@ -397,23 +410,46 @@ function editSketch(): void {
 	if (!restore) void showProjection(sketch);
 }
 
-function renameSketch(sketch: SketchFeature): void {
-	if (opening) return;
-	const name = window.prompt('Rename sketch', sketch.name)?.trim().slice(0, 120).trimEnd();
-	if (!name || name === sketch.name) return;
-	const before = checkpoint();
-	sketch.name = name;
-	history.record(before);
-	updateHistoryButtons();
-	if (loadedId === sketch.id) editorSend({ type: 'mircad:name', name });
-	updateTree();
+interface TreeEditAction {
+	id: string;
+	title: string;
+	ariaLabel: string;
+	disabled: boolean;
+	active?: boolean;
+	onClick: () => void;
 }
 
-function treeItem(label: string, icon: 'extrude' | 'revolve' | 'sketch', active: boolean, meta?: string): HTMLButtonElement {
-	const item = document.createElement('button');
-	item.type = 'button';
+type RenameTarget =
+	| { kind: 'body'; id: number }
+	| { kind: 'sketch'; id: number }
+	| { kind: 'feature'; id: number };
+
+interface ActiveRename {
+	target: RenameTarget;
+	itemEl: HTMLElement;
+	mainBtn: HTMLButtonElement;
+	editBtn: HTMLButtonElement | null;
+	renameRow: HTMLDivElement;
+	input: HTMLInputElement;
+	settled: boolean;
+}
+
+let activeRename: ActiveRename | undefined;
+let updatingTree = false;
+
+function treeItem(
+	label: string,
+	icon: 'extrude' | 'revolve' | 'sketch',
+	active: boolean,
+	meta?: string,
+	edit?: TreeEditAction,
+): { item: HTMLDivElement; main: HTMLButtonElement } {
+	const item = document.createElement('div');
 	item.className = 'tree-item';
 	item.classList.toggle('selected', active);
+	const main = document.createElement('button');
+	main.type = 'button';
+	main.className = 'tree-item-button';
 	const info = document.createElement('span');
 	info.className = 'tree-item-info';
 	const graphic = document.createElement('span');
@@ -423,14 +459,39 @@ function treeItem(label: string, icon: 'extrude' | 'revolve' | 'sketch', active:
 	name.className = 'tree-name';
 	name.textContent = label;
 	info.append(graphic, name);
-	item.append(info);
+	main.append(info);
 	if (meta) {
 		const detail = document.createElement('span');
 		detail.className = 'tree-meta';
 		detail.textContent = meta;
-		item.append(detail);
+		main.append(detail);
 	}
-	return item;
+	item.append(main);
+	if (edit) {
+		const editBtn = document.createElement('button');
+		editBtn.type = 'button';
+		editBtn.className = 'tree-edit';
+		editBtn.id = edit.id;
+		editBtn.title = edit.title;
+		editBtn.setAttribute('aria-label', edit.ariaLabel);
+		if (edit.active !== undefined) {
+			editBtn.classList.toggle('active', edit.active);
+			editBtn.setAttribute('aria-pressed', String(edit.active));
+		}
+		editBtn.innerHTML = mircadIcons.edit;
+		editBtn.disabled = edit.disabled;
+		editBtn.hidden = !active;
+		editBtn.onclick = event => {
+			event.stopPropagation();
+			edit.onClick();
+		};
+		editBtn.ondblclick = event => event.stopPropagation();
+		item.append(editBtn);
+	}
+	item.onclick = event => {
+		if (event.target === item && !main.hidden) main.click();
+	};
+	return { item, main };
 }
 
 function setEye(control: HTMLButtonElement, name: string, visible: boolean): void {
@@ -443,7 +504,7 @@ function setEye(control: HTMLButtonElement, name: string, visible: boolean): voi
 	control.title = `${visible ? 'Hide' : 'Show'} ${name}`;
 }
 
-function visibleTreeRow(row: HTMLButtonElement, kind: VisibilityGroup, id: number, name: string): HTMLElement {
+function visibleTreeRow(row: HTMLElement, kind: VisibilityGroup, id: number, name: string): HTMLElement {
 	const layer = visibility[kind];
 	const wrapper = document.createElement('div');
 	wrapper.className = 'mircad-tree-row';
@@ -462,7 +523,7 @@ function visibleTreeRow(row: HTMLButtonElement, kind: VisibilityGroup, id: numbe
 	return wrapper;
 }
 
-function featureTreeRow(row: HTMLButtonElement, feature: Feature, name: string): HTMLElement {
+function featureTreeRow(row: HTMLElement, feature: Feature, name: string): HTMLElement {
 	const wrapper = document.createElement('div');
 	wrapper.className = 'mircad-tree-row';
 	wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
@@ -502,6 +563,235 @@ function featureSelected(feature: Feature): boolean {
 	return selectedFeatureId === feature.id;
 }
 
+function featureEditing(feature: Feature): boolean {
+	if (feature.kind === 'extrusion') return tool === 'extrude' && extrudeFeatureId === feature.id;
+	if (feature.kind === 'revolution') return tool === 'revolve' && revolveFeatureId === feature.id;
+	return false;
+}
+
+function editFeature(feature: Feature): void {
+	if (!editorReady || opening) return;
+	if (feature.kind === 'extrusion') {
+		if (tool === 'extrude' && extrudeFeatureId === feature.id) return;
+		void editExtrusionFeature(feature);
+	} else if (feature.kind === 'revolution') {
+		if (tool === 'revolve' && revolveFeatureId === feature.id) return;
+		beginRevolve(feature);
+	} else {
+		selectedFeatureId = undefined;
+		currentUnion = feature;
+		currentId = undefined;
+		extrudeFeatureId = undefined;
+		profileSelection = [];
+		tool = 'select';
+		pick = undefined;
+		updateUnion();
+		updateInspector();
+		unionTarget.focus();
+	}
+}
+
+function targetCurrentName(target: RenameTarget): string | undefined {
+	if (target.kind === 'body') return bodies.some(body => body.id === target.id) ? bodyName(target.id) : undefined;
+	if (target.kind === 'sketch') return project.sketches.find(sketch => sketch.id === target.id)?.name;
+	const index = project.features.findIndex(feature => feature.id === target.id);
+	return index >= 0 ? featureName(project.features[index], index) : undefined;
+}
+
+function findTargetButton(target: RenameTarget): HTMLButtonElement | null {
+	if (target.kind === 'body') return bodyTree.querySelector<HTMLButtonElement>(`[data-body="${target.id}"]`);
+	if (target.kind === 'sketch') return sketchTree.querySelector<HTMLButtonElement>(`[data-sketch="${target.id}"]`);
+	return tree.querySelector<HTMLButtonElement>(`[data-feature="${target.id}"]`);
+}
+
+function targetSelected(target: RenameTarget): boolean {
+	if (target.kind === 'body') return pick?.body === target.id;
+	if (target.kind === 'sketch') return selectedSketch() === target.id;
+	const feature = project.features.find(entry => entry.id === target.id);
+	return Boolean(feature && featureSelected(feature));
+}
+
+function refreshBodyLabels(bodyId: number): void {
+	if (tool === 'extrude') {
+		const target = extrusionTarget.value ? Number(extrusionTarget.value) : currentExtrusion()?.target;
+		setExtrusionTargets(extrusionTargets(), target);
+	}
+	if (tool === 'revolve') {
+		setRevolveTargets(revolveTarget.value ? Number(revolveTarget.value) : undefined);
+	}
+	updateUnion();
+	project.features.forEach((feature, index) => {
+		if (feature.kind !== 'union' || feature.target !== bodyId) return;
+		if (feature.suppressed || blockedFeatures.has(feature.id)) return;
+		const meta = tree.children[index]?.querySelector<HTMLElement>('.tree-meta');
+		if (meta) meta.textContent = bodyName(bodyId);
+	});
+}
+
+function applyRename(target: RenameTarget, rawName: string): void {
+	if (opening) return;
+	const next = rawName.trim().slice(0, 120).trimEnd();
+	if (!next) return;
+	if (target.kind === 'sketch') {
+		const sketch = project.sketches.find(entry => entry.id === target.id);
+		if (!sketch || next === sketch.name) return;
+		const before = checkpoint();
+		sketch.name = next;
+		history.record(before);
+		updateHistoryButtons();
+		if (loadedId === sketch.id) editorSend({ type: 'mircad:name', name: next });
+		return;
+	}
+	if (target.kind === 'feature') {
+		const index = project.features.findIndex(entry => entry.id === target.id);
+		if (index < 0) return;
+		const feature = project.features[index];
+		if (next === featureName(feature, index)) return;
+		const before = checkpoint();
+		if (next === defaultFeatureName(feature, index)) delete feature.name;
+		else feature.name = next;
+		history.record(before);
+		updateHistoryButtons();
+		return;
+	}
+	if (!bodies.some(body => body.id === target.id) || next === bodyName(target.id)) return;
+	const before = checkpoint();
+	if (next === `Body ${target.id}`) {
+		if (project.bodyNames) {
+			delete project.bodyNames[target.id];
+			if (!Object.keys(project.bodyNames).length) delete project.bodyNames;
+		}
+	} else {
+		(project.bodyNames ??= {})[target.id] = next;
+	}
+	history.record(before);
+	updateHistoryButtons();
+	refreshBodyLabels(target.id);
+}
+
+function attachRenameSession(session: ActiveRename, mainBtn: HTMLButtonElement): void {
+	const itemEl = mainBtn.closest<HTMLElement>('.tree-item');
+	if (!itemEl) return;
+	const editBtn = itemEl.querySelector<HTMLButtonElement>('.tree-edit');
+	const iconClone = mainBtn.querySelector('.tree-icon')?.cloneNode(true);
+	session.renameRow.replaceChildren(...(iconClone ? [iconClone, session.input] : [session.input]));
+	session.itemEl = itemEl;
+	session.mainBtn = mainBtn;
+	session.editBtn = editBtn;
+	mainBtn.hidden = true;
+	if (editBtn) editBtn.hidden = true;
+	itemEl.classList.add('is-renaming');
+	itemEl.append(session.renameRow);
+}
+
+function finishInlineRename(commit: boolean, restoreFocus: boolean): void {
+	if (!activeRename || activeRename.settled) return;
+	const session = activeRename;
+	session.settled = true;
+	activeRename = undefined;
+	if (commit) applyRename(session.target, session.input.value);
+	const label = targetCurrentName(session.target);
+	if (session.itemEl.isConnected && label !== undefined) {
+		session.renameRow.remove();
+		session.itemEl.classList.remove('is-renaming');
+		const nameEl = session.mainBtn.querySelector<HTMLElement>('.tree-name');
+		if (nameEl) nameEl.textContent = label;
+		session.mainBtn.hidden = false;
+		if (session.editBtn) {
+			session.editBtn.setAttribute('aria-label', `Edit ${label}`);
+			session.editBtn.hidden = !targetSelected(session.target);
+		}
+		if (session.target.kind === 'body' || session.target.kind === 'sketch') {
+			const group: VisibilityGroup = session.target.kind === 'body' ? 'bodies' : 'sketches';
+			const eye = document.getElementById(`${group}-visibility-${session.target.id}`) as HTMLButtonElement | null;
+			if (eye) setEye(eye, label, !visibility[group].hidden.has(session.target.id));
+		} else {
+			const feature = project.features.find(entry => entry.id === session.target.id);
+			const suppress = document.getElementById(`suppress-feature-${session.target.id}`) as HTMLButtonElement | null;
+			if (feature && suppress) {
+				suppress.title = `${feature.suppressed ? 'Enable' : 'Suppress'} ${label}`;
+				suppress.setAttribute('aria-label', suppress.title);
+			}
+		}
+	}
+	if (restoreFocus) {
+		findTargetButton(session.target)?.focus({ preventScroll: true });
+	}
+}
+
+function resolveRenameTarget(): RenameTarget | undefined {
+	const activeRow = document.activeElement instanceof Element
+		? document.activeElement.closest('.mircad-tree-row')
+		: null;
+	if (activeRow) {
+		const bodyEl = activeRow.querySelector<HTMLElement>('[data-body]');
+		if (bodyEl) return { kind: 'body', id: Number(bodyEl.dataset.body) };
+		const sketchEl = activeRow.querySelector<HTMLElement>('[data-sketch]');
+		if (sketchEl) return { kind: 'sketch', id: Number(sketchEl.dataset.sketch) };
+		const featureEl = activeRow.querySelector<HTMLElement>('[data-feature]');
+		if (featureEl) return { kind: 'feature', id: Number(featureEl.dataset.feature) };
+	}
+	const feature = project.features.find(featureSelected);
+	if (feature) return { kind: 'feature', id: feature.id };
+	const body = selectedBody();
+	if (body) return { kind: 'body', id: body.id };
+	const sketchId = selectedSketch();
+	if (sketchId !== undefined) return { kind: 'sketch', id: sketchId };
+	return undefined;
+}
+
+function startInlineRename(target = resolveRenameTarget()): void {
+	if (opening || activeRename || !target) return;
+	const current = targetCurrentName(target);
+	const mainBtn = findTargetButton(target);
+	const itemEl = mainBtn?.closest<HTMLElement>('.tree-item');
+	if (current === undefined || !mainBtn || !itemEl) return;
+	const renameRow = document.createElement('div');
+	renameRow.className = 'tree-rename-row';
+	renameRow.onclick = event => event.stopPropagation();
+	renameRow.ondblclick = event => event.stopPropagation();
+	const field = document.createElement('input');
+	field.type = 'text';
+	field.className = 'tree-rename-input';
+	field.value = current;
+	field.maxLength = 120;
+	field.spellcheck = false;
+	field.autocomplete = 'off';
+	field.setAttribute('aria-label', `Rename ${current}`);
+	const session: ActiveRename = {
+		target,
+		itemEl,
+		mainBtn,
+		editBtn: itemEl.querySelector<HTMLButtonElement>('.tree-edit'),
+		renameRow,
+		input: field,
+		settled: false,
+	};
+	field.addEventListener('keydown', event => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			event.stopPropagation();
+			finishInlineRename(true, true);
+		} else if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			finishInlineRename(false, true);
+		} else if (event.key === 'F2') {
+			event.preventDefault();
+			event.stopPropagation();
+		}
+	});
+	field.addEventListener('blur', () => {
+		if (updatingTree) return;
+		finishInlineRename(true, false);
+	});
+	activeRename = session;
+	attachRenameSession(session, mainBtn);
+	itemEl.scrollIntoView({ block: 'nearest' });
+	field.focus({ preventScroll: true });
+	field.select();
+}
+
 function selectProfileFeature(feature: ExtrusionFeature | RevolutionFeature): void {
 	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !pick && currentId === undefined) return;
 	profileRequestSeq++;
@@ -518,67 +808,102 @@ function selectProfileFeature(feature: ExtrusionFeature | RevolutionFeature): vo
 
 function updateTree(rebuildFeatures = true): void {
 	const focus = document.activeElement?.id;
-	bodyTreeSection.hidden = !bodies.length;
-	sketchTreeSection.hidden = !project.sketches.length;
-	setEye(bodyVisibility, 'bodies', visibility.bodies.group);
-	setEye(sketchVisibility, 'sketches', visibility.sketches.group);
-	bodyTree.replaceChildren(...bodies.map(body => {
-		const name = bodyName(body.id);
-		const row = treeItem(name, 'extrude', body.id === pick?.body);
-		row.dataset.body = String(body.id);
-		row.onclick = () => {
-			tool = 'select';
-			selectFace({ body: body.id });
-		};
-		return visibleTreeRow(row, 'bodies', body.id, name);
-	}));
-	sketchTree.replaceChildren(...project.sketches.map(sketch => {
-		const { axis, offset } = sketch.plane ?? defaultPlane;
-		const placement = sketch.support ? 'Face' : offset ? `${axis} · ${number.format(offset)} mm` : axis;
-		const selected = sketch.id === selectedSketch();
-		const row = treeItem(sketch.name, 'sketch', selected, placement);
-		row.dataset.sketch = String(sketch.id);
-		row.onclick = () => chooseSketch(sketch.id, 'all');
-		row.ondblclick = editSketch;
-		const wrapper = visibleTreeRow(row, 'sketches', sketch.id, sketch.name);
-		if (selected) {
-			const rename = document.createElement('button');
-			rename.type = 'button';
-			rename.className = 'tree-eye';
-			rename.id = `rename-sketch-${sketch.id}`;
-			rename.title = 'Rename sketch';
-			rename.setAttribute('aria-label', `Rename ${sketch.name}`);
-			rename.innerHTML = mircadIcons.rename;
-			rename.disabled = Boolean(opening);
-			rename.onclick = () => renameSketch(sketch);
-			wrapper.append(rename);
+	const selectionStart = activeRename?.input.selectionStart ?? null;
+	const selectionEnd = activeRename?.input.selectionEnd ?? null;
+	updatingTree = true;
+	try {
+		bodyTreeSection.hidden = !bodies.length;
+		sketchTreeSection.hidden = !project.sketches.length;
+		setEye(bodyVisibility, 'bodies', visibility.bodies.group);
+		setEye(sketchVisibility, 'sketches', visibility.sketches.group);
+		bodyTree.replaceChildren(...bodies.map(body => {
+			const name = bodyName(body.id);
+			const { item, main } = treeItem(name, 'extrude', body.id === pick?.body);
+			main.id = `body-item-${body.id}`;
+			main.dataset.body = String(body.id);
+			main.onclick = () => {
+				tool = 'select';
+				selectFace({ body: body.id });
+			};
+			return visibleTreeRow(item, 'bodies', body.id, name);
+		}));
+		sketchTree.replaceChildren(...project.sketches.map(sketch => {
+			const { axis, offset } = sketch.plane ?? defaultPlane;
+			const placement = sketch.support ? 'Face' : offset ? `${axis} · ${number.format(offset)} mm` : axis;
+			const selected = sketch.id === selectedSketch();
+			const { item, main } = treeItem(sketch.name, 'sketch', selected, placement, {
+				id: `edit-sketch-${sketch.id}`,
+				title: 'Edit sketch',
+				ariaLabel: `Edit ${sketch.name}`,
+				disabled: !editorReady || sketch.snapshot === undefined || Boolean(opening),
+				onClick: () => {
+					if (currentId !== sketch.id) chooseSketch(sketch.id, 'all');
+					editSketch();
+				},
+			});
+			main.id = `sketch-item-${sketch.id}`;
+			main.dataset.sketch = String(sketch.id);
+			main.onclick = () => chooseSketch(sketch.id, 'all');
+			return visibleTreeRow(item, 'sketches', sketch.id, sketch.name);
+		}));
+		if (rebuildFeatures) {
+			updateFeatureTree();
+		} else {
+			for (const [index, feature] of project.features.entries()) {
+				const item = tree.children[index]?.firstElementChild;
+				const selected = featureSelected(feature);
+				item?.classList.toggle('selected', selected);
+				const editBtn = item?.querySelector<HTMLButtonElement>('.tree-edit');
+				if (editBtn) {
+					const editing = featureEditing(feature);
+					editBtn.hidden = !selected || item?.classList.contains('is-renaming') === true;
+					editBtn.disabled = !editorReady || Boolean(opening);
+					editBtn.classList.toggle('active', editing);
+					editBtn.setAttribute('aria-pressed', String(editing));
+				}
+			}
 		}
-		return wrapper;
-	}));
-	if (rebuildFeatures) {
-		updateFeatureTree();
-	} else {
-		for (const [index, feature] of project.features.entries()) {
-			tree.children[index]?.firstElementChild?.classList.toggle('selected', featureSelected(feature));
+		if (activeRename && !activeRename.settled) {
+			const mainBtn = findTargetButton(activeRename.target);
+			if (mainBtn && targetCurrentName(activeRename.target) !== undefined) {
+				if (!activeRename.renameRow.isConnected) attachRenameSession(activeRename, mainBtn);
+				activeRename.input.focus({ preventScroll: true });
+				if (selectionStart !== null && selectionEnd !== null) {
+					activeRename.input.setSelectionRange(selectionStart, selectionEnd);
+				}
+			} else {
+				activeRename.settled = true;
+				activeRename = undefined;
+			}
+		} else if (focus && /^(bodies-visibility-|sketches-visibility-|suppress-feature-|edit-sketch-|edit-feature-|body-item-|sketch-item-|feature-item-)/.test(focus)) {
+			const target = document.getElementById(focus) as HTMLElement | null;
+			if (target && !target.hidden) target.focus({ preventScroll: true });
 		}
-	}
-	if (focus?.startsWith('bodies-visibility-') || focus?.startsWith('sketches-visibility-')
-		|| focus?.startsWith('suppress-feature-') || focus?.startsWith('rename-sketch-')) {
-		document.getElementById(focus)?.focus({ preventScroll: true });
+	} finally {
+		updatingTree = false;
 	}
 }
 
 function updateFeatureTree(): void {
 	const rows: HTMLElement[] = [];
 	project.features.forEach((feature, index) => {
-		let row: HTMLButtonElement;
-		let label: string;
+		const label = featureName(feature, index);
+		const selected = featureSelected(feature);
+		const editing = featureEditing(feature);
 		const blocked = blockedFeatures.get(feature.id);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
+		const editAction: TreeEditAction = {
+			id: `edit-feature-${feature.id}`,
+			title: 'Edit feature',
+			ariaLabel: `Edit ${label}`,
+			disabled: !editorReady || Boolean(opening),
+			active: editing,
+			onClick: () => editFeature(feature),
+		};
+		let entry: { item: HTMLDivElement; main: HTMLButtonElement };
 		if (feature.kind === 'union') {
-			label = `Union ${index + 1}`;
-			row = treeItem(label, 'extrude', featureSelected(feature), status ?? bodyName(feature.target));
-			row.onclick = () => {
+			entry = treeItem(label, 'extrude', selected, status ?? bodyName(feature.target), editAction);
+			entry.main.onclick = () => {
 				selectedFeatureId = undefined;
 				currentUnion = feature;
 				currentId = undefined;
@@ -590,20 +915,18 @@ function updateFeatureTree(): void {
 				updateInspector();
 			};
 		} else if (feature.kind === 'revolution') {
-			label = `Revolve ${index + 1}`;
 			const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
-			row = treeItem(label, 'revolve', featureSelected(feature), status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`));
-			row.onclick = () => selectProfileFeature(feature);
+			entry = treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`), editAction);
+			entry.main.onclick = () => selectProfileFeature(feature);
 		} else {
-			const opLabel = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
-			label = `${opLabel} ${index + 1}`;
 			const detail = feature.taperAngle ? `${number.format(feature.depth)} mm · ${number.format(feature.taperAngle)}°` : `${number.format(feature.depth)} mm`;
-			row = treeItem(label, 'extrude', featureSelected(feature), status ?? detail);
-			row.onclick = () => selectProfileFeature(feature);
+			entry = treeItem(label, 'extrude', selected, status ?? detail, editAction);
+			entry.main.onclick = () => selectProfileFeature(feature);
 		}
-		row.dataset.feature = String(feature.id);
-		if (blocked) row.title = blocked;
-		rows.push(featureTreeRow(row, feature, label));
+		entry.main.id = `feature-item-${feature.id}`;
+		entry.main.dataset.feature = String(feature.id);
+		if (blocked) entry.main.title = blocked;
+		rows.push(featureTreeRow(entry.item, feature, label));
 	});
 	tree.replaceChildren(...rows);
 }
@@ -1097,7 +1420,9 @@ function applyRevolve(): void {
 	const operation = revolveOperation.value as RevolveOperation;
 	const parameters = revolveParameters();
 	const updated: RevolutionFeature = {
-		kind: 'revolution', id: feature?.id ?? newId(), suppressed: feature?.suppressed,
+		kind: 'revolution', id: feature?.id ?? newId(),
+		...(feature?.name ? { name: feature.name } : {}),
+		suppressed: feature?.suppressed,
 		sources: selectedProfileSources(), axis: revolveAxis, ...parameters,
 		angle: Number.isFinite(parameters.angle) ? parameters.angle : 360,
 		angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
@@ -1595,6 +1920,7 @@ function beginNewSketch(): void {
 
 function replacePart(example: boolean, ask = true): void {
 	if (ask && history.dirty && !confirm('Discard unsaved changes?')) return;
+	finishInlineRename(false, false);
 	project = emptyProject();
 	history.reset();
 	sketchEdit = undefined;
@@ -1876,13 +2202,19 @@ sketchMode.onclick = editSketch;
 extrudeTool.onclick = beginNewExtrude;
 revolveTool.onclick = () => beginRevolve();
 selectTool.onclick = () => chooseSketch(currentId);
+sketchTree.ondblclick = event => {
+	const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sketch]') : null;
+	if (!item) return;
+	const sketchId = Number(item.dataset.sketch);
+	if (currentId !== sketchId) chooseSketch(sketchId, 'all');
+	editSketch();
+};
 tree.ondblclick = event => {
 	const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-feature]') : null;
 	if (!item) return;
 	const featureId = Number(item.dataset.feature);
 	const feature = project.features.find(entry => entry.id === featureId);
-	if (feature?.kind === 'extrusion') void editExtrusionFeature(feature);
-	if (feature?.kind === 'revolution') beginRevolve(feature);
+	if (feature) editFeature(feature);
 };
 fit.onclick = () => view?.fit();
 themeButton.onclick = () => editorSend({ type: 'mircad:theme', themeId: cycleTheme().id });
@@ -1896,6 +2228,11 @@ window.addEventListener('keydown', event => {
 			event.preventDefault();
 			restoreHistory(event.shiftKey || event.code === 'KeyY' ? 'redo' : 'undo');
 		}
+		return;
+	}
+	if (event.key === 'F2' && !event.shiftKey) {
+		event.preventDefault();
+		startInlineRename();
 		return;
 	}
 	if (event.code === 'KeyZ') view?.fit();
