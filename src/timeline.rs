@@ -6,9 +6,11 @@ use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::offset::draft;
 use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges, region_area};
 use solidcore_ops::spline_projection::split_spline;
-use solidcore_ops::sweep::{Curve as SweepCurve, DraftCorner, extrude as sweep_extrude};
+use solidcore_ops::sweep::{
+    Curve as SweepCurve, DraftCorner, extrude as sweep_extrude, revolve as sweep_revolve,
+};
 use solidcore_ops::{Body, BooleanOp, Error};
-use solidcore_record::brep::{Brep, Loop, Surface};
+use solidcore_record::brep::{Brep, Curve, Face, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::model::{Solid, at, write_step};
@@ -25,6 +27,7 @@ pub enum Operation {
     New,
     Join,
     Cut,
+    Intersect,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -79,9 +82,57 @@ pub struct ExtrusionStep {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevolutionStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<DatumPlane>,
+    pub profiles: Vec<Region2>,
+    pub faces: Vec<FaceKey>,
+    pub axis: RevolutionAxis,
+    pub start_angle: f64,
+    pub sweep_angle: f64,
+    pub operation: Operation,
+    pub target: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RevolutionAxis {
+    Line {
+        a: Vec3,
+        b: Vec3,
+    },
+    Face {
+        face: FaceKey,
+        #[serde(default)]
+        intersection: bool,
+        #[serde(default)]
+        boundary: Option<String>,
+    },
+}
+
+#[derive(Clone, Serialize)]
+pub struct FaceAxis {
+    pub key: FaceKey,
+    origin: Vec3,
+    direction: Vec3,
+    planar: bool,
+    boundary: Vec<AxisBoundary>,
+}
+
+#[derive(Clone, Serialize)]
+struct AxisBoundary {
+    key: String,
+    a: Vec3,
+    b: Vec3,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
     Extrusion(ExtrusionStep),
+    Revolution(RevolutionStep),
     Union { id: u32, target: u32, source: u32 },
 }
 
@@ -89,6 +140,7 @@ impl Step {
     fn id(&self) -> u32 {
         match self {
             Self::Extrusion(step) => step.id,
+            Self::Revolution(step) => step.id,
             Self::Union { id, .. } => *id,
         }
     }
@@ -119,6 +171,7 @@ pub struct ModelBody {
     pub solid: Solid,
     /// Entries are in the same face order as the display mesh.
     pub faces: Vec<Option<NamedFace>>,
+    pub face_axes: Vec<Option<FaceAxis>>,
 }
 
 #[derive(Serialize)]
@@ -151,7 +204,7 @@ impl Part {
         if let Some(failure) = failure {
             return Err(failure);
         }
-        part.ok_or_else(|| "Add an extrusion first".into())
+        part.ok_or_else(|| "Add an Extrude or Revolve first".into())
     }
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
@@ -180,16 +233,38 @@ impl Part {
             .ok_or_else(|| format!("Body #{id} is unavailable. Choose an existing body."))
     }
 
-    fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, &NamedFace), String> {
+    fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, NamedFace), String> {
         // A face key identifies the feature that made it, independently of the body that owns it.
         let mut matches = self.bodies.iter().flat_map(|body| {
             body.faces
                 .iter()
+                .zip(&body.face_axes)
                 .enumerate()
-                .filter_map(move |(index, face)| {
-                    face.as_ref()
-                        .filter(|face| &face.key == key)
-                        .map(|face| (body, index, face))
+                .filter_map(move |(index, (face, axis))| {
+                    let named = face.as_ref().filter(|face| &face.key == key).cloned();
+                    let face = named.or_else(|| {
+                        // Expose additional planar profile faces without renaming old projected edges.
+                        let axis = axis
+                            .as_ref()
+                            .filter(|axis| axis.planar && &axis.key == key)?;
+                        let normal = axis.direction;
+                        let reference = if dot(normal, Vec3::X).abs() < 0.9 {
+                            Vec3::X
+                        } else {
+                            Vec3::Y
+                        };
+                        let x = unit(reference - normal * dot(reference, normal))?;
+                        let frame = Plane {
+                            origin: axis.origin,
+                            x,
+                            y: cross(normal, x),
+                        };
+                        Some(NamedFace {
+                            key: key.clone(),
+                            frame,
+                        })
+                    })?;
+                    Some((body, index, face))
                 })
         });
         match (matches.next(), matches.next()) {
@@ -206,7 +281,7 @@ impl Part {
         let (body, index, support) = self.support(support)?;
         Ok(FaceProjection {
             frame: support.frame,
-            edges: body.projection(index, support)?,
+            edges: body.projection(index, &support)?,
             region: body.face_region(index, support.frame).ok(),
         })
     }
@@ -226,20 +301,14 @@ impl Part {
     }
 
     fn apply(&mut self, step: Step) -> Result<(), String> {
-        match step {
-            Step::Extrusion(step) => {
-                let body = self.extrude(step)?;
-                if let Some(target) = self.bodies.iter_mut().find(|present| present.id == body.id) {
-                    *target = body;
-                } else {
-                    self.bodies.push(body);
-                }
-            }
-            Step::Union { target, source, .. } => {
+        let body = match step {
+            Step::Extrusion(step) => self.extrude(step)?,
+            Step::Revolution(step) => self.revolve(step)?,
+            Step::Union { id, target, source } => {
                 if target == source {
                     return Err("Choose two different bodies for Union.".into());
                 }
-                let joined = self.body(target)?.union(self.body(source)?)?;
+                let joined = self.body(target)?.union(id, self.body(source)?)?;
                 let target = self
                     .bodies
                     .iter_mut()
@@ -247,7 +316,13 @@ impl Part {
                     .unwrap();
                 *target = joined;
                 self.bodies.retain(|body| body.id != source);
+                return Ok(());
             }
+        };
+        if let Some(target) = self.bodies.iter_mut().find(|present| present.id == body.id) {
+            *target = body;
+        } else {
+            self.bodies.push(body);
         }
         Ok(())
     }
@@ -272,15 +347,7 @@ impl Part {
                 face_keys.push(key.clone());
             }
         }
-        let plane = if let Some(key) = &step.support {
-            self.support(key)?.2.frame
-        } else if let Some(datum) = step.plane {
-            datum.frame()?
-        } else if let Some(first_face) = face_keys.first() {
-            self.support(first_face)?.2.frame
-        } else {
-            Plane::XY
-        };
+        let plane = self.profile_plane(step.support.as_ref(), step.plane, &face_keys)?;
         let mut sides = step.sides;
         for key in &face_keys {
             let (source_body, index, named) = self.support(key)?;
@@ -290,7 +357,10 @@ impl Part {
             let region = source_body.face_region(index, plane)?;
             if sides.is_empty() || !face_keys.is_empty() {
                 for side in source_body.face_sides(index, plane, &region) {
-                    if !sides.iter().any(|existing| same_line_segment(existing, &side)) {
+                    if !sides
+                        .iter()
+                        .any(|existing| same_line_segment(existing, &side))
+                    {
                         sides.push(side);
                     }
                 }
@@ -300,10 +370,6 @@ impl Part {
         if profiles.is_empty() {
             return Err("Choose a sketch profile or a planar face to extrude.".into());
         }
-        let target = match step.operation {
-            Operation::New => None,
-            _ => Some(self.body(step.target.ok_or("Choose a target body for Join or Cut.")?)?),
-        };
         let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
         let end = if negative { -step.depth } else { step.depth };
         let normal = cross(plane.x, plane.y);
@@ -314,27 +380,189 @@ impl Part {
         } else {
             drafted_face_candidates(&tool, plane, end, &sides)?
         };
-        let id = target.map_or(step.id, |target| target.id);
-        let body;
-        let history;
-        if let Some(target) = target {
-            let base = &target.solid.body;
-            let (_, order) = base.to_record().map_err(at("Read Boolean input"))?;
-            let operation = if matches!(step.operation, Operation::Cut) {
-                BooleanOp::Subtract
-            } else {
-                BooleanOp::Union
-            };
-            let result = recorded_into(base, &order, Made::Plain, || {
-                boolean(base.copy()?, tool, operation)?.ok_or(Error::Empty)
-            });
-            (body, history) = result
-                .map(|(body, history)| (body, Some(history)))
-                .map_err(at("Combine with target"))?;
+        self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
+    }
+
+    fn profile_plane(
+        &self,
+        support: Option<&FaceKey>,
+        datum: Option<DatumPlane>,
+        faces: &[FaceKey],
+    ) -> Result<Plane, String> {
+        if let Some(key) = support {
+            Ok(self.support(key)?.2.frame)
+        } else if let Some(datum) = datum {
+            datum.frame()
+        } else if let Some(face) = faces.first() {
+            Ok(self.support(face)?.2.frame)
         } else {
-            (body, history) = (tool, None);
+            Ok(Plane::XY)
         }
-        finish_body(id, body, target.zip(history.as_ref()), step.id, &candidates)
+    }
+
+    fn revolve(&self, step: RevolutionStep) -> Result<ModelBody, String> {
+        if !step.start_angle.is_finite()
+            || !step.sweep_angle.is_finite()
+            || !(1e-6..=360.0).contains(&step.sweep_angle)
+        {
+            return Err("The revolution must sweep more than 0° and at most 360°.".into());
+        }
+        if step.support.is_some() && step.plane.is_some() {
+            return Err("A face sketch cannot also use a datum plane.".into());
+        }
+        let plane = self.profile_plane(step.support.as_ref(), step.plane, &step.faces)?;
+        let (origin, direction) = match step.axis {
+            RevolutionAxis::Line { a, b } => (a, b - a),
+            RevolutionAxis::Face {
+                face,
+                intersection,
+                boundary,
+            } => {
+                let mut matches = self
+                    .bodies
+                    .iter()
+                    .flat_map(|body| body.face_axes.iter().flatten())
+                    .filter(|axis| axis.key == face);
+                let axis = match (matches.next(), matches.next()) {
+                    (Some(axis), None) => axis,
+                    _ => return Err("The axis face is missing or ambiguous.".into()),
+                };
+                if intersection && axis.planar {
+                    let normal = cross(plane.x, plane.y);
+                    let direction = cross(normal, axis.direction);
+                    let across = cross(direction, normal);
+                    let scale = dot(across, axis.direction);
+                    if scale >= 1e-12 {
+                        let offset = dot(axis.origin - plane.origin, axis.direction) / scale;
+                        (plane.origin + across * offset, direction)
+                    } else {
+                        let edge = boundary.as_ref()
+                            .and_then(|key| axis.boundary.iter().find(|edge| &edge.key == key))
+                            .ok_or("Choose an axis face with a straight edge or a face that intersects the profile plane.")?;
+                        let project = |point| point - normal * dot(point - plane.origin, normal);
+                        let origin = project(edge.a);
+                        (origin, project(edge.b) - origin)
+                    }
+                } else {
+                    (axis.origin, axis.direction)
+                }
+            }
+        };
+        let axis = unit(direction).ok_or("Choose a line with distinct endpoints for the axis.")?;
+        if !origin.is_finite() {
+            return Err("The axis origin must be finite.".into());
+        }
+        let normal = cross(plane.x, plane.y);
+        if dot(normal, axis).abs() > 1e-8 || dot(normal, origin - plane.origin).abs() > 1e-6 {
+            return Err("The axis must lie in the plane of the profiles.".into());
+        }
+
+        let mut profiles = step.profiles;
+        for key in &step.faces {
+            let (body, index, named) = self.support(key)?;
+            if !coplanar_planes(plane, named.frame) {
+                return Err("All revolved profiles and faces must lie on the same plane.".into());
+            }
+            profiles.push(body.face_region(index, plane)?);
+        }
+        if profiles.is_empty() {
+            return Err("Choose a sketch profile or a planar face to revolve.".into());
+        }
+        let radial = cross(axis, normal);
+        if profiles
+            .iter()
+            .any(|profile| crosses_axis(&profile.outer, plane, origin, radial))
+        {
+            return Err(
+                "The axis cannot cross a profile. Move the axis or choose another profile.".into(),
+            );
+        }
+        let start = step.start_angle.to_radians();
+        let sweep = step.sweep_angle.to_radians();
+        let start_plane = rotate_plane(plane, origin, axis, start);
+        let revolve_loop = |ring: &Loop2| {
+            let curves = ring
+                .segs
+                .iter()
+                .map(|segment| SweepCurve::from_seg2(segment, &start_plane))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Unsupported curve segment in revolved profile.")?;
+            sweep_revolve(&curves, origin.into(), axis.into(), sweep, true)
+                .map_err(at("Revolve profile"))
+        };
+        let mut solids = Vec::with_capacity(profiles.len());
+        for profile in &profiles {
+            let mut solid = revolve_loop(&profile.outer)?;
+            for hole in &profile.holes {
+                let void = revolve_loop(hole)?;
+                solid = boolean(solid, void, BooleanOp::Subtract)
+                    .map_err(at("Revolve profile hole"))?
+                    .ok_or("The profile hole removes the entire revolution.")?;
+            }
+            solids.push(solid);
+        }
+        let tool = union_all(solids).map_err(at("Combine revolved profiles"))?;
+        let mut candidates = Vec::new();
+        if step.sweep_angle < 360.0 {
+            candidates.push(("start".into(), start_plane));
+            let end = rotate_plane(plane, origin, axis, start + sweep);
+            if !coplanar_planes(start_plane, end) {
+                candidates.push(("end".into(), end));
+            }
+        }
+        let cap_x = cross(axis, cross(start_plane.x, start_plane.y));
+        let cap_y = cross(axis, cap_x);
+        for (index, profile) in profiles.iter().enumerate() {
+            for side in profile_line_sides(profile) {
+                let direction = plane.x * (side.b.x - side.a.x) + plane.y * (side.b.y - side.a.y);
+                if dot(axis, direction).abs() > 1e-7 {
+                    continue;
+                }
+                let point = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
+                let frame = Plane {
+                    origin: origin + axis * dot(axis, point - origin),
+                    x: cap_x,
+                    y: cap_y,
+                };
+                if !candidates
+                    .iter()
+                    .any(|(_, prior)| coplanar_planes(*prior, frame))
+                {
+                    candidates.push((format!("radial:{index}:{}", side.id), frame));
+                }
+            }
+        }
+        self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
+    }
+
+    fn finish_feature(
+        &self,
+        feature: u32,
+        operation: Operation,
+        target: Option<u32>,
+        tool: Body,
+        candidates: &[(String, Plane)],
+    ) -> Result<ModelBody, String> {
+        let op = match operation {
+            Operation::New => return finish_body(feature, tool, None, feature, candidates),
+            Operation::Cut => BooleanOp::Subtract,
+            Operation::Join => BooleanOp::Union,
+            Operation::Intersect => BooleanOp::Intersect,
+        };
+        let target = self.body(target.ok_or("Choose a target body.")?)?;
+        let base = &target.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read Boolean input"))?;
+        let (body, history) = recorded_into(base, &order, Made::Plain, || {
+            boolean(base.copy()?, tool, op)?.ok_or(Error::Empty)
+        })
+        .map_err(at("Combine with target"))?;
+        finish_body(
+            target.id,
+            body,
+            Some((target, &history)),
+            feature,
+            candidates,
+        )
     }
 }
 
@@ -656,7 +884,7 @@ impl ModelBody {
         Ok(result)
     }
 
-    fn union(&self, source: &Self) -> Result<Self, String> {
+    fn union(&self, feature: u32, source: &Self) -> Result<Self, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read Union target"))?;
         let (body, history) = recorded_into(base, &order, Made::Plain, || {
@@ -685,7 +913,7 @@ impl ModelBody {
                 (count == 1).then_some((named.key.clone(), named.frame))
             })
             .collect::<Vec<_>>();
-        let mut built = finish_body(self.id, body, Some((self, &history)), 0, &[])?;
+        let mut built = finish_body(self.id, body, Some((self, &history)), feature, &[])?;
         let (record, order) = built
             .solid
             .body
@@ -700,9 +928,14 @@ impl ModelBody {
                 .filter(|(_, plane)| lies_on_plane(&record, &record.faces[index].surface, plane));
             if let (Some((key, frame)), None) = (matching.next(), matching.next()) {
                 *output = oriented_face(&built.solid.body, &order, index, key.clone(), *frame)?;
+                if let Some(named) = output {
+                    built.face_axes[index] = Some(FaceAxis::from(&*named));
+                }
             }
         }
         clear_ambiguous_faces(&mut built.faces);
+        clear_ambiguous_axes(&mut built.face_axes);
+        populate_axis_boundaries(&record, &mut built.face_axes);
         Ok(built)
     }
 }
@@ -756,11 +989,272 @@ fn finish_body(
         faces.push(named);
     }
     clear_ambiguous_faces(&mut faces);
+    let mut face_axes = Vec::with_capacity(record.faces.len());
+    for (index, face) in record.faces.iter().enumerate() {
+        let inherited = previous.and_then(|(old, history)| {
+            match history.faces.get(index)?.origins.as_slice() {
+                [FaceOrigin::Face(i)] => old.face_axes[*i].as_ref(),
+                _ => None,
+            }
+        });
+        let axis = if let Some(named) = &faces[index] {
+            Some(FaceAxis::from(named))
+        } else if let Some(old) = inherited {
+            Some(old.clone())
+        } else if feature != 0 {
+            surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
+                key: FaceKey {
+                    feature,
+                    role: format!("axis:{role}:{index}"),
+                },
+                origin,
+                direction,
+                planar: role == "plane",
+                boundary: Vec::new(),
+            })
+        } else {
+            None
+        };
+        face_axes.push(axis);
+    }
+    clear_ambiguous_axes(&mut face_axes);
+    populate_axis_boundaries(&record, &mut face_axes);
     Ok(ModelBody {
         id,
         solid: Solid { body },
         faces,
+        face_axes,
     })
+}
+
+impl From<&NamedFace> for FaceAxis {
+    fn from(named: &NamedFace) -> Self {
+        Self {
+            key: named.key.clone(),
+            origin: named.frame.origin,
+            direction: cross(named.frame.x, named.frame.y),
+            planar: true,
+            boundary: Vec::new(),
+        }
+    }
+}
+
+fn clear_ambiguous_axes(face_axes: &mut [Option<FaceAxis>]) {
+    let mut counts = HashMap::new();
+    for axis in face_axes.iter().flatten() {
+        *counts.entry(axis.key.clone()).or_insert(0) += 1;
+    }
+    for axis in face_axes {
+        if axis.as_ref().is_some_and(|axis| counts[&axis.key] != 1) {
+            *axis = None;
+        }
+    }
+}
+
+fn populate_axis_boundaries(record: &Brep, axes: &mut [Option<FaceAxis>]) {
+    let keys: Vec<_> = axes
+        .iter()
+        .map(|axis| axis.as_ref().map(|axis| axis.key.clone()))
+        .collect();
+    let tolerance = record.tolerance.max(1e-7);
+    for (index, axis) in axes.iter_mut().enumerate() {
+        let Some(axis) = axis.as_mut().filter(|axis| axis.planar) else {
+            continue;
+        };
+        axis.boundary.clear();
+        for (loop_index, ring) in record.faces[index].loops.iter().enumerate() {
+            let Loop::Edges { edges } = ring else {
+                continue;
+            };
+            for (position, link) in edges.iter().enumerate() {
+                let edge = &record.edges[link.edge as usize];
+                let [a, b] = edge
+                    .vertices
+                    .map(|i| Vec3::from(record.vertices[i as usize].point));
+                let Some(direction) = unit(b - a) else {
+                    continue;
+                };
+                let on_line = |p: Vec3| {
+                    let offset = cross(direction, p - a);
+                    dot(offset, offset) <= tolerance * tolerance
+                };
+                let straight = match &edge.curve {
+                    Curve::Line { .. } => true,
+                    Curve::Spline { points, .. } | Curve::Polyline { points } => {
+                        points.iter().all(|p| on_line((*p).into()))
+                    }
+                    Curve::RationalSpline { homogeneous, .. } => homogeneous
+                        .iter()
+                        .all(|p| p[3] != 0.0 && on_line(Vec3::new(p[0], p[1], p[2]) / p[3])),
+                    _ => false,
+                };
+                if !straight {
+                    continue;
+                }
+                let neighbour = edge
+                    .uses
+                    .iter()
+                    .filter(|entry| entry.face as usize != index)
+                    .find_map(|entry| keys[entry.face as usize].as_ref());
+                let key = neighbour.map_or_else(
+                    || format!("edge:{loop_index}:{position}"),
+                    |key| format!("face:{}:{}", key.feature, key.role),
+                );
+                axis.boundary.push(AxisBoundary { key, a, b });
+            }
+        }
+        let mut counts = HashMap::new();
+        for edge in &mut axis.boundary {
+            let count = counts.entry(edge.key.clone()).or_insert(0);
+            *count += 1;
+            if *count > 1 {
+                edge.key = format!("{}:{}", edge.key, count);
+            }
+        }
+    }
+}
+
+fn surface_axis(record: &Brep, face: &Face) -> Option<(&'static str, Vec3, Vec3)> {
+    if let Some((origin, normal)) = surface_plane(&face.surface) {
+        return Some(("plane", origin, normal));
+    }
+    let (role, frame) = match &face.surface {
+        Surface::PlacedRevolution {
+            origin,
+            axis,
+            matrix,
+            ..
+        } => {
+            let map = |v: &[f64; 3]| {
+                Vec3::new(
+                    matrix[0][0] * v[0] + matrix[1][0] * v[1] + matrix[2][0] * v[2],
+                    matrix[0][1] * v[0] + matrix[1][1] * v[1] + matrix[2][1] * v[2],
+                    matrix[0][2] * v[0] + matrix[1][2] * v[1] + matrix[2][2] * v[2],
+                )
+            };
+            let translation = Vec3::new(matrix[3][0], matrix[3][1], matrix[3][2]);
+            return Some(("revolution", map(origin) + translation, unit(map(axis))?));
+        }
+        Surface::Cylinder { frame, .. } => ("cylinder", frame),
+        Surface::Cone { frame, .. } => ("cone", frame),
+        Surface::Torus { frame, .. } => ("torus", frame),
+        Surface::Spline { .. } | Surface::RationalSpline { .. } => {
+            // Solidcore can publish an analytic sweep as a spline with exact circular trims.
+            let mut circles = face
+                .loops
+                .iter()
+                .flat_map(|boundary| match boundary {
+                    Loop::Edges { edges } => edges.as_slice(),
+                    _ => &[],
+                })
+                .filter_map(|edge| match &record.edges[edge.edge as usize].curve {
+                    Curve::Circle { frame, .. } => Some((
+                        Vec3::from(frame.origin),
+                        unit(cross(frame.x_axis.into(), frame.y_axis.into()))?,
+                    )),
+                    _ => None,
+                });
+            let (origin, direction) = circles.next()?;
+            let tolerance = record.tolerance.max(1e-7);
+            for (center, normal) in circles {
+                if dot(direction, normal).abs() < 1.0 - 1e-9
+                    || dot(
+                        cross(direction, center - origin),
+                        cross(direction, center - origin),
+                    ) > tolerance * tolerance
+                {
+                    return None;
+                }
+            }
+            return Some(("cylinder", origin, direction));
+        }
+        _ => return None,
+    };
+    Some((
+        role,
+        frame.origin.into(),
+        unit(cross(frame.x_axis.into(), frame.y_axis.into()))?,
+    ))
+}
+
+fn crosses_axis(ring: &Loop2, plane: Plane, origin: Vec3, radial: Vec3) -> bool {
+    const TOLERANCE: f64 = 1e-7;
+    let distance = |p: Vec2| {
+        dot(
+            radial,
+            plane.origin - origin + plane.x * p.x + plane.y * p.y,
+        )
+    };
+    let reaches_side = |sign: f64| {
+        let height = |p| sign * distance(p) - TOLERANCE;
+        ring.segs.iter().any(|seg| match *seg {
+            Seg2::Line { a, b } => height(a).max(height(b)) > 0.0,
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let angle = (sign * dot(radial, plane.y)).atan2(sign * dot(radial, plane.x));
+                let from_start =
+                    ((angle - start) * sweep.signum()).rem_euclid(std::f64::consts::TAU);
+                let at = |angle: f64| height(center + Vec2::new(angle.cos(), angle.sin()) * radius);
+                at(start).max(at(start + sweep)) > 0.0
+                    || (from_start <= sweep.abs() && at(angle) > 0.0)
+            }
+            Seg2::Cubic { p0, p1, p2, p3 } => {
+                bezier_has_positive_value(&[p0, p1, p2, p3].map(height), 0)
+            }
+            Seg2::Conic { a, apex, b, w } => {
+                // With positive weights, test the sign of the homogeneous numerator.
+                bezier_has_positive_value(&[height(a), height(apex) * w, height(b)], 0)
+            }
+            Seg2::Bezier { n, p } if usize::from(n) < p.len() => {
+                bezier_has_positive_value(&p.map(height)[..=usize::from(n)], 0)
+            }
+            _ => false,
+        })
+    };
+    reaches_side(1.0) && reaches_side(-1.0)
+}
+
+fn bezier_has_positive_value(points: &[f64], depth: u8) -> bool {
+    let last = points.len() - 1;
+    if points[0] > 0.0 || points[last] > 0.0 {
+        return true;
+    }
+    if points.iter().all(|point| *point <= 0.0) {
+        return false;
+    }
+    if depth == 24 {
+        return true;
+    }
+    // Subdivide at the midpoint until the control polygon certifies the side.
+    let mut work = [0.0; solidcore_record::profile::MAX_BEZIER_CTRL];
+    let mut left = work;
+    let mut right = work;
+    work[..=last].copy_from_slice(points);
+    left[0] = work[0];
+    right[last] = work[last];
+    for i in 1..=last {
+        for j in 0..=(last - i) {
+            work[j] = (work[j] + work[j + 1]) / 2.0;
+        }
+        left[i] = work[0];
+        right[last - i] = work[last - i];
+    }
+    bezier_has_positive_value(&left[..=last], depth + 1)
+        || bezier_has_positive_value(&right[..=last], depth + 1)
+}
+
+fn rotate_plane(plane: Plane, origin: Vec3, axis: Vec3, angle: f64) -> Plane {
+    let (sin, cos) = angle.sin_cos();
+    let rotate = |v| v * cos + cross(axis, v) * sin + axis * (dot(axis, v) * (1.0 - cos));
+    Plane {
+        origin: origin + rotate(plane.origin - origin),
+        x: rotate(plane.x),
+        y: rotate(plane.y),
+    }
 }
 
 fn clear_ambiguous_faces(faces: &mut [Option<NamedFace>]) {
@@ -1285,6 +1779,248 @@ mod tests {
             ),
             holes: vec![],
         }
+    }
+
+    fn revolution(profile: Region2, start_angle: f64, sweep_angle: f64) -> RevolutionStep {
+        RevolutionStep {
+            id: 2,
+            support: None,
+            plane: None,
+            profiles: vec![profile],
+            faces: vec![],
+            axis: RevolutionAxis::Line {
+                a: Vec3::ZERO,
+                b: Vec3::Y,
+            },
+            start_angle,
+            sweep_angle,
+            operation: Operation::New,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn revolves_partial_and_full_profiles_with_a_boundary_on_the_axis() {
+        for (start, sweep) in [(0.0, 90.0), (-30.0, 105.0), (-45.0, 90.0), (0.0, 360.0)] {
+            let part = Part::build(vec![Step::Revolution(revolution(
+                rectangle(0.0, 0.0, 4.0, 8.0),
+                start,
+                sweep,
+            ))])
+            .unwrap();
+            let body = part.body(2).unwrap();
+            let expected = std::f64::consts::PI * 4.0_f64.powi(2) * 8.0 * sweep / 360.0;
+            assert!((body.solid.volume().unwrap() - expected).abs() < 1e-3);
+            assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+            if sweep < 360.0 {
+                for role in ["start", "end"] {
+                    let key = FaceKey {
+                        feature: 2,
+                        role: role.into(),
+                    };
+                    assert!(part.face_projection(&key).unwrap().region.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn revolves_using_a_cylindrical_face_and_supports_boolean_operations() {
+        let mut part = Part::build(vec![Step::Revolution(revolution(
+            rectangle(0.0, 0.0, 6.0, 6.0),
+            0.0,
+            360.0,
+        ))])
+        .unwrap();
+        let axis = part
+            .body(2)
+            .unwrap()
+            .face_axes
+            .iter()
+            .flatten()
+            .find(|axis| axis.key.role.starts_with("axis:cylinder:"))
+            .unwrap()
+            .key
+            .clone();
+        let start_volume = part.body(2).unwrap().solid.volume().unwrap();
+        for (id, operation, profile, expected) in [
+            (
+                3,
+                Operation::Intersect,
+                rectangle(0.0, 0.0, 4.0, 6.0),
+                4.0_f64.powi(2) * 6.0,
+            ),
+            (
+                4,
+                Operation::Cut,
+                rectangle(0.0, 0.0, 2.0, 6.0),
+                (4.0_f64.powi(2) - 2.0_f64.powi(2)) * 6.0,
+            ),
+            (
+                5,
+                Operation::Join,
+                rectangle(1.0, 0.0, 4.0, 6.0),
+                (5.0_f64.powi(2) - 1.0) * 6.0,
+            ),
+        ] {
+            let mut step = revolution(profile, 0.0, 360.0);
+            step.id = id;
+            step.axis = if id == 3 {
+                RevolutionAxis::Face {
+                    face: axis.clone(),
+                    intersection: false,
+                    boundary: None,
+                }
+            } else {
+                step.axis
+            };
+            step.operation = operation;
+            step.target = Some(2);
+            part.apply_step(Step::Revolution(step)).unwrap();
+            let volume = part.body(2).unwrap().solid.volume().unwrap();
+            assert!(
+                (volume - expected * std::f64::consts::PI).abs() < 1e-3,
+                "operation {id}"
+            );
+        }
+        assert!((start_volume - 216.0 * std::f64::consts::PI).abs() < 1e-3);
+        assert!(part.step().unwrap().contains("ISO-10303-21"));
+    }
+
+    #[test]
+    fn revolves_a_planar_body_face_and_exposes_the_flat_result_faces() {
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let mut step = revolution(rectangle(0.0, 0.0, 1.0, 1.0), 0.0, 360.0);
+        step.profiles.clear();
+        step.faces.push(top);
+        step.axis = RevolutionAxis::Line {
+            a: Vec3::new(0.0, 0.0, 3.0),
+            b: Vec3::new(0.0, 1.0, 3.0),
+        };
+        let part = Part::build(vec![
+            new_solid(1, rectangle(2.0, 0.0, 2.0, 6.0), 3.0),
+            Step::Revolution(step),
+        ])
+        .unwrap();
+        let body = part.body(2).unwrap();
+        assert!((body.solid.volume().unwrap() - 72.0 * std::f64::consts::PI).abs() < 1e-3);
+        let caps = body
+            .faces
+            .iter()
+            .flatten()
+            .filter(|face| face.key.role.starts_with("radial:"));
+        assert_eq!(caps.count(), 2);
+    }
+
+    #[test]
+    fn revolves_a_body_face_about_the_intersection_with_another_face() {
+        let mut part = Part::build(vec![new_solid(1, rectangle(2.0, 0.0, 2.0, 6.0), 3.0)]).unwrap();
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let side = part
+            .body(1)
+            .unwrap()
+            .face_axes
+            .iter()
+            .flatten()
+            .find(|face| {
+                face.planar && face.direction.x.abs() > 0.99 && (face.origin.x - 2.0).abs() < 1e-7
+            })
+            .unwrap()
+            .key
+            .clone();
+        assert!(side.role.starts_with("axis:plane:"));
+        for (id, profile, axis, radius) in [
+            (2, top.clone(), side.clone(), 2.0_f64),
+            (3, side, top, 3.0_f64),
+        ] {
+            let mut step = revolution(rectangle(0.0, 0.0, 1.0, 1.0), 0.0, 360.0);
+            step.id = id;
+            step.profiles.clear();
+            step.faces.push(profile);
+            step.axis = RevolutionAxis::Face {
+                face: axis,
+                intersection: true,
+                boundary: None,
+            };
+            part.apply_step(Step::Revolution(step)).unwrap();
+            let expected = std::f64::consts::PI * radius.powi(2) * 6.0;
+            assert!((part.body(id).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn revolves_with_a_face_axis_parallel_to_the_profile_plane() {
+        let mut part = Part::build(vec![new_solid(1, rectangle(2.0, 0.0, 2.0, 6.0), 3.0)]).unwrap();
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let axis = part
+            .body(1)
+            .unwrap()
+            .face_axes
+            .iter()
+            .flatten()
+            .find(|axis| axis.key == top)
+            .unwrap();
+        let edge = axis
+            .boundary
+            .iter()
+            .find(|edge| (edge.a.x - 2.0).abs() < 1e-7 && (edge.b.x - 2.0).abs() < 1e-7)
+            .expect("the cap supplies a straight boundary");
+        let mut step = revolution(rectangle(2.0, 0.0, 2.0, 6.0), 0.0, 360.0);
+        step.axis = RevolutionAxis::Face {
+            face: top,
+            intersection: true,
+            boundary: Some(edge.key.clone()),
+        };
+        part.apply_step(Step::Revolution(step)).unwrap();
+        let expected = std::f64::consts::PI * 4.0 * 6.0;
+        assert!((part.body(2).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rejects_a_full_revolution_of_a_profile_crossed_by_the_axis() {
+        for profile in [
+            rectangle(-2.0, 0.0, 6.0, 8.0),
+            Region2 {
+                outer: Loop2::circle(Vec2::new(1.0, 4.0), 2.0),
+                holes: vec![],
+            },
+        ] {
+            let failure = Part::build(vec![Step::Revolution(revolution(profile, 0.0, 360.0))])
+                .err()
+                .unwrap();
+            assert!(failure.contains("axis cannot cross"));
+        }
+    }
+
+    #[test]
+    fn revolves_profiles_with_holes_and_rejects_an_out_of_plane_axis() {
+        let mut profile = rectangle(2.0, 0.0, 6.0, 8.0);
+        profile.holes.push(rectangle(3.0, 2.0, 2.0, 4.0).outer);
+        let mut step = revolution(profile.clone(), 0.0, 120.0);
+        step.axis = RevolutionAxis::Line {
+            a: Vec3::ZERO,
+            b: Vec3::Z,
+        };
+        assert!(
+            Part::build(vec![Step::Revolution(step)])
+                .err()
+                .unwrap()
+                .contains("plane")
+        );
+        let part = Part::build(vec![Step::Revolution(revolution(profile, 0.0, 120.0))]).unwrap();
+        let expected = ((64.0 - 4.0) * 8.0 - (25.0 - 9.0) * 4.0) * std::f64::consts::PI / 3.0;
+        let body = part.body(2).unwrap();
+        assert!((body.solid.volume().unwrap() - expected).abs() < 1e-3);
+        assert!(!body.solid.mesh().unwrap().triangles.is_empty());
     }
 
     #[test]

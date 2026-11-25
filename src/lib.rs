@@ -2,14 +2,20 @@ mod model;
 mod probe;
 mod timeline;
 
-pub use timeline::{DatumAxis, DatumPlane, ExtrusionStep, FaceKey, Operation, Part, Step};
+pub use timeline::{
+    DatumAxis, DatumPlane, ExtrusionStep, FaceKey, Operation, Part, RevolutionAxis, RevolutionStep,
+    Step,
+};
 
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use crate::{Part, model, probe, timeline::NamedFace};
+    use crate::{
+        Part, model, probe,
+        timeline::{FaceAxis, NamedFace},
+    };
     use serde::Serialize;
     use solidcore_tess::Mesh;
     use wasm_bindgen::prelude::*;
@@ -108,6 +114,8 @@ mod browser {
             struct DisplayBody<'a> {
                 id: u32,
                 faces: &'a [Option<NamedFace>],
+                #[serde(rename = "faceAxes")]
+                face_axes: &'a [Option<FaceAxis>],
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
@@ -117,6 +125,7 @@ mod browser {
                 .map(|body| DisplayBody {
                     id: body.id,
                     faces: &body.faces,
+                    face_axes: &body.face_axes,
                 })
                 .collect::<Vec<_>>();
             serde_json::to_string(&bodies)

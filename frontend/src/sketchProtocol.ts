@@ -62,6 +62,7 @@ export interface Region {
 }
 
 export interface SketchPath {
+	lineId?: string;
 	points: Coordinates[];
 	construction: boolean;
 }

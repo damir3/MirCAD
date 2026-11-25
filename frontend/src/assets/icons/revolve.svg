@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+  fill="none" stroke="currentColor" stroke-width="1.7"
+  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M12 3v18" stroke="var(--icon-accent)"/>
+  <path d="M12 5c-4.4 0-8 1.6-8 3.5S7.6 12 12 12s8-1.6 8-3.5S16.4 5 12 5ZM4 8.5v7c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5v-7"/>
+</svg>

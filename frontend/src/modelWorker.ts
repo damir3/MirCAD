@@ -1,6 +1,6 @@
 import init, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
-import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
+import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -22,6 +22,22 @@ function projectFace(part: Model, support: FaceKey): FaceProjection {
 
 function matchesPrefix(prefix: string[], steps: string[]): boolean {
 	return prefix.length <= steps.length && prefix.every((step, index) => step === steps[index]);
+}
+
+function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMesh {
+	const result = part.mesh(body);
+	try {
+		const mesh = {
+			positions: result.positions(),
+			normals: result.normals(),
+			indices: result.indices(),
+			faces: result.triangle_faces(),
+		};
+		transfer.push(...Object.values(mesh).map(array => array.buffer as ArrayBuffer));
+		return mesh;
+	} finally {
+		result.free();
+	}
 }
 
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
@@ -46,6 +62,26 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		} catch (error) {
 			send({ type: 'projection-error', request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'revolve-preview') {
+		const { request, steps, step } = data;
+		try {
+			await (initialization ??= init());
+			const needsBody = step.support || step.faces.length || step.axis.kind === 'face';
+			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			try {
+				const failure = part.failure();
+				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
+				const transfer: Transferable[] = [];
+				const mesh = readMesh(part, step.id, transfer);
+				send({ type: 'revolve-preview', request, mesh }, transfer);
+			} finally {
+				part.free();
+			}
+		} catch (error) {
+			send({ type: 'revolve-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
@@ -84,19 +120,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const transfer: Transferable[] = [];
 			const bodies = [...summaries.values()].map((body): DisplayBody => {
 				if (baseBodies && body.id !== changedId) return body;
-				const result = part.mesh(body.id);
-				try {
-					const mesh = {
-						positions: result.positions(),
-						normals: result.normals(),
-						indices: result.indices(),
-						faces: result.triangle_faces(),
-					};
-					transfer.push(...Object.values(mesh).map(array => array.buffer as ArrayBuffer));
-					return { ...body, mesh };
-				} finally {
-					result.free();
-				}
+				return { ...body, mesh: readMesh(part, body.id, transfer) };
 			});
 			const cached = new Map<string, FaceProjection | null>();
 			const placements = data.drafts.map((draft): SketchPlacement => {

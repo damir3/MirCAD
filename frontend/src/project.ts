@@ -1,5 +1,5 @@
-import type { DatumPlane, FaceKey, ModelStep, Operation } from './modelProtocol';
-import type { PointLink, Region, SketchState } from './sketchProtocol';
+import { sketchAxisLines, type DatumPlane, type FaceKey, type FaceProjection, type ModelStep, type Operation, type RevolveOperation } from './modelProtocol';
+import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
 	signature: string;
@@ -16,7 +16,7 @@ export interface SketchFeature {
 	constructionEdges: string[];
 }
 
-export type ExtrudeSourceRef =
+export type ProfileSourceRef =
 	| { kind: 'sketch'; sketch: number; region: RegionRef | null }
 	| { kind: 'face'; face: FaceKey };
 
@@ -26,7 +26,7 @@ export interface ExtrusionFeature {
 	suppressed?: boolean;
 	sketch: number | null;
 	face?: FaceKey | null;
-	sources?: ExtrudeSourceRef[];
+	sources?: ProfileSourceRef[];
 	operation: Operation;
 	target: number | null;
 	depth: number;
@@ -35,7 +35,41 @@ export interface ExtrusionFeature {
 	region: RegionRef | null;
 }
 
-export function extrusionSources(feature: ExtrusionFeature): ExtrudeSourceRef[] {
+export type AxisRef = { kind: 'face'; face: FaceKey; intersection?: boolean; boundary?: string } | { kind: 'line'; sketch: number; line: string };
+export type ExtentType = 'partial' | 'full';
+export type RevolveDirection = 'one' | 'two' | 'symmetric';
+
+export interface RevolutionFeature {
+	kind: 'revolution';
+	id: number;
+	suppressed?: boolean;
+	sources: ProfileSourceRef[];
+	axis: AxisRef;
+	extent: ExtentType;
+	direction: RevolveDirection;
+	angle: number;
+	angle2: number;
+	operation: RevolveOperation;
+	target: number | null;
+}
+
+export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
+	if (extent === 'full') return { startAngle: 0, sweepAngle: 360 };
+	if (!Number.isFinite(angle) || angle <= 0) return;
+	if (direction === 'two' && (!Number.isFinite(angle2) || angle2 < 0 || angle < 1e-6)) return;
+	const startAngle = direction === 'two' && angle2 > 0 ? -angle2 : direction === 'symmetric' ? -angle : 0;
+	const sweepAngle = angle - startAngle;
+	if (direction !== 'one' && sweepAngle > 360) return { startAngle: 0, sweepAngle: 360 };
+	if (sweepAngle < 1e-6 || sweepAngle > 360) return;
+	return { startAngle, sweepAngle };
+}
+
+export function sketchAxis(state: SketchState | undefined, line: string, projection?: FaceProjection): [Coordinates, Coordinates] | undefined {
+	if (state && !state.projectionError) return sketchAxisLines(state.drawing, projection).get(line);
+}
+
+export function profileSources(feature: ExtrusionFeature | RevolutionFeature): ProfileSourceRef[] {
+	if (feature.kind === 'revolution') return feature.sources;
 	if (feature.sources?.length) return feature.sources;
 	if (feature.sketch !== null) return [{ kind: 'sketch', sketch: feature.sketch, region: feature.region }];
 	if (feature.face) return [{ kind: 'face', face: feature.face }];
@@ -50,26 +84,26 @@ export interface UnionFeature {
 	source: number;
 }
 
-export type Feature = ExtrusionFeature | UnionFeature;
+export type Feature = ExtrusionFeature | RevolutionFeature | UnionFeature;
 
 export interface Project {
 	format: 'mircad';
-	version: 4;
+	version: 5;
 	sketches: SketchFeature[];
 	features: Feature[];
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 4, sketches: [], features: [] });
+export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [] });
 
 /** Track the inputs available after each successfully scheduled operation. */
 export class FeatureChain {
 	readonly bodies = new Set<number>();
-	readonly extrusions = new Set<number>();
+	readonly solids = new Set<number>();
 
 	missingInput(feature: Feature, supports?: (FaceKey | null | undefined)[] | FaceKey | null): string | undefined {
 		const list = Array.isArray(supports) ? supports : supports ? [supports] : [];
 		for (const support of list) {
-			if (support && !this.extrusions.has(support.feature)) {
+			if (support && !this.solids.has(support.feature)) {
 				return `Supporting operation #${support.feature} is unavailable.`;
 			}
 		}
@@ -79,24 +113,30 @@ export class FeatureChain {
 	}
 
 	add(feature: Feature | ModelStep): void {
+		this.solids.add(feature.id);
 		if (feature.kind === 'union') {
 			this.bodies.delete(feature.source);
 		} else {
-			this.extrusions.add(feature.id);
 			if (feature.operation === 'new') this.bodies.add(feature.id);
 		}
 	}
 }
 
-export function extrusionSupports(project: Project, feature: ExtrusionFeature): FaceKey[] {
+export function featureSupports(project: Project, feature: Feature): FaceKey[] {
+	if (feature.kind === 'union') return [];
 	const keys: FaceKey[] = [];
-	for (const source of extrusionSources(feature)) {
+	for (const source of profileSources(feature)) {
 		if (source.kind === 'face') {
 			keys.push(source.face);
 		} else {
 			const support = project.sketches.find(sketch => sketch.id === source.sketch)?.support;
 			if (support) keys.push(support);
 		}
+	}
+	if (feature.kind === 'revolution') {
+		const axis = feature.axis;
+		const support = axis.kind === 'face' ? axis.face : project.sketches.find(sketch => sketch.id === axis.sketch)?.support;
+		if (support) keys.push(support);
 	}
 	return keys;
 }
@@ -105,7 +145,7 @@ export function bodyIdsBefore(project: Project, end: number): number[] {
 	const chain = new FeatureChain();
 	for (const feature of project.features.slice(0, end)) {
 		if (feature.suppressed) continue;
-		const supports = feature.kind === 'extrusion' ? extrusionSupports(project, feature) : [];
+		const supports = featureSupports(project, feature);
 		if (!chain.missingInput(feature, supports)) chain.add(feature);
 	}
 	return [...chain.bodies];
@@ -197,7 +237,7 @@ export function readProject(text: string): Project {
 	}
 	const legacy = data.version === 2;
 	const entries = legacy ? data.extrusions : data.features;
-	if ((!legacy && data.version !== 3 && data.version !== 4) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
+	if ((!legacy && data.version !== 3 && data.version !== 4 && data.version !== 5) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
 		throw new Error('Unsupported MirCAD file version.');
 	}
 	const allIds = new Set<number>();
@@ -224,11 +264,12 @@ export function readProject(text: string): Project {
 		};
 	});
 	const extruded = new Set<number>();
-	const priorExtrusions = new Set<number>();
+	const priorFeatures = new Set<number>();
+	const priorBodies = new Set<number>();
 	let legacyBody: number | null = null;
 	function body(value: unknown): number {
 		const candidate = id(value);
-		if (!priorExtrusions.has(candidate)) throw new Error('An operation refers to an unknown body.');
+		if (!priorBodies.has(candidate)) throw new Error('An operation refers to an unknown body.');
 		return candidate;
 	}
 
@@ -243,32 +284,65 @@ export function readProject(text: string): Project {
 		if (kind === 'union') {
 			const target = body(feature.target), source = body(feature.source);
 			if (target === source) throw new Error('Union requires two different bodies.');
+			priorFeatures.add(featureId);
 			return { kind, id: featureId, target, source, suppressed };
 		}
-		if (kind !== 'extrusion') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'revolution') throw new Error('Invalid operation.');
+		function readFace(value: unknown): FaceKey {
+			const face = object(value);
+			const feature = id(face.feature);
+			if (typeof face.role !== 'string' || !priorFeatures.has(feature)) throw new Error('Invalid face dependency.');
+			return { feature, role: face.role };
+		}
+		function readSketch(value: unknown): number {
+			const sketch = id(value);
+			const entry = sketches.find(candidate => candidate.id === sketch);
+			if (!entry || (entry.support && !priorFeatures.has(entry.support.feature))) {
+				throw new Error('Invalid sketch dependency.');
+			}
+			return sketch;
+		}
 		let sketchId: number | null = null;
 		let face: FaceKey | null | undefined;
-		let sources: ExtrudeSourceRef[] | undefined;
+		let sources: ProfileSourceRef[] | undefined;
 		if (!legacy && Array.isArray(feature.sources) && feature.sources.length) {
-			sources = feature.sources.map((entry): ExtrudeSourceRef => {
+			sources = feature.sources.map((entry): ProfileSourceRef => {
 				const src = object(entry);
-				if (src.kind === 'face') {
-					const faceObj = object(src.face);
-					if (typeof faceObj.role !== 'string') throw new Error('Invalid extruded face.');
-					const faceKey = { feature: id(faceObj.feature), role: faceObj.role };
-					if (!priorExtrusions.has(faceKey.feature)) throw new Error('Invalid extrusion face dependency.');
-					return { kind: 'face', face: faceKey };
-				}
-				if (src.kind === 'sketch') {
-					const sid = id(src.sketch);
-					const sk = sketches.find(candidate => candidate.id === sid);
-					if (!sk || (sk.support && !priorExtrusions.has(sk.support.feature))) {
-						throw new Error('Invalid extrusion order or sketch dependency.');
-					}
-					return { kind: 'sketch', sketch: sid, region: region(src.region) };
-				}
-				throw new Error('Invalid extrusion source.');
+				if (src.kind === 'face') return { kind: 'face', face: readFace(src.face) };
+				if (src.kind === 'sketch') return { kind: 'sketch', sketch: readSketch(src.sketch), region: region(src.region) };
+				throw new Error('Invalid profile source.');
 			});
+		}
+		if (kind === 'revolution') {
+			if (!sources?.length) throw new Error('Choose a profile for Revolve.');
+			const { extent, direction, angle: savedAngle, angle2, operation } = feature;
+			if ((extent !== 'partial' && extent !== 'full')
+				|| (direction !== 'one' && direction !== 'two' && direction !== 'symmetric')
+				|| typeof savedAngle !== 'number' || !Number.isFinite(savedAngle)
+				|| typeof angle2 !== 'number' || !Number.isFinite(angle2)
+				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {
+				throw new Error('Invalid Revolve parameters.');
+			}
+			// Earlier projects stored the full symmetric sweep in the angle field.
+			const angle = direction === 'symmetric' && data.version !== 5 ? savedAngle / 2 : savedAngle;
+			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
+			const ref = object(feature.axis);
+			let axis: AxisRef;
+			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
+				&& (ref.boundary === undefined || typeof ref.boundary === 'string')) {
+				axis = { kind: 'face', face: readFace(ref.face), ...(ref.intersection ? { intersection: true } : {}),
+					...(ref.boundary ? { boundary: ref.boundary } : {}) };
+			}
+			else if (ref.kind === 'line' && typeof ref.line === 'string') {
+				axis = { kind: 'line', sketch: readSketch(ref.sketch), line: ref.line };
+			} else throw new Error('Invalid Revolve axis.');
+			if (operation === 'new' && feature.target !== null) throw new Error('A new solid cannot target an existing body.');
+			const target = operation === 'new' ? null : body(feature.target);
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return { kind, id: featureId, suppressed, sources, axis, extent, direction, angle, angle2, operation, target };
+		}
+		if (sources) {
 			const first = sources[0];
 			if (first.kind === 'sketch') {
 				sketchId = first.sketch;
@@ -279,11 +353,11 @@ export function readProject(text: string): Project {
 			const faceObj = object(feature.face);
 			if (typeof faceObj.role !== 'string') throw new Error('Invalid extruded face.');
 			face = { feature: id(faceObj.feature), role: faceObj.role };
-			if (!priorExtrusions.has(face.feature)) throw new Error('Invalid extrusion face dependency.');
+			if (!priorFeatures.has(face.feature)) throw new Error('Invalid extrusion face dependency.');
 		} else {
 			sketchId = id(feature.sketch);
 			const sketch = sketches.find(candidate => candidate.id === sketchId);
-			if (!sketch || (legacy && extruded.has(sketchId)) || (sketch.support && !priorExtrusions.has(sketch.support.feature))) {
+			if (!sketch || (legacy && extruded.has(sketchId)) || (sketch.support && !priorFeatures.has(sketch.support.feature))) {
 				throw new Error('Invalid extrusion order or sketch dependency.');
 			}
 			extruded.add(sketchId);
@@ -296,7 +370,8 @@ export function readProject(text: string): Project {
 		if (operation !== 'new') target = legacy ? legacyBody : body(feature.target);
 		else if (legacy) legacyBody = featureId;
 		else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
-		priorExtrusions.add(featureId);
+		priorFeatures.add(featureId);
+		priorBodies.add(featureId);
 		const taperAngle = readTaperAngle(feature.taperAngle);
 		const firstRegion = sources?.[0]?.kind === 'sketch'
 			? sources[0].region
@@ -312,7 +387,7 @@ export function readProject(text: string): Project {
 			region: firstRegion,
 		};
 	});
-	if (sketches.some(sketch => sketch.support && !priorExtrusions.has(sketch.support.feature))) {
+	if (sketches.some(sketch => sketch.support && !priorFeatures.has(sketch.support.feature))) {
 		throw new Error('A sketch refers to an unknown operation.');
 	}
 	return { ...emptyProject(), sketches, features };

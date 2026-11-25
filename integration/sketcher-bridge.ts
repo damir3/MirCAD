@@ -142,7 +142,7 @@ function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawin
 		if (!isQueryableCurve(curve)) return [];
 		const construction = Boolean(curve.isConstruction);
 		if (curve.type === 'segment') {
-			return [{ construction, points: [coordinates(curve.p1), coordinates(curve.p2)] }];
+			return [{ construction, lineId: curve.id, points: [coordinates(curve.p1), coordinates(curve.p2)] }];
 		}
 		const range = curve.type === 'circle' || curve.type === 'ellipse' ? tau : 1;
 		const segments = curve.type === 'spline' ? 20 * curve.bezierSegments.length : 64;

@@ -55,6 +55,8 @@
                 title="New Sketch" aria-label="New Sketch" aria-pressed="false"></button>
               <button id="extrude-tool" class="tool-btn" type="button" data-icon="extrude"
                 title="Extrude" aria-label="Extrude" aria-pressed="false"></button>
+              <button id="revolve-tool" class="tool-btn" type="button" data-icon="revolve"
+                title="Revolve" aria-label="Revolve" aria-pressed="false"></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -142,6 +144,81 @@
               </label>
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>
+            </form>
+            <form id="revolution" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="revolve"></span>Revolve</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Profiles</span>
+                <span class="mircad-profile-picker">
+                  <button id="revolve-pick-profiles" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select profiles" aria-pressed="false">Select</button>
+                  <button id="revolve-clear-profiles" class="mircad-clear-btn" type="button"
+                    title="Clear profiles" aria-label="Clear profiles" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="revolve-pick-axis">Axis</label>
+                <span class="mircad-profile-picker">
+                  <button id="revolve-pick-axis" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select axis" aria-pressed="false">Select</button>
+                  <button id="revolve-clear-axis" class="mircad-clear-btn" type="button"
+                    title="Clear axis" aria-label="Clear axis" hidden>&times;</button>
+                </span>
+              </div>
+              <label id="revolve-axis-source-row" class="inspector-param-row" for="revolve-axis-source" hidden>
+                <span class="inspector-param-label">Pick From</span>
+                <select id="revolve-axis-source" class="mircad-field">
+                  <option value="auto">Sketch or Body</option>
+                  <option value="face">Body Face</option>
+                  <option value="line">Sketch Line</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="revolve-extent">
+                <span class="inspector-param-label">Extent Type</span>
+                <select id="revolve-extent" class="mircad-field">
+                  <option value="partial">Partial</option>
+                  <option value="full">Full</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="revolve-direction">
+                <span class="inspector-param-label">Direction</span>
+                <select id="revolve-direction" class="mircad-field">
+                  <option value="one">One Side</option>
+                  <option value="two">Two Sides</option>
+                  <option value="symmetric">Symmetric</option>
+                </select>
+              </label>
+              <label id="revolve-angle-row" class="inspector-param-row" for="revolve-angle">
+                <span id="revolve-angle-label" class="inspector-param-label">Angle</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="revolve-angle" class="mircad-field" type="number" min="0" max="360" step="any" value="360">
+                  <span>°</span>
+                </span>
+              </label>
+              <label id="revolve-angle-2-row" class="inspector-param-row" for="revolve-angle-2">
+                <span class="inspector-param-label">Angle 2</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="revolve-angle-2" class="mircad-field" type="number" min="0" step="any" value="0">
+                  <span>°</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="revolve-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="revolve-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="revolve-target-row" class="inspector-param-row" for="revolve-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="revolve-target" class="mircad-field"></select>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="revolve" class="btn-header primary" type="submit" disabled>Revolve</button>
+                <button id="cancel-revolve" class="btn-header" type="button">Cancel</button>
+              </div>
             </form>
             <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
             <form id="union-settings" class="inspector-card" hidden>

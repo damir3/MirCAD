@@ -254,6 +254,19 @@
   color: var(--text-muted);
 }
 
+.mircad-pick-btn {
+  flex: 1;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mircad-profile-picker:has(.mircad-pick-btn[aria-pressed="true"]) {
+  border-color: var(--cad-blue);
+}
+
 .mircad-clear-btn {
   display: inline-flex;
   flex: none;
@@ -276,6 +289,15 @@
   background: var(--bg-surface-hover);
 }
 
+.mircad-inspector-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.mircad-inspector-actions .primary {
+  flex: 1;
+}
+
 .mircad-example {
   align-self: flex-start;
 }
@@ -290,7 +312,8 @@
   display: block;
 }
 
-.mircad-extrude-gizmo {
+.mircad-extrude-gizmo,
+.mircad-revolve-axis {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -298,6 +321,12 @@
   pointer-events: none;
   overflow: visible;
   z-index: 4;
+}
+
+.mircad-revolve-axis line {
+  stroke: #f4a428;
+  stroke-width: 2.5;
+  stroke-dasharray: 12 4 2 4;
 }
 
 .mircad-taper-track {
