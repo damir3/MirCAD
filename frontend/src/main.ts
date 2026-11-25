@@ -63,6 +63,9 @@ const unionSettings = element<HTMLFormElement>('union-settings');
 const unionTarget = select('union-target');
 const unionSource = select('union-source');
 const unionButton = button('union');
+const modelSidebar = element('model-sidebar');
+const sidebarTreePane = element('sidebar-tree-pane');
+const sidebarSplitter = element('sidebar-splitter');
 
 for (const icon of Array.from(document.querySelectorAll<HTMLElement>('[data-icon]'))) {
   icon.innerHTML = mircadIcons[icon.dataset.icon as keyof typeof mircadIcons];
@@ -1377,6 +1380,89 @@ sketchVisibility.onclick = () => {
   updateVisibility();
 };
 
+const sidebarSplitKey = 'mircad.sidebarTreeRatio';
+const defaultSidebarRatio = 0.6;
+let sidebarTreeRatio = defaultSidebarRatio;
+
+function applySidebarRatio(next: number, persist = false): void {
+  sidebarTreeRatio = Math.min(0.85, Math.max(0.15, next));
+  modelSidebar.style.setProperty('--sidebar-tree-ratio', sidebarTreeRatio.toFixed(4));
+  sidebarSplitter.setAttribute('aria-valuenow', String(Math.round(sidebarTreeRatio * 100)));
+  if (persist) {
+    try {
+      localStorage.setItem(sidebarSplitKey, String(sidebarTreeRatio));
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }
+}
+
+try {
+  const savedRatio = Number(localStorage.getItem(sidebarSplitKey));
+  if (Number.isFinite(savedRatio) && savedRatio >= 0.15 && savedRatio <= 0.85) {
+    applySidebarRatio(savedRatio);
+  }
+} catch {
+  // Keep default 60/40 split.
+}
+
+let splitterDrag: { pointerId: number; startY: number; startTreeHeight: number } | undefined;
+
+sidebarSplitter.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  splitterDrag = {
+    pointerId: event.pointerId,
+    startY: event.clientY,
+    startTreeHeight: sidebarTreePane.getBoundingClientRect().height,
+  };
+  sidebarSplitter.classList.add('is-dragging');
+  document.body.style.cursor = 'row-resize';
+  sidebarSplitter.setPointerCapture(event.pointerId);
+});
+
+sidebarSplitter.addEventListener('pointermove', event => {
+  if (!splitterDrag || event.pointerId !== splitterDrag.pointerId) return;
+  const available = modelSidebar.getBoundingClientRect().height - sidebarSplitter.offsetHeight;
+  if (available <= 0) return;
+  const minPx = Math.min(96, available * 0.3);
+  const nextHeight = Math.max(
+    minPx,
+    Math.min(available - minPx, splitterDrag.startTreeHeight + event.clientY - splitterDrag.startY),
+  );
+  applySidebarRatio(nextHeight / available);
+});
+
+function stopSplitterDrag(event: PointerEvent): void {
+  if (!splitterDrag || event.pointerId !== splitterDrag.pointerId) return;
+  splitterDrag = undefined;
+  sidebarSplitter.classList.remove('is-dragging');
+  document.body.style.cursor = '';
+  if (sidebarSplitter.hasPointerCapture(event.pointerId)) {
+    sidebarSplitter.releasePointerCapture(event.pointerId);
+  }
+  applySidebarRatio(sidebarTreeRatio, true);
+}
+
+sidebarSplitter.addEventListener('pointerup', stopSplitterDrag);
+sidebarSplitter.addEventListener('pointercancel', stopSplitterDrag);
+sidebarSplitter.addEventListener('lostpointercapture', () => {
+  if (!splitterDrag) return;
+  splitterDrag = undefined;
+  sidebarSplitter.classList.remove('is-dragging');
+  document.body.style.cursor = '';
+  applySidebarRatio(sidebarTreeRatio, true);
+});
+sidebarSplitter.addEventListener('dblclick', () => applySidebarRatio(defaultSidebarRatio, true));
+sidebarSplitter.addEventListener('keydown', event => {
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    event.preventDefault();
+    applySidebarRatio(sidebarTreeRatio + (event.key === 'ArrowDown' ? 0.05 : -0.05), true);
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    applySidebarRatio(defaultSidebarRatio, true);
+  }
+});
 button('model-mode').onclick = () => mode('model');
 undo.onclick = () => restoreHistory('undo');
 redo.onclick = () => restoreHistory('redo');

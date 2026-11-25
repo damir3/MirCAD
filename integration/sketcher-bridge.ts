@@ -235,10 +235,9 @@ export function connectMirCAD({
     send({ type: 'sketcher:show-model' });
   };
   const brand = document.querySelector('.brand')!;
-  const headerStart = document.createElement('div');
-  headerStart.className = 'mircad-header-start';
-  brand.replaceWith(headerStart);
-  headerStart.append(brand, modes);
+  const modeDivider = document.createElement('div');
+  modeDivider.className = 'header-divider';
+  brand.after(modes, modeDivider);
   const github = headerActions.querySelector<HTMLAnchorElement>('a[aria-label="GitHub"]')!;
   github.href = 'https://github.com/damir3/MirCAD';
   onThemeChange(theme => send({ type: 'sketcher:theme', themeId: theme.id }));

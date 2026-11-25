@@ -11,7 +11,7 @@
   <div id="app">
     <div id="model-shell">
       <header class="cad-header">
-        <div class="mircad-header-start">
+        <div class="header-start">
           <div class="brand">
             <div class="brand-icon mircad-brand-icon">
               <img src="./favicon.svg" alt="" width="28" height="28">
@@ -22,26 +22,24 @@
             <button id="model-mode" class="btn-header active" type="button" aria-pressed="true">Model</button>
             <button id="sketch-mode" class="btn-header" type="button" aria-pressed="false" disabled>Sketch</button>
           </nav>
-        </div>
-        <div class="header-actions">
+          <div class="header-divider"></div>
+          <button id="open" class="btn-header btn-icon" type="button" data-icon="open"
+            title="Open MirCAD document" aria-label="Open MirCAD document" disabled></button>
+          <button id="save" class="btn-header btn-icon" type="button" data-icon="save"
+            title="Save MirCAD document" aria-label="Save MirCAD document" disabled></button>
+          <button id="export" class="btn-header btn-icon" type="button" data-icon="export"
+            title="Export as STEP" aria-label="Export as STEP" disabled></button>
+          <input id="file" type="file" accept=".mircad,application/json" hidden>
+          <div class="header-divider"></div>
           <button id="undo" class="btn-header btn-icon" type="button" data-icon="undo"
             title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled></button>
           <button id="redo" class="btn-header btn-icon" type="button" data-icon="redo"
             title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled></button>
-          <div class="header-divider"></div>
+        </div>
+        <div class="header-actions">
           <button id="fit" class="btn-header btn-icon" type="button" data-icon="fit"
             title="Fit to View (Z)" aria-label="Fit to View"></button>
           <div class="header-divider"></div>
-          <button id="open" class="btn-header" type="button" title="Open MirCAD document" disabled>
-            <span class="mircad-icon" data-icon="open"></span>Open
-          </button>
-          <button id="save" class="btn-header" type="button" title="Save MirCAD document" disabled>
-            <span class="mircad-icon" data-icon="save"></span>Save
-          </button>
-          <button id="export" class="btn-header primary" type="button" title="Export as STEP" disabled>
-            <span class="mircad-icon" data-icon="export"></span>Export STEP
-          </button>
-          <input id="file" type="file" accept=".mircad,application/json" hidden>
           <button id="theme" class="btn-header btn-icon" type="button"></button>
           <a class="btn-header btn-icon" data-icon="github" href="https://github.com/damir3/MirCAD"
             target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"></a>
@@ -74,11 +72,33 @@
           <p id="view-notice" class="mircad-view-notice" hidden></p>
         </main>
 
-        <aside class="cad-sidebar" aria-labelledby="inspector-title">
-          <header class="sidebar-header">
-            <h1 id="inspector-title" class="sidebar-title">Inspector &amp; Tree</h1>
-          </header>
-          <div class="sidebar-content">
+        <aside id="model-sidebar" class="cad-sidebar mircad-sidebar" aria-label="Inspector">
+          <div id="sidebar-tree-pane" class="sidebar-content mircad-tree-pane">
+            <section id="body-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Bodies</h2>
+                <button id="body-visibility" class="tree-eye" type="button" aria-label="Show bodies" aria-pressed="true"></button>
+              </div>
+              <div id="body-tree" class="tree-list"></div>
+            </section>
+            <section id="sketch-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Sketches</h2>
+                <button id="sketch-visibility" class="tree-eye" type="button" aria-label="Show sketches" aria-pressed="true"></button>
+              </div>
+              <div id="sketch-tree" class="tree-list"></div>
+            </section>
+            <section class="tree-group">
+              <div class="tree-header"><h2 class="tree-title">Features</h2></div>
+              <div id="tree" class="tree-list"></div>
+            </section>
+          </div>
+
+          <div id="sidebar-splitter" class="mircad-sidebar-splitter" role="separator"
+            aria-orientation="horizontal" aria-label="Resize tree and settings sections"
+            aria-valuemin="15" aria-valuemax="85" aria-valuenow="60" tabindex="0"></div>
+
+          <div id="sidebar-settings-pane" class="sidebar-content mircad-settings-pane">
             <section id="new-sketch-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>New Sketch</h2>
               <p class="mircad-hint">Click an origin plane (XY, YZ, XZ) or a planar face in the viewport.</p>
@@ -149,24 +169,6 @@
               </label>
               <button id="union" class="btn-header primary" type="submit" disabled>Union</button>
             </form>
-            <section id="body-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Bodies</h2>
-                <button id="body-visibility" class="tree-eye" type="button" aria-label="Show bodies" aria-pressed="true"></button>
-              </div>
-              <div id="body-tree" class="tree-list"></div>
-            </section>
-            <section id="sketch-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Sketches</h2>
-                <button id="sketch-visibility" class="tree-eye" type="button" aria-label="Show sketches" aria-pressed="true"></button>
-              </div>
-              <div id="sketch-tree" class="tree-list"></div>
-            </section>
-            <section class="tree-group">
-              <div class="tree-header"><h2 class="tree-title">Features</h2></div>
-              <div id="tree" class="tree-list"></div>
-            </section>
             <button id="new-part" class="btn-header mircad-example" type="button" disabled>New Part</button>
             <button id="sample" class="btn-header mircad-example" type="button" disabled>Load Example</button>
           </div>

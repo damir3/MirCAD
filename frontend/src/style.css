@@ -19,6 +19,7 @@
   border: 0;
 }
 
+#model-shell .header-start,
 #model-shell .header-actions {
   flex-wrap: wrap;
 }
@@ -26,6 +27,72 @@
 #model-shell .cad-toolbar,
 #model-shell .cad-sidebar {
   flex-shrink: 0;
+}
+
+#model-shell .cad-sidebar {
+  --sidebar-tree-ratio: 0.6;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#model-shell .mircad-tree-pane {
+  flex: var(--sidebar-tree-ratio) 1 0%;
+  min-height: 96px;
+}
+
+#model-shell .mircad-settings-pane {
+  flex: calc(1 - var(--sidebar-tree-ratio)) 1 0%;
+  min-height: 96px;
+}
+
+.mircad-sidebar-splitter {
+  position: relative;
+  flex: 0 0 7px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  z-index: 2;
+}
+
+.mircad-sidebar-splitter::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: 3px;
+  height: 1px;
+  background: var(--border-color);
+  transition: background-color 0.12s ease, height 0.12s ease, top 0.12s ease;
+}
+
+.mircad-sidebar-splitter::after {
+  content: '';
+  position: relative;
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background-color 0.12s ease;
+}
+
+.mircad-sidebar-splitter:hover::before,
+.mircad-sidebar-splitter.is-dragging::before,
+.mircad-sidebar-splitter:focus-visible::before {
+  top: 2px;
+  height: 3px;
+  background: var(--cad-blue);
+}
+
+.mircad-sidebar-splitter:hover::after,
+.mircad-sidebar-splitter.is-dragging::after,
+.mircad-sidebar-splitter:focus-visible::after {
+  background: var(--cad-blue);
+}
+
+.mircad-sidebar-splitter:focus-visible {
+  outline: none;
 }
 
 #model-shell .cad-canvas-container {
@@ -80,6 +147,7 @@
 .mircad-tree-row {
   display: flex;
   align-items: center;
+  height: 28px;
   gap: 4px;
 }
 
@@ -382,6 +450,7 @@
 
   #model-shell .cad-sidebar {
     width: 100%;
+    height: min(52vh, 420px);
     border: 0;
     border-top: 1px solid var(--border-color);
   }
