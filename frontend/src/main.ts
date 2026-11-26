@@ -3,14 +3,14 @@ import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme 
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
-import type { BodyPick, BodySummary, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, FaceKey, FaceProjection, ModelRequest, ModelResult, ModelStep,
+import type { BodyPick, BodySummary, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletParameters, ModelRequest, ModelResult, ModelStep,
 	Operation, Point3, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
-import { faceAxisSegment, sketchPoint } from './modelProtocol';
+import { faceAxisSegment, sameEdge, sameEdgePick, sketchPoint, validFilletParameters } from './modelProtocol';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
-import { bodyIdsBefore, emptyProject, profileSources, featureSupports, FeatureChain, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, Project, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
+import { bodyIdsBefore, emptyProject, profileSources, featureSupports, FeatureChain, isProfileFeature, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import type { AxisRef, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, Project, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport, type AxisPick, type AxisPickSource, type ModelPickTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type EdgeSelectionMode, type ModelPickTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -31,6 +31,22 @@ const extrusionTarget = select('extrusion-target');
 const extrusionTargetRow = element('extrusion-target-row');
 const extrude = button('extrude');
 const revolveTool = button('revolve-tool');
+const filletTool = button('fillet-tool');
+const filletSettings = element<HTMLFormElement>('fillet-settings');
+const filletRadiusType = select('fillet-radius-type');
+const filletRadius = input('fillet-radius');
+const filletChord = input('fillet-chord');
+const filletStartRadius = input('fillet-start-radius');
+const filletEndRadius = input('fillet-end-radius');
+const filletOffset1 = input('fillet-offset-1');
+const filletOffset2 = input('fillet-offset-2');
+const filletTangentChain = input('fillet-tangent-chain');
+const filletFlip = input('fillet-flip');
+const filletParameterRows = Array.from(filletSettings.querySelectorAll<HTMLElement>('[data-fillet-radius-type]'));
+const filletVariableOption = filletRadiusType.querySelector<HTMLOptionElement>('option[value="variable"]')!;
+const fillet = button('fillet');
+const filletEdgeStatus = element('fillet-edge-status');
+const clearFilletEdge = button('fillet-clear-edge');
 const revolutionSettings = element<HTMLFormElement>('revolution');
 const revolve = button('revolve');
 const revolveProfiles = button('revolve-pick-profiles');
@@ -97,6 +113,7 @@ try {
 		handleExtrudeDistance,
 		handleExtrudeTaper,
 		handleRevolveAngle,
+		pickFilletEdge,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -135,7 +152,9 @@ let refit = true;
 const history = new ProjectHistory();
 let sketchEdit: { id: number; before: HistoryEntry; changed: boolean } | undefined;
 let blockedFeatures = new Map<number, string>();
-let tool: 'select' | 'extrude' | 'revolve' | 'sketch' = 'select';
+let kernelBlockedFillets: readonly number[] = [];
+const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
+let tool: 'select' | 'extrude' | 'revolve' | 'fillet' | 'sketch' = 'select';
 let pick: BodyPick | undefined;
 let selectedRegions: SketchRegionSelection | undefined;
 let bodies: BodySummary[] = [];
@@ -175,6 +194,15 @@ type ProfileSelectionItem =
 let selectedFeatureId: number | undefined;
 let extrudeFeatureId: number | undefined;
 let revolveFeatureId: number | undefined;
+let filletFeature: FilletFeature | undefined;
+let selectedEdges: EdgePick[] = [];
+let filletEdges: EdgePick[] = [];
+let filletBaseRevision: number | undefined;
+let filletPreviewWanted: { request: number; key: string; feature: FilletFeature } | undefined;
+let filletPreviewTimer: number | undefined;
+let filletPreviewInFlight = false;
+let filletPreviewReady: FilletFeature | undefined;
+let filletTangentCount = 0;
 let revolveAxis: AxisRef | undefined;
 let rolledBackFeatureId: number | undefined;
 let activeRebuild: Promise<void> = Promise.resolve();
@@ -206,7 +234,7 @@ function featureSketchIds(feature: ExtrusionFeature | RevolutionFeature): Set<nu
 }
 
 const sketchFeatureIndex = (sketch: number | undefined) => sketch === undefined ? -1
-	: project.features.findIndex(feature => feature.kind !== 'union' && featureSketchIds(feature).has(sketch));
+	: project.features.findIndex(feature => isProfileFeature(feature) && featureSketchIds(feature).has(sketch));
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(feature => feature.id === id);
 const selectedBody = () => bodies.find(body => body.id === pick?.body);
 const pickedFace = () => pick?.face === undefined ? undefined : selectedBody()?.faces[pick.face]?.key;
@@ -215,6 +243,7 @@ const bodyName = (id: number) => project.bodyNames?.[id] ?? `Body ${id}`;
 
 function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'union') return `Union ${index + 1}`;
+	if (feature.kind === 'fillet') return `Fillet ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
 	return `${opLabel} ${index + 1}`;
@@ -445,7 +474,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'extrude' | 'revolve' | 'sketch',
+	icon: 'extrude' | 'revolve' | 'sketch' | 'fillet',
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -534,7 +563,7 @@ function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolled
 	wrapper.className = 'mircad-tree-row';
 	wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
 	wrapper.toggleAttribute('data-rolled-back', rolledBack);
-	wrapper.toggleAttribute('data-blocked', blockedFeatures.has(feature.id));
+	wrapper.toggleAttribute('data-blocked', blockedFeatures.has(feature.id) || kernelBlockedFillets.includes(feature.id));
 	const control = document.createElement('button');
 	control.type = 'button';
 	control.className = 'tree-eye';
@@ -573,6 +602,7 @@ function featureSelected(feature: Feature): boolean {
 function editingFeatureId(): number | undefined {
 	if (tool === 'extrude') return extrudeFeatureId;
 	if (tool === 'revolve') return revolveFeatureId;
+	if (tool === 'fillet') return filletFeature?.id;
 	return currentUnion?.id;
 }
 
@@ -590,7 +620,7 @@ function syncFeatureRollback(): void {
 function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'extrusion') return tool === 'extrude' && extrudeFeatureId === feature.id;
 	if (feature.kind === 'revolution') return tool === 'revolve' && revolveFeatureId === feature.id;
-	return false;
+	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
 
 function editFeature(feature: Feature): void {
@@ -601,8 +631,11 @@ function editFeature(feature: Feature): void {
 	} else if (feature.kind === 'revolution') {
 		if (tool === 'revolve' && revolveFeatureId === feature.id) return;
 		beginRevolve(feature);
+	} else if (feature.kind === 'fillet') {
+		beginFillet(feature);
 	} else {
 		selectedFeatureId = undefined;
+		selectedEdges = [];
 		currentUnion = feature;
 		currentId = undefined;
 		extrudeFeatureId = undefined;
@@ -816,10 +849,11 @@ function startInlineRename(target = resolveRenameTarget()): void {
 	field.select();
 }
 
-function selectProfileFeature(feature: ExtrusionFeature | RevolutionFeature): void {
+function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | FilletFeature): void {
 	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !pick && currentId === undefined) return;
 	profileRequestSeq++;
 	selectedFeatureId = feature.id;
+	selectedEdges = [];
 	currentUnion = undefined;
 	currentId = undefined;
 	pick = undefined;
@@ -915,7 +949,7 @@ function updateFeatureTree(): void {
 		const label = featureName(feature, index);
 		const selected = featureSelected(feature);
 		const editing = featureEditing(feature);
-		const blocked = blockedFeatures.get(feature.id);
+		const blocked = blockedFeatures.get(feature.id) ?? (kernelBlockedFillets.includes(feature.id) ? missingFilletEdge : undefined);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 		const editAction: TreeEditAction = {
 			id: `edit-feature-${feature.id}`,
@@ -930,6 +964,7 @@ function updateFeatureTree(): void {
 			entry = treeItem(label, 'extrude', selected, status ?? bodyName(feature.target), editAction);
 			entry.main.onclick = () => {
 				selectedFeatureId = undefined;
+				selectedEdges = [];
 				currentUnion = feature;
 				currentId = undefined;
 				extrudeFeatureId = undefined;
@@ -939,14 +974,17 @@ function updateFeatureTree(): void {
 				updateUnion();
 				updateInspector();
 			};
+		} else if (feature.kind === 'fillet') {
+			entry = treeItem(label, 'fillet', selected, status ?? filletDetail(feature.parameters), editAction);
+			entry.main.onclick = () => selectModelFeature(feature);
 		} else if (feature.kind === 'revolution') {
 			const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
 			entry = treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`), editAction);
-			entry.main.onclick = () => selectProfileFeature(feature);
+			entry.main.onclick = () => selectModelFeature(feature);
 		} else {
 			const detail = feature.taperAngle ? `${number.format(feature.depth)} mm · ${number.format(feature.taperAngle)}°` : `${number.format(feature.depth)} mm`;
 			entry = treeItem(label, 'extrude', selected, status ?? detail, editAction);
-			entry.main.onclick = () => selectProfileFeature(feature);
+			entry.main.onclick = () => selectModelFeature(feature);
 		}
 		entry.main.id = `feature-item-${feature.id}`;
 		entry.main.dataset.feature = String(feature.id);
@@ -988,8 +1026,10 @@ function updateInspector(rebuildFeatures = true): void {
 	const sketch = currentSketch();
 	const body = selectedBody();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = filletTool.disabled = !editorReady || Boolean(opening);
 	const revolving = tool === 'revolve';
+	const filleting = tool === 'fillet';
+	filletSettings.hidden = !filleting;
 	revolutionSettings.hidden = !revolving;
 	const extruding = tool === 'extrude';
 	const creating = tool === 'sketch';
@@ -1000,7 +1040,7 @@ function updateInspector(rebuildFeatures = true): void {
 	extrudeProfilesStatus.classList.toggle('empty', count === 0);
 	extrudeClearProfiles.hidden = count === 0;
 	extrude.textContent = currentExtrusion() ? 'Update' : 'Extrude';
-	unionSettings.hidden = revolving || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
+	unionSettings.hidden = revolving || filleting || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
 	sketchMode.disabled = creating || !sketch || sketch.snapshot === undefined || Boolean(opening);
 	save.disabled = Boolean(opening) || !project.sketches.length || project.sketches.some(sketch => sketch.snapshot === undefined);
 	const key = pickedFace();
@@ -1011,11 +1051,11 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[selectTool, tool === 'select'], [extrudeTool, extruding], [revolveTool, revolving], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[selectTool, tool === 'select'], [extrudeTool, extruding], [revolveTool, revolving], [filletTool, filleting], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : creating ? 'sketch' : extruding ? 'extrude' : revolving ? (pickingAxis ? 'axis' : 'revolve') : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : creating ? 'sketch' : extruding ? 'extrude' : revolving ? (pickingAxis ? 'axis' : 'revolve') : filleting ? 'edge' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) selectedRegions = undefined;
 	else if (typeof selectedRegions === 'number') {
@@ -1023,17 +1063,20 @@ function updateInspector(rebuildFeatures = true): void {
 		if (!visibility.sketches.group || visibility.sketches.hidden.has(sketchId) || state?.projectionError
 			|| !state?.regions[selectedRegions] || !sketch || !sketchPlaneFrame(sketch)) selectedRegions = undefined;
 	}
+	view?.setEdgeSelection(tool === 'fillet' ? filletEdges : selectedEdges);
 	view?.setSelection(pick, sketchId, pickMode, pickMode === 'select' ? selectedRegions : undefined);
 	updateSketchViewport();
 	updatePlanePreview();
 	syncExtrudeGizmo();
 	syncRevolve();
+	syncFillet();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
 }
 
-function selectFace(next: BodyPick | undefined): void {
+function selectFace(next: BodyPick | undefined, keepEdges = false): void {
 	if (tool !== 'select' && next) return;
+	if (!keepEdges) selectedEdges = [];
 	pick = next;
 	selectedRegions = undefined;
 	selectedFeatureId = undefined;
@@ -1535,6 +1578,168 @@ function applyRevolve(): void {
 	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
 }
 
+function filletDetail(parameters: FilletParameters): string {
+	switch (parameters.type) {
+		case 'constant': return `R ${number.format(parameters.radius)} mm`;
+		case 'chord': return `Chord ${number.format(parameters.length)} mm`;
+		case 'variable': return `R ${number.format(parameters.startRadius)} → ${number.format(parameters.endRadius)} mm`;
+		case 'asymmetric': return `${number.format(parameters.offset1)} / ${number.format(parameters.offset2)} mm`;
+	}
+}
+
+function readFilletParameters(): FilletParameters {
+	switch (filletRadiusType.value) {
+		case 'chord': return { type: 'chord', length: filletChord.valueAsNumber };
+		case 'variable': return { type: 'variable', startRadius: filletStartRadius.valueAsNumber, endRadius: filletEndRadius.valueAsNumber };
+		case 'asymmetric':
+			return { type: 'asymmetric', offset1: filletOffset1.valueAsNumber, offset2: filletOffset2.valueAsNumber, flip: filletFlip.checked };
+		default: return { type: 'constant', radius: filletRadius.valueAsNumber };
+	}
+}
+
+function beginFillet(feature?: FilletFeature): void {
+	if (!editorReady || opening || (tool === 'fillet' && filletFeature === feature)) return;
+	profileRequestSeq++;
+	currentUnion = undefined;
+	currentId = undefined;
+	selectedFeatureId = feature?.id;
+	profileSelection = [];
+	pick = undefined;
+	tool = 'fillet';
+	filletFeature = feature;
+	filletEdges = [...(feature?.edges ?? selectedEdges)];
+	filletSettings.reset();
+	filletTangentChain.checked = feature?.tangentChain ?? true;
+	const parameters = feature?.parameters;
+	if (parameters) {
+		filletRadiusType.value = parameters.type;
+		switch (parameters.type) {
+			case 'constant': filletRadius.value = String(parameters.radius); break;
+			case 'chord': filletChord.value = String(parameters.length); break;
+			case 'variable':
+				filletStartRadius.value = String(parameters.startRadius);
+				filletEndRadius.value = String(parameters.endRadius);
+				break;
+			case 'asymmetric':
+				filletOffset1.value = String(parameters.offset1);
+				filletOffset2.value = String(parameters.offset2);
+				filletFlip.checked = parameters.flip;
+				break;
+		}
+	}
+	show(filletEdges.length ? 'Set the fillet dimensions or select more edges.' : 'Select edges to fillet.');
+	updateInspector();
+}
+
+function pickFilletEdge(target: EdgePick, mode: EdgeSelectionMode): void {
+	if (opening || (tool !== 'fillet' && tool !== 'select')) return;
+	if (tool === 'fillet' && filletBaseRevision !== revision) return;
+	const edges = tool === 'fillet' ? filletEdges : selectedEdges;
+	const exists = edges.some(edge => sameEdgePick(edge, target));
+	const next = mode === 'replace' ? [target] : !exists ? [...edges, target]
+		: mode === 'toggle' ? edges.filter(edge => !sameEdgePick(edge, target)) : edges;
+	if (tool === 'select') {
+		selectedEdges = next;
+		currentId = undefined;
+		selectFace(undefined, true);
+	} else {
+		filletEdges = next;
+		updateInspector(false);
+	}
+}
+
+function hasEdge(pick: EdgePick): boolean {
+	return bodies.find(body => body.id === pick.body)?.edges.some(edge => edge && sameEdge(edge, pick.edge)) ?? false;
+}
+
+function dispatchFilletPreview(): void {
+	if (!filletPreviewWanted || filletPreviewInFlight || filletPreviewTimer !== undefined) return;
+	const { request, feature } = filletPreviewWanted;
+	filletPreviewInFlight = true;
+	workerSend({ type: 'fillet-preview', request, steps: builtSteps, step: feature });
+}
+
+function syncFillet(): void {
+	const active = tool === 'fillet' && !opening;
+	const count = filletEdges.length;
+	if (active) {
+		filletVariableOption.disabled = count !== 1;
+		if (count !== 1 && filletRadiusType.value === 'variable') filletRadiusType.value = 'constant';
+		for (const row of filletParameterRows) row.hidden = row.dataset.filletRadiusType !== filletRadiusType.value;
+	}
+	const parameters = readFilletParameters();
+	const tangentChain = filletTangentChain.checked;
+	const ready = active && filletBaseRevision === revision && rolledBackFeatureId === filletFeature?.id;
+	const usable = ready && count > 0 && filletEdges.every(hasEdge);
+	const key = usable && validFilletParameters(parameters, count)
+		? JSON.stringify([revision, filletFeature?.id, parameters, tangentChain, filletEdges]) : undefined;
+
+	if (key !== filletPreviewWanted?.key) {
+		window.clearTimeout(filletPreviewTimer);
+		filletPreviewTimer = undefined;
+		filletPreviewWanted = filletPreviewReady = undefined;
+		filletTangentCount = 0;
+		if (key === undefined) {
+			view?.setFilletPreview();
+			if (usable) show('Enter valid fillet dimensions.', true);
+			else if (ready) show(filletEdges.length ? missingFilletEdge : 'Select edges to fillet.', Boolean(filletEdges.length));
+		} else {
+			const feature: FilletFeature = {
+				kind: 'fillet', id: filletFeature?.id ?? newId(),
+				name: filletFeature?.name, suppressed: filletFeature?.suppressed,
+				edges: filletEdges, parameters, tangentChain,
+			};
+			filletPreviewWanted = { request: ++requestId, key, feature };
+			filletPreviewTimer = window.setTimeout(() => {
+				filletPreviewTimer = undefined;
+				dispatchFilletPreview();
+			}, 75);
+			show('Updating fillet preview…');
+		}
+	}
+	if (!active) return;
+	fillet.disabled = !filletPreviewReady;
+	fillet.textContent = filletFeature ? 'Update' : 'Fillet';
+	filletEdgeStatus.textContent = !count ? 'Select in 3D'
+		: ready && !usable ? 'Edge unavailable'
+			: filletTangentCount ? `${count} selected · ${filletTangentCount} tangent` : `${count} selected`;
+	filletEdgeStatus.classList.toggle('empty', !count);
+	clearFilletEdge.hidden = !count;
+}
+
+function receiveFilletPreview(data: Extract<ModelResult, { type: 'fillet-preview' }>): void {
+	filletPreviewInFlight = false;
+	if (filletPreviewWanted?.request !== data.request || tool !== 'fillet' || opening) {
+		dispatchFilletPreview();
+		return;
+	}
+	filletPreviewReady = data.bodies ? filletPreviewWanted.feature : undefined;
+	filletTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
+	view?.setFilletPreview(data.bodies, data.chain);
+	syncFillet();
+	show(data.failure ?? 'Apply Fillet to keep the preview.', Boolean(data.failure));
+}
+
+function applyFillet(): void {
+	const updated = filletPreviewReady;
+	if (tool !== 'fillet' || opening || fillet.disabled || !updated) return;
+	const previous = filletFeature;
+	const changed = JSON.stringify(previous) !== JSON.stringify(updated);
+	if (changed) {
+		const before = checkpoint();
+		if (previous) project.features[project.features.indexOf(previous)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	tool = 'select';
+	selectedEdges = filletEdges = [];
+	filletFeature = undefined;
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
+}
+
 function updateExtrudeButton(): void {
 	const needsTarget = operation.value !== 'new';
 	extrusionTargetRow.hidden = !needsTarget;
@@ -1670,6 +1875,7 @@ async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeatur
 
 function chooseSketch(id: number | undefined, regions?: SketchRegionSelection): void {
 	profileRequestSeq++;
+	selectedEdges = [];
 	currentId = id;
 	selectedRegions = regions;
 	selectedFeatureId = undefined;
@@ -1715,6 +1921,7 @@ function showBuildTime(startedAt = buildStartedAt): void {
 function invalidate(): void {
 	revision++;
 	solidRevision = undefined;
+	filletBaseRevision = undefined;
 	exportStep.disabled = true;
 	buildStartedAt = undefined;
 	buildTime.hidden = true;
@@ -1726,6 +1933,8 @@ function invalidate(): void {
 function clearModel(): void {
 	buildSequence++;
 	builtSteps = [];
+	selectedEdges = [];
+	kernelBlockedFillets = [];
 	placements.clear();
 	bodies = [];
 	rolledBackFeatureId = undefined;
@@ -1765,7 +1974,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 		const missing = chain.missingInput(feature, supports);
 		if (feature.suppressed) {
 			// A suppressed feature can still have a visible sketch on its original support.
-			if (feature.kind !== 'union') {
+			if (isProfileFeature(feature)) {
 				for (const id of featureSketchIds(feature)) {
 					const sketch = project.sketches.find(entry => entry.id === id);
 					if (sketch?.support && chain.solids.has(sketch.support.feature)) {
@@ -1792,6 +2001,12 @@ async function rebuild(appended?: Feature): Promise<void> {
 			chain.add(feature);
 			continue;
 		}
+		if (feature.kind === 'fillet') {
+			const { kind, id, edges, parameters, tangentChain } = feature;
+			steps.push({ kind, id, edges, parameters, tangentChain });
+			chain.add(feature);
+			continue;
+		}
 		const sources = profileSources(feature);
 		if (!sources.length) {
 			incomplete = `Operation ${feature.id}: Choose at least one profile or face.`;
@@ -1803,6 +2018,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 		const profiles: Profile[] = [];
 		const faces: FaceKey[] = [];
 		const sidesMap = new Map<string, NamedSide>();
+		const profileSides: NamedSide[][] = [];
 		let failed = false;
 		let blockedHere = false;
 
@@ -1922,7 +2138,15 @@ async function rebuild(appended?: Feature): Promise<void> {
 				break;
 			}
 			profiles.push(reprojectProfile(region.profile, sketchFrame, anchorFrame));
-			if (sketchFrame === anchorFrame) {
+			if (feature.kind === 'revolution') {
+				const { origin, x_dir: x, y_dir: y } = anchorFrame;
+				const projected = (point: typeof region.sides[number]['a']): typeof point => {
+					const world = sketchPoint(sketchFrame, point);
+					const coordinate = (direction: typeof x) => direction.reduce((sum, component, i) => sum + component * (world[i] - origin[i]), 0);
+					return [coordinate(x), coordinate(y)];
+				};
+				profileSides.push(region.sides.map(({ id, a, b }) => ({ id: `${sketch.id}:${id}`, a: projected(a), b: projected(b) })));
+			} else if (sketchFrame === anchorFrame) {
 				for (const side of region.sides) sidesMap.set(side.id, side);
 			}
 		}
@@ -1937,7 +2161,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 				incomplete = `Operation ${feature.id}: Choose an axis and valid angles.`;
 				break;
 			}
-			steps.push({ ...inputsForStep, ...angles, kind: 'revolution', axis, operation: feature.operation });
+			steps.push({ ...inputsForStep, ...angles, kind: 'revolution', axis, profileSides, operation: feature.operation });
 		} else {
 			steps.push({
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
@@ -1956,6 +2180,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 	if (!steps.length) {
 		if (rollingBack) {
 			builtSteps = [];
+			filletBaseRevision = undefined;
 			preparedSequence = sequence;
 			bodies = [];
 			solidRevision = undefined;
@@ -2155,6 +2380,10 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		else pending?.reject(new Error(data.message));
 		return;
 	}
+	if (data.type === 'fillet-preview') {
+		receiveFilletPreview(data);
+		return;
+	}
 	if (data.type === 'revolve-preview') {
 		previewInFlight = false;
 		if (pendingPreview && tool === 'revolve' && !opening) {
@@ -2188,7 +2417,10 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 	} else if (data.type === 'mesh') {
 		const rolledBack = rolledBackFeatureId !== undefined;
 		solidRevision = data.failure || rolledBack ? undefined : data.revision;
-		bodies = data.bodies.map(({ id, faces, faceAxes }) => ({ id, faces, faceAxes }));
+		filletBaseRevision = data.failure ? undefined : data.revision;
+		if (!rolledBack) kernelBlockedFillets = data.blockedFillets;
+		bodies = data.bodies.map(({ id, faces, faceAxes, edges }) => ({ id, faces, faceAxes, edges }));
+		if (!rolledBack) selectedEdges = selectedEdges.filter(hasEdge);
 		pick = undefined;
 		for (const placed of data.placements) {
 			const sketch = project.sketches.find(candidate => candidate.id === placed.id);
@@ -2214,6 +2446,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 };
 
 worker.onerror = () => {
+	filletPreviewInFlight = false;
 	previewInFlight = false;
 	pendingPreview = undefined;
 	const startedAt = buildStartedAt;
@@ -2366,7 +2599,10 @@ window.addEventListener('keydown', event => {
 		return;
 	}
 	if (event.code === 'KeyZ') view?.fit();
-	if (event.key === 'Escape') chooseSketch(currentId);
+	if (event.key === 'Escape') {
+		if (tool === 'fillet') button('cancel-fillet').click();
+		else chooseSketch(currentId);
+	}
 	if (event.key === 'Enter' && tool === 'revolve' && !revolve.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyRevolve();
@@ -2387,6 +2623,24 @@ button('cancel-sketch').onclick = () => {
 	if (!project.sketches.length) show('New part.');
 };
 button('cancel-revolve').onclick = () => chooseSketch(currentId);
+filletTool.onclick = () => beginFillet();
+button('cancel-fillet').onclick = () => {
+	tool = 'select';
+	filletFeature = undefined;
+	filletEdges = [];
+	updateInspector();
+};
+clearFilletEdge.onclick = () => {
+	filletEdges = [];
+	updateInspector(false);
+};
+filletSettings.oninput = syncFillet;
+filletRadiusType.onchange = syncFillet;
+filletTangentChain.onchange = filletFlip.onchange = syncFillet;
+filletSettings.onsubmit = event => {
+	event.preventDefault();
+	applyFillet();
+};
 revolveProfiles.onclick = () => {
 	pickingAxis = false;
 	updateInspector();

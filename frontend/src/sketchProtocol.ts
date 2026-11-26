@@ -18,7 +18,7 @@ export interface ProjectedLine {
 
 export interface ProjectedEdge {
 	key: string;
-	segments: Segment[];
+	segments: Exclude<Segment, { type: 'conic' }>[];
 	approximate: boolean;
 	vertices: [Coordinates, Coordinates];
 	points: Coordinates[];
@@ -37,6 +37,7 @@ export interface PointLink {
 export type Segment =
 	| { type: 'line'; a: Coordinates; b: Coordinates }
 	| { type: 'arc'; center: Coordinates; radius: number; start: number; sweep: number }
+	| { type: 'conic'; a: Coordinates; apex: Coordinates; b: Coordinates; w: number }
 	| { type: 'cubic'; p0: Coordinates; p1: Coordinates; p2: Coordinates; p3: Coordinates };
 
 export interface Loop {

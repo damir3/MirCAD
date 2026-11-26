@@ -38,6 +38,19 @@ return to the app.
   0°, ±15°, ±22.5°, ±30°, ±45°, ±60°, ±75°). Use **New Solid** to add a body,
   or choose a **Target Body** for **Join** or **Cut**. Each resulting body
   must remain a connected solid.
+- In **Select**, click a body edge to replace the selection, Shift-click to add
+  an edge, or use Cmd-click on macOS or Ctrl-click to toggle an edge. **Fillet**
+  takes that selection. In the tool, click edges to toggle them and change
+  its dimensions in millimetres to preview the rounded bodies before applying.
+  **Radius Type** supports a constant radius, chord length, start and end
+  radii for a single edge, or two asymmetric setbacks. **Flip** swaps the
+  sides of asymmetric setbacks. **Tangent Chain** starts enabled and adds
+  smooth continuations, highlighted along with the picked edges. Switch it
+  off to use a variable radius on one edge of a longer tangent chain.
+  Supported boundaries include arcs, circles, ellipses, elliptical arcs,
+  and splines.
+  If an edge reference cannot be resolved after a rebuild, the feature is
+  **Blocked** until you select replacement edges.
 - Select a body in the **Bodies** tree or the viewport to inspect it. In
   **Union**, choose the target and the body to merge into it. The target keeps
   its identity. The union must connect both bodies, and its operands can be

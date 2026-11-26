@@ -1,6 +1,7 @@
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
 import extrude from './assets/icons/extrude.svg?raw';
+import fillet from './assets/icons/fillet.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import rename from './assets/icons/rename.svg?raw';
@@ -23,6 +24,7 @@ export const mircadIcons = {
 	new: newSketch,
 	revolve,
 	extrude,
+	fillet,
 	save,
 	open,
 	undo,

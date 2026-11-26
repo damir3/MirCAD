@@ -2,5 +2,5 @@
   fill="none" stroke="currentColor" stroke-width="1.7"
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M11 4H4v16h16v-7M15 6h6m-3-3v6"/>
-  <path d="M8 15l3-3 3 3" stroke="var(--icon-accent)"/>
+  <path d="M8 15l4-6 4 6 Z" stroke="var(--icon-accent)"/>
 </svg>

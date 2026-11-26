@@ -32,6 +32,8 @@ function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMes
 			normals: result.normals(),
 			indices: result.indices(),
 			faces: result.triangle_faces(),
+			edgeOffsets: result.edge_offsets(),
+			edgePoints: result.edge_points(),
 		};
 		transfer.push(...Object.values(mesh).map(array => array.buffer as ArrayBuffer));
 		return mesh;
@@ -62,6 +64,32 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		} catch (error) {
 			send({ type: 'projection-error', request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'fillet-preview') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const preview = part.preview_fillet(JSON.stringify(data.step));
+				try {
+					const transfer: Transferable[] = [];
+					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
+						.map(id => ({ id, mesh: readMesh(preview, id, transfer) }));
+					send({ type: 'fillet-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
+				} finally {
+					preview.free();
+				}
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'fillet-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
@@ -104,13 +132,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
 			const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : part.failure();
-			const failure = operationFailure ?? data.incomplete;
+			const blockedFillets = Array.from(part.blocked_fillets());
+			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique fillet edge.` : undefined;
+			const failure = operationFailure ?? data.incomplete ?? edgeFailure;
 			if (!part.has_part()) throw new Error(failure ?? 'No solid was built');
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
-			const baseBodies = previous && previous.revision === data.baseRevision ? previous.bodies : undefined;
 			const changed = appended && !operationFailure ? appended : undefined;
-			const changedId = changed ? changed.target ?? changed.id : undefined;
+			const baseBodies = previous && previous.revision === data.baseRevision && changed?.kind !== 'fillet' ? previous.bodies : undefined;
+			const changedId = changed && changed.kind !== 'fillet' ? changed.target ?? changed.id : undefined;
 			const removedId = changed?.kind === 'union' ? changed.source : undefined;
 			const summaries = new Map(baseBodies?.filter(body => body.id !== removedId).map(body => [body.id, body]));
 			if (!baseBodies || changedId !== undefined) {
@@ -135,7 +165,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 				return { ...draft, projection: cached.get(key) ?? null };
 			});
-			send({ type: 'mesh', revision: data.revision, bodies, placements, failure }, transfer);
+			send({ type: 'mesh', revision: data.revision, bodies, placements, blockedFillets, failure }, transfer);
 			if (!failure) current = { revision: data.revision, part, steps, bodies: [...summaries.values()] };
 		} finally {
 			if (current?.part !== part) part.free();

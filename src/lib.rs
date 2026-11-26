@@ -1,12 +1,14 @@
+mod fillet;
 mod model;
 mod probe;
 mod timeline;
 
 pub use timeline::{
-    DatumAxis, DatumPlane, ExtrusionStep, FaceKey, Operation, Part, RevolutionAxis, RevolutionStep,
-    Step,
+    DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep, Operation, Part,
+    RevolutionAxis, RevolutionStep, Step,
 };
 
+pub use fillet::FilletParameters;
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
 
@@ -45,6 +47,25 @@ mod browser {
             self.0.triangles.iter().flatten().copied().collect()
         }
 
+        pub fn edge_offsets(&self) -> Vec<u32> {
+            let mut offset = 0;
+            std::iter::once(0)
+                .chain(self.0.edges.iter().map(|edge| {
+                    offset += edge.len() as u32;
+                    offset
+                }))
+                .collect()
+        }
+
+        pub fn edge_points(&self) -> Vec<f32> {
+            self.0
+                .edges
+                .iter()
+                .flatten()
+                .flat_map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                .collect()
+        }
+
         pub fn triangle_faces(&self) -> Vec<u32> {
             self.0.tri_face.clone()
         }
@@ -54,6 +75,13 @@ mod browser {
     pub struct Model {
         part: Option<Part>,
         failure: Option<String>,
+        fillet_chain: Vec<FilletChain>,
+    }
+
+    #[derive(Serialize)]
+    struct FilletChain {
+        body: u32,
+        indices: Vec<usize>,
     }
 
     impl Model {
@@ -109,6 +137,45 @@ mod browser {
                 .map_err(js_error)
         }
 
+        pub fn preview_fillet(&self, step: &str) -> Result<Model, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read fillet"))
+                .map_err(js_error)?;
+            let results = self
+                .part()?
+                .fillet(&step)
+                .map_err(js_error)?
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_FILLET_EDGE))?;
+            let mut part = Part::default();
+            let mut fillet_chain = Vec::new();
+            for rounded in results {
+                if !rounded.chain.is_empty() {
+                    fillet_chain.push(FilletChain {
+                        body: rounded.body.id,
+                        indices: rounded.chain,
+                    });
+                }
+                part.bodies.push(rounded.body);
+            }
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain,
+            })
+        }
+
+        pub fn fillet_chain(&self) -> Result<String, JsError> {
+            serde_json::to_string(&self.fillet_chain)
+                .map_err(model::at("Write fillet chain"))
+                .map_err(js_error)
+        }
+
+        pub fn blocked_fillets(&self) -> Vec<u32> {
+            self.part
+                .as_ref()
+                .map_or_else(Vec::new, |part| part.blocked_fillets.clone())
+        }
+
         pub fn bodies(&self, only: Option<u32>) -> Result<String, JsError> {
             #[derive(Serialize)]
             struct DisplayBody<'a> {
@@ -116,18 +183,28 @@ mod browser {
                 faces: &'a [Option<NamedFace>],
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],
+                edges: Vec<Option<crate::EdgeKey>>,
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
             let bodies = selected
                 .map_or(part.bodies.as_slice(), std::slice::from_ref)
                 .iter()
-                .map(|body| DisplayBody {
-                    id: body.id,
-                    faces: &body.faces,
-                    face_axes: &body.face_axes,
+                .map(|body| {
+                    let (record, _) = body
+                        .solid
+                        .body
+                        .to_record()
+                        .map_err(model::at("Read body edges"))
+                        .map_err(js_error)?;
+                    Ok(DisplayBody {
+                        id: body.id,
+                        faces: &body.faces,
+                        face_axes: &body.face_axes,
+                        edges: body.edge_keys(&record),
+                    })
                 })
-                .collect::<Vec<_>>();
+                .collect::<Result<Vec<_>, JsError>>()?;
             serde_json::to_string(&bodies)
                 .map_err(model::at("Write display bodies"))
                 .map_err(js_error)
@@ -140,7 +217,7 @@ mod browser {
             .map_err(model::at("Read operations"))
             .map_err(js_error)?;
         let (part, failure) = Part::replay(steps);
-        Ok(Model { part, failure })
+        Ok(Model { part, failure, fillet_chain: Vec::new() })
     }
 
     #[wasm_bindgen]

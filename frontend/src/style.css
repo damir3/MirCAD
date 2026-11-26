@@ -5,6 +5,30 @@
   display: none !important;
 }
 
+:root {
+  --cad-icon-stroke: #2f4054;
+  --cad-icon-base-light: #e8edf2;
+  --cad-icon-base-mid: #bcc5cf;
+  --cad-icon-base-dark: #8e9eac;
+  --cad-icon-blue-light: #bce0fb;
+  --cad-icon-blue-mid: #2e8ad6;
+  --cad-icon-blue-dark: #1e6bb0;
+  --cad-icon-arrow: #1e6bb0;
+  --cad-icon-axis: #7d8f9f;
+}
+
+:root[data-theme="dark"] {
+  --cad-icon-stroke: #cbd5e1;
+  --cad-icon-base-light: #64748b;
+  --cad-icon-base-mid: #475569;
+  --cad-icon-base-dark: #334155;
+  --cad-icon-blue-light: #2d86c4;
+  --cad-icon-blue-mid: #1472b8;
+  --cad-icon-blue-dark: #0a4c82;
+  --cad-icon-arrow: #7dd3fc;
+  --cad-icon-axis: #94a3b8;
+}
+
 #model-shell {
   display: flex;
   flex: 1;
@@ -304,6 +328,12 @@
 #model-shell .mircad-tree-row[data-suppressed] .tree-item:not(.selected),
 #model-shell .mircad-tree-row[data-rolled-back] .tree-item:not(.selected) {
   color: var(--text-muted);
+}
+
+#model-shell .mircad-tree-row[data-suppressed] .tree-icon,
+#model-shell .mircad-tree-row[data-hidden] .tree-icon {
+  opacity: 0.55;
+  filter: saturate(0.25);
 }
 
 #model-shell .mircad-tree-row[data-rolled-back] {

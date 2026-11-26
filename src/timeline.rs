@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use solidcore_ops::blend::tangent_chain;
 use solidcore_ops::boolean::{boolean, union_all, union_copies};
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::offset::draft;
@@ -13,12 +14,48 @@ use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::brep::{Brep, Curve, Face, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
+use crate::fillet::FilletParameters;
 use crate::model::{Solid, at, write_step};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FaceKey {
     pub feature: u32,
     pub role: String,
+}
+
+/// A blendable edge, identified by its adjacent faces or by its operation and topology.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EdgeKey {
+    Faces {
+        faces: [FaceKey; 2],
+    },
+    Topology {
+        feature: u32,
+        signature: String,
+        index: usize,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct FilletEdge {
+    pub body: u32,
+    pub edge: EdgeKey,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilletStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    pub parameters: FilletParameters,
+    pub tangent_chain: bool,
+}
+
+pub(crate) struct RoundedBody {
+    pub body: ModelBody,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub chain: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -92,6 +129,8 @@ pub struct RevolutionStep {
     pub axis: RevolutionAxis,
     pub start_angle: f64,
     pub sweep_angle: f64,
+    #[serde(default)]
+    pub profile_sides: Vec<Vec<Side>>,
     pub operation: Operation,
     pub target: Option<u32>,
 }
@@ -133,6 +172,7 @@ struct AxisBoundary {
 pub enum Step {
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
+    Fillet(FilletStep),
     Union { id: u32, target: u32, source: u32 },
 }
 
@@ -141,6 +181,7 @@ impl Step {
         match self {
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
+            Self::Fillet(step) => step.id,
             Self::Union { id, .. } => *id,
         }
     }
@@ -164,6 +205,7 @@ pub struct NamedFace {
 pub struct Part {
     pub bodies: Vec<ModelBody>,
     used_ids: HashSet<u32>,
+    pub(crate) blocked_fillets: Vec<u32>,
 }
 
 pub struct ModelBody {
@@ -172,6 +214,9 @@ pub struct ModelBody {
     /// Entries are in the same face order as the display mesh.
     pub faces: Vec<Option<NamedFace>>,
     pub face_axes: Vec<Option<FaceAxis>>,
+    // Fillet references use source names for generated Revolve faces.
+    edge_faces: Vec<Option<FaceKey>>,
+    topology_edges: Vec<Option<EdgeKey>>,
 }
 
 #[derive(Serialize)]
@@ -198,13 +243,20 @@ pub struct ProjectedLine {
     b: [f64; 2],
 }
 
+pub(crate) const MISSING_FILLET_EDGE: &str =
+    "The fillet edge is missing or ambiguous. Select an edge again.";
+
 impl Part {
     pub fn build(steps: Vec<Step>) -> Result<Self, String> {
         let (part, failure) = Self::replay(steps);
         if let Some(failure) = failure {
             return Err(failure);
         }
-        part.ok_or_else(|| "Add an Extrude or Revolve first".into())
+        let part = part.ok_or("Add an Extrude or Revolve first")?;
+        if let Some(id) = part.blocked_fillets.first() {
+            return Err(format!("Operation {id}: {MISSING_FILLET_EDGE}"));
+        }
+        Ok(part)
     }
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
@@ -224,6 +276,29 @@ impl Part {
             .map_err(|message| format!("Operation {id}: {message}"))?;
         self.used_ids.insert(id);
         Ok(())
+    }
+
+    pub(crate) fn fillet(&self, step: &FilletStep) -> Result<Option<Vec<RoundedBody>>, String> {
+        if step.edges.is_empty() {
+            return Err("Select edges to fillet.".into());
+        }
+        step.parameters.validate(step.edges.len())?;
+        let mut groups = std::collections::BTreeMap::<u32, Vec<&EdgeKey>>::new();
+        for pick in &step.edges {
+            let edges = groups.entry(pick.body).or_default();
+            if edges.contains(&&pick.edge) {
+                return Err("An edge can only be selected once.".into());
+            }
+            edges.push(&pick.edge);
+        }
+        let mut results = Vec::with_capacity(groups.len());
+        for (id, edges) in groups {
+            let Some(body) = self.body(id)?.fillet(step, &edges)? else {
+                return Ok(None);
+            };
+            results.push(body);
+        }
+        Ok(Some(results))
     }
 
     pub(crate) fn body(&self, id: u32) -> Result<&ModelBody, String> {
@@ -304,6 +379,21 @@ impl Part {
         let body = match step {
             Step::Extrusion(step) => self.extrude(step)?,
             Step::Revolution(step) => self.revolve(step)?,
+            Step::Fillet(step) => {
+                if let Some(results) = self.fillet(&step)? {
+                    for RoundedBody { body: rounded, .. } in results {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == rounded.id)
+                            .unwrap();
+                        *target = rounded;
+                    }
+                } else {
+                    self.blocked_fillets.push(step.id);
+                }
+                return Ok(());
+            }
             Step::Union { id, target, source } => {
                 if target == source {
                     return Err("Choose two different bodies for Union.".into());
@@ -458,12 +548,20 @@ impl Part {
         }
 
         let mut profiles = step.profiles;
+        let mut source_sides = step.profile_sides;
+        source_sides.resize_with(profiles.len(), Vec::new);
         for key in &step.faces {
             let (body, index, named) = self.support(key)?;
             if !coplanar_planes(plane, named.frame) {
                 return Err("All revolved profiles and faces must lie on the same plane.".into());
             }
-            profiles.push(body.face_region(index, plane)?);
+            let region = body.face_region(index, plane)?;
+            let mut sides = body.face_sides(index, plane, &region);
+            for side in &mut sides {
+                side.id = format!("face:{}:{}:{}", key.feature, key.role, side.id);
+            }
+            source_sides.push(sides);
+            profiles.push(region);
         }
         if profiles.is_empty() {
             return Err("Choose a sketch profile or a planar face to revolve.".into());
@@ -512,18 +610,48 @@ impl Part {
         }
         let cap_x = cross(axis, cross(start_plane.x, start_plane.y));
         let cap_y = cross(axis, cap_x);
+        let mut cylinders = Vec::new();
+        let mut radial_faces = Vec::new();
         for (index, profile) in profiles.iter().enumerate() {
             for side in profile_line_sides(profile) {
                 let direction = plane.x * (side.b.x - side.a.x) + plane.y * (side.b.y - side.a.y);
+                let point = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
+                let mut named = source_sides[index]
+                    .iter()
+                    .filter(|entry| same_line_segment(entry, &side));
+                let role = match (named.next(), named.next()) {
+                    (Some(src), None) => Some(src.id.clone()),
+                    (None, _) if source_sides[index].is_empty() => {
+                        Some(format!("{index}:{}", side.id))
+                    }
+                    _ => None,
+                };
+                if unit(direction).is_some_and(|tangent| magnitude(cross(axis, tangent)) < 1e-7) {
+                    let radius = magnitude(cross(axis, point - origin));
+                    if radius > 1e-7 {
+                        if let Some(role) = &role {
+                            cylinders.push(RevolvedCylinder {
+                                role: format!("revolve:{role}"),
+                                radius,
+                                span: [
+                                    dot(axis, point - origin),
+                                    dot(axis, point + direction - origin),
+                                ],
+                            });
+                        }
+                    }
+                }
                 if dot(axis, direction).abs() > 1e-7 {
                     continue;
                 }
-                let point = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
                 let frame = Plane {
                     origin: origin + axis * dot(axis, point - origin),
                     x: cap_x,
                     y: cap_y,
                 };
+                if let Some(role) = role {
+                    radial_faces.push((format!("revolve-cap:{role}"), frame));
+                }
                 if !candidates
                     .iter()
                     .any(|(_, prior)| coplanar_planes(*prior, frame))
@@ -532,7 +660,10 @@ impl Part {
                 }
             }
         }
-        self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
+        let mut body =
+            self.finish_feature(step.id, step.operation, step.target, tool, &candidates)?;
+        body.name_revolution_faces(step.id, origin, axis, &cylinders, &radial_faces)?;
+        Ok(body)
     }
 
     fn finish_feature(
@@ -566,7 +697,155 @@ impl Part {
     }
 }
 
+struct RevolvedCylinder {
+    role: String,
+    radius: f64,
+    span: [f64; 2],
+}
+
 impl ModelBody {
+    pub(crate) fn edge_keys(&self, record: &Brep) -> Vec<Option<EdgeKey>> {
+        let mut keys: Vec<_> = record
+            .edges
+            .iter()
+            .map(|edge| {
+                let [a, b] = edge.uses.as_slice() else {
+                    return None;
+                };
+                if a.face == b.face {
+                    return None;
+                } // Periodic seam.
+                let stable_face = |index: u32| {
+                    self.edge_faces[index as usize]
+                        .as_ref()
+                        .or_else(|| self.faces[index as usize].as_ref().map(|face| &face.key))
+                };
+                let (a, b) = (stable_face(a.face)?, stable_face(b.face)?);
+                let (a, b) = if (a.feature, &a.role) < (b.feature, &b.role) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                (a != b).then(|| EdgeKey::Faces {
+                    faces: [a.clone(), b.clone()],
+                })
+            })
+            .collect();
+        let mut count = HashMap::new();
+        for key in keys.iter().flatten() {
+            *count.entry(key.clone()).or_insert(0) += 1;
+        }
+        for (key, fallback) in keys.iter_mut().zip(&self.topology_edges) {
+            if key.as_ref().is_none_or(|key| count[key] != 1) {
+                *key = fallback.clone();
+            }
+        }
+        keys
+    }
+
+    fn fillet(&self, step: &FilletStep, edges: &[&EdgeKey]) -> Result<Option<RoundedBody>, String> {
+        let base = &self.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read fillet target"))?;
+        let keys = self.edge_keys(&record);
+        let Some(mut indices) = edges
+            .iter()
+            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let picked = indices.len();
+        if step.tangent_chain {
+            indices = tangent_chain(base, Some(&order), &indices, &[], 1e-3)
+                .map_err(at("Find tangent chain"))?
+                .members;
+        }
+        let (body, history) = step.parameters.round(base, &record, &order, &indices)?;
+        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        Ok(Some(RoundedBody {
+            body,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            chain: indices.into_iter().skip(picked).collect(),
+        }))
+    }
+
+    fn name_revolution_faces(
+        &mut self,
+        feature: u32,
+        origin: Vec3,
+        axis: Vec3,
+        cylinders: &[RevolvedCylinder],
+        radial_faces: &[(String, Plane)],
+    ) -> Result<(), String> {
+        if cylinders.is_empty() {
+            return Ok(());
+        }
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read revolved edges"))?;
+        let tolerance = record.tolerance.max(1e-7);
+        for (index, face) in record.faces.iter().enumerate() {
+            let Some(entry) = self.face_axes[index]
+                .as_ref()
+                .filter(|entry| entry.key.feature == feature)
+            else {
+                continue;
+            };
+            if entry.planar {
+                if entry.key.role.starts_with("radial:") {
+                    if let Some((role, _)) = matching_plane(&record, &face.surface, radial_faces) {
+                        self.edge_faces[index] = Some(FaceKey {
+                            feature,
+                            role: role.clone(),
+                        });
+                    }
+                }
+                continue;
+            }
+            let circles: Vec<_> = face
+                .loops
+                .iter()
+                .filter_map(|ring| match ring {
+                    Loop::Edges { edges } => Some(edges.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|link| match &record.edges[link.edge as usize].curve {
+                    Curve::Circle { frame, radius } => {
+                        let center = Vec3::from(frame.origin) - origin;
+                        let normal = cross(frame.x_axis.into(), frame.y_axis.into());
+                        (magnitude(cross(axis, center)) <= tolerance
+                            && magnitude(cross(axis, normal)) < 1e-7)
+                            .then_some((*radius, dot(axis, center)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if circles.is_empty() {
+                continue;
+            }
+            let mut matches = cylinders.iter().filter(|cylinder| {
+                let [low, high] = cylinder.span;
+                let (min, max) = (low.min(high), low.max(high));
+                circles.iter().all(|(r, h)| {
+                    (r - cylinder.radius).abs() <= tolerance
+                        && *h >= min - tolerance
+                        && *h <= max + tolerance
+                })
+            });
+            if let (Some(cylinder), None) = (matches.next(), matches.next()) {
+                self.edge_faces[index] = Some(FaceKey {
+                    feature,
+                    role: cylinder.role.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn face_region(&self, index: usize, frame: Plane) -> Result<Region2, String> {
         let (record, order) = self
             .solid
@@ -1019,12 +1298,101 @@ fn finish_body(
     }
     clear_ambiguous_axes(&mut face_axes);
     populate_axis_boundaries(&record, &mut face_axes);
+    let edge_faces = (0..record.faces.len())
+        .map(|index| {
+            let (previous, history) = previous?;
+            let [FaceOrigin::Face(source)] = history.faces.get(index)?.origins.as_slice() else {
+                return None;
+            };
+            previous.edge_faces[*source].clone()
+        })
+        .collect();
+    let topology_edges = reference_topology_edges(&record, feature, previous);
     Ok(ModelBody {
         id,
         solid: Solid { body },
         faces,
         face_axes,
+        edge_faces,
+        topology_edges,
     })
+}
+
+/// Describe the B-rep connectivity, independent of tessellation and dimensions. A change in
+/// this topology invalidates positional references; operations with kernel history carry
+/// existing unique references across changes to the body.
+fn reference_topology_edges(
+    record: &Brep,
+    feature: u32,
+    previous: Option<(&ModelBody, &History)>,
+) -> Vec<Option<EdgeKey>> {
+    // Fixed-width values and explicit curve tags keep file references portable.
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut write = |value: u32| {
+        for byte in value.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    };
+    write(record.faces.len() as u32);
+    write(record.edges.len() as u32);
+    write(record.vertices.len() as u32);
+    for face in &record.faces {
+        write(face.loops.len() as u32);
+    }
+    for edge in &record.edges {
+        write(match edge.curve {
+            Curve::Line { .. } => 0,
+            Curve::Circle { .. } => 1,
+            Curve::Ellipse { .. } => 2,
+            Curve::Polyline { .. } => 3,
+            Curve::Spline { .. } => 4,
+            Curve::RationalSpline { .. } => 5,
+            Curve::SurfaceIntersection { .. } => 6,
+        });
+        edge.vertices.iter().copied().for_each(&mut write);
+        write(edge.uses.len() as u32);
+        for use_ in &edge.uses {
+            write(use_.face);
+            write(use_.r#loop);
+            write(use_.position);
+        }
+    }
+    let signature = format!("{hash:016x}");
+    let mut counts = HashMap::new();
+    if let Some((_, history)) = previous {
+        for origin in &history.edges {
+            if let [i] = origin.as_slice() {
+                *counts.entry(*i).or_insert(0) += 1;
+            }
+        }
+    }
+    record
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| {
+            let [a, b] = edge.uses.as_slice() else {
+                return None;
+            };
+            if a.face == b.face {
+                return None;
+            }
+            if let Some((body, history)) = previous {
+                if let Some([source]) = history.edges.get(index).map(Vec::as_slice) {
+                    if counts[source] == 1 {
+                        if let Some(key) = &body.topology_edges[*source] {
+                            return Some(key.clone());
+                        }
+                    }
+                }
+            }
+            Some(EdgeKey::Topology {
+                feature,
+                signature: signature.clone(),
+                index,
+            })
+        })
+        .collect()
 }
 
 impl From<&NamedFace> for FaceAxis {
@@ -1539,7 +1907,7 @@ fn drafted_face_candidates(
     Ok(candidates)
 }
 
-fn surface_plane(surface: &Surface) -> Option<(Vec3, Vec3)> {
+pub(crate) fn surface_plane(surface: &Surface) -> Option<(Vec3, Vec3)> {
     let (origin, u, v) = match *surface {
         Surface::Plane {
             origin,
@@ -1751,10 +2119,14 @@ fn orient(mut frame: Plane, outward: Vec3) -> Plane {
     frame
 }
 
-fn dot(a: Vec3, b: Vec3) -> f64 {
+fn magnitude(v: Vec3) -> f64 {
+    dot(v, v).sqrt()
+}
+
+pub(crate) fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(
         a.y * b.z - a.z * b.y,
         a.z * b.x - a.x * b.z,
@@ -1794,8 +2166,447 @@ mod tests {
             },
             start_angle,
             sweep_angle,
+            profile_sides: vec![],
             operation: Operation::New,
             target: None,
+        }
+    }
+
+    #[test]
+    fn asymmetric_fillet_keeps_both_setbacks_on_circular_and_arc_rims() {
+        const RADIUS: f64 = 15.0;
+        const HEIGHT: f64 = 10.0;
+        let semicircle = Loop2 {
+            segs: vec![
+                Seg2::Arc {
+                    center: Vec2::ZERO,
+                    radius: RADIUS,
+                    start: 0.0,
+                    sweep: std::f64::consts::PI,
+                },
+                Seg2::Line {
+                    a: Vec2::new(-RADIUS, 0.0),
+                    b: Vec2::new(RADIUS, 0.0),
+                },
+            ],
+        };
+        for outer in [Loop2::circle(Vec2::ZERO, RADIUS), semicircle] {
+            let part = Part::build(vec![new_solid(
+                2,
+                Region2 {
+                    outer,
+                    holes: vec![],
+                },
+                HEIGHT,
+            )])
+            .unwrap();
+            let target = part.body(2).unwrap();
+            let (record, _) = target.solid.body.to_record().unwrap();
+            let edge = record
+                .edges
+                .iter()
+                .zip(target.edge_keys(&record))
+                .find_map(|(edge, key)| {
+                    let on_top = edge
+                        .vertices
+                        .iter()
+                        .all(|&v| (record.vertices[v as usize].point[2] - HEIGHT).abs() < 1e-6);
+                    (on_top && !matches!(edge.curve, Curve::Line { .. }))
+                        .then_some(key)
+                        .flatten()
+                })
+                .expect("upper curved edge");
+            for flip in [false, true] {
+                let rounded = part
+                    .fillet(&FilletStep {
+                        id: 3,
+                        edges: vec![FilletEdge {
+                            body: 2,
+                            edge: edge.clone(),
+                        }],
+                        parameters: FilletParameters::Asymmetric {
+                            offset1: 1.0,
+                            offset2: 2.0,
+                            flip,
+                        },
+                        tangent_chain: true,
+                    })
+                    .unwrap()
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                    .body;
+                let mesh = rounded.solid.mesh().unwrap();
+                let cap_radius = mesh
+                    .positions
+                    .iter()
+                    .filter(|p| (p.z - HEIGHT).abs() < 1e-6)
+                    .map(|p| p.x.hypot(p.y))
+                    .fold(0.0, f64::max);
+                let wall_height = mesh
+                    .positions
+                    .iter()
+                    .filter(|p| (p.x.hypot(p.y) - RADIUS).abs() < 1e-6)
+                    .map(|p| p.z)
+                    .fold(0.0, f64::max);
+                let (cap_offset, wall_offset) = if flip { (2.0, 1.0) } else { (1.0, 2.0) };
+                assert!(
+                    (cap_radius - (RADIUS - cap_offset)).abs() < 1e-5,
+                    "cap radius {cap_radius}"
+                );
+                assert!(
+                    (wall_height - (HEIGHT - wall_offset)).abs() < 1e-4,
+                    "wall height {wall_height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fillet_radius_types_build_distinct_sections_and_flip_swaps_the_rails() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let key = body
+            .edge_keys(&record)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, key)| {
+                let on_top = record.edges[i].vertices.iter().all(|&j| {
+                    let [_, y, z] = record.vertices[j as usize].point;
+                    y.abs() < 1e-6 && (z - 12.0).abs() < 1e-6
+                });
+                if on_top { key } else { None }
+            })
+            .expect("front top edge");
+        let make = |parameters| {
+            base.fillet(&FilletStep {
+                id: 2,
+                edges: vec![FilletEdge {
+                    body: 1,
+                    edge: key.clone(),
+                }],
+                parameters,
+                tangent_chain: false,
+            })
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap()
+            .body
+        };
+        let exact = make(FilletParameters::Constant { radius: 2.0 })
+            .solid
+            .volume()
+            .unwrap();
+        let chord = make(FilletParameters::Chord {
+            length: 2.0 * std::f64::consts::SQRT_2,
+        });
+        assert!((chord.solid.volume().unwrap() - exact).abs() < 1e-4);
+        let small = make(FilletParameters::Constant { radius: 1.0 })
+            .solid
+            .volume()
+            .unwrap();
+        let variable = make(FilletParameters::Variable {
+            start_radius: 1.0,
+            end_radius: 2.0,
+        });
+        let volume = variable.solid.volume().unwrap();
+        assert!(exact < volume && volume < small);
+        let inset = |flip| {
+            let rounded = make(FilletParameters::Asymmetric {
+                offset1: 1.0,
+                offset2: 3.0,
+                flip,
+            });
+            let (record, _) = rounded.solid.body.to_record().unwrap();
+            let top = record
+                .vertices
+                .iter()
+                .filter(|v| (v.point[2] - 12.0).abs() < 1e-6)
+                .map(|v| v.point[1])
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                rounded
+                    .faces
+                    .iter()
+                    .flatten()
+                    .any(|face| face.key.role == "end")
+            );
+            assert!(!rounded.solid.mesh().unwrap().triangles.is_empty());
+            top
+        };
+        let one = inset(false);
+        let other = inset(true);
+        assert!((one.min(other) - 1.0).abs() < 1e-5);
+        assert!((one.max(other) - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tangent_chain_extends_an_edge_onto_smooth_neighbours() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let outer = Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, -5.0),
+                    b: Vec2::new(20.0, -5.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::new(20.0, 0.0),
+                    radius: 5.0,
+                    start: -FRAC_PI_2,
+                    sweep: PI,
+                },
+                Seg2::Line {
+                    a: Vec2::new(20.0, 5.0),
+                    b: Vec2::new(0.0, 5.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::ZERO,
+                    radius: 5.0,
+                    start: FRAC_PI_2,
+                    sweep: PI,
+                },
+            ],
+        };
+        let base = Part::build(vec![new_solid(
+            1,
+            Region2 {
+                outer,
+                holes: vec![],
+            },
+            8.0,
+        )])
+        .unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let edge = body
+            .edge_keys(&record)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, key)| {
+                let planar = record.edges[i]
+                    .vertices
+                    .iter()
+                    .all(|&j| (record.vertices[j as usize].point[2] - 8.0).abs() < 1e-6);
+                if planar && matches!(record.edges[i].curve, Curve::Line { .. }) {
+                    key
+                } else {
+                    None
+                }
+            })
+            .expect("top tangent profile edge");
+        let rounded = base
+            .fillet(&FilletStep {
+                id: 2,
+                edges: vec![FilletEdge { body: 1, edge }],
+                parameters: FilletParameters::Constant { radius: 1.0 },
+                tangent_chain: true,
+            })
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(rounded.chain.len(), 3);
+        assert!(rounded.body.solid.volume().unwrap() < body.solid.volume().unwrap());
+    }
+
+    #[test]
+    fn fillets_curved_edges_on_multiple_bodies_as_one_feature() {
+        let a = Vec2::new(16.0, 0.0);
+        let b = Vec2::new(-16.0, 0.0);
+        let half_ellipse = || {
+            vec![
+                Seg2::Conic {
+                    a,
+                    apex: Vec2::new(16.0, 10.0),
+                    b: Vec2::new(0.0, 10.0),
+                    w: std::f64::consts::FRAC_1_SQRT_2,
+                },
+                Seg2::Conic {
+                    a: Vec2::new(0.0, 10.0),
+                    apex: Vec2::new(-16.0, 10.0),
+                    b,
+                    w: std::f64::consts::FRAC_1_SQRT_2,
+                },
+            ]
+        };
+        let arc = Loop2 {
+            segs: vec![
+                Seg2::Arc {
+                    center: Vec2::ZERO,
+                    radius: 16.0,
+                    start: 0.0,
+                    sweep: std::f64::consts::PI,
+                },
+                Seg2::Line { a: b, b: a },
+            ],
+        };
+        let ellipse = Loop2 {
+            segs: half_ellipse()
+                .into_iter()
+                .chain(half_ellipse().into_iter().map(|seg| match seg {
+                    Seg2::Conic { a, apex, b, w } => Seg2::Conic {
+                        a: a * -1.0,
+                        apex: apex * -1.0,
+                        b: b * -1.0,
+                        w,
+                    },
+                    _ => unreachable!(),
+                }))
+                .collect(),
+        };
+        let elliptical_arc = Loop2 {
+            segs: half_ellipse()
+                .into_iter()
+                .chain([Seg2::Line { a: b, b: a }])
+                .collect(),
+        };
+        let spline = Loop2 {
+            segs: vec![
+                Seg2::Cubic {
+                    p0: a,
+                    p1: Vec2::new(10.0, 12.0),
+                    p2: Vec2::new(-12.0, 16.0),
+                    p3: b,
+                },
+                Seg2::Line { a: b, b: a },
+            ],
+        };
+        let steps = [
+            arc,
+            Loop2::circle(Vec2::ZERO, 16.0),
+            ellipse,
+            elliptical_arc,
+            spline,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, outer)| {
+            new_solid(
+                index as u32 + 1,
+                Region2 {
+                    outer,
+                    holes: vec![],
+                },
+                12.0,
+            )
+        })
+        .collect();
+        let mut part = Part::build(steps).unwrap();
+        let mut edges = Vec::new();
+        let mut volumes = Vec::new();
+        for body in &part.bodies {
+            let (record, _) = body.solid.body.to_record().unwrap();
+            let keys = body.edge_keys(&record);
+            let edge = record
+                .edges
+                .iter()
+                .enumerate()
+                .find_map(|(i, edge)| {
+                    (!matches!(edge.curve, Curve::Line { .. }))
+                        .then(|| keys[i].clone())
+                        .flatten()
+                })
+                .expect("a curved edge can be referenced");
+            edges.push(FilletEdge {
+                body: body.id,
+                edge,
+            });
+            volumes.push(body.solid.volume().unwrap());
+        }
+        part.apply_step(Step::Fillet(FilletStep {
+            id: 6,
+            edges,
+            parameters: FilletParameters::Constant { radius: 0.4 },
+            tangent_chain: false,
+        }))
+        .unwrap();
+        for (body, prior) in part.bodies.iter().zip(volumes) {
+            assert!(
+                (prior - body.solid.volume().unwrap()).abs() > 1e-3,
+                "body {}",
+                body.id
+            );
+        }
+    }
+
+    #[test]
+    fn fillets_named_edges_after_dimension_changes() {
+        for circular in [false, true] {
+            let build = |width| {
+                if circular {
+                    Step::Revolution(revolution(rectangle(5.0, 0.0, width, 12.0), 0.0, 360.0))
+                } else {
+                    let profile = rectangle(0.0, 0.0, width, 12.0);
+                    let Step::Extrusion(mut step) = new_solid(2, profile.clone(), 10.0) else {
+                        unreachable!()
+                    };
+                    step.sides = profile_line_sides(&profile);
+                    Step::Extrusion(step)
+                }
+            };
+            let base = Part::build(vec![build(10.0)]).unwrap();
+            let body = base.body(2).unwrap();
+            let (record, _) = body.solid.body.to_record().unwrap();
+            let edge = body
+                .edge_keys(&record)
+                .into_iter()
+                .enumerate()
+                .find_map(|(i, key)| {
+                    let curve = &record.edges[i].curve;
+                    (if circular {
+                        matches!(curve, Curve::Circle { .. })
+                    } else {
+                        matches!(curve, Curve::Line { .. })
+                    })
+                    .then_some(key)
+                    .flatten()
+                })
+                .expect("pickable edge");
+            for width in [10.0, 14.0] {
+                let sharp = Part::build(vec![build(width)]).unwrap();
+                let part = Part::build(vec![
+                    build(width),
+                    Step::Fillet(FilletStep {
+                        id: 3,
+                        edges: vec![FilletEdge {
+                            body: 2,
+                            edge: edge.clone(),
+                        }],
+                        parameters: FilletParameters::Constant { radius: 1.0 },
+                        tangent_chain: false,
+                    }),
+                ])
+                .unwrap();
+                let sharp = sharp.body(2).unwrap().solid.volume().unwrap();
+                let rounded = &part.body(2).unwrap().solid;
+                assert!((rounded.volume().unwrap() - sharp).abs() > 0.1);
+                assert!(!rounded.mesh().unwrap().triangles.is_empty());
+                assert!(part.step().unwrap().contains("MANIFOLD_SOLID_BREP"));
+            }
+            let missing = EdgeKey::Topology {
+                feature: 2,
+                signature: "gone".into(),
+                index: 0,
+            };
+            let (partial, failure) = Part::replay(vec![
+                build(10.0),
+                Step::Fillet(FilletStep {
+                    id: 3,
+                    edges: vec![FilletEdge {
+                        body: 2,
+                        edge: missing,
+                    }],
+                    parameters: FilletParameters::Constant { radius: 1.0 },
+                    tangent_chain: false,
+                }),
+                new_solid(4, rectangle(90.0, 90.0, 2.0, 2.0), 2.0),
+            ]);
+            assert!(failure.is_none());
+            let partial = partial.unwrap();
+            assert_eq!(partial.blocked_fillets, [3]);
+            assert_eq!(partial.bodies.len(), 2);
         }
     }
 

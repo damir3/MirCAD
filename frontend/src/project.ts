@@ -1,4 +1,4 @@
-import { sketchAxisLines, type DatumPlane, type FaceKey, type FaceProjection, type ModelStep, type Operation, type RevolveOperation } from './modelProtocol';
+import { sameEdgePick, sketchAxisLines, validFilletParameters, type DatumPlane, type EdgeKey, type EdgePick, type FaceKey, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveOperation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -100,7 +100,14 @@ export interface UnionFeature {
 	source: number;
 }
 
-export type Feature = ExtrusionFeature | RevolutionFeature | UnionFeature;
+export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
+
+export type ProfileFeature = ExtrusionFeature | RevolutionFeature;
+export type Feature = ProfileFeature | UnionFeature | FilletFeature;
+
+export function isProfileFeature(feature: Feature): feature is ProfileFeature {
+	return feature.kind === 'extrusion' || feature.kind === 'revolution';
+}
 
 export interface Project {
 	format: 'mircad';
@@ -124,6 +131,10 @@ export class FeatureChain {
 				return `Supporting operation #${support.feature} is unavailable.`;
 			}
 		}
+		if (feature.kind === 'fillet') {
+			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
+			return missing && `Target Body ${missing.body} is unavailable.`;
+		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target Body ${target} is unavailable.`;
 		if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `Body ${feature.source} is unavailable.`;
@@ -133,14 +144,17 @@ export class FeatureChain {
 		this.solids.add(feature.id);
 		if (feature.kind === 'union') {
 			this.bodies.delete(feature.source);
-		} else {
-			if (feature.operation === 'new') this.bodies.add(feature.id);
+		} else if (feature.kind !== 'fillet' && feature.operation === 'new') {
+			this.bodies.add(feature.id);
 		}
 	}
 }
 
 export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union') return [];
+	if (feature.kind === 'fillet') {
+		return feature.edges.flatMap(({ edge }) => 'faces' in edge ? edge.faces : [{ feature: edge.feature, role: '' }]);
+	}
 	const keys: FaceKey[] = [];
 	for (const source of profileSources(feature)) {
 		if (source.kind === 'face') {
@@ -311,13 +325,54 @@ export function readProject(text: string): Project {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, source, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'revolution') throw new Error('Invalid operation.');
 		function readFace(value: unknown): FaceKey {
 			const face = object(value);
 			const feature = id(face.feature);
 			if (typeof face.role !== 'string' || !priorFeatures.has(feature)) throw new Error('Invalid face dependency.');
 			return { feature, role: face.role };
 		}
+		if (kind === 'fillet') {
+			function readEdge(value: unknown): EdgeKey {
+				const ref = object(value);
+				if (Array.isArray(ref.faces) && ref.faces.length === 2) {
+					const a = readFace(ref.faces[0]), b = readFace(ref.faces[1]);
+					if (a.feature < b.feature || (a.feature === b.feature && a.role < b.role)) return { faces: [a, b] };
+				}
+				const { index, signature } = ref;
+				if (typeof signature === 'string' && /^[0-9a-f]{16}$/.test(signature)
+					&& typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index <= 0xffffffff) {
+					const feature = id(ref.feature);
+					if (priorFeatures.has(feature)) return { feature, signature, index };
+				}
+				throw new Error('Invalid fillet edge.');
+			}
+			const refs = feature.edges ?? [{ body: feature.target, edge: feature.edge }];
+			if (!Array.isArray(refs) || !refs.length) throw new Error('Select at least one fillet edge.');
+			const edges: EdgePick[] = [];
+			for (const value of refs) {
+				const ref = object(value);
+				const pick = { body: body(ref.body), edge: readEdge(ref.edge) };
+				if (edges.some(other => sameEdgePick(other, pick))) throw new Error('Duplicate fillet edge.');
+				edges.push(pick);
+			}
+			const spec = feature.parameters === undefined ? { type: 'constant', radius: feature.radius } : object(feature.parameters);
+			const { type } = spec;
+			let parameters: FilletParameters;
+			if (type === 'constant' && typeof spec.radius === 'number') parameters = { type, radius: spec.radius };
+			else if (type === 'chord' && typeof spec.length === 'number') parameters = { type, length: spec.length };
+			else if (type === 'variable' && typeof spec.startRadius === 'number' && typeof spec.endRadius === 'number') {
+				parameters = { type, startRadius: spec.startRadius, endRadius: spec.endRadius };
+			} else if (type === 'asymmetric' && typeof spec.offset1 === 'number' && typeof spec.offset2 === 'number'
+				&& (spec.flip === undefined || typeof spec.flip === 'boolean')) {
+				parameters = { type, offset1: spec.offset1, offset2: spec.offset2, flip: spec.flip ?? false };
+			} else throw new Error('Invalid fillet radius type.');
+			if (!validFilletParameters(parameters, edges.length)) throw new Error('Invalid fillet dimensions.');
+			const tangentChain = feature.tangentChain ?? false;
+			if (typeof tangentChain !== 'boolean') throw new Error('Invalid fillet tangent chain setting.');
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, suppressed };
+		}
+		if (kind !== 'extrusion' && kind !== 'revolution') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);

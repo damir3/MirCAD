@@ -5,6 +5,53 @@ export type { FaceKey } from './sketchProtocol';
 
 export type Operation = 'new' | 'join' | 'cut';
 export type RevolveOperation = Operation | 'intersect';
+
+export type EdgeKey =
+	| { faces: [FaceKey, FaceKey] }
+	| { feature: number; signature: string; index: number };
+
+export interface EdgePick {
+	body: number;
+	edge: EdgeKey;
+}
+
+export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
+	if ('faces' in a) {
+		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
+	}
+	return 'feature' in b && a.feature === b.feature && a.signature === b.signature && a.index === b.index;
+}
+
+export function sameEdgePick(a: EdgePick, b: EdgePick): boolean {
+	return a.body === b.body && sameEdge(a.edge, b.edge);
+}
+
+export type FilletParameters =
+	| { type: 'constant'; radius: number }
+	| { type: 'chord'; length: number }
+	| { type: 'variable'; startRadius: number; endRadius: number }
+	| { type: 'asymmetric'; offset1: number; offset2: number; flip: boolean };
+
+export function validFilletParameters(parameters: FilletParameters, picks: number): boolean {
+	const positive = (value: number) => Number.isFinite(value) && value > 0;
+	switch (parameters.type) {
+		case 'constant': return positive(parameters.radius);
+		case 'chord': return positive(parameters.length);
+		case 'variable':
+			return picks === 1 && Number.isFinite(parameters.startRadius) && parameters.startRadius >= 0
+				&& Number.isFinite(parameters.endRadius) && parameters.endRadius >= 0
+				&& (parameters.startRadius > 0 || parameters.endRadius > 0);
+		case 'asymmetric': return positive(parameters.offset1) && positive(parameters.offset2);
+	}
+}
+
+export type FilletStep = {
+	kind: 'fillet';
+	id: number;
+	edges: EdgePick[];
+	parameters: FilletParameters;
+	tangentChain: boolean;
+};
 export type Point3 = readonly [number, number, number];
 export type RevolveAxis =
 	| { kind: 'line'; a: Point3; b: Point3 }
@@ -41,6 +88,7 @@ export type RevolutionStep = ProfileInputs & {
 	axis: RevolveAxis;
 	startAngle: number;
 	sweepAngle: number;
+	profileSides?: NamedSide[][];
 	operation: RevolveOperation;
 };
 
@@ -55,6 +103,7 @@ export type ModelStep =
 			sides: NamedSide[];
 		})
 	| RevolutionStep
+	| FilletStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -62,12 +111,15 @@ export interface ModelMesh {
 	normals: Float32Array;
 	indices: Uint32Array;
 	faces: Uint32Array;
+	edgeOffsets: Uint32Array;
+	edgePoints: Float32Array;
 }
 
 export interface BodySummary {
 	id: number;
 	faces: ({ key: FaceKey } | null)[];
 	faceAxes: (FaceAxis | null)[];
+	edges: (EdgeKey | null)[];
 }
 
 export interface DisplayBody extends BodySummary {
@@ -171,6 +223,7 @@ export interface DisplaySketch {
 export type ModelRequest =
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
+	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
@@ -178,7 +231,8 @@ export type ModelRequest =
 export type ModelResult =
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
+	| { type: 'fillet-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
-	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; failure?: string }
+	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
 	| { type: 'step'; revision: number; contents: string }
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

@@ -70,6 +70,10 @@ export function reprojectProfile(profile: Profile, from: SketchPlane, to: Sketch
 			const p0 = mapPoint(seg.p0), p1 = mapPoint(seg.p1), p2 = mapPoint(seg.p2), p3 = mapPoint(seg.p3);
 			return flip ? { type: 'cubic', p0: p3, p1: p2, p2: p1, p3: p0 } : { type: 'cubic', p0, p1, p2, p3 };
 		}
+		if (seg.type === 'conic') {
+			return { type: 'conic', a: mapPoint(flip ? seg.b : seg.a), apex: mapPoint(seg.apex),
+				b: mapPoint(flip ? seg.a : seg.b), w: seg.w };
+		}
 		const center = mapPoint(seg.center);
 		const sPt = mapPoint([
 			seg.center[0] + seg.radius * Math.cos(seg.start),
@@ -99,7 +103,7 @@ export interface ExtrudeGizmoCallbacks {
 }
 
 function segStart(seg: Loop['segs'][number]): Coordinates {
-	if (seg.type === 'line') return seg.a;
+	if (seg.type === 'line' || seg.type === 'conic') return seg.a;
 	if (seg.type === 'cubic') return seg.p0;
 	return [seg.center[0] + seg.radius * Math.cos(seg.start), seg.center[1] + seg.radius * Math.sin(seg.start)];
 }
@@ -115,6 +119,14 @@ export function loopToPoints2D(loop: Loop): [number, number][] {
 			for (let i = 1; i <= steps; i++) {
 				const angle = seg.start + seg.sweep * (i / steps);
 				raw.push([seg.center[0] + seg.radius * Math.cos(angle), seg.center[1] + seg.radius * Math.sin(angle)]);
+			}
+		} else if (seg.type === 'conic') {
+			for (let i = 1; i <= 16; i++) {
+				const t = i / 16;
+				const a = (1 - t) ** 2, b = 2 * (1 - t) * t * seg.w, c = t ** 2;
+				const sum = a + b + c;
+				raw.push([(a * seg.a[0] + b * seg.apex[0] + c * seg.b[0]) / sum,
+					(a * seg.a[1] + b * seg.apex[1] + c * seg.b[1]) / sum]);
 			}
 		} else {
 			const steps = 16;

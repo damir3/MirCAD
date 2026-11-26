@@ -19,6 +19,8 @@ function reverse(segment: Segment): Segment {
 	switch (segment.type) {
 		case 'line':
 			return { type: 'line', a: segment.b, b: segment.a };
+		case 'conic':
+			return { ...segment, a: segment.b, b: segment.a };
 		case 'arc':
 			return { ...segment, start: segment.start + segment.sweep, sweep: -segment.sweep };
 		case 'cubic':
@@ -63,6 +65,38 @@ function arc(
 	return { type: 'arc', center: coordinates(center), radius: source.radius, start, sweep };
 }
 
+function ellipticalArc(
+	a: Point2, b: Point2, rx: number, ry: number, rotation: number, large: boolean, clockwise: boolean,
+): Segment[] {
+	// The rotation and sweep flags use SVG's Y-down convention. The points are Y-up.
+	const phi = -rotation * Math.PI / 180;
+	const cos = Math.cos(phi), sin = Math.sin(phi);
+	const dx = b.x - a.x, dy = b.y - a.y;
+	const u = (cos * dx + sin * dy) / rx, v = (-sin * dx + cos * dy) / ry;
+	const chord = Math.hypot(u, v);
+	if (rx <= 0 || ry <= 0 || chord <= 1e-10 || chord > 2 + 1e-6) throw new Error('Invalid elliptical boundary');
+	const sign = clockwise === large ? 1 : -1;
+	const height = Math.sqrt(Math.max(0, 1 - chord * chord / 4));
+	const cu = -sign * height * v / chord, cv = sign * height * u / chord;
+	const cx = (a.x + b.x) / 2 + cos * rx * cu - sin * ry * cv;
+	const cy = (a.y + b.y) / 2 + sin * rx * cu + cos * ry * cv;
+	const start = Math.atan2(-v / 2 - cv, -u / 2 - cu);
+	const end = Math.atan2(v / 2 - cv, u / 2 - cu);
+	const sweep = clockwise ? -((start - end + tau) % tau) : (end - start + tau) % tau;
+	const count = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-8));
+	const at = (parameter: number, scale = 1): Coordinates => {
+		const x = scale * rx * Math.cos(parameter), y = scale * ry * Math.sin(parameter);
+		return [cx + cos * x - sin * y, cy + sin * x + cos * y];
+	};
+	return Array.from({ length: count }, (_, i): Segment => {
+		const t1 = start + sweep * i / count;
+		const t2 = start + sweep * (i + 1) / count;
+		const w = Math.cos((t2 - t1) / 2);
+		return { type: 'conic', a: i === 0 ? coordinates(a) : at(t1),
+			apex: at((t1 + t2) / 2, 1 / w), b: i === count - 1 ? coordinates(b) : at(t2), w };
+	});
+}
+
 function readLoop(
 	commands: Float64Array,
 	points: readonly Point2[],
@@ -90,12 +124,15 @@ function readLoop(
 		} else if (tag === 3) {
 			const rx = commands[offset++];
 			const ry = commands[offset++];
-			offset++; // SVG rotation is immaterial for a circle.
+			const rotation = commands[offset++];
 			const large = commands[offset++] === 1;
 			const clockwise = commands[offset++] === 1;
 			const to = point();
-			if (Math.abs(rx - ry) > 1e-8) throw new Error('Elliptical boundaries are not supported');
-			segs.push(arc(from, to, rx, large, clockwise, circles));
+			if (Math.abs(rx - ry) > 1e-8) {
+				segs.push(...ellipticalArc(from, to, rx, ry, rotation, large, clockwise));
+			} else {
+				segs.push(arc(from, to, rx, large, clockwise, circles));
+			}
 			from = to;
 		} else {
 			throw new Error('Unknown boundary command');
