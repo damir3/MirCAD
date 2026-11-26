@@ -1,13 +1,19 @@
+import body from './assets/icons/body.svg?raw';
+import chamfer from './assets/icons/chamfer.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
 import extrude from './assets/icons/extrude.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
+import hole from './assets/icons/hole.svg?raw';
+import loft from './assets/icons/loft.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import rename from './assets/icons/rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
 import save from './assets/icons/save.svg?raw';
+import shell from './assets/icons/shell.svg?raw';
+import sweep from './assets/icons/sweep.svg?raw';
 
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
@@ -22,9 +28,15 @@ import undo from '../../vendor/svg-sketcher/src/assets/icons/undo.svg?raw';
 
 export const mircadIcons = {
 	new: newSketch,
+	body,
 	revolve,
 	extrude,
 	fillet,
+	chamfer,
+	loft,
+	sweep,
+	hole,
+	shell,
 	save,
 	open,
 	undo,

@@ -64,6 +64,10 @@
   min-height: 96px;
 }
 
+#sidebar-tree-pane:focus {
+  outline: none;
+}
+
 #model-shell .mircad-settings-pane {
   flex: calc(1 - var(--sidebar-tree-ratio)) 1 0%;
   min-height: 96px;
