@@ -9,10 +9,12 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
+import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { faceAxisSegment, sketchAxisLines, sketchPoint, type BodyPick, type DatumAxis, type DisplayBody, type DisplaySketch, type FaceAxis, type ModelMesh, type Point3, type SketchPlane } from './modelProtocol';
 import type { Coordinates } from './sketchProtocol';
 
 export type { ExtrudeGizmoState } from './extrudeGizmo';
+export type { RevolveGizmoState } from './revolveGizmo';
 export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'axis';
 export type SketchPickTarget =
 	| { kind: 'plane'; axis: DatumAxis }
@@ -73,6 +75,7 @@ export function createViewport(
 	onAxisPick: (target: AxisPick) => void,
 	onExtrudeDistance: (signedDistance: number, commit: boolean) => void,
 	onExtrudeTaper: (taperAngle: number, commit: boolean) => void,
+	onRevolveAngle: (angle: number, angle2: number, commit: boolean) => void,
 ) {
 	let revolveProfiles: readonly ProfilePick[] = [];
 	let revolveFaces: readonly BodyPick[] = [];
@@ -236,6 +239,10 @@ export function createViewport(
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
 	});
+	const revolveGizmo = createRevolveGizmo(host, scene, camera, controls, {
+		onAngleChange: onRevolveAngle,
+		requestRender: render,
+	});
 
 	function makePlaneLabelTexture(axis: DatumAxis, color: string, halo: string): CanvasTexture {
 		const canvas = document.createElement('canvas');
@@ -290,7 +297,7 @@ export function createViewport(
 	}
 
 	function syncCursor(): void {
-		if (extrudeGizmo.isDragging()) {
+		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging()) {
 			renderer.domElement.style.cursor = 'grabbing';
 			return;
 		}
@@ -655,10 +662,10 @@ export function createViewport(
 	}
 
 	function scheduleHover(): void {
-		if (pickMode === 'none' || extrudeGizmo.isDragging() || !hoverPosition || hoverFrame) return;
+		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (pickMode === 'none' || extrudeGizmo.isDragging() || !hoverPosition) return;
+			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || !hoverPosition) return;
 			const { x, y, altKey } = hoverPosition;
 			const previousPlane = hoveredPlane;
 			const previousProfile = hoveredProfile;
@@ -738,7 +745,7 @@ export function createViewport(
 		scheduleHover();
 	});
 	renderer.domElement.addEventListener('pointerleave', () => {
-		if (!extrudeGizmo.isDragging()) clearHover();
+		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging()) clearHover();
 	});
 	renderer.domElement.addEventListener('pointercancel', event => {
 		if (extrudeGizmo.endArrowDrag(event)) {
@@ -794,7 +801,8 @@ export function createViewport(
 		if (!host.clientWidth || !host.clientHeight) return;
 		syncOriginPlanes();
 		extrudeGizmo.sync();
-		revolvePreview.visible = pickMode !== 'axis' && revolvePreview.geometry.hasAttribute('position');
+		revolveGizmo.sync();
+		revolvePreview.visible = pickMode !== 'axis' && !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
 		renderer.render(scene, camera);
 		paintAxis(axisLine, selectedAxis);
 		paintAxis(hoverAxisLine, hoveredLine);
@@ -1095,6 +1103,18 @@ export function createViewport(
 		render();
 	}
 
+	function syncRevolvePreviewColor(): void {
+		const isCut = Boolean(revolveGizmo.getState()?.isCut);
+		revolvePreview.material.color.set(isCut ? theme.ui['cad-red'] : theme.canvas.primary);
+	}
+
+	function setRevolveGizmo(state: RevolveGizmoState | undefined): void {
+		revolveGizmo.setState(state);
+		syncRevolvePreviewColor();
+		syncCursor();
+		render();
+	}
+
 	function setAxisPickSource(source: AxisPickSource): void {
 		axisSource = source;
 		scheduleHover();
@@ -1151,11 +1171,13 @@ export function createViewport(
 		}
 		syncOriginPlaneStyles();
 		extrudeGizmo.setTheme(theme);
+		revolveGizmo.setTheme(theme);
+		syncRevolvePreviewColor();
 		for (const paint of [sketchLines, sketchConstruction, sketchPoints]) paint.color.set(theme.canvas.primary);
 		for (const paint of [highlightedLines, highlightedConstruction, highlightedPoints]) paint.color.set(theme.canvas.selected);
 		resetGrid();
 		render();
 	}
 
-	return { clear, fit, update, updateSketches, setSelection, setExtrudeGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setVisibility, setDatumPlane, setTheme };
+	return { clear, fit, update, updateSketches, setSelection, setExtrudeGizmo, setRevolveGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setVisibility, setDatumPlane, setTheme };
 }

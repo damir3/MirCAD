@@ -301,8 +301,13 @@
   color: var(--text-muted);
 }
 
-#model-shell .mircad-tree-row[data-suppressed] .tree-item:not(.selected) {
+#model-shell .mircad-tree-row[data-suppressed] .tree-item:not(.selected),
+#model-shell .mircad-tree-row[data-rolled-back] .tree-item:not(.selected) {
   color: var(--text-muted);
+}
+
+#model-shell .mircad-tree-row[data-rolled-back] {
+  opacity: 0.6;
 }
 
 #model-shell .mircad-tree-row[data-blocked] .tree-meta {
@@ -423,6 +428,7 @@
 }
 
 .mircad-extrude-gizmo,
+.mircad-revolve-gizmo,
 .mircad-revolve-axis {
   position: absolute;
   inset: 0;
@@ -433,10 +439,31 @@
   z-index: 4;
 }
 
+.mircad-revolve-gizmo {
+  z-index: 5;
+}
+
 .mircad-revolve-axis line {
   stroke: #f4a428;
   stroke-width: 2.5;
   stroke-dasharray: 12 4 2 4;
+}
+
+.mircad-revolve-zero {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  stroke-opacity: 0.65;
+}
+
+.mircad-revolve-center {
+  fill: var(--bg-surface);
+  stroke: var(--cad-blue);
+  stroke-width: 1.75;
+}
+
+.mircad-revolve-gizmo.is-cut .mircad-revolve-center {
+  stroke: var(--cad-red);
 }
 
 .mircad-taper-track {
@@ -454,13 +481,18 @@
   cursor: pointer;
 }
 
+.mircad-taper-hit:active {
+  cursor: grabbing;
+}
+
 .mircad-taper-sweep {
   fill: none;
   stroke: var(--cad-blue);
   stroke-width: 2.5;
 }
 
-.mircad-extrude-gizmo.is-cut .mircad-taper-sweep {
+.mircad-extrude-gizmo.is-cut .mircad-taper-sweep,
+.mircad-revolve-gizmo.is-cut .mircad-taper-sweep {
   stroke: var(--cad-red);
 }
 
@@ -471,7 +503,8 @@
   stroke-opacity: 0.75;
 }
 
-.mircad-extrude-gizmo.is-cut .mircad-taper-radial {
+.mircad-extrude-gizmo.is-cut .mircad-taper-radial,
+.mircad-revolve-gizmo.is-cut .mircad-taper-radial {
   stroke: var(--cad-red);
 }
 
@@ -479,6 +512,12 @@
   stroke: var(--text-muted);
   stroke-width: 1.25;
   stroke-opacity: 0.75;
+}
+
+.mircad-taper-tick.medium {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-opacity: 0.85;
 }
 
 .mircad-taper-tick.major {
@@ -493,7 +532,8 @@
   stroke-opacity: 1;
 }
 
-.mircad-extrude-gizmo.is-cut .mircad-taper-tick.active {
+.mircad-extrude-gizmo.is-cut .mircad-taper-tick.active,
+.mircad-revolve-gizmo.is-cut .mircad-taper-tick.active {
   stroke: var(--cad-red);
 }
 
@@ -522,11 +562,13 @@
   stroke-width: 3;
 }
 
-.mircad-extrude-gizmo.is-cut .mircad-taper-handle {
+.mircad-extrude-gizmo.is-cut .mircad-taper-handle,
+.mircad-revolve-gizmo.is-cut .mircad-taper-handle {
   stroke: var(--cad-red);
 }
 
-.mircad-extrude-gizmo.is-cut .mircad-taper-handle.active {
+.mircad-extrude-gizmo.is-cut .mircad-taper-handle.active,
+.mircad-revolve-gizmo.is-cut .mircad-taper-handle.active {
   fill: var(--cad-red-soft);
 }
 

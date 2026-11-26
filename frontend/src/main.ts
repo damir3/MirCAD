@@ -96,6 +96,7 @@ try {
 		pickRevolveAxis,
 		handleExtrudeDistance,
 		handleExtrudeTaper,
+		handleRevolveAngle,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -175,13 +176,18 @@ let selectedFeatureId: number | undefined;
 let extrudeFeatureId: number | undefined;
 let revolveFeatureId: number | undefined;
 let revolveAxis: AxisRef | undefined;
+let rolledBackFeatureId: number | undefined;
+let activeRebuild: Promise<void> = Promise.resolve();
 let pickingAxis = false;
 let revolveOperationManual = false;
 let previousRevolveDirection: RevolveDirection = 'one';
 let previewKey = '';
 let previewRequest = 0;
 let previewTimer: number | undefined;
+let previewInFlight = false;
+let pendingPreview: { request: number; steps: ModelStep[]; step: RevolutionStep } | undefined;
 let revolvePreviewReady = false;
+let revolvePreviewFailed = false;
 let profileSelection: ProfileSelectionItem[] = [];
 let extrudeSignedDistance = 12;
 let extrudeTaperAngle = 0;
@@ -523,10 +529,11 @@ function visibleTreeRow(row: HTMLElement, kind: VisibilityGroup, id: number, nam
 	return wrapper;
 }
 
-function featureTreeRow(row: HTMLElement, feature: Feature, name: string): HTMLElement {
+function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolledBack = false): HTMLElement {
 	const wrapper = document.createElement('div');
 	wrapper.className = 'mircad-tree-row';
 	wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
+	wrapper.toggleAttribute('data-rolled-back', rolledBack);
 	wrapper.toggleAttribute('data-blocked', blockedFeatures.has(feature.id));
 	const control = document.createElement('button');
 	control.type = 'button';
@@ -561,6 +568,23 @@ function featureSelected(feature: Feature): boolean {
 	if (feature.kind === 'revolution' && tool === 'revolve') return revolveFeatureId === feature.id;
 	if (feature.kind === 'extrusion' && tool === 'extrude') return extrudeFeatureId === feature.id;
 	return selectedFeatureId === feature.id;
+}
+
+function editingFeatureId(): number | undefined {
+	if (tool === 'extrude') return extrudeFeatureId;
+	if (tool === 'revolve') return revolveFeatureId;
+	return currentUnion?.id;
+}
+
+function editingFeatureIndex(): number {
+	return featureIndexById(editingFeatureId());
+}
+
+function syncFeatureRollback(): void {
+	if (opening || !project.features.length) return;
+	const targetId = editingFeatureId();
+	if (targetId === rolledBackFeatureId) return;
+	activeRebuild = rebuild();
 }
 
 function featureEditing(feature: Feature): boolean {
@@ -886,6 +910,7 @@ function updateTree(rebuildFeatures = true): void {
 
 function updateFeatureTree(): void {
 	const rows: HTMLElement[] = [];
+	const rollbackIndex = editingFeatureIndex();
 	project.features.forEach((feature, index) => {
 		const label = featureName(feature, index);
 		const selected = featureSelected(feature);
@@ -926,7 +951,7 @@ function updateFeatureTree(): void {
 		entry.main.id = `feature-item-${feature.id}`;
 		entry.main.dataset.feature = String(feature.id);
 		if (blocked) entry.main.title = blocked;
-		rows.push(featureTreeRow(entry.item, feature, label));
+		rows.push(featureTreeRow(entry.item, feature, label, rollbackIndex >= 0 && index > rollbackIndex));
 	});
 	tree.replaceChildren(...rows);
 }
@@ -943,8 +968,11 @@ function syncExtrudeGizmo(): void {
 	const selectedProfiles = profileSelection
 		.filter((item): item is Extract<ProfileSelectionItem, { kind: 'profile' }> => item.kind === 'profile')
 		.map(item => ({ sketchId: item.sketchId, regionIndex: item.regionIndex }));
-	const selectedFaces = profileSelection
-		.flatMap(item => item.kind === 'face' && item.pick ? [item.pick] : []);
+	const selectedFaces = profileSelection.flatMap(item => {
+		if (item.kind !== 'face') return [];
+		const match = findBodyPickForFace(item.face);
+		return match ? [match] : [];
+	});
 	view.setExtrudeGizmo({
 		plane: basePlane,
 		profiles,
@@ -1001,6 +1029,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncExtrudeGizmo();
 	syncRevolve();
 	updateTree(rebuildFeatures);
+	syncFeatureRollback();
 }
 
 function selectFace(next: BodyPick | undefined): void {
@@ -1183,6 +1212,15 @@ function handleExtrudeTaper(angle: number, _commit: boolean): void {
 	updateExtrudeButton();
 }
 
+function handleRevolveAngle(angle: number, angle2: number, commit: boolean): void {
+	if (tool !== 'revolve' || !profileSelection.length || !revolveAxis) return;
+	revolveAngle.value = String(angle);
+	if (revolveDirection.value === 'two') {
+		revolveAngle2.value = String(angle2);
+	}
+	syncRevolve(commit);
+}
+
 function bodyOptions(control: HTMLSelectElement, ids: number[], selected: number | null | undefined, prompt: string): void {
 	control.replaceChildren(new Option(prompt, ''), ...ids.map(id => new Option(bodyName(id), String(id))));
 	control.value = selected !== undefined && selected !== null && ids.includes(selected) ? String(selected) : '';
@@ -1257,8 +1295,14 @@ function beginRevolve(feature?: RevolutionFeature): void {
 	setRevolveTargets(feature?.target ?? face?.body);
 	if (!feature && sketchId !== undefined && regions !== undefined) addSketchProfiles(sketchId, regions);
 	updateInspector();
-	if (feature) void loadProfileSelection(feature, sequence);
-	else if (face) void pickProfileTarget({ kind: 'face', pick: face });
+	if (feature) {
+		void activeRebuild.then(() => {
+			if (sequence !== profileRequestSeq || tool !== 'revolve' || revolveFeatureId !== feature.id || opening) return;
+			return loadProfileSelection(feature, sequence);
+		});
+	} else if (face) {
+		void pickProfileTarget({ kind: 'face', pick: face });
+	}
 	showProfileHint();
 }
 
@@ -1271,6 +1315,7 @@ function showProfileHint(): void {
 	}
 	else if (!profileSelection.length) show('Select profiles or planar faces. Alt-click to pick a face through a sketch.');
 	else if (!revolveAxis) show('Click Axis to select the axis of rotation.');
+	else if (revolveExtent.value === 'partial') show('Drag the 3D angle handle or adjust the angles, then apply Revolve.');
 	else show('Adjust the angles or apply Revolve.');
 }
 
@@ -1311,15 +1356,26 @@ function updateRevolveButton(): void {
 	revolve.disabled = Boolean(opening) || !revolvePreviewReady || (targetRequired && !revolveTarget.value);
 }
 
-function syncRevolve(): void {
+function dispatchRevolvePreview(payload: { request: number; steps: ModelStep[]; step: RevolutionStep }): void {
+	previewTimer = undefined;
+	pendingPreview = undefined;
+	previewInFlight = true;
+	workerSend({ type: 'revolve-preview', ...payload });
+}
+
+function syncRevolve(immediatePreview = false): void {
 	const active = tool === 'revolve' && !opening;
 	if (!active) {
+		view?.setRevolveGizmo(undefined);
 		if (previewKey) view?.setRevolvePreview(undefined);
 		if (previewKey || revolveAxis || revolveFeatureId !== undefined || pickingAxis) view?.setRevolveSelection([], []);
 		if (previewKey) previewRequest++;
 		window.clearTimeout(previewTimer);
+		previewTimer = undefined;
+		pendingPreview = undefined;
 		previewKey = '';
 		revolvePreviewReady = false;
+		revolvePreviewFailed = false;
 		revolveAxis = undefined;
 		revolveFeatureId = undefined;
 		pickingAxis = false;
@@ -1341,7 +1397,10 @@ function syncRevolve(): void {
 	const symmetric = parameters.direction === 'symmetric';
 	element('revolve-angle-row').hidden = revolveAngle.disabled = !partial;
 	element('revolve-angle-2-row').hidden = revolveAngle2.disabled = !partial || !twoSides;
-	revolveAngle.max = symmetric || twoSides ? '' : '360';
+	revolveAngle.min = symmetric ? '0' : '-360';
+	revolveAngle.max = symmetric ? '' : '360';
+	revolveAngle2.min = '-360';
+	revolveAngle2.max = '360';
 	element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
 	revolveDirection.disabled = !partial;
 	revolve.textContent = revolveFeatureId === undefined ? 'Revolve' : 'Update';
@@ -1398,17 +1457,49 @@ function syncRevolve(): void {
 		const request = ++previewRequest;
 		previewKey = key;
 		revolvePreviewReady = false;
+		revolvePreviewFailed = false;
 		window.clearTimeout(previewTimer);
-		view?.setRevolvePreview(undefined);
-		if (step) {
-			const preview = step;
-			previewTimer = window.setTimeout(() => workerSend({ type: 'revolve-preview', request, steps, step: preview }), 100);
+		previewTimer = undefined;
+		pendingPreview = undefined;
+		if (!step) {
+			view?.setRevolvePreview(undefined);
+		} else {
+			const payload = { request, steps, step };
+			if (previewInFlight) {
+				pendingPreview = payload;
+			} else if (immediatePreview === true) {
+				dispatchRevolvePreview(payload);
+			} else {
+				pendingPreview = payload;
+				previewTimer = window.setTimeout(() => {
+					if (pendingPreview && !previewInFlight) dispatchRevolvePreview(pendingPreview);
+				}, 100);
+			}
 		}
+	} else if (immediatePreview === true && pendingPreview && !previewInFlight) {
+		window.clearTimeout(previewTimer);
+		dispatchRevolvePreview(pendingPreview);
+	}
+	if (!pickingAxis && first && axisPoints && partial) {
+		const gizmoProfiles = profileSelection.map(item =>
+			reprojectProfile(item.kind === 'profile' ? item.region.profile : item.profile, item.plane, first.plane));
+		view?.setRevolveGizmo({
+			plane: first.plane,
+			profiles: gizmoProfiles,
+			axisPoints,
+			direction: parameters.direction,
+			angle: Number.isFinite(parameters.angle) ? parameters.angle : 0,
+			angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
+			isCut: revolveOperation.value === 'cut',
+			previewBlocked: revolvePreviewFailed,
+		});
+	} else {
+		view?.setRevolveGizmo(undefined);
 	}
 	if (!angles && first && revolveAxis) {
 		show(symmetric ? 'Enter an angle greater than 0°.'
-			: twoSides ? 'Enter a positive Angle 1 and a non-negative Angle 2.'
-			: 'Enter an angle greater than 0° and at most 360°.', true);
+			: twoSides ? 'Enter Angle 1 and Angle 2 between -360° and 360° with a non-zero span.'
+			: 'Enter a non-zero angle between -360° and 360°.', true);
 	}
 	updateRevolveButton();
 }
@@ -1435,11 +1526,13 @@ function applyRevolve(): void {
 		else project.features.push(updated);
 		history.record(before);
 	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
 	tool = 'select';
+	revolveFeatureId = undefined;
 	profileSelection = [];
 	selectedFeatureId = updated.id;
 	updateInspector();
-	if (changed) void rebuild(feature ? undefined : updated);
+	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
 }
 
 function updateExtrudeButton(): void {
@@ -1523,7 +1616,9 @@ async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	const candidates = extrusionTargets();
 	operation.value = feature.operation;
 	setExtrusionTargets(candidates, feature.target);
-
+	updateInspector();
+	await activeRebuild;
+	if (seq !== profileRequestSeq || tool !== 'extrude' || extrudeFeatureId !== feature.id || opening) return;
 	await loadProfileSelection(feature, seq);
 }
 
@@ -1633,6 +1728,7 @@ function clearModel(): void {
 	builtSteps = [];
 	placements.clear();
 	bodies = [];
+	rolledBackFeatureId = undefined;
 	invalidate();
 	view?.clear();
 	workerSend({ type: 'clear' });
@@ -1642,15 +1738,19 @@ function clearModel(): void {
 
 async function rebuild(appended?: Feature): Promise<void> {
 	const startedAt = performance.now();
+	const editId = editingFeatureId();
+	const editIndex = featureIndexById(editId);
+	const rollingBack = editIndex >= 0;
+	rolledBackFeatureId = rollingBack ? editId : undefined;
 	// An in-flight edit can still be preparing steps while the last mesh is visible.
-	const append = solidRevision === revision && preparedSequence === buildSequence ? appended : undefined;
+	const append = !rollingBack && solidRevision === revision && preparedSequence === buildSequence ? appended : undefined;
 	const sequence = ++buildSequence;
 	if (!project.features.length) {
 		clearModel();
 		return;
 	}
 	const steps = append ? [...builtSteps] : [];
-	const applied = append ? new Map(placements) : new Map<number, { support: FaceKey; projection: FaceProjection }>();
+	const applied = append || rollingBack ? new Map(placements) : new Map<number, { support: FaceKey; projection: FaceProjection }>();
 	const chain = new FeatureChain();
 	for (const step of steps) chain.add(step);
 	const blocked = new Map<number, string>();
@@ -1659,7 +1759,8 @@ async function rebuild(appended?: Feature): Promise<void> {
 	let resolvingProjection = false;
 	const priorStatus = status.textContent ?? '';
 	const priorError = status.hasAttribute('data-error');
-	for (const feature of append ? [append] : project.features) {
+	const targetFeatures = append ? [append] : rollingBack ? project.features.slice(0, editIndex) : project.features;
+	for (const feature of targetFeatures) {
 		const supports = featureSupports(project, feature);
 		const missing = chain.missingInput(feature, supports);
 		if (feature.suppressed) {
@@ -1845,12 +1946,26 @@ async function rebuild(appended?: Feature): Promise<void> {
 		}
 		chain.add(feature);
 	}
-	blockedFeatures = blocked;
-	if (!incomplete && blocked.size) {
-		const [id, message] = blocked.entries().next().value!;
-		incomplete = `Operation ${id} is blocked: ${message}`;
+	if (!rollingBack) {
+		blockedFeatures = blocked;
+		if (!incomplete && blocked.size) {
+			const [id, message] = blocked.entries().next().value!;
+			incomplete = `Operation ${id} is blocked: ${message}`;
+		}
 	}
 	if (!steps.length) {
+		if (rollingBack) {
+			builtSteps = [];
+			preparedSequence = sequence;
+			bodies = [];
+			solidRevision = undefined;
+			exportStep.disabled = true;
+			lastRequest = '';
+			view?.clear();
+			workerSend({ type: 'clear' });
+			updateInspector();
+			return;
+		}
 		clearModel();
 		if (project.features.every(feature => feature.suppressed)) show('All operations are suppressed.');
 		else {
@@ -1870,19 +1985,20 @@ async function rebuild(appended?: Feature): Promise<void> {
 	preparedSequence = sequence;
 	const next = JSON.stringify([steps, incomplete, drafts]);
 	if (next === lastRequest) {
+		if (rollingBack) exportStep.disabled = true;
 		if (resolvingProjection) {
-			exportStep.disabled = solidRevision === undefined;
+			exportStep.disabled = solidRevision === undefined || rollingBack;
 			show(priorStatus, priorError);
 		}
 		updateInspector();
-		if (solidRevision === revision) void updateDraftProjection();
+		if (solidRevision === revision && !rollingBack) void updateDraftProjection();
 		return;
 	}
 	const baseRevision = solidRevision;
 	invalidate();
 	buildStartedAt = startedAt;
 	lastRequest = next;
-	show('Rebuilding part…');
+	if (!rollingBack) show('Rebuilding part…');
 	workerSend({ type: 'rebuild', revision, baseRevision, steps, drafts, incomplete });
 }
 
@@ -2040,9 +2156,16 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		return;
 	}
 	if (data.type === 'revolve-preview') {
+		previewInFlight = false;
+		if (pendingPreview && tool === 'revolve' && !opening) {
+			window.clearTimeout(previewTimer);
+			dispatchRevolvePreview(pendingPreview);
+		}
 		if (tool !== 'revolve' || data.request !== previewRequest || opening) return;
 		revolvePreviewReady = Boolean(data.mesh);
+		revolvePreviewFailed = Boolean(data.failure);
 		view?.setRevolvePreview(data.mesh);
+		if (revolvePreviewFailed) syncRevolve();
 		updateRevolveButton();
 		if (data.failure) show(data.failure, true);
 		else showProfileHint();
@@ -2063,7 +2186,8 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		}
 		show(data.message, true);
 	} else if (data.type === 'mesh') {
-		solidRevision = data.failure ? undefined : data.revision;
+		const rolledBack = rolledBackFeatureId !== undefined;
+		solidRevision = data.failure || rolledBack ? undefined : data.revision;
 		bodies = data.bodies.map(({ id, faces, faceAxes }) => ({ id, faces, faceAxes }));
 		pick = undefined;
 		for (const placed of data.placements) {
@@ -2072,12 +2196,16 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			if (placed.projection) placements.set(placed.id, { support: placed.support, projection: placed.projection });
 			else placements.delete(placed.id);
 		}
-		exportStep.disabled = Boolean(data.failure);
+		exportStep.disabled = Boolean(data.failure) || rolledBack;
 		updateInspector();
 		view?.update(data.bodies, refit);
 		refit = false;
-		showBuildTime();
-		show(data.failure ?? 'Part built.', Boolean(data.failure));
+		if (!rolledBack) {
+			showBuildTime();
+			show(data.failure ?? 'Part built.', Boolean(data.failure));
+		} else if (data.failure) {
+			show(data.failure, true);
+		}
 		void updateDraftProjection();
 	} else {
 		exportStep.disabled = false;
@@ -2086,6 +2214,8 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 };
 
 worker.onerror = () => {
+	previewInFlight = false;
+	pendingPreview = undefined;
 	const startedAt = buildStartedAt;
 	for (const pending of projectionRequests.values()) pending.reject(new Error('The modelling worker could not load.'));
 	projectionRequests.clear();
@@ -2280,9 +2410,12 @@ revolveClearAxis.onclick = () => {
 	revolveAxis = undefined;
 	revolveAxisPicker.click();
 };
-for (const field of [revolveAngle, revolveAngle2, revolveExtent, revolveTarget]) field.oninput = syncRevolve;
+for (const field of [revolveAngle, revolveAngle2, revolveExtent, revolveTarget]) field.oninput = () => syncRevolve();
 revolveDirection.oninput = () => {
 	const direction = revolveDirection.value as RevolveDirection;
+	if (direction === 'symmetric' && Number.isFinite(revolveAngle.valueAsNumber) && revolveAngle.valueAsNumber < 0) {
+		revolveAngle.value = String(Math.abs(revolveAngle.valueAsNumber));
+	}
 	if (direction === 'two' && previousRevolveDirection !== 'two') {
 		revolveAngle2.value = previousRevolveDirection === 'symmetric' ? revolveAngle.value : '0';
 	}
@@ -2381,11 +2514,12 @@ function applyExtrusion(): void {
 		history.record(before);
 		selectedFeatureId = id;
 	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
 	tool = 'select';
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	updateInspector();
-	if (changed) void rebuild(feature ? undefined : project.features.at(-1));
+	if (changed && !wasRolledBack) void rebuild(feature ? undefined : project.features.at(-1));
 }
 
 depth.oninput = () => {
@@ -2423,20 +2557,26 @@ unionSettings.onsubmit = event => {
 	event.preventDefault();
 	if (unionButton.disabled) return;
 	const target = Number(unionTarget.value), source = Number(unionSource.value);
-	if (currentUnion?.target === target && currentUnion.source === source) return;
-	const before = checkpoint();
-	const appended = currentUnion === undefined;
-	if (currentUnion) Object.assign(currentUnion, { target, source });
-	else {
-		currentUnion = { kind: 'union', id: newId(), target, source };
-		project.features.push(currentUnion);
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	const existing = currentUnion;
+	const changed = !existing || existing.target !== target || existing.source !== source;
+	let created: UnionFeature | undefined;
+	if (changed) {
+		const before = checkpoint();
+		if (existing) Object.assign(existing, { target, source });
+		else {
+			created = { kind: 'union', id: newId(), target, source };
+			project.features.push(created);
+		}
+		history.record(before);
 	}
-	history.record(before);
+	currentUnion = undefined;
+	selectedFeatureId = existing?.id ?? created?.id;
 	currentId = undefined;
 	pick = undefined;
 	updateUnion();
 	updateInspector();
-	void rebuild(appended ? currentUnion : undefined);
+	if (changed && !wasRolledBack) void rebuild(created);
 };
 open.onclick = () => fileInput.click();
 fileInput.onchange = async () => {

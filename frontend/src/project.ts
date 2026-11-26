@@ -57,13 +57,26 @@ export interface RevolutionFeature {
 
 export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
 	if (extent === 'full') return { startAngle: 0, sweepAngle: 360 };
-	if (!Number.isFinite(angle) || angle <= 0) return;
-	if (direction === 'two' && (!Number.isFinite(angle2) || angle2 < 0 || angle < 1e-6)) return;
-	const startAngle = direction === 'two' && angle2 > 0 ? -angle2 : direction === 'symmetric' ? -angle : 0;
-	const sweepAngle = angle - startAngle;
-	if (direction !== 'one' && sweepAngle > 360) return { startAngle: 0, sweepAngle: 360 };
-	if (sweepAngle < 1e-6 || sweepAngle > 360) return;
-	return { startAngle, sweepAngle };
+	if (!Number.isFinite(angle)) return;
+	if (direction === 'one') {
+		const sweepAngle = Math.abs(angle);
+		if (sweepAngle < 1e-6 || sweepAngle > 360) return;
+		return { startAngle: angle < 0 ? angle : 0, sweepAngle };
+	}
+	if (direction === 'two') {
+		if (!Number.isFinite(angle2) || Math.abs(angle) > 360 || Math.abs(angle2) > 360) return;
+		const p1 = angle;
+		const p2 = -angle2;
+		const sweepAngle = Math.abs(p1 - p2);
+		if (sweepAngle < 1e-6) return;
+		if (sweepAngle > 360) return { startAngle: 0, sweepAngle: 360 };
+		return { startAngle: Math.min(p1, p2), sweepAngle };
+	}
+	if (angle <= 0) return;
+	const sweepAngle = angle * 2;
+	if (sweepAngle > 360) return { startAngle: 0, sweepAngle: 360 };
+	if (sweepAngle < 1e-6) return;
+	return { startAngle: -angle, sweepAngle };
 }
 
 export function sketchAxis(state: SketchState | undefined, line: string, projection?: FaceProjection): [Coordinates, Coordinates] | undefined {
