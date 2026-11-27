@@ -1,3 +1,10 @@
+.mircad-sketcher,
+.mircad-sketcher body,
+.mircad-sketcher .cad-canvas-container,
+.mircad-sketcher #cad-svg {
+  background-color: transparent;
+}
+
 .brand-icon.mircad-brand-icon {
   background: none;
   box-shadow: none;

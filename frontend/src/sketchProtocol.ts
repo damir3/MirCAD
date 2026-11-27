@@ -82,6 +82,19 @@ export interface SketchState {
 	projectionError?: string;
 }
 
+export interface ViewRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export interface SketchViewport {
+	session: number;
+	rect: ViewRect;
+	viewBox: ViewRect;
+}
+
 export type EditorRequest =
 	| { type: 'mircad:reset'; session: number; example: boolean }
 	| { type: 'mircad:restore'; session: number; snapshot: unknown }

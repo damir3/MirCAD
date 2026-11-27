@@ -10,7 +10,7 @@ import { isQueryableCurve } from './math/queries';
 import type { GeoArc, GeoCircle, GeoCurve, GeoSegment } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import type { Coordinates, EditorEvent, EditorRequest, Loop, NamedSide, Point2, ProjectedEdge, Segment, SketchDrawing, SketchState } from './mircad-protocol';
+import type { Coordinates, EditorEvent, EditorRequest, Loop, NamedSide, Point2, ProjectedEdge, Segment, SketchDrawing, SketchState, SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -304,7 +304,7 @@ export function connectMirCAD({
 	finishButton.className = 'btn-header primary mircad-finish-btn';
 	finishButton.type = 'button';
 	finishButton.title = 'Finish sketch and return to Model';
-	finishButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Finish';
+	finishButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Finish Sketch';
 	finishButton.onclick = finishSketch;
 	document.getElementById('btn-redo')!.after(finishDivider, finishButton);
 	const github = headerActions.querySelector<HTMLAnchorElement>('a[aria-label="GitHub"]')!;
@@ -313,6 +313,28 @@ export function connectMirCAD({
 	let timer = 0;
 	let restoring = false;
 	let session: number | undefined;
+	let lastView: SketchViewport | undefined;
+	function publishView(): void {
+		const { x, y, width, height } = svg.getBoundingClientRect();
+		if (session === undefined || !width || !height) {
+			lastView = undefined;
+			return;
+		}
+		const { panX, panY, zoom } = viewport;
+		const rect = { x, y, width, height };
+		const viewBox = { x: -panX / zoom, y: -panY / zoom, width: width / zoom, height: height / zoom };
+		if (lastView?.session === session && x === lastView.rect.x && y === lastView.rect.y
+			&& width === lastView.rect.width && height === lastView.rect.height
+			&& viewBox.x === lastView.viewBox.x && viewBox.y === lastView.viewBox.y
+			&& viewBox.width === lastView.viewBox.width && viewBox.height === lastView.viewBox.height) return;
+		lastView = { session, rect, viewBox };
+		// Notify the underlay before the browser paints the new SVG frame.
+		window.frameElement?.dispatchEvent(new CustomEvent<SketchViewport>('sketcher:view', { detail: lastView }));
+	}
+	// The sketcher redraws its origin axes whenever its pixel-space viewport changes.
+	new MutationObserver(publishView).observe(svg.querySelector('.origin-axis-layer')!, { childList: true });
+	new ResizeObserver(publishView).observe(svg);
+	window.addEventListener('resize', publishView);
 	let boundary: ProjectedEdge[] = [];
 	let geometry = projectionGeometry([], []);
 	function setTypes(types: string[]): void {
@@ -329,7 +351,7 @@ export function connectMirCAD({
 		}
 		redraw();
 	}
-	const projection = createProjectionControls(sketch, svg, viewport, redraw, getHoveredId);
+	const projection = createProjectionControls(sketch, svg, viewport, getHoveredId);
 
 	function publish(replaced: boolean, edited = false): void {
 		if (session === undefined) return;
@@ -356,6 +378,7 @@ export function connectMirCAD({
 				boundary = request.edges;
 				projection.show(request.supported, boundary, request.constructionEdges);
 				setTypes(request.constructionEdges);
+				if (boundary.length) requestAnimationFrame(fit);
 				publish(false, edited);
 				if (request.error) send({ type: 'sketcher:error', message: request.error });
 			}
@@ -397,7 +420,11 @@ export function connectMirCAD({
 			return;
 		}
 		if (request?.type === 'mircad:fit') {
-			requestAnimationFrame(fit);
+			requestAnimationFrame(() => {
+				fit();
+				lastView = undefined;
+				publishView();
+			});
 			return;
 		}
 		if (request?.type !== 'mircad:restore' && request?.type !== 'mircad:reset') return;

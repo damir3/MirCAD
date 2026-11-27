@@ -18,7 +18,7 @@ import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, sameEdge, sameEdgePick, sketchAxisLines, sketchPoint, type BodyPick, type ChamferParameters, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type SketchPlane } from './modelProtocol';
-import type { Coordinates } from './sketchProtocol';
+import type { Coordinates, ViewRect } from './sketchProtocol';
 
 export type { CameraProjection } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
@@ -145,6 +145,8 @@ export function createViewport(
 	const perspectiveCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, 0.01, 10_000);
 	perspectiveCamera.up.set(0, 0, 1);
 	const orthographicCamera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 10_000);
+	const sketchCamera = new OrthographicCamera();
+	let sketchView: { id: number; plane: SketchPlane; viewBox: ViewRect } | undefined;
 	orthographicCamera.up.set(0, 0, 1);
 	orthographicCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(240);
 	setOrthographicFrustum(orthographicCamera, 1, 40);
@@ -152,6 +154,8 @@ export function createViewport(
 	let camera: ViewportCamera = orthographicCamera;
 	let framingPlaneZ = 0;
 	let fitFrame: number | undefined;
+	let renderWidth = 0;
+	let renderHeight = 0;
 	const getCamera = (): ViewportCamera => camera;
 	const controls = new OrbitControls<ViewportCamera>(camera, renderer.domElement);
 	controls.minZoom = 1e-4;
@@ -1288,8 +1292,54 @@ export function createViewport(
 		}
 	});
 
+	function renderSketchView({ id, plane, viewBox }: NonNullable<typeof sketchView>): void {
+		const { x, y, width, height } = viewBox;
+		const center = new Vector3(...sketchPoint(plane, [x + width / 2, -y - height / 2]));
+		const normal = planeNormal(plane);
+		const bounds = contentBounds();
+		const depth = bounds.getCenter(new Vector3()).sub(center).dot(normal);
+		const radius = bounds.getSize(new Vector3()).length() / 2;
+		const distance = Math.max(1, depth + radius + 1);
+		sketchCamera.position.copy(center).addScaledVector(normal, distance);
+		sketchCamera.up.set(...plane.y_dir);
+		sketchCamera.lookAt(center);
+		sketchCamera.near = 0.01;
+		sketchCamera.far = distance - Math.min(0, depth - radius) + 1;
+		sketchCamera.left = -width / 2;
+		sketchCamera.right = width / 2;
+		sketchCamera.top = height / 2;
+		sketchCamera.bottom = -height / 2;
+		sketchCamera.updateProjectionMatrix();
+
+		const activeSketch = sketches.get(id)?.group;
+		const hidden = [grid, activeSketch, originPlanes].flatMap(object => object?.visible ? [object] : []);
+		for (const object of hidden) object.visible = false;
+		try {
+			renderer.render(scene, sketchCamera);
+		} finally {
+			for (const object of hidden) object.visible = true;
+		}
+	}
+
+	function setSketchView(next: typeof sketchView): void {
+		const entering = next && !sketchView;
+		sketchView = next;
+		if (entering) clearHover();
+		render();
+	}
+
 	function render(): void {
-		if (!host.clientWidth || !host.clientHeight) return;
+		const { clientWidth: width, clientHeight: height } = host;
+		if (!width || !height) return;
+		if (width !== renderWidth || height !== renderHeight) {
+			renderer.setSize(width, height, false);
+			renderWidth = width;
+			renderHeight = height;
+		}
+		if (sketchView) {
+			renderSketchView(sketchView);
+			return;
+		}
 		syncOriginPlanes();
 		extrudeGizmo.sync();
 		revolveGizmo.sync();
@@ -1357,7 +1407,7 @@ export function createViewport(
 
 	function viewportAspect(): number {
 		const { clientWidth: width, clientHeight: height } = host;
-		return width && height ? width / height : perspectiveCamera.aspect || 1;
+		return !sketchView && width && height ? width / height : perspectiveCamera.aspect || 1;
 	}
 
 	function sceneExtent(): number {
@@ -1533,8 +1583,7 @@ export function createViewport(
 	});
 	const observer = new ResizeObserver(() => {
 		const { clientWidth: width, clientHeight: height } = host;
-		if (!width || !height) return;
-		renderer.setSize(width, height);
+		if (!width || !height || sketchView) return;
 		const aspect = width / height;
 		const matrix = perspectiveCamera.projectionMatrix.elements;
 		setPerspectiveFrustum(perspectiveCamera, aspect, matrix[8] / matrix[0], matrix[9] / matrix[5]);
@@ -1979,5 +2028,5 @@ export function createViewport(
 		if (!bounds.isEmpty()) return bounds.getCenter(center).toArray();
 	}
 
-	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, getProjection: () => projection, setProjection, update, updateSketches, setSelection, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
+	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, getProjection: () => projection, setProjection, setSketchView, update, updateSketches, setSelection, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
 }

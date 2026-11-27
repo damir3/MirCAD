@@ -1,7 +1,6 @@
 import './mircad-projection.css';
 import { Vec2 } from './math/vector';
 import type { GeoCurve } from './math/intersection';
-import { AABB } from './math/aabb';
 import type { Viewport } from './canvas/viewport';
 import type { SketchSnapshot } from './model/history';
 import { SketchDocument, FIXED_REFERENCE_PREFIX } from './model/sketch';
@@ -171,7 +170,6 @@ export function createProjectionControls(
 	sketch: SketchDocument,
 	svg: SVGSVGElement,
 	viewport: Viewport,
-	redraw: () => void,
 	getHoveredId: () => string | null,
 ) {
 	const layer = document.createElementNS(svgNamespace, 'svg');
@@ -223,22 +221,11 @@ export function createProjectionControls(
 	svg.addEventListener('mousemove', scheduleRender);
 	svg.addEventListener('mouseleave', scheduleRender);
 
-	function fitProjection(): void {
-		const points = edges.flatMap(edge => edge.points);
-		if (!points.length || !viewport.width || !viewport.height) return;
-		const bounds = new AABB();
-		for (const [x, y] of points) bounds.addPoint({ x, y });
-		for (const point of sketch.points.values()) bounds.addPoint(point);
-		viewport.fitToBounds(bounds);
-		redraw();
-	}
-
 	function show(supported: boolean, projection: ProjectedEdge[], types: string[]): void {
 		visible = supported;
 		edges = projection;
 		construction = new Set(types);
 		render();
-		if (supported && sketch.points.size === 0) requestAnimationFrame(fitProjection);
 	}
 
 	function setGeometry(next: ProjectionGeometry): void {

@@ -617,6 +617,9 @@ export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | 
 		matching = state.regions.filter(region => region.signature === canonical);
 	}
 	if (matching.length === 1) return matching[0];
-	const exact = matching.filter(region => Math.abs(region.area - ref.area) < 1e-6);
-	return exact.length === 1 ? exact[0] : undefined;
+	// Prefer an exact saved area before considering approximate matches.
+	const exact = matching.filter(region => region.area === ref.area);
+	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+	const nearby = matching.filter(region => Math.abs(region.area - ref.area) < 1e-6);
+	return nearby.length === 1 ? nearby[0] : undefined;
 }

@@ -4,7 +4,7 @@ import { constructionDependents, constructionModes, constructionPickMode, planeF
 import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
-import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
+import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletCornerType, FilletParameters, ModelRequest, ModelResult, ModelStep,
 	Operation, Point3, ProfilePlane, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
 import { faceAxisSegment, sameEdge, sameEdgePick, sketchPoint, validChamferParameters, validFilletParameters } from './modelProtocol';
@@ -23,6 +23,8 @@ const select = (id: string) => element<HTMLSelectElement>(id);
 
 const frame = element<HTMLIFrameElement>('sketch-frame');
 const modelShell = element('model-shell');
+const viewportHost = element('viewport');
+const modelCanvas = viewportHost.parentElement!;
 const depth = input('depth');
 const taperAngle = input('taper-angle');
 const extrudeProfilesStatus = element('extrude-profiles-status');
@@ -144,7 +146,7 @@ initTheme();
 let view: ReturnType<typeof createViewport> | undefined;
 try {
 	view = createViewport(
-		element('viewport'),
+		viewportHost,
 		getTheme(),
 		selectModelTarget,
 		pickSketchTarget,
@@ -194,6 +196,7 @@ const projectedStateRequests = new Map<number, { resolve: (state: SketchState) =
 let modelFraming: ViewportFraming = 'fit';
 const history = new ProjectHistory();
 let sketchEdit: { id: number; before: HistoryEntry; changed: boolean } | undefined;
+let sketchView: SketchViewport | undefined;
 let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
@@ -269,7 +272,7 @@ let pendingPreview: { request: number; steps: ModelStep[]; step: RevolutionStep 
 let revolvePreviewReady = false;
 let revolvePreviewFailed = false;
 let profileSelection: ProfileSelectionItem[] = [];
-let extrudeSignedDistance = 12;
+let extrudeSignedDistance = depth.valueAsNumber;
 let extrudeTaperAngle = 0;
 let extrudeOperationManual = false;
 let profileRequestSeq = 0;
@@ -337,6 +340,7 @@ function viewportFraming(): ViewportFraming {
 
 function updateSketchViewport(): void {
 	if (!view) return;
+	syncSketchView();
 	const drawings = project.sketches.flatMap((sketch): DisplaySketch[] => {
 		const state = states.get(sketch.id);
 		const projection = sketchProjection(sketch);
@@ -429,11 +433,43 @@ function updateTheme(): void {
 	document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.ui['bg-surface']);
 }
 
+function syncSketchView(): void {
+	if (!view || frame.hidden || !sketchView || sketchView.session !== editorSession) return;
+	const sketch = project.sketches.find(entry => entry.id === sketchEdit?.id);
+	const plane = sketch && sketchPlaneFrame(sketch);
+	if (!sketch || !plane) {
+		viewportHost.hidden = true;
+		return;
+	}
+	const { x, y, width, height } = sketchView.rect;
+	Object.assign(viewportHost.style, {
+		left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px`,
+	});
+	viewportHost.hidden = false;
+	view.setSketchView({ id: sketch.id, plane, viewBox: sketchView.viewBox });
+}
+
 function mode(value: 'model' | 'sketch'): void {
 	const editing = value === 'sketch';
 	if (editing) finishInlineRename(true, false);
+	const changed = editing === frame.hidden;
+	sketchView = undefined;
+	if (changed && view && editing) {
+		viewportHost.hidden = true;
+		viewportHost.inert = true;
+		viewportHost.classList.add('mircad-sketch-underlay');
+		frame.before(viewportHost);
+	}
 	frame.hidden = !editing;
 	modelShell.hidden = editing;
+	if (changed && view && !editing) {
+		modelCanvas.prepend(viewportHost);
+		viewportHost.classList.remove('mircad-sketch-underlay');
+		Object.assign(viewportHost.style, { left: '', top: '', width: '', height: '' });
+		viewportHost.inert = false;
+		viewportHost.hidden = false;
+		view.setSketchView(undefined);
+	}
 	if (editing) requestAnimationFrame(() => {
 		frame.focus();
 		editorSend({ type: 'mircad:fit' });
@@ -2713,10 +2749,10 @@ function beginNewExtrude(): void {
 	currentUnion = undefined;
 	extrudeFeatureId = undefined;
 	profileSelection = [];
-	extrudeSignedDistance = 12;
+	depth.value = depth.defaultValue;
+	extrudeSignedDistance = depth.valueAsNumber;
 	extrudeTaperAngle = 0;
 	extrudeOperationManual = false;
-	depth.value = '12';
 	taperAngle.value = '0';
 	const candidates = extrusionTargets();
 	operation.value = candidates.length ? 'join' : 'new';
@@ -3228,6 +3264,13 @@ function replacePart(example: boolean, ask = true): void {
 		beginNewSketch();
 	}
 }
+
+frame.addEventListener('sketcher:view', event => {
+	const viewport = (event as CustomEvent<SketchViewport>).detail;
+	if (frame.hidden || viewport.session !== editorSession) return;
+	sketchView = viewport;
+	syncSketchView();
+});
 
 window.addEventListener('message', ({ origin, source, data }: MessageEvent<EditorEvent>) => {
 	if (origin !== location.origin || source !== frame.contentWindow) return;

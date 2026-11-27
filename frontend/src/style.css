@@ -37,6 +37,7 @@
 }
 
 #sketch-frame {
+  position: relative;
   flex: 1;
   width: 100%;
   min-height: 0;
@@ -474,6 +475,18 @@
 
 .mircad-viewport canvas {
   display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mircad-sketch-underlay {
+  position: fixed;
+  inset: auto;
+  pointer-events: none;
+}
+
+.mircad-sketch-underlay > :not(canvas) {
+  display: none;
 }
 
 .mircad-extrude-gizmo,
