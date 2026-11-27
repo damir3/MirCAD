@@ -1,4 +1,5 @@
-import { sameEdgePick, sketchAxisLines, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type DatumPlane, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation } from './modelProtocol';
+import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
+import { sameEdgePick, sketchAxisLines, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -10,7 +11,7 @@ export interface SketchFeature {
 	id: number;
 	name: string;
 	support: FaceKey | null;
-	plane?: DatumPlane;
+	plane?: ProfilePlane;
 	snapshot: unknown;
 	links: PointLink[];
 	constructionEdges: string[];
@@ -121,23 +122,30 @@ export interface Project {
 	version: 5;
 	sketches: SketchFeature[];
 	features: Feature[];
+	construction: ConstructionItem[];
 	bodyNames?: Record<number, string>;
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [] });
+export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [], construction: [] });
 
-export type ProjectItem = { kind: 'body' | 'sketch' | 'feature'; id: number };
+export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction'; id: number };
 
 export interface DeletionPlan {
 	sketches: Set<number>;
 	features: Set<number>;
 	bodies: Set<number>;
+	construction: Set<number>;
 }
 
 export function planDeletion(project: Project, item: ProjectItem): DeletionPlan | undefined {
 	const removedSketches = new Set<number>();
 	const removedFeatures = new Set<number>();
 	const removedBodies = new Set<number>();
+	const removedConstruction = new Set<number>();
+	if (item.kind === 'construction') {
+		if (!project.construction.some(entry => entry.id === item.id)) return;
+		removedConstruction.add(item.id);
+	}
 	if (item.kind === 'sketch') {
 		if (!project.sketches.some(sketch => sketch.id === item.id)) return;
 		removedSketches.add(item.id);
@@ -165,7 +173,8 @@ export function planDeletion(project: Project, item: ProjectItem): DeletionPlan 
 	for (const sketch of project.sketches) {
 		if (sketch.support && removedFeatures.has(sketch.support.feature)) removedSketches.add(sketch.id);
 	}
-	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies };
+	constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures);
+	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction };
 }
 
 /** Track the inputs available after each successfully scheduled operation. */
@@ -294,12 +303,28 @@ function region(value: unknown): RegionRef | null {
 	return { signature: data.signature, area: data.area };
 }
 
-function readPlane(value: unknown): DatumPlane {
-	const { axis, offset } = object(value);
-	if ((axis !== 'XY' && axis !== 'XZ' && axis !== 'YZ') || typeof offset !== 'number' || !Number.isFinite(offset)) {
-		throw new Error('Invalid sketch plane.');
+function readPlane(value: unknown): ProfilePlane {
+	const data = object(value);
+	const { axis, offset } = data;
+	if (axis !== undefined) {
+		if ((axis !== 'XY' && axis !== 'XZ' && axis !== 'YZ') || typeof offset !== 'number' || !Number.isFinite(offset)) {
+			throw new Error('Invalid sketch plane.');
+		}
+		return { axis, offset };
 	}
-	return { axis, offset };
+	const vector = (coordinates: unknown): Point3 => {
+		if (!Array.isArray(coordinates) || coordinates.length !== 3
+			|| !coordinates.every(entry => typeof entry === 'number' && Number.isFinite(entry))) {
+			throw new Error('Invalid sketch plane.');
+		}
+		return [coordinates[0], coordinates[1], coordinates[2]];
+	};
+	const origin = vector(data.origin), x_dir = vector(data.x_dir), y_dir = vector(data.y_dir);
+	const dot = x_dir.reduce((sum, value, index) => sum + value * y_dir[index], 0);
+	if (Math.abs(Math.hypot(...x_dir) - 1) > 1e-8 || Math.abs(Math.hypot(...y_dir) - 1) > 1e-8 || Math.abs(dot) > 1e-8) {
+		throw new Error('Invalid sketch plane axes.');
+	}
+	return { origin, x_dir, y_dir };
 }
 
 function readLinks(value: unknown): PointLink[] {
@@ -349,7 +374,7 @@ export function readProject(text: string): Project {
 		const reference = sketch.support === null ? null : object(sketch.support);
 		if (reference && typeof reference.role !== 'string') throw new Error('Invalid supporting face.');
 		const plane = sketch.plane === undefined ? undefined : readPlane(sketch.plane);
-		if (reference && plane) throw new Error('A face sketch cannot also use a datum plane.');
+		if (reference && plane) throw new Error('A face sketch cannot also use a separate plane.');
 		const construction = sketch.constructionEdges ?? [];
 		if (!Array.isArray(construction) || construction.some(key => typeof key !== 'string')) {
 			throw new Error('Invalid projected edge type.');
@@ -574,7 +599,8 @@ export function readProject(text: string): Project {
 			}
 		}
 	}
-	return { ...emptyProject(), sketches, features, ...(bodyNames ? { bodyNames } : {}) };
+	const construction = readConstruction(data.construction, unique);
+	return { ...emptyProject(), sketches, features, construction, ...(bodyNames ? { bodyNames } : {}) };
 }
 
 function canonicalRegionSignature(signature: string): string {

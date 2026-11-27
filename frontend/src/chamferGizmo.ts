@@ -4,11 +4,10 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { cameraDirectionFrom, worldPerPixelAt, type ViewportCamera } from './camera';
+import { arrowDragAxis, cameraDirectionFrom, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { ChamferFrame, ChamferParameters } from './modelProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
-const MIN_ARROW_PX = VIEWPORT_STYLES.gizmos.arrow.minLengthPx;
 const ANGLE_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.chamferRadiusPx;
 const ANGLE_SNAP_STEP_DEG = 15;
 const ANGLE_SNAP_THRESHOLD_DEG = 3.5;
@@ -381,12 +380,13 @@ export function createChamferGizmo(
 
 		const isActive = hoveredArrow === side || arrowDrag?.side === side;
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
-		const shaftLen = Math.max(spec.distance, MIN_ARROW_PX * wpp);
+		const shaftLen = (arrowStyle.lengthPx - arrowStyle.coneLengthPx) * wpp;
 		const coneLen = arrowStyle.coneLengthPx * wpp;
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
 		const shaftRad = (isActive ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
 
-		tempQuat.setFromUnitVectors(upAxis, spec.dir);
+		const visualDir = cameraFacingAxis(getCamera(), originVec, spec.dir);
+		tempQuat.setFromUnitVectors(upAxis, visualDir);
 		mesh.shaft.position.copy(originVec);
 		mesh.shaft.quaternion.copy(tempQuat);
 		mesh.shaft.scale.set(shaftRad, shaftLen, shaftRad);
@@ -395,7 +395,7 @@ export function createChamferGizmo(
 		mesh.shaftHit.quaternion.copy(tempQuat);
 		mesh.shaftHit.scale.set(11 * wpp, shaftLen, 11 * wpp);
 
-		tempTip.copy(originVec).addScaledVector(spec.dir, shaftLen);
+		tempTip.copy(originVec).addScaledVector(visualDir, shaftLen);
 		mesh.cone.position.copy(tempTip);
 		mesh.cone.quaternion.copy(tempQuat);
 		mesh.cone.scale.set(coneRad, coneLen, coneRad);
@@ -405,7 +405,7 @@ export function createChamferGizmo(
 		mesh.coneHit.scale.set(15 * wpp, coneLen * 1.4, 15 * wpp);
 		mesh.group.visible = true;
 
-		const tipCenter = tempTip.clone().addScaledVector(spec.dir, coneLen);
+		const tipCenter = tempTip.clone().addScaledVector(visualDir, coneLen);
 		const tipScreen = projectPoint(tipCenter, width, height);
 		if (tipScreen) {
 			let outX = centerScreen ? tipScreen.x - centerScreen.x : 1;
@@ -601,10 +601,11 @@ export function createChamferGizmo(
 		const ro = raycaster.ray.origin;
 		const rd = raycaster.ray.direction;
 		const w = originVec.clone().sub(ro);
-		const b = dir.dot(rd);
+		const dragAxis = arrowDragAxis(camera, originVec, dir);
+		const b = dragAxis.dot(rd);
 		const denom = 1 - b * b;
 		if (denom < 1e-4) return undefined;
-		const d = dir.dot(w);
+		const d = dragAxis.dot(w);
 		const e = rd.dot(w);
 		return (b * e - d) / denom;
 	}

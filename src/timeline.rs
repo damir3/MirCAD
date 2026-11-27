@@ -113,12 +113,39 @@ impl DatumPlane {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ProfilePlane {
+    Datum(DatumPlane),
+    Frame(Plane),
+}
+
+impl ProfilePlane {
+    fn frame(self) -> Result<Plane, String> {
+        let plane = match self {
+            Self::Datum(datum) => return datum.frame(),
+            Self::Frame(plane) => plane,
+        };
+        let finite = [plane.origin, plane.x, plane.y]
+            .iter()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+        let orthonormal = (magnitude(plane.x) - 1.0).abs() <= 1e-8
+            && (magnitude(plane.y) - 1.0).abs() <= 1e-8
+            && dot(plane.x, plane.y).abs() <= 1e-8;
+        if finite && orthonormal {
+            Ok(plane)
+        } else {
+            Err("Sketch plane must have a finite origin and orthonormal axes.".into())
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtrusionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
-    pub plane: Option<DatumPlane>,
+    pub plane: Option<ProfilePlane>,
     #[serde(default)]
     pub profile: Option<Region2>,
     #[serde(default)]
@@ -140,7 +167,7 @@ pub struct ExtrusionStep {
 pub struct RevolutionStep {
     pub id: u32,
     pub support: Option<FaceKey>,
-    pub plane: Option<DatumPlane>,
+    pub plane: Option<ProfilePlane>,
     pub profiles: Vec<Region2>,
     pub faces: Vec<FaceKey>,
     pub axis: RevolutionAxis,
@@ -506,7 +533,7 @@ impl Part {
             return Err("Taper angle must be between -89° and +89°.".into());
         }
         if step.support.is_some() && step.plane.is_some() {
-            return Err("A face sketch cannot also use a datum plane.".into());
+            return Err("A face sketch cannot also use a separate plane.".into());
         }
         let mut profiles = step.profiles;
         if let Some(profile) = step.profile {
@@ -558,13 +585,13 @@ impl Part {
     fn profile_plane(
         &self,
         support: Option<&FaceKey>,
-        datum: Option<DatumPlane>,
+        placement: Option<ProfilePlane>,
         faces: &[FaceKey],
     ) -> Result<Plane, String> {
         if let Some(key) = support {
             Ok(self.support(key)?.2.frame)
-        } else if let Some(datum) = datum {
-            datum.frame()
+        } else if let Some(placement) = placement {
+            placement.frame()
         } else if let Some(face) = faces.first() {
             Ok(self.support(face)?.2.frame)
         } else {
@@ -580,7 +607,7 @@ impl Part {
             return Err("The revolution must sweep more than 0° and at most 360°.".into());
         }
         if step.support.is_some() && step.plane.is_some() {
-            return Err("A face sketch cannot also use a datum plane.".into());
+            return Err("A face sketch cannot also use a separate plane.".into());
         }
         let plane = self.profile_plane(step.support.as_ref(), step.plane, &step.faces)?;
         let (origin, direction) = match step.axis {
@@ -3280,7 +3307,7 @@ mod tests {
                 let base = Step::Extrusion(ExtrusionStep {
                     id: 1,
                     support: None,
-                    plane: Some(DatumPlane { axis, offset }),
+                    plane: Some(ProfilePlane::Datum(DatumPlane { axis, offset })),
                     profile: Some(rectangle(0.0, 0.0, 12.0, 10.0)),
                     depth: 5.0,
                     profiles: vec![],

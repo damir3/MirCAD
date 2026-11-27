@@ -66,9 +66,16 @@
                 title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
             </div>
           </section>
+          <div class="toolbar-divider"></div>
           <section class="toolbar-section">
             <h2 class="toolbar-title">Construct</h2>
             <div class="toolbar-grid">
+              <button id="plane-tool" class="tool-btn" type="button" data-icon="plane"
+                title="Construct Plane" aria-label="Construct Plane" aria-pressed="false" disabled></button>
+              <button id="axis-tool" class="tool-btn" type="button" data-icon="axis"
+                title="Construct Axis" aria-label="Construct Axis" aria-pressed="false" disabled></button>
+              <button id="point-tool" class="tool-btn" type="button" data-icon="point"
+                title="Construct Point" aria-label="Construct Point" aria-pressed="false" disabled></button>
             </div>
           </section>
         </aside>
@@ -94,6 +101,13 @@
               </div>
               <div id="sketch-tree" class="tree-list"></div>
             </section>
+            <section id="construction-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Construction</h2>
+                <button id="construction-visibility" class="tree-eye" type="button" aria-label="Show construction" aria-pressed="true"></button>
+              </div>
+              <div id="construction-tree" class="tree-list"></div>
+            </section>
             <section class="tree-group">
               <div class="tree-header"><h2 class="tree-title">Features</h2></div>
               <div id="tree" class="tree-list"></div>
@@ -107,9 +121,35 @@
           <div id="sidebar-settings-pane" class="sidebar-content mircad-settings-pane">
             <section id="new-sketch-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span>New Sketch</h2>
-              <p class="mircad-hint">Click an origin plane (XY, YZ, XZ) or a planar face in the viewport.</p>
+              <p class="mircad-hint">Select an origin plane, construction plane or planar face.</p>
               <button id="cancel-sketch" class="btn-header" type="button">Cancel</button>
             </section>
+            <form id="construction-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span id="construction-icon" class="mircad-icon"></span>
+                <span id="construction-title"></span>
+              </h2>
+              <div id="construction-modes" class="construction-modes" role="group" aria-label="Construction mode"></div>
+              <p id="construction-hint" class="mircad-hint"></p>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">References</span>
+                <span class="mircad-profile-picker">
+                  <span id="construction-inputs" class="mircad-profile-status empty">Select</span>
+                  <button id="construction-clear" class="mircad-clear-btn" type="button"
+                    title="Clear references" aria-label="Clear references" hidden>&times;</button>
+                </span>
+              </div>
+              <div id="construction-values"></div>
+              <p id="construction-error" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="construction-apply" class="btn-header primary" type="submit" disabled>Create</button>
+                <button id="construction-cancel" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <div id="construction-actions" class="inspector-card mircad-inspector-actions" hidden>
+              <button id="construction-rename" class="btn-header" type="button">Rename</button>
+              <button id="construction-delete" class="btn-header" type="button">Delete</button>
+            </div>
             <form id="extrusion" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span>Extrude</h2>
               <div class="inspector-param-row">

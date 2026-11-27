@@ -5,7 +5,7 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { worldPerPixelAt, type ViewportCamera } from './camera';
+import { arrowDragAxis, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { BodyPick, SketchPlane } from './modelProtocol';
 import type { Coordinates, Loop, Profile } from './sketchProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
@@ -14,7 +14,6 @@ export const TAPER_SNAP_ANGLES = [-75, -60, -45, -30, -22.5, -15, 0, 15, 22.5, 3
 const TAPER_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.taperRadiusPx;
 const TAPER_SNAP_THRESHOLD_DEG = 3.5;
 const TAPER_MAX_DEG = 89;
-const MIN_ARROW_PX = VIEWPORT_STYLES.gizmos.arrow.minLengthPx;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface ExtrudeGizmoState {
@@ -549,11 +548,9 @@ export function createExtrudeGizmo(
 		camera.updateMatrixWorld();
 		const wpp = worldPerPixelAt(camera, anchor3D, height);
 		const sign = state.signedDistance < 0 ? -1 : 1;
-		tempDir.copy(normal3D).multiplyScalar(sign);
+		tempDir.copy(cameraFacingAxis(camera, anchor3D, normal3D)).multiplyScalar(sign);
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
-		const absDist = Math.abs(state.signedDistance);
-		const minLen = MIN_ARROW_PX * wpp;
-		const shaftLen = Math.max(absDist, minLen);
+		const shaftLen = (arrowStyle.lengthPx - arrowStyle.coneLengthPx) * wpp;
 		const coneLen = arrowStyle.coneLengthPx * wpp;
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
 		const shaftRad = (arrowHovered || arrowDrag ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
@@ -698,10 +695,11 @@ export function createExtrudeGizmo(
 		const ro = raycaster.ray.origin;
 		const rd = raycaster.ray.direction;
 		const w = anchor3D.clone().sub(ro);
-		const b = normal3D.dot(rd);
+		const dir = arrowDragAxis(camera, anchor3D, normal3D);
+		const b = dir.dot(rd);
 		const denom = 1 - b * b;
 		if (denom < 1e-4) return undefined;
-		const d = normal3D.dot(w);
+		const d = dir.dot(w);
 		const e = rd.dot(w);
 		return (b * e - d) / denom;
 	}

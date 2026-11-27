@@ -1,3 +1,4 @@
+import axis from './assets/icons/axis.svg?raw';
 import body from './assets/icons/body.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -8,6 +9,8 @@ import hole from './assets/icons/hole.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
+import plane from './assets/icons/plane.svg?raw';
+import point from './assets/icons/point.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
 import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
 import rename from './assets/icons/rename.svg?raw';
@@ -29,6 +32,9 @@ import themeLight from '../../vendor/svg-sketcher/src/assets/icons/theme-light.s
 import undo from '../../vendor/svg-sketcher/src/assets/icons/undo.svg?raw';
 
 export const mircadIcons = {
+	plane,
+	axis,
+	point,
 	new: newSketch,
 	body,
 	revolve,

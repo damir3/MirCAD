@@ -6,7 +6,7 @@ mod timeline;
 
 pub use timeline::{
     ChamferStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep,
-    Operation, Part, RevolutionAxis, RevolutionStep, Step,
+    Operation, Part, ProfilePlane, RevolutionAxis, RevolutionStep, Step,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
@@ -230,6 +230,8 @@ mod browser {
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],
                 edges: Vec<Option<crate::EdgeKey>>,
+                #[serde(rename = "faceEdges")]
+                face_edges: Vec<Vec<u32>>,
                 #[serde(rename = "straightEdges")]
                 straight_edges: Vec<Option<[solidcore_record::Vec3; 2]>>,
             }
@@ -250,6 +252,22 @@ mod browser {
                         faces: &body.faces,
                         face_axes: &body.face_axes,
                         edges: body.edge_keys(&record),
+                        face_edges: record
+                            .faces
+                            .iter()
+                            .map(|face| {
+                                face.loops
+                                    .iter()
+                                    .flat_map(|boundary| match boundary {
+                                        solidcore_record::brep::Loop::Edges { edges } => {
+                                            edges.as_slice()
+                                        }
+                                        _ => &[],
+                                    })
+                                    .map(|edge| edge.edge)
+                                    .collect()
+                            })
+                            .collect(),
                         straight_edges: record
                             .edges
                             .iter()

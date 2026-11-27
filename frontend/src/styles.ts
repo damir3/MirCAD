@@ -167,6 +167,7 @@ export const VIEWPORT_STYLES = {
 		fillOpacity: {
 			idle: { light: 0.26, dark: 0.30 },
 			hover: { light: 0.46, dark: 0.52 },
+			selected: { light: 0.64, dark: 0.70 },
 		},
 		outlineOpacity: {
 			idle: 0.78,
@@ -226,7 +227,7 @@ export const VIEWPORT_STYLES = {
 			cutColor: (t: Theme) => t.ui['cad-red'],
 			activeColor: (t: Theme) => t.canvas.selected,
 			opacity: 0.95,
-			minLengthPx: 42,
+			lengthPx: 100,
 			anchorRadiusPx: 3.5,
 			shaftRadiusPx: 1.7,
 			activeShaftRadiusPx: 2.4,
@@ -237,6 +238,7 @@ export const VIEWPORT_STYLES = {
 			taperRadiusPx: 100,
 			revolveRadiusPx: 96,
 			chamferRadiusPx: 96,
+			constructionRadiusPx: 100,
 			handleRadiusPx: 7,
 			activeHandleRadiusPx: 8.5,
 			centerDotRadiusPx: 3,

@@ -689,3 +689,147 @@
     border-top: 1px solid var(--border-color);
   }
 }
+
+.construction-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.construction-modes button {
+  min-height: 34px;
+  padding: 4px 6px;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.construction-modes button[aria-pressed="true"] {
+  border-color: var(--cad-blue);
+  color: var(--cad-blue);
+}
+
+#construction-values {
+  display: grid;
+  gap: 6px;
+}
+
+#construction-values:empty {
+  display: none;
+}
+
+#construction-error {
+  color: var(--status-error, #e67070);
+}
+
+#construction-actions {
+  flex-direction: row;
+}
+
+.mircad-construction-gizmo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+  color: var(--gizmo-axis-stroke, #f4a428);
+  --axis-x: #ed6868;
+  --axis-y: #67bf7c;
+  --axis-z: #579bff;
+}
+
+.construction-geometry polygon,
+.construction-geometry polyline {
+  stroke: currentColor;
+  stroke-width: 1.3px;
+  stroke-opacity: 0.82;
+}
+
+.construction-geometry polygon {
+  fill: currentColor;
+  fill-opacity: 0.09;
+}
+
+.construction-geometry.active polygon {
+  fill-opacity: 0.21;
+  stroke-width: 2px;
+}
+
+.construction-geometry polyline {
+  fill: none;
+  stroke-dasharray: 9 4 2 4;
+}
+
+.construction-geometry.active polyline {
+  stroke-width: 2.5px;
+}
+
+.mircad-construction-gizmo circle {
+  fill: currentColor;
+  stroke: var(--bg-surface, #242424);
+  stroke-width: 1.2px;
+}
+
+.mircad-construction-gizmo circle.active {
+  fill: var(--text-primary, white);
+  stroke: currentColor;
+  stroke-width: 2px;
+}
+
+.construction-handle polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.3px;
+}
+
+.construction-handle .construction-angle-ring {
+  stroke-width: 1.35px;
+  stroke-opacity: 0.8;
+}
+
+.construction-handle polygon,
+.mircad-construction-gizmo text {
+  fill: currentColor;
+}
+
+.mircad-construction-gizmo text {
+  font: 600 11px system-ui, sans-serif;
+  paint-order: stroke;
+  stroke: var(--bg-surface, #242424);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.mircad-construction-gizmo .construction-handle-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+  cursor: grab;
+  touch-action: none;
+}
+
+.mircad-construction-gizmo .construction-shaft-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 22px;
+  stroke-linecap: round;
+  pointer-events: stroke;
+  cursor: grab;
+  touch-action: none;
+}
+
+.mircad-construction-gizmo .construction-axis-label {
+  pointer-events: all;
+  cursor: grab;
+  touch-action: none;
+}
+
+.construction-geometry.construction-reference {
+  color: var(--cad-blue);
+}
+
+.mircad-construction-gizmo .construction-selected-point {
+  fill: var(--cad-blue);
+  stroke: var(--bg-surface, #242424);
+  stroke-width: 1.5px;
+}

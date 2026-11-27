@@ -113,10 +113,12 @@ export interface DatumPlane {
 	offset: number;
 }
 
+export type ProfilePlane = DatumPlane | SketchPlane;
+
 interface ProfileInputs {
 	id: number;
 	support: FaceKey | null;
-	plane?: DatumPlane;
+	plane?: ProfilePlane;
 	faces?: FaceKey[];
 	profiles?: Profile[];
 	target: number | null;
@@ -161,6 +163,7 @@ export interface BodySummary {
 	id: number;
 	faces: ({ key: FaceKey } | null)[];
 	faceAxes: (FaceAxis | null)[];
+	faceEdges?: number[][];
 	edges: (EdgeKey | null)[];
 	straightEdges: ([Point3, Point3] | null)[];
 }

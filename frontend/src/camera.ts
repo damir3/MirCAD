@@ -182,3 +182,31 @@ export function cameraDirectionFrom(camera: ViewportCamera, point: Vector3, out 
 	}
 	return out.copy(camera.position).sub(point);
 }
+
+// The projected tangent in camera coordinates. Z retains the original view-space direction.
+export function projectedAxisInView(camera: ViewportCamera, anchor: Vector3, direction: Vector3): Vector3 {
+	const viewAxis = direction.clone().applyQuaternion(camera.quaternion.clone().invert());
+	if (camera instanceof PerspectiveCamera) {
+		const viewAnchor = anchor.clone().applyMatrix4(camera.matrixWorldInverse);
+		if (viewAnchor.z < 0) {
+			viewAxis.x -= viewAnchor.x * viewAxis.z / viewAnchor.z;
+			viewAxis.y -= viewAnchor.y * viewAxis.z / viewAnchor.z;
+		}
+	}
+	return viewAxis;
+}
+
+// Keep the gizmo in the view plane through its anchor, aligned with the projected model axis.
+export function cameraFacingAxis(camera: ViewportCamera, anchor: Vector3, direction: Vector3): Vector3 {
+	const viewAxis = projectedAxisInView(camera, anchor, direction);
+	const fallback = viewAxis.z >= 0 ? 1 : -1;
+	viewAxis.z = 0;
+	if (viewAxis.lengthSq() < 0.0025) viewAxis.set(0, fallback, 0);
+	return viewAxis.normalize().applyQuaternion(camera.quaternion);
+}
+
+// A nearly head-on axis has too little screen travel for stable ray-to-axis dragging.
+export function arrowDragAxis(camera: ViewportCamera, anchor: Vector3, direction: Vector3): Vector3 {
+	const toView = cameraDirectionFrom(camera, anchor).normalize();
+	return Math.abs(direction.dot(toView)) > 0.998 ? cameraFacingAxis(camera, anchor, direction) : direction;
+}

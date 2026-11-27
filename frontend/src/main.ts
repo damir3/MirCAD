@@ -1,16 +1,18 @@
 import './style.css';
+import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, resolveConstruction,
+	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
 import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletCornerType, FilletParameters, ModelRequest, ModelResult, ModelStep,
-	Operation, Point3, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
+	Operation, Point3, ProfilePlane, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
 import { faceAxisSegment, sameEdge, sameEdgePick, sketchPoint, validChamferParameters, validFilletParameters } from './modelProtocol';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ChamferFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, Project, ProjectItem, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -102,6 +104,7 @@ const sketchTree = element('sketch-tree');
 const sketchTreeSection = element('sketch-tree-section');
 const bodyVisibility = button('body-visibility');
 const sketchVisibility = button('sketch-visibility');
+const constructionVisibility = button('construction-visibility');
 const unionSettings = element<HTMLFormElement>('union-settings');
 const unionTarget = select('union-target');
 const unionSource = select('union-source');
@@ -116,6 +119,21 @@ const deleteTitle = element('delete-title');
 const deleteMessage = element('delete-message');
 const deleteDependencies = element('delete-dependencies');
 const deleteDependencyList = element('delete-dependency-list');
+
+const constructionKinds = { plane: 'Plane', axis: 'Axis', point: 'Point' } as const;
+const constructionTools = Object.keys(constructionKinds) as ConstructionKind[];
+const constructionToolButtons = constructionTools.map(kind => button(`${kind}-tool`));
+const constructionModeIds = Object.keys(constructionModes) as ConstructionMode[];
+const constructionModeButtons = element('construction-modes');
+const constructionValues = element('construction-values');
+const constructionSettings = element<HTMLFormElement>('construction-settings');
+const constructionApply = button('construction-apply');
+const constructionClear = button('construction-clear');
+const constructionTree = element('construction-tree');
+const constructionTreeSection = element('construction-tree-section');
+let constructionDraft: (ConstructionDefinition & { id?: number }) | undefined;
+let selectedConstructionId: number | undefined;
+let constructionDragStart = 0;
 
 for (const icon of Array.from(document.querySelectorAll<HTMLElement>('[data-icon]'))) {
 	icon.innerHTML = mircadIcons[icon.dataset.icon as keyof typeof mircadIcons];
@@ -180,7 +198,7 @@ let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'fillet' | 'chamfer' | 'sketch' = 'select';
+let tool: 'select' | 'extrude' | 'revolve' | 'fillet' | 'chamfer' | 'sketch' | 'construct' = 'select';
 let pick: BodyPick | undefined;
 let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
@@ -202,8 +220,10 @@ let placements = new Map<number, { support: FaceKey; projection: FaceProjection 
 const visibility = {
 	bodies: { group: true, hidden: new Set<number>() },
 	sketches: { group: true, hidden: new Set<number>() },
+	construction: { group: true, hidden: new Set<number>() },
 };
 type VisibilityGroup = keyof typeof visibility;
+const treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', feature: undefined } as const;
 let currentUnion: UnionFeature | undefined;
 
 type ProfileSelectionItem =
@@ -265,7 +285,7 @@ const sketchFeatureIndex = (sketch: number | undefined) => sketch === undefined 
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(feature => feature.id === id);
 const selectedBody = () => bodies.find(body => body.id === pick?.body);
 const pickedFace = () => pick?.face === undefined ? undefined : selectedBody()?.faces[pick.face]?.key;
-const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id)) + 1;
+const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id), ...project.construction.map(item => item.id)) + 1;
 const bodyName = (id: number) => project.bodyNames?.[id] ?? `Body ${id}`;
 
 function defaultFeatureName(feature: Feature, index: number): string {
@@ -287,7 +307,9 @@ function sketchProjection(sketch: SketchFeature): FaceProjection | undefined {
 }
 
 function sketchPlaneFrame(sketch: SketchFeature): SketchPlane | undefined {
-	return sketch.support ? sketchProjection(sketch)?.frame : datumFrame(sketch.plane ?? defaultPlane);
+	if (sketch.support) return sketchProjection(sketch)?.frame;
+	const plane = sketch.plane ?? defaultPlane;
+	return 'axis' in plane ? datumFrame(plane) : plane;
 }
 
 function displayRegions(state: SketchState): DisplayRegion[] {
@@ -318,7 +340,7 @@ function updateSketchViewport(): void {
 	const drawings = project.sketches.flatMap((sketch): DisplaySketch[] => {
 		const state = states.get(sketch.id);
 		const projection = sketchProjection(sketch);
-		const plane = sketch.support ? projection?.frame : datumFrame(sketch.plane ?? defaultPlane);
+		const plane = sketchPlaneFrame(sketch);
 		return state && plane ? [{
 			id: sketch.id, plane, drawing: state.drawing, projectionError: state.projectionError,
 			regions: displayRegions(state), projection, constructionEdges: sketch.constructionEdges,
@@ -515,7 +537,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'sketch' | 'fillet' | 'chamfer',
+	icon: 'body' | 'extrude' | 'revolve' | 'sketch' | 'fillet' | 'chamfer' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -696,7 +718,312 @@ function editFeature(feature: Feature): void {
 	}
 }
 
+function constructionEntry(id: number | undefined): ConstructionItem | undefined {
+	return project.construction.find(item => item.id === id);
+}
+
+function constructionFace(key: FaceKey) {
+	for (const body of bodies) {
+		const axis = body.faceAxes.find(candidate => candidate && sameFace(candidate.key, key));
+		if (axis) return axis;
+	}
+}
+
+function constructionResolver() {
+	return resolveConstruction(project.construction, {
+		datum: axis => datumFrame({ axis, offset: 0 }),
+		sketch: id => {
+			const sketch = project.sketches.find(entry => entry.id === id);
+			return sketch && sketchPlaneFrame(sketch);
+		},
+		face: key => {
+			const axis = constructionFace(key);
+			if (axis?.planar) return planeFromNormal(axis.origin, axis.direction);
+		},
+		center: input => {
+			if (!view) return;
+			if (input.kind === 'face') {
+				for (const body of bodies) {
+					const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, input.face));
+					if (face >= 0) return view.faceCenter({ body: body.id, face });
+				}
+				return;
+			}
+			const state = states.get(input.id);
+			const region = input.region && resolvedRegion(state, input.region);
+			return view.sketchCenter(input.id, region ? state?.regions.indexOf(region) : undefined);
+		},
+		axis: input => {
+			if (input.kind === 'edge') return straightBodyEdge(input);
+			if (input.kind === 'faceAxis') {
+				const axis = constructionFace(input.face);
+				if (!axis) return;
+				if (input.boundary) {
+					const edge = axis.boundary.find(edge => edge.key === input.boundary);
+					return edge && [edge.a, edge.b];
+				}
+				const end: Point3 = [axis.origin[0] + axis.direction[0], axis.origin[1] + axis.direction[1], axis.origin[2] + axis.direction[2]];
+				return [axis.origin, end];
+			}
+			const sketch = project.sketches.find(entry => entry.id === input.id);
+			const plane = sketch && sketchPlaneFrame(sketch);
+			const line = sketch && sketchAxis(states.get(sketch.id), input.line, sketchProjection(sketch));
+			if (plane && line) return [sketchPoint(plane, line[0]), sketchPoint(plane, line[1])];
+		},
+	});
+}
+
+function constructionInputName(input: ConstructionInput): string {
+	switch (input.kind) {
+		case 'construction': return constructionEntry(input.id)?.name ?? 'Construction';
+		case 'datum': return input.axis;
+		case 'sketch': return project.sketches.find(sketch => sketch.id === input.id)?.name ?? 'Sketch';
+		case 'face': return 'Planar face';
+		case 'faceAxis': return 'Face axis';
+		case 'sketchLine': return 'Sketch line';
+		case 'edge': return 'Straight edge';
+		case 'position': return 'Point';
+	}
+}
+
+function refreshConstruction(): void {
+	const draft = tool === 'construct' && !opening ? constructionDraft : undefined;
+	const resolver = constructionResolver();
+	const excluded = draft?.id === undefined ? new Set<number>()
+		: constructionDependents(project.construction, new Set([draft.id]));
+	const selected = draft && (draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
+		? draft.inputs : [];
+	const references: ConstructionSelection | undefined = selected.length
+		? { datums: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
+	if (references) for (const input of selected) {
+		switch (input.kind) {
+			case 'datum':
+				references.datums.push(input.axis);
+				break;
+			case 'face':
+				for (const body of bodies) {
+					const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, input.face));
+					if (face < 0) continue;
+					references.faces.push({ body: body.id, face });
+					break;
+				}
+				break;
+			case 'sketch': {
+				const state = states.get(input.id);
+				const region = input.region && resolvedRegion(state, input.region);
+				references.sketches.push({ id: input.id, region: region ? state?.regions.indexOf(region) : undefined });
+				break;
+			}
+			case 'edge':
+				references.edges.push(input);
+				break;
+			case 'position': {
+				const point = resolver.resolvePoint(input)?.point.toArray();
+				if (point) references.points.push(point);
+				break;
+			}
+		}
+	}
+	const items = visibility.construction.group ? project.construction.flatMap(item => {
+		if (item.id === draft?.id || visibility.construction.hidden.has(item.id)) return [];
+		const result = resolver.item(item.id);
+		return result ? [{ id: item.id, name: item.name, geometry: result.geometry, selected: item.id === selectedConstructionId,
+			reference: selected.some(input => input.kind === 'construction' && input.id === item.id) }] : [];
+	}) : [];
+	const result = draft && resolver.evaluate(draft);
+	const spec = draft && constructionModes[draft.mode];
+	const pickMode = draft && constructionPickMode(draft.mode, draft.inputs.length);
+	if (draft && spec) {
+		element('construction-hint').textContent = pickMode === 'scenePoint'
+			? 'Select a vertex, edge midpoint, face center or construction point, or apply at the face midpoint.' : spec.hint;
+		const caption = draft.inputs.map(constructionInputName).join(' · ');
+		const refs = element('construction-inputs');
+		refs.textContent = caption || 'Select';
+		refs.title = caption;
+		refs.classList.toggle('empty', !caption);
+		constructionClear.hidden = !draft.inputs.length;
+		constructionApply.disabled = !result;
+		const error = element('construction-error');
+		error.hidden = draft.inputs.length < spec.count || Boolean(result);
+		const errors: Partial<Record<ConstructionMode, string>> = {
+			midplane: 'Select two distinct planes.',
+			planeThroughEdges: 'Select two distinct, coplanar straight edges.',
+			planeThroughPoints: 'Select three points that do not lie on one line.',
+			twoPlanes: 'Select intersecting planes.',
+			twoPoints: 'Select two distinct points.',
+		};
+		error.textContent = errors[draft.mode] ?? 'Check the reference and parameter values.';
+	}
+	view?.setConstruction(items, result, draft?.mode === 'midplane' ? 'midplane' : pickMode, references, excluded, acceptConstructionInput, dragConstruction);
+}
+
+function dragConstruction(index: number, amount: number, start: boolean): void {
+	const draft = constructionDraft;
+	if (tool !== 'construct' || !draft) return;
+	if (start) {
+		constructionDragStart = draft.values[index];
+		return;
+	}
+	const value = Math.round((constructionDragStart + amount) * 1000) / 1000;
+	if (!Number.isFinite(value)) return;
+	draft.values[index] = value;
+	input(`construction-value-${index}`).value = String(value);
+	refreshConstruction();
+}
+
+function acceptConstructionInput(input: ConstructionInput): void {
+	const draft = constructionDraft;
+	if (tool !== 'construct' || !draft || opening) return;
+	const { count } = constructionModes[draft.mode];
+	if ((draft.mode === 'offsetPlane' || draft.mode === 'vertexPoint')
+		&& JSON.stringify(draft.inputs[0]) !== JSON.stringify(input)) {
+		draft.values[0] = 0;
+		element<HTMLInputElement>('construction-value-0').value = '0';
+	}
+	if (draft.mode === 'perpendicularFace' && draft.inputs.length) draft.inputs[1] = input;
+	else if (count === 1 || draft.inputs.length === count) draft.inputs = [input];
+	else draft.inputs.push(input);
+	refreshConstruction();
+}
+
+function resetConstructionControls(): void {
+	const draft = constructionDraft;
+	if (!draft) return;
+	const spec = constructionModes[draft.mode];
+	const name = constructionKinds[spec.kind];
+	element('construction-title').textContent = `Construct ${name}`;
+	element('construction-icon').innerHTML = mircadIcons[spec.kind];
+	element('construction-hint').textContent = spec.hint;
+	constructionApply.textContent = draft.id === undefined ? 'Create' : 'Update';
+	constructionModeButtons.replaceChildren(...constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind).map((mode, index) => {
+		const control = document.createElement('button');
+		control.type = 'button';
+		control.className = 'btn-header';
+		control.textContent = constructionModes[mode].label;
+		control.dataset.mode = mode;
+		control.title = `${control.textContent} (Alt+${index + 1})`;
+		control.setAttribute('aria-keyshortcuts', `Alt+${index + 1}`);
+		control.setAttribute('aria-pressed', String(mode === draft.mode));
+		control.onclick = () => switchConstructionMode(mode, true);
+		return control;
+	}));
+	constructionValues.replaceChildren(...spec.fields.map((parameter, index) => {
+		const row = document.createElement('label');
+		row.className = 'inspector-param-row';
+		const label = document.createElement('span');
+		label.className = 'inspector-param-label';
+		label.textContent = parameter.label;
+		const group = document.createElement('span');
+		group.className = 'inspector-value-group mircad-unit-input';
+		const field = document.createElement('input');
+		field.id = `construction-value-${index}`;
+		field.className = 'mircad-field';
+		field.type = 'number';
+		field.step = 'any';
+		field.required = true;
+		field.value = String(draft.values[index]);
+		field.oninput = () => {
+			draft.values[index] = field.valueAsNumber;
+			refreshConstruction();
+		};
+		const unit = document.createElement('span');
+		unit.textContent = parameter.unit;
+		group.append(field, unit);
+		row.append(label, group);
+		return row;
+	}));
+}
+
+function switchConstructionMode(mode: ConstructionMode, focus = false): void {
+	const draft = constructionDraft;
+	if (!draft || draft.mode === mode) return;
+	draft.mode = mode;
+	draft.inputs = [];
+	draft.values = constructionModes[mode].fields.map(field => field.value);
+	resetConstructionControls();
+	if (focus) constructionModeButtons.querySelector<HTMLButtonElement>(`[data-mode="${mode}"]`)?.focus();
+	refreshConstruction();
+}
+
+function beginConstruction(kind: ConstructionKind, entry?: ConstructionItem): void {
+	if (!editorReady || opening) return;
+	if (tool === 'construct' && constructionDraft && constructionDraft.id === entry?.id
+		&& constructionModes[constructionDraft.mode].kind === kind) return;
+	finishInlineRename(true, false);
+	profileRequestSeq++;
+	const mode = entry?.mode ?? constructionModeIds.find(id => constructionModes[id].kind === kind)!;
+	constructionDraft = entry ? structuredClone(entry)
+		: { mode, inputs: [], values: constructionModes[mode].fields.map(field => field.value) };
+	selectConstruction(entry?.id);
+	tool = 'construct';
+	resetConstructionControls();
+	updateInspector();
+	show(constructionModes[mode].hint);
+}
+
+function selectConstruction(id: number | undefined): void {
+	selectedConstructionId = id;
+	selectedEdges = [];
+	selectedFeatureId = currentId = extrudeFeatureId = undefined;
+	currentUnion = pick = undefined;
+	profileSelection = [];
+}
+
+function applyConstruction(): void {
+	const draft = constructionDraft;
+	if (tool !== 'construct' || !draft || opening || !constructionResolver().evaluate(draft)) return;
+	const before = checkpoint();
+	const previous = constructionEntry(draft.id);
+	const kind = constructionModes[draft.mode].kind;
+	let suffix = 1;
+	while (project.construction.some(item => item.name === `${constructionKinds[kind]} ${suffix}`)) suffix++;
+	const id = previous?.id ?? newId();
+	const entry = { mode: draft.mode, inputs: draft.inputs, values: draft.values,
+		id, name: previous?.name ?? `${constructionKinds[kind]} ${suffix}` };
+	if (previous) project.construction[project.construction.indexOf(previous)] = entry;
+	else {
+		visibility.construction.hidden.delete(id);
+		project.construction.push(entry);
+	}
+	history.record(before);
+	tool = 'select';
+	selectConstruction(entry.id);
+	updateInspector();
+	show(`${previous ? 'Updated' : 'Created'} “${entry.name}”.`);
+}
+
+function cancelConstruction(): void {
+	tool = 'select';
+	updateInspector();
+	show('Construction cancelled.');
+}
+
+function updateConstructionTree(): void {
+	const resolver = constructionResolver();
+	constructionTreeSection.hidden = !project.construction.length;
+	setEye(constructionVisibility, 'construction', visibility.construction.group);
+	constructionTree.replaceChildren(...project.construction.map(entry => {
+		const spec = constructionModes[entry.mode];
+		const target: TreeTarget = { kind: 'construction', id: entry.id };
+		const { item, main } = treeItem(entry.name, spec.kind, selectedConstructionId === entry.id,
+			resolver.item(entry.id) ? undefined : 'Missing reference', {
+				id: `edit-construction-${entry.id}`,
+				title: 'Edit construction',
+				ariaLabel: `Edit ${entry.name}`,
+				disabled: !editorReady || Boolean(opening),
+				active: constructionDraft?.id === entry.id && tool === 'construct',
+				onClick: () => editTreeTarget(target),
+			});
+		main.id = `construction-item-${entry.id}`;
+		main.dataset.construction = String(entry.id);
+		main.title = entry.name;
+		main.onclick = () => selectTreeTarget(target);
+		return visibleTreeRow(item, 'construction', entry.id, entry.name);
+	}));
+}
+
 function targetCurrentName(target: TreeTarget): string | undefined {
+	if (target.kind === 'construction') return constructionEntry(target.id)?.name;
 	if (target.kind === 'body') return bodies.some(body => body.id === target.id) ? bodyName(target.id) : undefined;
 	if (target.kind === 'sketch') return project.sketches.find(sketch => sketch.id === target.id)?.name;
 	const index = project.features.findIndex(feature => feature.id === target.id);
@@ -704,12 +1031,14 @@ function targetCurrentName(target: TreeTarget): string | undefined {
 }
 
 function findTargetButton(target: TreeTarget): HTMLButtonElement | null {
+	if (target.kind === 'construction') return constructionTree.querySelector<HTMLButtonElement>(`[data-construction="${target.id}"]`);
 	if (target.kind === 'body') return bodyTree.querySelector<HTMLButtonElement>(`[data-body="${target.id}"]`);
 	if (target.kind === 'sketch') return sketchTree.querySelector<HTMLButtonElement>(`[data-sketch="${target.id}"]`);
 	return tree.querySelector<HTMLButtonElement>(`[data-feature="${target.id}"]`);
 }
 
 function targetSelected(target: TreeTarget): boolean {
+	if (target.kind === 'construction') return selectedConstructionId === target.id;
 	if (target.kind === 'body') return pick?.body === target.id;
 	if (target.kind === 'sketch') return selectedSketch() === target.id;
 	const feature = project.features.find(entry => entry.id === target.id);
@@ -737,6 +1066,16 @@ function applyRename(target: TreeTarget, rawName: string): void {
 	if (opening) return;
 	const next = rawName.trim().slice(0, 120).trimEnd();
 	if (!next) return;
+	if (target.kind === 'construction') {
+		const item = constructionEntry(target.id);
+		if (!item || next === item.name) return;
+		const before = checkpoint();
+		item.name = next;
+		history.record(before);
+		refreshConstruction();
+		updateHistoryButtons();
+		return;
+	}
 	if (target.kind === 'sketch') {
 		const sketch = project.sketches.find(entry => entry.id === target.id);
 		if (!sketch || next === sketch.name) return;
@@ -806,8 +1145,8 @@ function finishInlineRename(commit: boolean, restoreFocus: boolean): void {
 			session.editBtn.setAttribute('aria-label', `Edit ${label}`);
 			session.editBtn.hidden = !targetSelected(session.target);
 		}
-		if (session.target.kind === 'body' || session.target.kind === 'sketch') {
-			const group: VisibilityGroup = session.target.kind === 'body' ? 'bodies' : 'sketches';
+		const group = treeVisibilityGroups[session.target.kind];
+		if (group) {
 			const eye = document.getElementById(`${group}-visibility-${session.target.id}`) as HTMLButtonElement | null;
 			if (eye) setEye(eye, label, !visibility[group].hidden.has(session.target.id));
 		} else {
@@ -832,6 +1171,8 @@ function treeItemButtons(): HTMLButtonElement[] {
 function treeTargetFromElement(el: Element | null): TreeTarget | undefined {
 	const row = el?.closest('.mircad-tree-row');
 	if (!row) return undefined;
+	const constructionEl = row.querySelector<HTMLElement>('[data-construction]');
+	if (constructionEl) return { kind: 'construction', id: Number(constructionEl.dataset.construction) };
 	const bodyEl = row.querySelector<HTMLElement>('[data-body]');
 	if (bodyEl) return { kind: 'body', id: Number(bodyEl.dataset.body) };
 	const sketchEl = row.querySelector<HTMLElement>('[data-sketch]');
@@ -842,6 +1183,7 @@ function treeTargetFromElement(el: Element | null): TreeTarget | undefined {
 }
 
 function selectedTreeTarget(): TreeTarget | undefined {
+	if (selectedConstructionId !== undefined) return { kind: 'construction', id: selectedConstructionId };
 	const feature = project.features.find(featureSelected);
 	if (feature) return { kind: 'feature', id: feature.id };
 	const body = selectedBody();
@@ -863,6 +1205,8 @@ function requestDeletion(target: TreeTarget): boolean {
 	if (name === undefined || !deletion) return false;
 
 	const dependents = [
+		...project.construction.flatMap(entry => deletion.construction.has(entry.id) && (target.kind !== 'construction' || target.id !== entry.id)
+			? [`Construction “${entry.name}”`] : []),
 		...bodies.flatMap(({ id }) => deletion.bodies.has(id) && (target.kind !== 'body' || id !== target.id)
 			? [`Body “${bodyName(id)}”`] : []),
 		...project.sketches.flatMap(({ id, name }) => deletion.sketches.has(id) && (target.kind !== 'sketch' || id !== target.id)
@@ -898,6 +1242,8 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 	const before = checkpoint();
 	project.sketches = project.sketches.filter(sketch => !deletion.sketches.has(sketch.id));
 	project.features = project.features.filter(feature => !deletion.features.has(feature.id));
+	project.construction = project.construction.filter(entry => !deletion.construction.has(entry.id));
+	for (const id of deletion.construction) visibility.construction.hidden.delete(id);
 	for (const id of deletion.sketches) {
 		states.delete(id);
 		placements.delete(id);
@@ -931,6 +1277,34 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 }
 
 function selectTreeTarget(target: TreeTarget): void {
+	if (target.kind === 'construction') {
+		const entry = constructionEntry(target.id);
+		if (tool === 'sketch') {
+			if (entry && constructionModes[entry.mode].kind === 'plane') pickSketchTarget({ kind: 'construction', id: entry.id });
+			return;
+		}
+		if (!entry) return;
+		const draft = tool === 'construct' ? constructionDraft : undefined;
+		if (draft) {
+			const excluded = draft.id === undefined ? new Set<number>() : constructionDependents(project.construction, new Set([draft.id]));
+			const pick = constructionPickMode(draft.mode, draft.inputs.length);
+			const kind = constructionModes[entry.mode].kind;
+			if ((pick === kind || (pick === 'scenePoint' && kind === 'point')) && !excluded.has(entry.id)) {
+				acceptConstructionInput({ kind: 'construction', id: entry.id });
+			}
+			return;
+		}
+		profileRequestSeq++;
+		tool = 'select';
+		selectConstruction(entry.id);
+		updateInspector();
+		return;
+	}
+	if (target.kind === 'sketch' && tool === 'construct' && constructionDraft && constructionModes[constructionDraft.mode].pick === 'plane') {
+		acceptConstructionInput({ kind: 'sketch', id: target.id });
+		return;
+	}
+	selectedConstructionId = undefined;
 	if (target.kind === 'body') {
 		tool = 'select';
 		selectFace({ body: target.id });
@@ -959,19 +1333,20 @@ function selectTreeTarget(target: TreeTarget): void {
 }
 
 function toggleTreeTargetVisibility(target: TreeTarget): boolean {
-	if (target.kind === 'body') {
-		toggleVisibilityItem('bodies', target.id);
-		return true;
-	}
-	if (target.kind === 'sketch') {
-		toggleVisibilityItem('sketches', target.id);
-		return true;
-	}
-	return false;
+	const group = treeVisibilityGroups[target.kind];
+	if (!group) return false;
+	toggleVisibilityItem(group, target.id);
+	return true;
 }
 
 function editTreeTarget(target: TreeTarget): boolean {
 	if (!editorReady || opening) return false;
+	if (target.kind === 'construction') {
+		const entry = constructionEntry(target.id);
+		if (!entry) return false;
+		beginConstruction(constructionModes[entry.mode].kind, entry);
+		return true;
+	}
 	if (target.kind === 'sketch') {
 		const sketch = project.sketches.find(entry => entry.id === target.id);
 		if (!sketch || sketch.snapshot === undefined) return false;
@@ -1055,7 +1430,7 @@ function handleTreeKeydown(event: KeyboardEvent): boolean {
 			if (!event.repeat && target) toggleTreeTargetVisibility(target);
 			return true;
 		}
-		if (target && (target.kind === 'body' || target.kind === 'sketch')) {
+		if (target && treeVisibilityGroups[target.kind]) {
 			event.preventDefault();
 			if (!event.repeat) toggleTreeTargetVisibility(target);
 			return true;
@@ -1072,7 +1447,7 @@ function handleTreeKeydown(event: KeyboardEvent): boolean {
 			if (!event.repeat && target) editTreeTarget(target);
 			return true;
 		}
-		if (target && (target.kind === 'sketch' || target.kind === 'feature')) {
+		if (target && (target.kind === 'sketch' || target.kind === 'feature' || target.kind === 'construction')) {
 			event.preventDefault();
 			if (!event.repeat) editTreeTarget(target);
 			return true;
@@ -1146,6 +1521,7 @@ function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | Fill
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	tool = 'select';
+	selectedConstructionId = undefined;
 	// Keep the button attached so the browser can dispatch a double click on it.
 	updateInspector(false);
 }
@@ -1169,8 +1545,10 @@ function updateTree(rebuildFeatures = true): void {
 			return visibleTreeRow(item, 'bodies', body.id, name);
 		}));
 		sketchTree.replaceChildren(...project.sketches.map(sketch => {
-			const { axis, offset } = sketch.plane ?? defaultPlane;
-			const placement = sketch.support ? 'Face' : offset ? `${axis} · ${number.format(offset)} mm` : axis;
+			const plane = sketch.plane ?? defaultPlane;
+			const placement = sketch.support ? 'Face' : 'axis' in plane
+				? plane.offset ? `${plane.axis} · ${number.format(plane.offset)} mm` : plane.axis
+				: 'Plane';
 			const selected = sketch.id === selectedSketch();
 			const { item, main } = treeItem(sketch.name, 'sketch', selected, placement, {
 				id: `edit-sketch-${sketch.id}`,
@@ -1187,6 +1565,7 @@ function updateTree(rebuildFeatures = true): void {
 			main.onclick = () => selectTreeTarget({ kind: 'sketch', id: sketch.id });
 			return visibleTreeRow(item, 'sketches', sketch.id, sketch.name);
 		}));
+		updateConstructionTree();
 		if (rebuildFeatures) {
 			updateFeatureTree();
 		} else {
@@ -1216,7 +1595,7 @@ function updateTree(rebuildFeatures = true): void {
 				activeRename.settled = true;
 				activeRename = undefined;
 			}
-		} else if (focus && /^(bodies-visibility-|sketches-visibility-|suppress-feature-|edit-sketch-|edit-feature-|body-item-|sketch-item-|feature-item-)/.test(focus)) {
+		} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|suppress-feature-|edit-sketch-|edit-feature-|body-item-|sketch-item-|feature-item-|construction-item-|edit-construction-)/.test(focus)) {
 			const target = document.getElementById(focus) as HTMLElement | null;
 			if (target && !target.hidden) target.focus({ preventScroll: true });
 		}
@@ -1299,6 +1678,18 @@ function syncExtrudeGizmo(): void {
 }
 
 function updateInspector(rebuildFeatures = true): void {
+	if (selectedConstructionId !== undefined && !constructionEntry(selectedConstructionId)) selectedConstructionId = undefined;
+	const constructing = tool === 'construct';
+	if (!constructing) constructionDraft = undefined;
+	if (tool !== 'select' && !constructing) selectedConstructionId = undefined;
+	constructionSettings.hidden = !constructing || Boolean(opening);
+	element('construction-actions').hidden = constructing || selectedConstructionId === undefined || Boolean(opening);
+	for (const [index, control] of constructionToolButtons.entries()) {
+		const pressed = constructing && constructionDraft !== undefined && constructionModes[constructionDraft.mode].kind === constructionTools[index];
+		control.disabled = !editorReady || Boolean(opening) || !view;
+		control.classList.toggle('active', pressed);
+		control.setAttribute('aria-pressed', String(pressed));
+	}
 	const sketch = currentSketch();
 	const body = selectedBody();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
@@ -1318,7 +1709,7 @@ function updateInspector(rebuildFeatures = true): void {
 	extrudeProfilesStatus.classList.toggle('empty', count === 0);
 	extrudeClearProfiles.hidden = count === 0;
 	extrude.textContent = currentExtrusion() ? 'Update' : 'Extrude';
-	unionSettings.hidden = revolving || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
+	unionSettings.hidden = constructing || revolving || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
 	save.disabled = !editorReady || Boolean(opening) || project.sketches.some(sketch => sketch.snapshot === undefined);
 	const key = pickedFace();
 	reattach.disabled = Boolean(opening);
@@ -1332,7 +1723,7 @@ function updateInspector(rebuildFeatures = true): void {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : creating ? 'sketch' : extruding ? 'extrude' : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -1353,12 +1744,14 @@ function updateInspector(rebuildFeatures = true): void {
 	syncRevolve();
 	syncFillet();
 	syncChamfer();
+	refreshConstruction();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
 }
 
 function selectFace(next: BodyPick | undefined, keepEdges = false): void {
 	if (tool !== 'select' && next) return;
+	selectedConstructionId = undefined;
 	if (!keepEdges) selectedEdges = [];
 	pick = next;
 	selectedRegions = undefined;
@@ -1387,10 +1780,16 @@ function pickSketchTarget(target: SketchPickTarget): void {
 		addSketch(null, { axis: target.axis, offset: 0 });
 		return;
 	}
+	if (target.kind === 'construction') {
+		const geometry = constructionResolver().item(target.id)?.geometry;
+		if (geometry?.kind === 'plane') addSketch(null, geometry.plane);
+		else show('The construction plane is unavailable.', true);
+		return;
+	}
 	const body = bodies.find(entry => entry.id === target.pick.body);
 	const key = target.pick.face === undefined ? undefined : body?.faces[target.pick.face]?.key;
 	if (key) addSketch(key);
-	else show('Select an origin plane or a planar face.', true);
+	else show('Select an origin plane, construction plane or planar face.', true);
 }
 
 function profileFeatureId(): number | undefined {
@@ -2415,6 +2814,7 @@ async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeatur
 }
 
 function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string): void {
+	selectedConstructionId = undefined;
 	profileRequestSeq++;
 	selectedEdges = [];
 	currentId = id;
@@ -2561,7 +2961,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			break;
 		}
 		let anchorSupport: FaceKey | null = null;
-		let anchorDatum: DatumPlane | undefined;
+		let anchorPlane: ProfilePlane | undefined;
 		let anchorFrame: SketchPlane | undefined;
 		const profiles: Profile[] = [];
 		const faces: FaceKey[] = [];
@@ -2652,7 +3052,8 @@ async function rebuild(appended?: Feature): Promise<void> {
 					break;
 				}
 			} else {
-				sketchFrame = datumFrame(sketch.plane ?? defaultPlane);
+				const placement = sketch.plane ?? defaultPlane;
+				sketchFrame = 'axis' in placement ? datumFrame(placement) : placement;
 			}
 			if (state.projectionError) {
 				incomplete = `${sketch.name}: ${state.projectionError}`;
@@ -2679,7 +3080,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			if (!anchorFrame) {
 				anchorFrame = sketchFrame;
 				anchorSupport = sketch.support;
-				anchorDatum = sketch.support ? undefined : sketch.plane;
+				anchorPlane = sketch.support ? undefined : sketch.plane;
 			} else if (!coplanarPlanes(sketchFrame, anchorFrame)) {
 				incomplete = `Operation ${feature.id}: All selected profiles must lie on the same plane.`;
 				failed = true;
@@ -2701,7 +3102,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 		if (blockedHere) continue;
 		if (failed) break;
 		const inputsForStep = {
-			id: feature.id, support: anchorSupport, plane: anchorDatum, target: feature.target, profiles, faces,
+			id: feature.id, support: anchorSupport, plane: anchorPlane, target: feature.target, profiles, faces,
 		};
 		if (feature.kind === 'revolution') {
 			const angles = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2);
@@ -2775,7 +3176,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 	workerSend({ type: 'rebuild', revision, baseRevision, steps, drafts, incomplete });
 }
 
-function addSketch(support: FaceKey | null, plane?: DatumPlane, example = false): void {
+function addSketch(support: FaceKey | null, plane?: ProfilePlane, example = false): void {
 	const id = newId();
 	if (!example) sketchEdit = { id, before: checkpoint(), changed: true };
 	const sketch: SketchFeature = {
@@ -2804,7 +3205,7 @@ function beginNewSketch(): void {
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	updateInspector();
-	show('Select an origin plane (XY, YZ, XZ) or a planar face.');
+	show('Select an origin plane, construction plane or planar face.');
 }
 
 function replacePart(example: boolean, ask = true): void {
@@ -2988,6 +3389,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		exportStep.disabled = Boolean(data.failure) || rolledBack;
 		updateInspector();
 		view?.update(data.bodies, viewportFraming());
+		refreshConstruction();
 		modelFraming = 'adjust';
 		if (!rolledBack) {
 			showBuildTime();
@@ -3030,6 +3432,10 @@ bodyVisibility.onclick = () => {
 };
 sketchVisibility.onclick = () => {
 	visibility.sketches.group = !visibility.sketches.group;
+	updateVisibility();
+};
+constructionVisibility.onclick = () => {
+	visibility.construction.group = !visibility.construction.group;
 	updateVisibility();
 };
 
@@ -3177,7 +3583,24 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || deleteDialog.open || event.altKey || event.defaultPrevented) return;
+	if (modelShell.hidden || deleteDialog.open || event.defaultPrevented) return;
+	if (event.altKey) {
+		if (tool === 'construct' && constructionDraft && !opening && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+			const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
+			const kind = constructionModes[constructionDraft.mode].kind;
+			const mode = digit && constructionModeIds.filter(id => constructionModes[id].kind === kind)[Number(digit[1]) - 1];
+			if (mode) {
+				event.preventDefault();
+				switchConstructionMode(mode, constructionModeButtons.contains(document.activeElement));
+			}
+		}
+		return;
+	}
+	if (tool === 'construct' && event.key === 'Escape' && !opening) {
+		event.preventDefault();
+		cancelConstruction();
+		return;
+	}
 	if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
 	if (event.ctrlKey || event.metaKey) {
 		if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
@@ -3206,6 +3629,10 @@ window.addEventListener('keydown', event => {
 		else if (tool === 'chamfer') button('cancel-chamfer').click();
 		else chooseSketch(currentId);
 	}
+	if (event.key === 'Enter' && tool === 'construct' && !constructionApply.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applyConstruction();
+	}
 	if (event.key === 'Enter' && tool === 'fillet' && !fillet.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyFillet();
@@ -3223,11 +3650,32 @@ window.addEventListener('keydown', event => {
 		applyExtrusion();
 	}
 });
+for (const [index, control] of constructionToolButtons.entries()) control.onclick = () => beginConstruction(constructionTools[index]);
+constructionSettings.onsubmit = event => {
+	event.preventDefault();
+	applyConstruction();
+};
+constructionClear.onclick = () => {
+	if (constructionDraft) constructionDraft.inputs = [];
+	refreshConstruction();
+};
+button('construction-cancel').onclick = cancelConstruction;
+button('construction-rename').onclick = () => startInlineRename();
+button('construction-delete').onclick = () => {
+	if (selectedConstructionId !== undefined) requestDeletion({ kind: 'construction', id: selectedConstructionId });
+};
 newSketch.onclick = () => {
 	if (!editorReady || opening) return;
 	const key = pickedFace();
-	if (key) addSketch(key);
-	else beginNewSketch();
+	if (key) {
+		addSketch(key);
+		return;
+	}
+	const selection = selectedConstructionId;
+	beginNewSketch();
+	if (selection !== undefined && constructionResolver().item(selection)?.geometry.kind === 'plane') {
+		pickSketchTarget({ kind: 'construction', id: selection });
+	}
 };
 button('cancel-sketch').onclick = () => {
 	chooseSketch(currentId);
@@ -3334,6 +3782,7 @@ reattach.onclick = () => {
 	if (!sketch || !key || opening || sameFace(sketch.support, key)) return;
 	const before = checkpoint();
 	sketch.support = key;
+	delete sketch.plane;
 	history.record(before);
 	chooseSketch(sketch.id);
 	rebuild();
