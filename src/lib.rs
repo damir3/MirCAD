@@ -1,14 +1,16 @@
+mod chamfer;
 mod fillet;
 mod model;
 mod probe;
 mod timeline;
 
 pub use timeline::{
-    DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep, Operation, Part,
-    RevolutionAxis, RevolutionStep, Step,
+    ChamferStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep,
+    Operation, Part, RevolutionAxis, RevolutionStep, Step,
 };
 
-pub use fillet::FilletParameters;
+pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
+pub use fillet::{FilletCornerType, FilletParameters};
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
 
@@ -164,6 +166,50 @@ mod browser {
             })
         }
 
+        pub fn preview_chamfer(&self, step: &str) -> Result<Model, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read chamfer"))
+                .map_err(js_error)?;
+            let results = self
+                .part()?
+                .chamfer(&step)
+                .map_err(js_error)?
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_CHAMFER_EDGE))?;
+            let mut part = Part::default();
+            let mut fillet_chain = Vec::new();
+            for bevelled in results {
+                if !bevelled.chain.is_empty() {
+                    fillet_chain.push(FilletChain {
+                        body: bevelled.body.id,
+                        indices: bevelled.chain,
+                    });
+                }
+                part.bodies.push(bevelled.body);
+            }
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain,
+            })
+        }
+
+        pub fn chamfer_frame(&self, edges: &str, tangent_chain: bool) -> Result<Option<String>, JsError> {
+            let edges: Vec<crate::FilletEdge> = serde_json::from_str(edges)
+                .map_err(model::at("Read chamfer edges"))
+                .map_err(js_error)?;
+            let Some(frame) = self
+                .part()?
+                .chamfer_frame(&edges, tangent_chain)
+                .map_err(js_error)?
+            else {
+                return Ok(None);
+            };
+            serde_json::to_string(&frame)
+                .map(Some)
+                .map_err(model::at("Write chamfer frame"))
+                .map_err(js_error)
+        }
+
         pub fn fillet_chain(&self) -> Result<String, JsError> {
             serde_json::to_string(&self.fillet_chain)
                 .map_err(model::at("Write fillet chain"))
@@ -184,6 +230,8 @@ mod browser {
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],
                 edges: Vec<Option<crate::EdgeKey>>,
+                #[serde(rename = "straightEdges")]
+                straight_edges: Vec<Option<[solidcore_record::Vec3; 2]>>,
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
@@ -202,6 +250,11 @@ mod browser {
                         faces: &body.faces,
                         face_axes: &body.face_axes,
                         edges: body.edge_keys(&record),
+                        straight_edges: record
+                            .edges
+                            .iter()
+                            .map(|edge| crate::timeline::straight_edge_points(&record, edge))
+                            .collect(),
                     })
                 })
                 .collect::<Result<Vec<_>, JsError>>()?;

@@ -18,10 +18,6 @@
             </div>
             <div class="brand-title">MirCAD</div>
           </div>
-          <nav class="mircad-mode-switch" aria-label="Workspace">
-            <button id="model-mode" class="btn-header active" type="button" aria-pressed="true">Model</button>
-            <button id="sketch-mode" class="btn-header" type="button" aria-pressed="false" disabled>Sketch</button>
-          </nav>
           <div class="header-divider"></div>
           <button id="open" class="btn-header btn-icon" type="button" data-icon="open"
             title="Open MirCAD document" aria-label="Open MirCAD document" disabled></button>
@@ -39,6 +35,7 @@
         <div class="header-actions">
           <button id="fit" class="btn-header btn-icon" type="button" data-icon="fit"
             title="Fit to View (Z)" aria-label="Fit to View"></button>
+          <button id="projection" class="btn-header btn-icon" type="button"></button>
           <div class="header-divider"></div>
           <button id="theme" class="btn-header btn-icon" type="button"></button>
           <a class="btn-header btn-icon" data-icon="github" href="https://github.com/damir3/MirCAD"
@@ -54,19 +51,24 @@
               <button id="new" class="tool-btn" type="button" data-icon="new" disabled
                 title="New Sketch" aria-label="New Sketch" aria-pressed="false"></button>
               <button id="extrude-tool" class="tool-btn" type="button" data-icon="extrude"
-                title="Extrude" aria-label="Extrude" aria-pressed="false"></button>
+                title="Extrude (E)" aria-label="Extrude" aria-keyshortcuts="E" aria-pressed="false"></button>
               <button id="revolve-tool" class="tool-btn" type="button" data-icon="revolve"
-                title="Revolve" aria-label="Revolve" aria-pressed="false"></button>
+                title="Revolve (R)" aria-label="Revolve" aria-keyshortcuts="R" aria-pressed="false"></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
           <section class="toolbar-section">
             <h2 class="toolbar-title">Modify</h2>
             <div class="toolbar-grid">
-              <button id="select-tool" class="tool-btn active" type="button" data-icon="select"
-                title="Select" aria-label="Select" aria-pressed="true"></button>
               <button id="fillet-tool" class="tool-btn" type="button" data-icon="fillet"
-                title="Fillet" aria-label="Fillet" aria-pressed="false"></button>
+                title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false"></button>
+              <button id="chamfer-tool" class="tool-btn" type="button" data-icon="chamfer"
+                title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
+            </div>
+          </section>
+          <section class="toolbar-section">
+            <h2 class="toolbar-title">Construct</h2>
+            <div class="toolbar-grid">
             </div>
           </section>
         </aside>
@@ -283,6 +285,13 @@
                   <span>mm</span>
                 </span>
               </label>
+              <label class="inspector-param-row" for="fillet-corner-type">
+                <span class="inspector-param-label">Corner Type</span>
+                <select id="fillet-corner-type" class="mircad-field">
+                  <option value="rolling_ball">Rolling Ball</option>
+                  <option value="setback">Setback</option>
+                </select>
+              </label>
               <label class="inspector-param-row" for="fillet-tangent-chain">
                 <span class="inspector-param-label">Tangent Chain</span>
                 <input id="fillet-tangent-chain" type="checkbox" checked>
@@ -294,6 +303,81 @@
               <div class="mircad-inspector-actions">
                 <button id="fillet" class="btn-header primary" type="submit" disabled>Fillet</button>
                 <button id="cancel-fillet" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="chamfer-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="chamfer"></span>Chamfer</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Edges</span>
+                <span class="mircad-profile-picker">
+                  <span id="chamfer-edge-status" class="mircad-profile-status empty" aria-live="polite">Select in 3D</span>
+                  <button id="chamfer-clear-edge" class="mircad-clear-btn" type="button"
+                    title="Clear edges" aria-label="Clear edges" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="chamfer-type">
+                <span class="inspector-param-label">Chamfer Type</span>
+                <select id="chamfer-type" class="mircad-field">
+                  <option value="equal_distance">Equal Distance</option>
+                  <option value="two_distances">Two Distances</option>
+                  <option value="distance_angle">Distance and Angle</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="equal_distance" for="chamfer-distance">
+                <span class="inspector-param-label">Distance</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="chamfer-distance" class="mircad-field" type="number" min="0" step="any" value="1">
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="two_distances" for="chamfer-distance-1" hidden>
+                <span class="inspector-param-label">Distance 1</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="chamfer-distance-1" class="mircad-field" type="number" min="0" step="any" value="1">
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="two_distances" for="chamfer-distance-2" hidden>
+                <span class="inspector-param-label">Distance 2</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="chamfer-distance-2" class="mircad-field" type="number" min="0" step="any" value="2">
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-angle-distance" hidden>
+                <span class="inspector-param-label">Distance</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="chamfer-angle-distance" class="mircad-field" type="number" min="0" step="any" value="1">
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-angle" hidden>
+                <span class="inspector-param-label">Angle</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="chamfer-angle" class="mircad-field" type="number" min="0" max="180" step="any" value="45">
+                  <span>°</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-flip" hidden>
+                <span class="inspector-param-label">Flip</span>
+                <input id="chamfer-flip" type="checkbox">
+              </label>
+              <label class="inspector-param-row" for="chamfer-corner-type">
+                <span class="inspector-param-label">Corner Type</span>
+                <select id="chamfer-corner-type" class="mircad-field">
+                  <option value="miter">Miter</option>
+                  <option value="chamfer">Chamfer</option>
+                  <option value="blend">Blend</option>
+                  <option value="smooth_blend">Smooth Blend</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="chamfer-tangent-chain">
+                <span class="inspector-param-label">Tangent Chain</span>
+                <input id="chamfer-tangent-chain" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="chamfer" class="btn-header primary" type="submit" disabled>Chamfer</button>
+                <button id="cancel-chamfer" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
@@ -322,6 +406,20 @@
           <output id="build-time" hidden></output>
         </div>
       </footer>
+      <dialog id="delete-dialog" class="confirm-delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-message">
+        <form id="delete-form" class="confirm-delete-content" method="dialog">
+          <h2 id="delete-title"></h2>
+          <p id="delete-message"></p>
+          <div id="delete-dependencies" hidden>
+            <p>These dependent items will also be deleted.</p>
+            <ul id="delete-dependency-list"></ul>
+          </div>
+          <div class="confirm-delete-actions">
+            <button class="btn-header" type="submit" autofocus>Cancel</button>
+            <button id="confirm-delete" class="btn-header danger" type="submit">Delete</button>
+          </div>
+        </form>
+      </dialog>
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>

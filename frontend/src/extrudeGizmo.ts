@@ -1,18 +1,20 @@
 import {
 	BufferAttribute, BufferGeometry, ConeGeometry, CylinderGeometry, DoubleSide, EdgesGeometry, Group,
-	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, Path, PerspectiveCamera,
+	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, Path,
 	Quaternion, Raycaster, Scene, Shape, ShapeGeometry, SphereGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { worldPerPixelAt, type ViewportCamera } from './camera';
 import type { BodyPick, SketchPlane } from './modelProtocol';
 import type { Coordinates, Loop, Profile } from './sketchProtocol';
+import { resolveColor, VIEWPORT_STYLES } from './styles';
 
 export const TAPER_SNAP_ANGLES = [-75, -60, -45, -30, -22.5, -15, 0, 15, 22.5, 30, 45, 60, 75] as const;
-const TAPER_RADIUS_PX = 100;
+const TAPER_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.taperRadiusPx;
 const TAPER_SNAP_THRESHOLD_DEG = 3.5;
 const TAPER_MAX_DEG = 89;
-const MIN_ARROW_PX = 42;
+const MIN_ARROW_PX = VIEWPORT_STYLES.gizmos.arrow.minLengthPx;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface ExtrudeGizmoState {
@@ -385,7 +387,7 @@ function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<stri
 export function createExtrudeGizmo(
 	host: HTMLElement,
 	scene: Scene,
-	camera: PerspectiveCamera,
+	getCamera: () => ViewportCamera,
 	controls: OrbitControls,
 	callbacks: ExtrudeGizmoCallbacks,
 ) {
@@ -400,21 +402,25 @@ export function createExtrudeGizmo(
 
 	// 3D Preview mesh
 	const previewFillMaterial = new MeshBasicMaterial({
-		transparent: true, opacity: 0.28, depthWrite: false, side: DoubleSide,
+		transparent: true, opacity: VIEWPORT_STYLES.previews.extrude.fillOpacity, depthWrite: false, side: DoubleSide,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
-	const previewEdgeMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false });
+	const previewEdgeMaterial = new LineBasicMaterial({
+		transparent: true, opacity: VIEWPORT_STYLES.previews.extrude.edgeOpacity, depthWrite: false,
+	});
 	const previewMesh = new Mesh(new BufferGeometry(), previewFillMaterial);
 	const previewEdges = new LineSegments(new BufferGeometry(), previewEdgeMaterial);
-	previewMesh.renderOrder = 6;
-	previewEdges.renderOrder = 7;
+	previewMesh.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;
+	previewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
 	const previewGroup = new Group();
 	previewGroup.visible = false;
 	previewGroup.add(previewMesh, previewEdges);
 	scene.add(previewGroup);
 
 	// 3D Distance Arrow gizmo
-	const arrowMaterial = new MeshBasicMaterial({ depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+	const arrowMaterial = new MeshBasicMaterial({
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+	});
 	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
 	const anchorDot = new Mesh(new SphereGeometry(1, 14, 10), arrowMaterial);
 	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
@@ -425,9 +431,9 @@ export function createExtrudeGizmo(
 	coneGeo.translate(0, 0.5, 0);
 	const coneMesh = new Mesh(coneGeo, arrowMaterial);
 	const coneHitMesh = new Mesh(coneGeo, arrowHitMaterial);
-	anchorDot.renderOrder = 20;
-	shaftMesh.renderOrder = 21;
-	coneMesh.renderOrder = 22;
+	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
+	shaftMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
+	coneMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoCone;
 	const arrowGroup = new Group();
 	arrowGroup.visible = false;
 	arrowGroup.add(anchorDot, shaftMesh, shaftHitMesh, coneMesh, coneHitMesh);
@@ -449,7 +455,7 @@ export function createExtrudeGizmo(
 		return { angle, line };
 	});
 	const handleHit = svgEl('circle', { class: 'mircad-taper-handle-hit', r: '16' });
-	const handleDot = svgEl('circle', { class: 'mircad-taper-handle', r: '7' });
+	const handleDot = svgEl('circle', { class: 'mircad-taper-handle', r: String(VIEWPORT_STYLES.gizmos.arc.handleRadiusPx) });
 	const anglePillGroup = svgEl('g', { class: 'mircad-gizmo-pill' });
 	const anglePillBg = svgEl('rect', { rx: '4', ry: '4' });
 	const anglePillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
@@ -467,7 +473,6 @@ export function createExtrudeGizmo(
 
 	const raycaster = new Raycaster();
 	const upAxis = new Vector3(0, 1, 0);
-	const viewDir = new Vector3();
 	const tempQuat = new Quaternion();
 	const tempDir = new Vector3();
 	const tempTip = new Vector3();
@@ -475,16 +480,6 @@ export function createExtrudeGizmo(
 	const projectedTip = new Vector3();
 	let lastCenter = { x: 0, y: 0 };
 	let previewSignature = '';
-
-	function worldPerPixelAt(point: Vector3): number {
-		const height = host.clientHeight;
-		if (!height) return 0.1;
-		camera.updateMatrixWorld();
-		camera.getWorldDirection(viewDir);
-		const depth = point.clone().sub(camera.position).dot(viewDir);
-		const effective = depth > camera.near ? depth : Math.max(camera.near * 10, camera.position.distanceTo(point));
-		return 2 * effective * Math.tan(Math.PI * camera.fov / 360) / height;
-	}
 
 	function rebuildPreview(): void {
 		if (!state || !state.profiles.length) {
@@ -505,15 +500,19 @@ export function createExtrudeGizmo(
 			return;
 		}
 		previewMesh.geometry = geom;
-		previewEdges.geometry = new EdgesGeometry(geom, 24);
+		previewEdges.geometry = new EdgesGeometry(geom, VIEWPORT_STYLES.previews.extrude.edgeThresholdAngle);
 		previewGroup.visible = true;
 	}
 
 	function applyPreviewColors(theme: Theme): void {
-		const color = state?.isCut ? theme.ui['cad-red'] : theme.canvas.primary;
-		previewFillMaterial.color.set(color);
-		previewEdgeMaterial.color.set(color);
-		arrowMaterial.color.set(arrowHovered || arrowDrag ? theme.canvas.selected : color);
+		const previewStyle = VIEWPORT_STYLES.previews.extrude;
+		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
+		const previewColor = resolveColor(state?.isCut ? previewStyle.cutColor : previewStyle.color, theme);
+		const arrowColor = resolveColor(state?.isCut ? arrowStyle.cutColor : arrowStyle.color, theme);
+		const activeArrowColor = resolveColor(arrowStyle.activeColor, theme);
+		previewFillMaterial.color.set(previewColor);
+		previewEdgeMaterial.color.set(previewColor);
+		arrowMaterial.color.set(arrowHovered || arrowDrag ? activeArrowColor : arrowColor);
 	}
 
 	let currentTheme: Theme | undefined;
@@ -546,20 +545,22 @@ export function createExtrudeGizmo(
 		const width = host.clientWidth, height = host.clientHeight;
 		if (!width || !height) return;
 
+		const camera = getCamera();
 		camera.updateMatrixWorld();
-		const wpp = worldPerPixelAt(anchor3D);
+		const wpp = worldPerPixelAt(camera, anchor3D, height);
 		const sign = state.signedDistance < 0 ? -1 : 1;
 		tempDir.copy(normal3D).multiplyScalar(sign);
+		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
 		const absDist = Math.abs(state.signedDistance);
 		const minLen = MIN_ARROW_PX * wpp;
 		const shaftLen = Math.max(absDist, minLen);
-		const coneLen = 18 * wpp;
-		const coneRad = 6.5 * wpp;
-		const shaftRad = (arrowHovered || arrowDrag ? 2.4 : 1.7) * wpp;
+		const coneLen = arrowStyle.coneLengthPx * wpp;
+		const coneRad = arrowStyle.coneRadiusPx * wpp;
+		const shaftRad = (arrowHovered || arrowDrag ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
 
 		tempQuat.setFromUnitVectors(upAxis, tempDir);
 		anchorDot.position.copy(anchor3D);
-		anchorDot.scale.setScalar(3.5 * wpp);
+		anchorDot.scale.setScalar(arrowStyle.anchorRadiusPx * wpp);
 
 		shaftMesh.position.copy(anchor3D);
 		shaftMesh.quaternion.copy(tempQuat);
@@ -632,7 +633,7 @@ export function createExtrudeGizmo(
 		handleHit.setAttribute('cy', hy.toFixed(1));
 		handleDot.setAttribute('cx', hx.toFixed(1));
 		handleDot.setAttribute('cy', hy.toFixed(1));
-		handleDot.setAttribute('r', taperDrag || taperHovered ? '8.5' : '7');
+		handleDot.setAttribute('r', String(taperDrag || taperHovered ? VIEWPORT_STYLES.gizmos.arc.activeHandleRadiusPx : VIEWPORT_STYLES.gizmos.arc.handleRadiusPx));
 		handleDot.classList.toggle('active', Boolean(taperDrag || taperHovered));
 		handleDot.classList.toggle('snapped', snappedAngle);
 
@@ -691,6 +692,7 @@ export function createExtrudeGizmo(
 	}
 
 	function projectRayToAxis(ndc: Vector2): number | undefined {
+		const camera = getCamera();
 		camera.updateMatrixWorld();
 		raycaster.setFromCamera(ndc, camera);
 		const ro = raycaster.ray.origin;
@@ -707,7 +709,7 @@ export function createExtrudeGizmo(
 	function isArrowHit(ndc: Vector2): boolean {
 		if (!state || !arrowGroup.visible) return false;
 		sync();
-		raycaster.setFromCamera(ndc, camera);
+		raycaster.setFromCamera(ndc, getCamera());
 		return raycaster.intersectObjects(arrowHitMeshes, false).length > 0;
 	}
 

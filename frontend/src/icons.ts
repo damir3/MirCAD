@@ -8,6 +8,8 @@ import hole from './assets/icons/hole.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
+import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
+import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
 import rename from './assets/icons/rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
@@ -47,6 +49,8 @@ export const mircadIcons = {
 	rename,
 	export: exportStep,
 	fit,
+	projectionOrtho,
+	projectionPerspective,
 	github,
 	sketch,
 	select,

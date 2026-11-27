@@ -1,6 +1,6 @@
 import init, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
-import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -93,11 +93,57 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'chamfer-preview') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const preview = part.preview_chamfer(JSON.stringify(data.step));
+				try {
+					const transfer: Transferable[] = [];
+					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
+						.map(id => ({ id, mesh: readMesh(preview, id, transfer) }));
+					send({ type: 'chamfer-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
+				} finally {
+					preview.free();
+				}
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'chamfer-preview', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'chamfer-frame') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const raw = part.chamfer_frame(JSON.stringify(data.edges), data.tangentChain);
+				const frame = raw ? JSON.parse(raw) as ChamferFrame : null;
+				send({ type: 'chamfer-frame', request, frame });
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'chamfer-frame', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'revolve-preview') {
 		const { request, steps, step } = data;
 		try {
 			await (initialization ??= init());
-			const needsBody = step.support || step.faces.length || step.axis.kind === 'face';
+			const needsBody = step.support || step.faces.length || step.axis.kind !== 'line';
 			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
 			try {
 				const failure = part.failure();
@@ -133,14 +179,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
 			const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : part.failure();
 			const blockedFillets = Array.from(part.blocked_fillets());
-			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique fillet edge.` : undefined;
+			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique edge.` : undefined;
 			const failure = operationFailure ?? data.incomplete ?? edgeFailure;
 			if (!part.has_part()) throw new Error(failure ?? 'No solid was built');
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const baseBodies = previous && previous.revision === data.baseRevision && changed?.kind !== 'fillet' ? previous.bodies : undefined;
-			const changedId = changed && changed.kind !== 'fillet' ? changed.target ?? changed.id : undefined;
+			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer';
+			const baseBodies = previous && previous.revision === data.baseRevision && !isEdgeOp ? previous.bodies : undefined;
+			const changedId = changed && !isEdgeOp ? changed.target ?? changed.id : undefined;
 			const removedId = changed?.kind === 'union' ? changed.source : undefined;
 			const summaries = new Map(baseBodies?.filter(body => body.id !== removedId).map(body => [body.id, body]));
 			if (!baseBodies || changedId !== undefined) {

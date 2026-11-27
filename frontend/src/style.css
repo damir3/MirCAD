@@ -348,6 +348,21 @@
   color: var(--cad-red);
 }
 
+#delete-form {
+  overflow-wrap: anywhere;
+}
+
+#delete-dependency-list {
+  max-height: 160px;
+  margin-top: 6px;
+  padding-inline-start: 20px;
+  overflow-y: auto;
+}
+
+#delete-dependency-list li + li {
+  margin-top: 4px;
+}
+
 .mircad-field {
   width: 65%;
   min-width: 0;
@@ -463,6 +478,8 @@
 
 .mircad-extrude-gizmo,
 .mircad-revolve-gizmo,
+.mircad-chamfer-gizmo,
+.mircad-fillet-gizmo,
 .mircad-revolve-axis {
   position: absolute;
   inset: 0;
@@ -473,38 +490,40 @@
   z-index: 4;
 }
 
-.mircad-revolve-gizmo {
+.mircad-revolve-gizmo,
+.mircad-chamfer-gizmo,
+.mircad-fillet-gizmo {
   z-index: 5;
 }
 
 .mircad-revolve-axis line {
-  stroke: #f4a428;
-  stroke-width: 2.5;
-  stroke-dasharray: 12 4 2 4;
+  stroke: var(--gizmo-axis-stroke, #f4a428);
+  stroke-width: var(--gizmo-axis-width, 2.5);
+  stroke-dasharray: var(--gizmo-axis-dash, 12 4 2 4);
 }
 
 .mircad-revolve-zero {
-  stroke: var(--text-muted);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-  stroke-opacity: 0.65;
+  stroke: var(--gizmo-zero-color, var(--text-muted));
+  stroke-width: var(--gizmo-zero-width, 1);
+  stroke-dasharray: var(--gizmo-zero-dash, 3 3);
+  stroke-opacity: var(--gizmo-zero-opacity, 0.65);
 }
 
 .mircad-revolve-center {
-  fill: var(--bg-surface);
-  stroke: var(--cad-blue);
-  stroke-width: 1.75;
+  fill: var(--gizmo-center-fill, var(--bg-surface));
+  stroke: var(--gizmo-accent, var(--cad-blue));
+  stroke-width: var(--gizmo-center-stroke-width, 1.75);
 }
 
 .mircad-revolve-gizmo.is-cut .mircad-revolve-center {
-  stroke: var(--cad-red);
+  stroke: var(--gizmo-cut, var(--cad-red));
 }
 
 .mircad-taper-track {
   fill: none;
-  stroke: var(--text-muted);
-  stroke-width: 1.5;
-  stroke-opacity: 0.7;
+  stroke: var(--gizmo-track-color, var(--text-muted));
+  stroke-width: var(--gizmo-track-width, 1.5);
+  stroke-opacity: var(--gizmo-track-opacity, 0.7);
 }
 
 .mircad-taper-hit {
@@ -521,54 +540,54 @@
 
 .mircad-taper-sweep {
   fill: none;
-  stroke: var(--cad-blue);
-  stroke-width: 2.5;
+  stroke: var(--gizmo-accent, var(--cad-blue));
+  stroke-width: var(--gizmo-sweep-width, 2.5);
 }
 
 .mircad-extrude-gizmo.is-cut .mircad-taper-sweep,
 .mircad-revolve-gizmo.is-cut .mircad-taper-sweep {
-  stroke: var(--cad-red);
+  stroke: var(--gizmo-cut, var(--cad-red));
 }
 
 .mircad-taper-radial {
-  stroke: var(--cad-blue);
-  stroke-width: 1.25;
-  stroke-dasharray: 4 3;
-  stroke-opacity: 0.75;
+  stroke: var(--gizmo-accent, var(--cad-blue));
+  stroke-width: var(--gizmo-radial-width, 1.25);
+  stroke-dasharray: var(--gizmo-radial-dash, 4 3);
+  stroke-opacity: var(--gizmo-radial-opacity, 0.75);
 }
 
 .mircad-extrude-gizmo.is-cut .mircad-taper-radial,
 .mircad-revolve-gizmo.is-cut .mircad-taper-radial {
-  stroke: var(--cad-red);
+  stroke: var(--gizmo-cut, var(--cad-red));
 }
 
 .mircad-taper-tick {
-  stroke: var(--text-muted);
-  stroke-width: 1.25;
-  stroke-opacity: 0.75;
+  stroke: var(--gizmo-tick-color, var(--text-muted));
+  stroke-width: var(--gizmo-tick-width, 1.25);
+  stroke-opacity: var(--gizmo-tick-opacity, 0.75);
 }
 
 .mircad-taper-tick.medium {
-  stroke: var(--text-secondary);
-  stroke-width: 1.5;
-  stroke-opacity: 0.85;
+  stroke: var(--gizmo-tick-medium-color, var(--text-secondary));
+  stroke-width: var(--gizmo-tick-medium-width, 1.5);
+  stroke-opacity: var(--gizmo-tick-medium-opacity, 0.85);
 }
 
 .mircad-taper-tick.major {
-  stroke: var(--text-secondary);
-  stroke-width: 1.75;
-  stroke-opacity: 0.9;
+  stroke: var(--gizmo-tick-major-color, var(--text-secondary));
+  stroke-width: var(--gizmo-tick-major-width, 1.75);
+  stroke-opacity: var(--gizmo-tick-major-opacity, 0.9);
 }
 
 .mircad-taper-tick.active {
-  stroke: var(--cad-blue);
-  stroke-width: 2.25;
-  stroke-opacity: 1;
+  stroke: var(--gizmo-accent, var(--cad-blue));
+  stroke-width: var(--gizmo-tick-active-width, 2.25);
+  stroke-opacity: var(--gizmo-tick-active-opacity, 1);
 }
 
 .mircad-extrude-gizmo.is-cut .mircad-taper-tick.active,
 .mircad-revolve-gizmo.is-cut .mircad-taper-tick.active {
-  stroke: var(--cad-red);
+  stroke: var(--gizmo-cut, var(--cad-red));
 }
 
 .mircad-taper-handle-hit {
@@ -582,40 +601,40 @@
 }
 
 .mircad-taper-handle {
-  fill: var(--bg-surface);
-  stroke: var(--cad-blue);
-  stroke-width: 2.5;
+  fill: var(--gizmo-handle-fill, var(--bg-surface));
+  stroke: var(--gizmo-accent, var(--cad-blue));
+  stroke-width: var(--gizmo-handle-stroke-width, 2.5);
   transition: r 0.08s ease;
 }
 
 .mircad-taper-handle.active {
-  fill: var(--cad-blue-soft);
+  fill: var(--gizmo-accent-soft, var(--cad-blue-soft));
 }
 
 .mircad-taper-handle.snapped {
-  stroke-width: 3;
+  stroke-width: var(--gizmo-handle-snapped-width, 3);
 }
 
 .mircad-extrude-gizmo.is-cut .mircad-taper-handle,
 .mircad-revolve-gizmo.is-cut .mircad-taper-handle {
-  stroke: var(--cad-red);
+  stroke: var(--gizmo-cut, var(--cad-red));
 }
 
 .mircad-extrude-gizmo.is-cut .mircad-taper-handle.active,
 .mircad-revolve-gizmo.is-cut .mircad-taper-handle.active {
-  fill: var(--cad-red-soft);
+  fill: var(--gizmo-cut-soft, var(--cad-red-soft));
 }
 
 .mircad-gizmo-pill rect {
-  fill: var(--bg-surface);
-  fill-opacity: 0.92;
-  stroke: var(--border-strong);
-  stroke-width: 1;
+  fill: var(--gizmo-pill-fill, var(--bg-surface));
+  fill-opacity: var(--gizmo-pill-fill-opacity, 0.92);
+  stroke: var(--gizmo-pill-stroke, var(--border-strong));
+  stroke-width: var(--gizmo-pill-stroke-width, 1);
 }
 
 .mircad-gizmo-pill text {
-  fill: var(--text-primary);
-  font-size: 11px;
+  fill: var(--gizmo-pill-text, var(--text-primary));
+  font-size: var(--gizmo-pill-font-size, 11px);
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }

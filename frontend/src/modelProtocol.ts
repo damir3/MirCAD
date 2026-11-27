@@ -45,16 +45,57 @@ export function validFilletParameters(parameters: FilletParameters, picks: numbe
 	}
 }
 
+export type FilletCornerType = 'rolling_ball' | 'setback';
+
 export type FilletStep = {
 	kind: 'fillet';
 	id: number;
 	edges: EdgePick[];
 	parameters: FilletParameters;
 	tangentChain: boolean;
+	cornerType?: FilletCornerType;
 };
+
+export type ChamferParameters =
+	| { type: 'equal_distance'; distance: number }
+	| { type: 'two_distances'; distance1: number; distance2: number }
+	| { type: 'distance_angle'; distance: number; angle: number; flip: boolean };
+
+export function validChamferParameters(parameters: ChamferParameters): boolean {
+	const positive = (value: number) => Number.isFinite(value) && value > 0;
+	switch (parameters.type) {
+		case 'equal_distance': return positive(parameters.distance);
+		case 'two_distances': return positive(parameters.distance1) && positive(parameters.distance2);
+		case 'distance_angle':
+			return positive(parameters.distance) && Number.isFinite(parameters.angle)
+				&& parameters.angle > 0 && parameters.angle < 180;
+	}
+}
+
+export type ChamferCornerType = 'miter' | 'chamfer' | 'blend' | 'smooth_blend';
+
+export type ChamferStep = {
+	kind: 'chamfer';
+	id: number;
+	edges: EdgePick[];
+	parameters: ChamferParameters;
+	tangentChain: boolean;
+	cornerType?: ChamferCornerType;
+};
+
+export interface ChamferFrame {
+	origin: Point3;
+	startPoint: Point3;
+	endPoint: Point3;
+	tangent: Point3;
+	dir1: Point3;
+	dir2: Point3;
+	wedge: number;
+}
 export type Point3 = readonly [number, number, number];
 export type RevolveAxis =
 	| { kind: 'line'; a: Point3; b: Point3 }
+	| ({ kind: 'edge' } & EdgePick)
 	| { kind: 'face'; face: FaceKey; intersection?: boolean; boundary?: string };
 
 export interface FaceAxis {
@@ -104,6 +145,7 @@ export type ModelStep =
 		})
 	| RevolutionStep
 	| FilletStep
+	| ChamferStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -120,6 +162,7 @@ export interface BodySummary {
 	faces: ({ key: FaceKey } | null)[];
 	faceAxes: (FaceAxis | null)[];
 	edges: (EdgeKey | null)[];
+	straightEdges: ([Point3, Point3] | null)[];
 }
 
 export interface DisplayBody extends BodySummary {
@@ -224,6 +267,8 @@ export type ModelRequest =
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
+	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
+	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
@@ -232,6 +277,8 @@ export type ModelResult =
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'fillet-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
+	| { type: 'chamfer-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
+	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
 	| { type: 'step'; revision: number; contents: string }

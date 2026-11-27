@@ -1,21 +1,23 @@
 import {
 	BufferAttribute, BufferGeometry, DoubleSide, EdgesGeometry, Group,
 	LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, Path,
-	PerspectiveCamera, Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3,
+	Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { cameraDirectionFrom, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { Point3, SketchPlane } from './modelProtocol';
 import { revolutionAngles, type RevolveDirection } from './project';
 import type { Profile } from './sketchProtocol';
 import { loopToPoints2D, profilesCentroid2D } from './extrudeGizmo';
+import { resolveColor, VIEWPORT_STYLES } from './styles';
 
 export const REVOLVE_TICK_ANGLES = [
 	0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180,
 	195, 210, 225, 240, 255, 270, 285, 300, 315, 330, 345,
 ] as const;
 
-const REVOLVE_RADIUS_PX = 96;
+const REVOLVE_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.revolveRadiusPx;
 const REVOLVE_SNAP_STEP_DEG = 15;
 const REVOLVE_SNAP_THRESHOLD_DEG = 3.5;
 const MIN_POSITIVE_ANGLE = 1;
@@ -334,7 +336,7 @@ function buildRevolvePreviewGeometry(
 export function createRevolveGizmo(
 	host: HTMLElement,
 	scene: Scene,
-	camera: PerspectiveCamera,
+	getCamera: () => ViewportCamera,
 	controls: OrbitControls,
 	callbacks: RevolveGizmoCallbacks,
 ) {
@@ -348,14 +350,16 @@ export function createRevolveGizmo(
 
 	// Instant 60 FPS 3D Revolve Preview mesh (fill + feature edges, matching extrudeGizmo)
 	const previewFillMaterial = new MeshBasicMaterial({
-		transparent: true, opacity: 0.28, depthWrite: false, side: DoubleSide,
+		transparent: true, opacity: VIEWPORT_STYLES.previews.revolve.fillOpacity, depthWrite: false, side: DoubleSide,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
-	const previewEdgeMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false });
+	const previewEdgeMaterial = new LineBasicMaterial({
+		transparent: true, opacity: VIEWPORT_STYLES.previews.revolve.edgeOpacity, depthWrite: false,
+	});
 	const previewMesh = new Mesh(new BufferGeometry(), previewFillMaterial);
 	const previewEdges = new LineSegments(new BufferGeometry(), previewEdgeMaterial);
-	previewMesh.renderOrder = 6;
-	previewEdges.renderOrder = 7;
+	previewMesh.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;
+	previewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
 	const previewGroup = new Group();
 	previewGroup.visible = false;
 	previewGroup.add(previewMesh, previewEdges);
@@ -368,7 +372,7 @@ export function createRevolveGizmo(
 	const sweepArc = svgEl('path', { class: 'mircad-taper-sweep' });
 	const trackHit = svgEl('path', { class: 'mircad-taper-hit' });
 	const zeroLine = svgEl('line', { class: 'mircad-revolve-zero' });
-	const centerDot = svgEl('circle', { class: 'mircad-revolve-center', r: '3' });
+	const centerDot = svgEl('circle', { class: 'mircad-revolve-center', r: String(VIEWPORT_STYLES.gizmos.arc.centerDotRadiusPx) });
 	const ticksGroup = svgEl('g');
 	const ticks = REVOLVE_TICK_ANGLES.map(angle => {
 		const major = angle % 90 === 0;
@@ -382,7 +386,7 @@ export function createRevolveGizmo(
 	function createHandleElements(side: 1 | 2): HandleElements {
 		const radialLine = svgEl('line', { class: `mircad-taper-radial mircad-revolve-radial-${side}` });
 		const handleHit = svgEl('circle', { class: `mircad-taper-handle-hit mircad-revolve-handle-hit-${side}`, r: '16' });
-		const handleDot = svgEl('circle', { class: `mircad-taper-handle mircad-revolve-handle-${side}`, r: '7' });
+		const handleDot = svgEl('circle', { class: `mircad-taper-handle mircad-revolve-handle-${side}`, r: String(VIEWPORT_STYLES.gizmos.arc.handleRadiusPx) });
 		const pillGroup = svgEl('g', { class: `mircad-gizmo-pill mircad-revolve-pill-${side}` });
 		const pillBg = svgEl('rect', { rx: '4', ry: '4' });
 		const pillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
@@ -421,11 +425,11 @@ export function createRevolveGizmo(
 	};
 
 	const raycaster = new Raycaster();
-	const viewDir = new Vector3();
 	const tempVec = new Vector3();
 
 	function applyPreviewColors(theme: Theme): void {
-		const color = state?.isCut ? theme.ui['cad-red'] : theme.canvas.primary;
+		const style = VIEWPORT_STYLES.previews.revolve;
+		const color = resolveColor(state?.isCut ? style.cutColor : style.color, theme);
 		previewFillMaterial.color.set(color);
 		previewEdgeMaterial.color.set(color);
 	}
@@ -463,21 +467,12 @@ export function createRevolveGizmo(
 			return;
 		}
 		previewMesh.geometry = geom;
-		previewEdges.geometry = new EdgesGeometry(geom, 24);
+		previewEdges.geometry = new EdgesGeometry(geom, VIEWPORT_STYLES.previews.revolve.edgeThresholdAngle);
 		previewGroup.visible = true;
 	}
 
-	function worldPerPixelAt(point: Vector3): number {
-		const height = host.clientHeight;
-		if (!height) return 0.1;
-		camera.updateMatrixWorld();
-		camera.getWorldDirection(viewDir);
-		const depth = tempVec.copy(point).sub(camera.position).dot(viewDir);
-		const effective = depth > camera.near ? depth : Math.max(camera.near * 10, camera.position.distanceTo(point));
-		return 2 * effective * Math.tan(Math.PI * camera.fov / 360) / height;
-	}
-
 	function projectPoint(point: Vector3, width: number, height: number): Vector2 | undefined {
+		const camera = getCamera();
 		const cam = tempVec.copy(point).applyMatrix4(camera.matrixWorldInverse);
 		const depth = -cam.z;
 		if (depth < camera.near || depth > camera.far) return undefined;
@@ -486,6 +481,7 @@ export function createRevolveGizmo(
 	}
 
 	function projectSegment(a: Vector3, b: Vector3, width: number, height: number): [Vector2, Vector2] | undefined {
+		const camera = getCamera();
 		const camA = a.clone().applyMatrix4(camera.matrixWorldInverse);
 		const camB = b.clone().applyMatrix4(camera.matrixWorldInverse);
 		const { near, far } = camera;
@@ -621,7 +617,7 @@ export function createRevolveGizmo(
 			el.handleHit.style.display = '';
 			el.handleDot.setAttribute('cx', handleScreen.x.toFixed(1));
 			el.handleDot.setAttribute('cy', handleScreen.y.toFixed(1));
-			el.handleDot.setAttribute('r', isActive ? '8.5' : '7');
+			el.handleDot.setAttribute('r', String(isActive ? VIEWPORT_STYLES.gizmos.arc.activeHandleRadiusPx : VIEWPORT_STYLES.gizmos.arc.handleRadiusPx));
 			el.handleDot.classList.toggle('active', isActive);
 			el.handleDot.classList.toggle('snapped', isSnapped);
 			el.handleDot.style.display = '';
@@ -659,6 +655,7 @@ export function createRevolveGizmo(
 		const height = host.clientHeight;
 		if (!width || !height) return;
 
+		const camera = getCamera();
 		camera.updateMatrixWorld();
 		const centerScreen = projectPoint(basis.center, width, height);
 		if (!centerScreen) {
@@ -666,7 +663,7 @@ export function createRevolveGizmo(
 			return;
 		}
 
-		const wpp = worldPerPixelAt(basis.center);
+		const wpp = worldPerPixelAt(camera, basis.center, height);
 		const radius3D = REVOLVE_RADIUS_PX * wpp;
 		currentRadius3D = radius3D;
 
@@ -789,6 +786,7 @@ export function createRevolveGizmo(
 			((event.clientX - rect.left) / rect.width) * 2 - 1,
 			1 - ((event.clientY - rect.top) / rect.height) * 2,
 		);
+		const camera = getCamera();
 		camera.updateMatrixWorld();
 		raycaster.setFromCamera(ndc, camera);
 		const ro = raycaster.ray.origin;
@@ -811,7 +809,7 @@ export function createRevolveGizmo(
 		const width = host.clientWidth;
 		const height = host.clientHeight;
 		if (!width || !height) return 0;
-		const toCam = camera.position.clone().sub(basis.center);
+		const toCam = cameraDirectionFrom(getCamera(), basis.center);
 		toCam.addScaledVector(basis.axisDir, -toCam.dot(basis.axisDir));
 		if (toCam.lengthSq() < 1e-8) return 0;
 		toCam.normalize();

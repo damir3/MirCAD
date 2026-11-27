@@ -1,0 +1,469 @@
+import {
+	ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial,
+	Quaternion, Raycaster, Scene, SphereGeometry, Vector2, Vector3,
+} from 'three';
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { worldPerPixelAt, type ViewportCamera } from './camera';
+import type { ChamferFrame, FilletParameters } from './modelProtocol';
+import { resolveColor, VIEWPORT_STYLES } from './styles';
+
+const MIN_ARROW_PX = VIEWPORT_STYLES.gizmos.arrow.minLengthPx;
+const MIN_POSITIVE_VALUE = 0.1;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export interface FilletGizmoState {
+	frame: ChamferFrame;
+	parameters: FilletParameters;
+}
+
+export interface FilletGizmoCallbacks {
+	onChange: (parameters: FilletParameters, commit: boolean) => void;
+	requestRender: () => void;
+}
+
+interface ArrowSpec {
+	anchor: Vector3;
+	dir: Vector3;
+	value: number;
+	minValue: number;
+	label: string;
+}
+
+interface ArrowMeshes {
+	side: 1 | 2;
+	material: MeshBasicMaterial;
+	group: Group;
+	anchorDot: Mesh;
+	shaft: Mesh;
+	shaftHit: Mesh;
+	cone: Mesh;
+	coneHit: Mesh;
+}
+
+interface PillElements {
+	group: SVGGElement;
+	bg: SVGRectElement;
+	text: SVGTextElement;
+}
+
+interface PillBox {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	label: string;
+	visible: boolean;
+}
+
+interface ArrowDrag {
+	side: 1 | 2;
+	pointerId: number;
+	anchor: Vector3;
+	dir: Vector3;
+	startValue: number;
+	minValue: number;
+	startT: number;
+}
+
+function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string>): SVGElementTagNameMap[K] {
+	const el = document.createElementNS(SVG_NS, tag);
+	if (attrs) {
+		for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+	}
+	return el;
+}
+
+function formatDistance(distance: number): string {
+	const rounded = Math.round(distance * 100) / 100;
+	return `${Number.isInteger(rounded) ? rounded : Number(rounded.toFixed(2))} mm`;
+}
+
+export function createFilletGizmo(
+	host: HTMLElement,
+	scene: Scene,
+	getCamera: () => ViewportCamera,
+	controls: OrbitControls,
+	callbacks: FilletGizmoCallbacks,
+) {
+	let state: FilletGizmoState | undefined;
+	let hoveredArrow: 1 | 2 | undefined;
+	let arrowDrag: ArrowDrag | undefined;
+	let currentTheme: Theme | undefined;
+
+	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
+	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
+	shaftGeo.translate(0, 0.5, 0);
+	const coneGeo = new ConeGeometry(1, 1, 16);
+	coneGeo.translate(0, 0.5, 0);
+	const dotGeo = new SphereGeometry(1, 14, 10);
+
+	const anchorMaterial = new MeshBasicMaterial({
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+	});
+
+	function makeArrow(side: 1 | 2): ArrowMeshes {
+		const material = new MeshBasicMaterial({
+			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+		});
+		const anchorDot = new Mesh(dotGeo, anchorMaterial);
+		const shaft = new Mesh(shaftGeo, material);
+		const shaftHit = new Mesh(shaftGeo, arrowHitMaterial);
+		const cone = new Mesh(coneGeo, material);
+		const coneHit = new Mesh(coneGeo, arrowHitMaterial);
+		anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
+		shaft.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
+		cone.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoCone;
+		shaftHit.userData.filletArrowSide = side;
+		coneHit.userData.filletArrowSide = side;
+		const group = new Group();
+		group.visible = false;
+		group.add(anchorDot, shaft, shaftHit, cone, coneHit);
+		return { side, material, group, anchorDot, shaft, shaftHit, cone, coneHit };
+	}
+
+	const arrows: Record<1 | 2, ArrowMeshes> = {
+		1: makeArrow(1),
+		2: makeArrow(2),
+	};
+	const arrowRoot = new Group();
+	arrowRoot.visible = false;
+	arrowRoot.add(arrows[1].group, arrows[2].group);
+	scene.add(arrowRoot);
+
+	const svg = svgEl('svg', { class: 'mircad-fillet-gizmo', 'aria-hidden': 'true' });
+
+	function makePill(): PillElements {
+		const group = svgEl('g', { class: 'mircad-gizmo-pill' });
+		const bg = svgEl('rect', { rx: '4', ry: '4' });
+		const text = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
+		group.append(bg, text);
+		group.style.display = 'none';
+		return { group, bg, text };
+	}
+
+	const pills: Record<1 | 2, PillElements> = { 1: makePill(), 2: makePill() };
+	svg.append(pills[2].group, pills[1].group);
+	svg.style.display = 'none';
+	host.append(svg);
+
+	const raycaster = new Raycaster();
+	const upAxis = new Vector3(0, 1, 0);
+	const tempVec = new Vector3();
+	const tempQuat = new Quaternion();
+	const tempTip = new Vector3();
+
+	function applyColors(): void {
+		if (!currentTheme) return;
+		const base = resolveColor(VIEWPORT_STYLES.gizmos.arrow.color, currentTheme);
+		const active = resolveColor(VIEWPORT_STYLES.gizmos.arrow.activeColor, currentTheme);
+		anchorMaterial.color.set(base);
+		arrows[1].material.color.set(hoveredArrow === 1 || arrowDrag?.side === 1 ? active : base);
+		arrows[2].material.color.set(hoveredArrow === 2 || arrowDrag?.side === 2 ? active : base);
+	}
+
+	function setTheme(theme: Theme): void {
+		currentTheme = theme;
+		applyColors();
+	}
+
+	function projectPoint(point: Vector3, width: number, height: number): Vector2 | undefined {
+		const camera = getCamera();
+		const cam = tempVec.copy(point).applyMatrix4(camera.matrixWorldInverse);
+		const depth = -cam.z;
+		if (depth < camera.near || depth > camera.far) return undefined;
+		cam.applyMatrix4(camera.projectionMatrix);
+		return new Vector2((cam.x + 1) * width * 0.5, (1 - cam.y) * height * 0.5);
+	}
+
+	function setPillPosition(el: PillElements, label: string, x: number, y: number): PillBox {
+		el.text.textContent = label;
+		const w = Math.max(38, label.length * 7.2 + 12);
+		const h = 22;
+		el.bg.setAttribute('x', (x - w / 2).toFixed(1));
+		el.bg.setAttribute('y', (y - h / 2).toFixed(1));
+		el.bg.setAttribute('width', w.toFixed(1));
+		el.bg.setAttribute('height', String(h));
+		el.text.setAttribute('x', x.toFixed(1));
+		el.text.setAttribute('y', y.toFixed(1));
+		el.group.style.display = '';
+		return { x, y, w, h, label, visible: true };
+	}
+
+	function arrowSpec(side: 1 | 2): ArrowSpec | undefined {
+		if (!state) return undefined;
+		const { frame, parameters } = state;
+		if (parameters.type === 'constant') {
+			if (side !== 1) return undefined;
+			const value = Number.isFinite(parameters.radius) && parameters.radius > 0 ? parameters.radius : 0;
+			return {
+				anchor: new Vector3(...frame.origin),
+				dir: new Vector3(...frame.dir1).normalize(),
+				value,
+				minValue: MIN_POSITIVE_VALUE,
+				label: `R ${formatDistance(value)}`,
+			};
+		}
+		if (parameters.type === 'chord') {
+			if (side !== 1) return undefined;
+			const value = Number.isFinite(parameters.length) && parameters.length > 0 ? parameters.length : 0;
+			return {
+				anchor: new Vector3(...frame.origin),
+				dir: new Vector3(...frame.dir1).normalize(),
+				value,
+				minValue: MIN_POSITIVE_VALUE,
+				label: formatDistance(value),
+			};
+		}
+		if (parameters.type === 'asymmetric') {
+			const raw = side === 1 ? parameters.offset1 : parameters.offset2;
+			const value = Number.isFinite(raw) && raw > 0 ? raw : 0;
+			const useFirst = (side === 1) !== parameters.flip;
+			const dir = new Vector3(...(useFirst ? frame.dir1 : frame.dir2)).normalize();
+			return {
+				anchor: new Vector3(...frame.origin),
+				dir,
+				value,
+				minValue: MIN_POSITIVE_VALUE,
+				label: `O${side} ${formatDistance(value)}`,
+			};
+		}
+		// variable
+		const raw = side === 1 ? parameters.startRadius : parameters.endRadius;
+		const other = side === 1 ? parameters.endRadius : parameters.startRadius;
+		const value = Number.isFinite(raw) && raw >= 0 ? raw : 0;
+		const minValue = Number.isFinite(other) && other > 0 ? 0 : MIN_POSITIVE_VALUE;
+		const anchor = new Vector3(...(side === 1 ? frame.startPoint : frame.endPoint));
+		return {
+			anchor,
+			dir: new Vector3(...frame.dir1).normalize(),
+			value,
+			minValue,
+			label: `R${side} ${formatDistance(value)}`,
+		};
+	}
+
+	function syncArrow(side: 1 | 2, width: number, height: number): PillBox {
+		const mesh = arrows[side];
+		const pill = pills[side];
+		const spec = arrowSpec(side);
+		if (!spec) {
+			mesh.group.visible = false;
+			pill.group.style.display = 'none';
+			return { x: 0, y: 0, w: 0, h: 0, label: '', visible: false };
+		}
+
+		const wpp = worldPerPixelAt(getCamera(), spec.anchor, height);
+		const anchorScreen = projectPoint(spec.anchor, width, height);
+		const isActive = hoveredArrow === side || arrowDrag?.side === side;
+		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
+		const shaftLen = Math.max(spec.value, MIN_ARROW_PX * wpp);
+		const coneLen = arrowStyle.coneLengthPx * wpp;
+		const coneRad = arrowStyle.coneRadiusPx * wpp;
+		const shaftRad = (isActive ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
+
+		mesh.anchorDot.position.copy(spec.anchor);
+		mesh.anchorDot.scale.setScalar(arrowStyle.anchorRadiusPx * wpp);
+
+		tempQuat.setFromUnitVectors(upAxis, spec.dir);
+		mesh.shaft.position.copy(spec.anchor);
+		mesh.shaft.quaternion.copy(tempQuat);
+		mesh.shaft.scale.set(shaftRad, shaftLen, shaftRad);
+
+		mesh.shaftHit.position.copy(spec.anchor);
+		mesh.shaftHit.quaternion.copy(tempQuat);
+		mesh.shaftHit.scale.set(11 * wpp, shaftLen, 11 * wpp);
+
+		tempTip.copy(spec.anchor).addScaledVector(spec.dir, shaftLen);
+		mesh.cone.position.copy(tempTip);
+		mesh.cone.quaternion.copy(tempQuat);
+		mesh.cone.scale.set(coneRad, coneLen, coneRad);
+
+		mesh.coneHit.position.copy(tempTip);
+		mesh.coneHit.quaternion.copy(tempQuat);
+		mesh.coneHit.scale.set(15 * wpp, coneLen * 1.4, 15 * wpp);
+		mesh.group.visible = true;
+
+		const tipCenter = tempTip.clone().addScaledVector(spec.dir, coneLen);
+		const tipScreen = projectPoint(tipCenter, width, height);
+		if (tipScreen) {
+			let outX = anchorScreen ? tipScreen.x - anchorScreen.x : 1;
+			let outY = anchorScreen ? tipScreen.y - anchorScreen.y : 0;
+			const outLen = Math.hypot(outX, outY);
+			if (outLen > 2) {
+				outX /= outLen;
+				outY /= outLen;
+			} else {
+				outX = 1;
+				outY = 0;
+			}
+			const pillX = tipScreen.x + outX * 26;
+			const pillY = tipScreen.y + outY * 20;
+			return setPillPosition(pill, spec.label, pillX, pillY);
+		}
+		pill.group.style.display = 'none';
+		return { x: 0, y: 0, w: 0, h: 0, label: '', visible: false };
+	}
+
+	function separatePills(a: PillBox, b: PillBox, elB: PillElements): void {
+		if (!a.visible || !b.visible) return;
+		const dx = b.x - a.x;
+		const dy = b.y - a.y;
+		const minDx = (a.w + b.w) * 0.5 + 4;
+		const minDy = (a.h + b.h) * 0.5 + 4;
+		if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
+			const pushY = dy >= 0 ? minDy : -minDy;
+			const nextY = a.y + pushY;
+			b.y = nextY;
+			setPillPosition(elB, b.label, b.x, nextY);
+		}
+	}
+
+	function sync(): void {
+		if (!state) {
+			arrowRoot.visible = false;
+			svg.style.display = 'none';
+			return;
+		}
+		const width = host.clientWidth;
+		const height = host.clientHeight;
+		if (!width || !height) return;
+
+		getCamera().updateMatrixWorld();
+		const pill1 = syncArrow(1, width, height);
+		const pill2 = syncArrow(2, width, height);
+		arrowRoot.visible = true;
+		arrowRoot.updateMatrixWorld(true);
+
+		separatePills(pill1, pill2, pills[2]);
+		svg.style.display = '';
+	}
+
+	function projectRayToAxis(ndc: Vector2, anchor: Vector3, dir: Vector3): number | undefined {
+		const camera = getCamera();
+		camera.updateMatrixWorld();
+		raycaster.setFromCamera(ndc, camera);
+		const ro = raycaster.ray.origin;
+		const rd = raycaster.ray.direction;
+		const w = anchor.clone().sub(ro);
+		const b = dir.dot(rd);
+		const denom = 1 - b * b;
+		if (denom < 1e-4) return undefined;
+		const d = dir.dot(w);
+		const e = rd.dot(w);
+		return (b * e - d) / denom;
+	}
+
+	function hitArrow(ndc: Vector2): 1 | 2 | undefined {
+		if (!state || !arrowRoot.visible) return undefined;
+		sync();
+		const hitMeshes: Mesh[] = [];
+		if (arrows[1].group.visible) hitMeshes.push(arrows[1].coneHit, arrows[1].shaftHit);
+		if (arrows[2].group.visible) hitMeshes.push(arrows[2].coneHit, arrows[2].shaftHit);
+		if (!hitMeshes.length) return undefined;
+		raycaster.setFromCamera(ndc, getCamera());
+		const hit = raycaster.intersectObjects(hitMeshes, false)[0];
+		return hit?.object.userData.filletArrowSide as 1 | 2 | undefined;
+	}
+
+	function setHoveredArrow(side: 1 | 2 | undefined): boolean {
+		if (hoveredArrow === side) return false;
+		hoveredArrow = side;
+		applyColors();
+		sync();
+		return true;
+	}
+
+	function beginArrowDrag(event: PointerEvent, ndc: Vector2): boolean {
+		if (!state) return false;
+		const side = hitArrow(ndc);
+		if (!side) return false;
+		const spec = arrowSpec(side);
+		if (!spec) return false;
+		const startT = projectRayToAxis(ndc, spec.anchor, spec.dir);
+		if (startT === undefined) return false;
+		arrowDrag = {
+			side,
+			pointerId: event.pointerId,
+			anchor: spec.anchor.clone(),
+			dir: spec.dir.clone(),
+			startValue: spec.value,
+			minValue: spec.minValue,
+			startT,
+		};
+		controls.enabled = false;
+		applyColors();
+		sync();
+		return true;
+	}
+
+	function updatedParametersForArrow(side: 1 | 2, value: number): FilletParameters | undefined {
+		if (!state) return undefined;
+		const p = state.parameters;
+		if (p.type === 'constant') return { type: 'constant', radius: value };
+		if (p.type === 'chord') return { type: 'chord', length: value };
+		if (p.type === 'asymmetric') {
+			return side === 1
+				? { type: 'asymmetric', offset1: value, offset2: p.offset2, flip: p.flip }
+				: { type: 'asymmetric', offset1: p.offset1, offset2: value, flip: p.flip };
+		}
+		return side === 1
+			? { type: 'variable', startRadius: value, endRadius: p.endRadius }
+			: { type: 'variable', startRadius: p.startRadius, endRadius: value };
+	}
+
+	function moveArrowDrag(event: PointerEvent, ndc: Vector2): boolean {
+		if (!arrowDrag || !state || event.pointerId !== arrowDrag.pointerId) return false;
+		const t = projectRayToAxis(ndc, arrowDrag.anchor, arrowDrag.dir);
+		if (t === undefined) return true;
+		const raw = arrowDrag.startValue + (t - arrowDrag.startT);
+		const step = event.shiftKey ? 0.1 : 0.5;
+		const snapped = Math.max(arrowDrag.minValue, Math.round(Math.round(raw / step) * step * 1000) / 1000);
+		const next = updatedParametersForArrow(arrowDrag.side, snapped);
+		if (!next) return true;
+		if (JSON.stringify(state.parameters) === JSON.stringify(next)) return true;
+		state.parameters = next;
+		sync();
+		callbacks.onChange(next, false);
+		callbacks.requestRender();
+		return true;
+	}
+
+	function endArrowDrag(event: PointerEvent): boolean {
+		if (!arrowDrag || event.pointerId !== arrowDrag.pointerId) return false;
+		arrowDrag = undefined;
+		controls.enabled = true;
+		applyColors();
+		sync();
+		if (state) callbacks.onChange(state.parameters, true);
+		callbacks.requestRender();
+		return true;
+	}
+
+	function setState(next: FilletGizmoState | undefined): void {
+		state = next ? { frame: next.frame, parameters: { ...next.parameters } } : undefined;
+		if (state) {
+			applyColors();
+		} else {
+			hoveredArrow = undefined;
+			if (arrowDrag) {
+				arrowDrag = undefined;
+				controls.enabled = true;
+			}
+		}
+		sync();
+	}
+
+	return {
+		setState,
+		setTheme,
+		sync,
+		hitArrow,
+		setHoveredArrow,
+		beginArrowDrag,
+		moveArrowDrag,
+		endArrowDrag,
+		isArrowActive: () => hoveredArrow !== undefined || arrowDrag !== undefined,
+		isDragging: () => Boolean(arrowDrag),
+	};
+}

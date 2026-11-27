@@ -5,16 +5,20 @@ use solidcore_ops::blend::tangent_chain;
 use solidcore_ops::boolean::{boolean, union_all, union_copies};
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::offset::draft;
-use solidcore_ops::prism::{PlanarPiece, extrude_planar_regions, planar_edges, region_area};
+use solidcore_ops::prism::{
+    EXTRUDE_TOLERANCE, LoopPlacement, PlanarPiece, extrude_planar_regions, loop_placement,
+    planar_edges, planar_regions_boolean, region_area,
+};
 use solidcore_ops::spline_projection::split_spline;
 use solidcore_ops::sweep::{
     Curve as SweepCurve, DraftCorner, extrude as sweep_extrude, revolve as sweep_revolve,
 };
 use solidcore_ops::{Body, BooleanOp, Error};
-use solidcore_record::brep::{Brep, Curve, Face, Loop, Surface};
+use solidcore_record::brep::{Brep, Curve, Edge, Face, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
-use crate::fillet::FilletParameters;
+use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer_edge_frame};
+use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,7 +41,7 @@ pub enum EdgeKey {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct FilletEdge {
     pub body: u32,
     pub edge: EdgeKey,
@@ -50,6 +54,19 @@ pub struct FilletStep {
     pub edges: Vec<FilletEdge>,
     pub parameters: FilletParameters,
     pub tangent_chain: bool,
+    #[serde(default)]
+    pub corner_type: FilletCornerType,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChamferStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    pub parameters: ChamferParameters,
+    pub tangent_chain: bool,
+    #[serde(default)]
+    pub corner_type: ChamferCornerType,
 }
 
 pub(crate) struct RoundedBody {
@@ -142,6 +159,10 @@ pub enum RevolutionAxis {
         a: Vec3,
         b: Vec3,
     },
+    Edge {
+        body: u32,
+        edge: EdgeKey,
+    },
     Face {
         face: FaceKey,
         #[serde(default)]
@@ -173,6 +194,7 @@ pub enum Step {
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
     Fillet(FilletStep),
+    Chamfer(ChamferStep),
     Union { id: u32, target: u32, source: u32 },
 }
 
@@ -182,6 +204,7 @@ impl Step {
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Fillet(step) => step.id,
+            Self::Chamfer(step) => step.id,
             Self::Union { id, .. } => *id,
         }
     }
@@ -245,6 +268,9 @@ pub struct ProjectedLine {
 
 pub(crate) const MISSING_FILLET_EDGE: &str =
     "The fillet edge is missing or ambiguous. Select an edge again.";
+#[cfg(target_arch = "wasm32")]
+pub(crate) const MISSING_CHAMFER_EDGE: &str =
+    "The chamfer edge is missing or ambiguous. Select an edge again.";
 
 impl Part {
     pub fn build(steps: Vec<Step>) -> Result<Self, String> {
@@ -299,6 +325,46 @@ impl Part {
             results.push(body);
         }
         Ok(Some(results))
+    }
+
+    pub(crate) fn chamfer(&self, step: &ChamferStep) -> Result<Option<Vec<RoundedBody>>, String> {
+        if step.edges.is_empty() {
+            return Err("Select edges to chamfer.".into());
+        }
+        step.parameters.validate()?;
+        let mut groups = std::collections::BTreeMap::<u32, Vec<&EdgeKey>>::new();
+        for pick in &step.edges {
+            let edges = groups.entry(pick.body).or_default();
+            if edges.contains(&&pick.edge) {
+                return Err("An edge can only be selected once.".into());
+            }
+            edges.push(&pick.edge);
+        }
+        let mut results = Vec::with_capacity(groups.len());
+        for (id, edges) in groups {
+            let Some(body) = self.body(id)?.chamfer(step, &edges)? else {
+                return Ok(None);
+            };
+            results.push(body);
+        }
+        Ok(Some(results))
+    }
+
+    pub fn chamfer_frame(
+        &self,
+        edges: &[FilletEdge],
+        tangent_chain_enabled: bool,
+    ) -> Result<Option<ChamferFrame>, String> {
+        let Some(last) = edges.last() else {
+            return Ok(None);
+        };
+        let body = self.body(last.body)?;
+        let same_body: Vec<&EdgeKey> = edges
+            .iter()
+            .filter(|pick| pick.body == last.body)
+            .map(|pick| &pick.edge)
+            .collect();
+        body.chamfer_frame(&same_body, tangent_chain_enabled)
     }
 
     pub(crate) fn body(&self, id: u32) -> Result<&ModelBody, String> {
@@ -394,6 +460,21 @@ impl Part {
                 }
                 return Ok(());
             }
+            Step::Chamfer(step) => {
+                if let Some(results) = self.chamfer(&step)? {
+                    for RoundedBody { body: bevelled, .. } in results {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == bevelled.id)
+                            .unwrap();
+                        *target = bevelled;
+                    }
+                } else {
+                    self.blocked_fillets.push(step.id);
+                }
+                return Ok(());
+            }
             Step::Union { id, target, source } => {
                 if target == source {
                     return Err("Choose two different bodies for Union.".into());
@@ -460,6 +541,7 @@ impl Part {
         if profiles.is_empty() {
             return Err("Choose a sketch profile or a planar face to extrude.".into());
         }
+        let profiles: Vec<Region2> = profiles.into_iter().map(normalize_region).collect();
         let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
         let end = if negative { -step.depth } else { step.depth };
         let normal = cross(plane.x, plane.y);
@@ -503,6 +585,18 @@ impl Part {
         let plane = self.profile_plane(step.support.as_ref(), step.plane, &step.faces)?;
         let (origin, direction) = match step.axis {
             RevolutionAxis::Line { a, b } => (a, b - a),
+            RevolutionAxis::Edge { body, edge } => {
+                let body = self.body(body)?;
+                let (record, _) = body.solid.body.to_record().map_err(at("Read axis edge"))?;
+                let index = body
+                    .edge_keys(&record)
+                    .iter()
+                    .position(|key| key.as_ref() == Some(&edge))
+                    .ok_or("The axis edge is unavailable.")?;
+                let [a, b] = straight_edge_points(&record, &record.edges[index])
+                    .ok_or("Choose a straight edge for the axis.")?;
+                (a, b - a)
+            }
             RevolutionAxis::Face {
                 face,
                 intersection,
@@ -566,6 +660,7 @@ impl Part {
         if profiles.is_empty() {
             return Err("Choose a sketch profile or a planar face to revolve.".into());
         }
+        let profiles: Vec<Region2> = profiles.into_iter().map(normalize_region).collect();
         let radial = cross(axis, normal);
         if profiles
             .iter()
@@ -577,31 +672,35 @@ impl Part {
         }
         let start = step.start_angle.to_radians();
         let sweep = step.sweep_angle.to_radians();
+        let full_turn = step.sweep_angle == 360.0;
         let start_plane = rotate_plane(plane, origin, axis, start);
-        let revolve_loop = |ring: &Loop2| {
-            let curves = ring
-                .segs
-                .iter()
-                .map(|segment| SweepCurve::from_seg2(segment, &start_plane))
-                .collect::<Option<Vec<_>>>()
-                .ok_or("Unsupported curve segment in revolved profile.")?;
-            sweep_revolve(&curves, origin.into(), axis.into(), sweep, true)
-                .map_err(at("Revolve profile"))
-        };
-        let mut solids = Vec::with_capacity(profiles.len());
-        for profile in &profiles {
-            let mut solid = revolve_loop(&profile.outer)?;
-            for hole in &profile.holes {
-                let void = revolve_loop(hole)?;
-                solid = boolean(solid, void, BooleanOp::Subtract)
-                    .map_err(at("Revolve profile hole"))?
-                    .ok_or("The profile hole removes the entire revolution.")?;
+        let build_tool = |sweep_plane: Plane| {
+            let revolve_loop = |ring: &Loop2| {
+                let curves = ring
+                    .segs
+                    .iter()
+                    .map(|segment| SweepCurve::from_seg2(segment, &sweep_plane))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("Unsupported curve segment in revolved profile.")?;
+                sweep_revolve(&curves, origin.into(), axis.into(), sweep, true)
+                    .map_err(at("Revolve profile"))
+            };
+            let mut solids = Vec::with_capacity(profiles.len());
+            for profile in &profiles {
+                let mut solid = revolve_loop(&profile.outer)?;
+                for hole in &profile.holes {
+                    let void = revolve_loop(hole)?;
+                    solid = boolean(solid, void, BooleanOp::Subtract)
+                        .map_err(at("Revolve profile hole"))?
+                        .ok_or("The profile hole removes the entire revolution.")?;
+                }
+                solids.push(solid);
             }
-            solids.push(solid);
-        }
-        let tool = union_all(solids).map_err(at("Combine revolved profiles"))?;
+            union_all(solids).map_err(at("Combine revolved profiles"))
+        };
+        let tool = build_tool(start_plane)?;
         let mut candidates = Vec::new();
-        if step.sweep_angle < 360.0 {
+        if !full_turn {
             candidates.push(("start".into(), start_plane));
             let end = rotate_plane(plane, origin, axis, start + sweep);
             if !coplanar_planes(start_plane, end) {
@@ -660,8 +759,16 @@ impl Part {
                 }
             }
         }
-        let mut body =
-            self.finish_feature(step.id, step.operation, step.target, tool, &candidates)?;
+        let finish =
+            |tool| self.finish_feature(step.id, step.operation, step.target, tool, &candidates);
+        let mut body = finish(tool).or_else(|error| {
+            if !full_turn || matches!(step.operation, Operation::New) {
+                return Err(error);
+            }
+            // A quarter turn relocates the seam of a periodic face while preserving the swept volume.
+            let alternate = rotate_plane(plane, origin, axis, start + std::f64::consts::FRAC_PI_2);
+            build_tool(alternate).and_then(finish).or(Err(error))
+        })?;
         body.name_revolution_faces(step.id, origin, axis, &cylinders, &radial_faces)?;
         Ok(body)
     }
@@ -761,13 +868,71 @@ impl ModelBody {
                 .map_err(at("Find tangent chain"))?
                 .members;
         }
-        let (body, history) = step.parameters.round(base, &record, &order, &indices)?;
+        let (body, history) =
+            step.parameters
+                .round(base, &record, &order, &indices, step.corner_type)?;
         let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
         Ok(Some(RoundedBody {
             body,
             #[cfg(any(test, target_arch = "wasm32"))]
             chain: indices.into_iter().skip(picked).collect(),
         }))
+    }
+
+    fn chamfer(&self, step: &ChamferStep, edges: &[&EdgeKey]) -> Result<Option<RoundedBody>, String> {
+        let base = &self.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read chamfer target"))?;
+        let keys = self.edge_keys(&record);
+        let Some(mut indices) = edges
+            .iter()
+            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let picked = indices.len();
+        if step.tangent_chain {
+            indices = tangent_chain(base, Some(&order), &indices, &[], 1e-3)
+                .map_err(at("Find tangent chain"))?
+                .members;
+        }
+        let (body, history) =
+            step.parameters
+                .bevel(base, &record, &order, &indices, step.corner_type)?;
+        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        Ok(Some(RoundedBody {
+            body,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            chain: indices.into_iter().skip(picked).collect(),
+        }))
+    }
+
+    fn chamfer_frame(
+        &self,
+        edges: &[&EdgeKey],
+        tangent_chain_enabled: bool,
+    ) -> Result<Option<ChamferFrame>, String> {
+        let base = &self.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read chamfer target"))?;
+        let keys = self.edge_keys(&record);
+        let Some(mut indices) = edges
+            .iter()
+            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        if indices.is_empty() {
+            return Ok(None);
+        }
+        let focus_pos = indices.len() - 1;
+        if tangent_chain_enabled {
+            indices = tangent_chain(base, Some(&order), &indices, &[], 1e-3)
+                .map_err(at("Find tangent chain"))?
+                .members;
+        }
+        chamfer_edge_frame(&record, &indices, focus_pos).map(Some)
     }
 
     fn name_revolution_faces(
@@ -1419,12 +1584,34 @@ fn clear_ambiguous_axes(face_axes: &mut [Option<FaceAxis>]) {
     }
 }
 
+pub(crate) fn straight_edge_points(record: &Brep, edge: &Edge) -> Option<[Vec3; 2]> {
+    let [a, b] = edge
+        .vertices
+        .map(|i| Vec3::from(record.vertices[i as usize].point));
+    let direction = unit(b - a)?;
+    let tolerance = record.tolerance.max(1e-7);
+    let on_line = |p: Vec3| {
+        let offset = cross(direction, p - a);
+        dot(offset, offset) <= tolerance * tolerance
+    };
+    let straight = match &edge.curve {
+        Curve::Line { .. } => true,
+        Curve::Spline { points, .. } | Curve::Polyline { points } => {
+            points.iter().all(|p| on_line((*p).into()))
+        }
+        Curve::RationalSpline { homogeneous, .. } => homogeneous
+            .iter()
+            .all(|p| p[3] != 0.0 && on_line(Vec3::new(p[0], p[1], p[2]) / p[3])),
+        _ => false,
+    };
+    straight.then_some([a, b])
+}
+
 fn populate_axis_boundaries(record: &Brep, axes: &mut [Option<FaceAxis>]) {
     let keys: Vec<_> = axes
         .iter()
         .map(|axis| axis.as_ref().map(|axis| axis.key.clone()))
         .collect();
-    let tolerance = record.tolerance.max(1e-7);
     for (index, axis) in axes.iter_mut().enumerate() {
         let Some(axis) = axis.as_mut().filter(|axis| axis.planar) else {
             continue;
@@ -1436,29 +1623,9 @@ fn populate_axis_boundaries(record: &Brep, axes: &mut [Option<FaceAxis>]) {
             };
             for (position, link) in edges.iter().enumerate() {
                 let edge = &record.edges[link.edge as usize];
-                let [a, b] = edge
-                    .vertices
-                    .map(|i| Vec3::from(record.vertices[i as usize].point));
-                let Some(direction) = unit(b - a) else {
+                let Some([a, b]) = straight_edge_points(record, edge) else {
                     continue;
                 };
-                let on_line = |p: Vec3| {
-                    let offset = cross(direction, p - a);
-                    dot(offset, offset) <= tolerance * tolerance
-                };
-                let straight = match &edge.curve {
-                    Curve::Line { .. } => true,
-                    Curve::Spline { points, .. } | Curve::Polyline { points } => {
-                        points.iter().all(|p| on_line((*p).into()))
-                    }
-                    Curve::RationalSpline { homogeneous, .. } => homogeneous
-                        .iter()
-                        .all(|p| p[3] != 0.0 && on_line(Vec3::new(p[0], p[1], p[2]) / p[3])),
-                    _ => false,
-                };
-                if !straight {
-                    continue;
-                }
                 let neighbour = edge
                     .uses
                     .iter()
@@ -1748,6 +1915,92 @@ fn coplanar_planes(a: Plane, b: Plane) -> bool {
     dot(na, nb).abs() > 1.0 - 1e-6 && dot(na, b.origin - a.origin).abs() <= 1e-4
 }
 
+fn region_has_clean_holes(region: &Region2) -> bool {
+    if region.holes.is_empty() {
+        return true;
+    }
+    for (i, hole) in region.holes.iter().enumerate() {
+        if loop_placement(&region.outer, hole, EXTRUDE_TOLERANCE) != Some(LoopPlacement::Inside) {
+            return false;
+        }
+        for other in &region.holes[i + 1..] {
+            if loop_placement(hole, other, EXTRUDE_TOLERANCE) != Some(LoopPlacement::Outside) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn extrude_straight_region(
+    plane: &Plane,
+    region: &Region2,
+    start: f64,
+    end: f64,
+) -> Option<Body> {
+    let height = end - start;
+    if !height.is_finite() || height <= 0.0 {
+        return None;
+    }
+    let normal = unit(cross(plane.x, plane.y))?;
+    let base_plane = Plane {
+        origin: plane.origin + normal * start,
+        ..*plane
+    };
+    let curves: Vec<SweepCurve> = region
+        .loops()
+        .flat_map(|lp| lp.segs.iter())
+        .map(|seg| SweepCurve::from_seg2(seg, &base_plane))
+        .collect::<Option<Vec<_>>>()?;
+    let body = sweep_extrude(
+        &curves,
+        [normal.x, normal.y, normal.z],
+        height,
+        0.0,
+        DraftCorner::Curvature,
+        true,
+    )
+    .ok()?;
+    if body.is_manifold_solid().ok() != Some(true) || body.solid_count().ok() != Some(1) {
+        return None;
+    }
+    Some(body)
+}
+
+fn extrude_straight_regions(
+    plane: &Plane,
+    profiles: &[Region2],
+    start: f64,
+    end: f64,
+) -> Result<Body, String> {
+    if profiles.len() == 1 && region_has_clean_holes(&profiles[0]) {
+        if let Some(body) = extrude_straight_region(plane, &profiles[0], start, end) {
+            return Ok(body);
+        }
+    } else if !profiles.is_empty() {
+        let united = if profiles.len() == 1 {
+            planar_regions_boolean(profiles, profiles, BooleanOp::Union, EXTRUDE_TOLERANCE)
+        } else {
+            planar_regions_boolean(&profiles[..1], &profiles[1..], BooleanOp::Union, EXTRUDE_TOLERANCE)
+        };
+        if let Ok(regions) = united {
+            if !regions.is_empty() {
+                let normalized: Vec<Region2> = regions.into_iter().map(normalize_region).collect();
+                if let Some(solids) = normalized
+                    .iter()
+                    .map(|region| extrude_straight_region(plane, region, start, end))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    if let Ok(body) = union_all(solids) {
+                        return Ok(body);
+                    }
+                }
+            }
+        }
+    }
+    extrude_planar_regions(plane, profiles, start, end).map_err(at("Extrude sketch"))
+}
+
 fn build_single_tapered_tool(
     plane: Plane,
     profile: &Region2,
@@ -1756,8 +2009,12 @@ fn build_single_tapered_tool(
     pull: Vec3,
     draft_rad: f64,
 ) -> Result<Body, String> {
-    let tool = extrude_planar_regions(&plane, std::slice::from_ref(profile), end.min(0.0), end.max(0.0))
-        .map_err(at("Extrude sketch"))?;
+    let tool = extrude_straight_regions(
+        &plane,
+        std::slice::from_ref(profile),
+        end.min(0.0),
+        end.max(0.0),
+    )?;
     let (record, order) = tool.to_record().map_err(at("Read extrusion faces"))?;
     let end_plane = Plane {
         origin: plane.origin + cross(plane.x, plane.y) * end,
@@ -1802,8 +2059,7 @@ fn build_extrusion_tool(
     taper_angle: f64,
 ) -> Result<Body, String> {
     if taper_angle.abs() < 1e-6 {
-        return extrude_planar_regions(&plane, profiles, end.min(0.0), end.max(0.0))
-            .map_err(at("Extrude sketch"));
+        return extrude_straight_regions(&plane, profiles, end.min(0.0), end.max(0.0));
     }
     let draft_rad = -taper_angle.to_radians();
     if profiles.len() == 1 {
@@ -1811,7 +2067,7 @@ fn build_extrusion_tool(
     }
     // Try drafting the combined straight extrusion first (handles overlapping/touching profiles),
     // falling back to per-profile tapered solids united together.
-    if let Ok(tool) = extrude_planar_regions(&plane, profiles, end.min(0.0), end.max(0.0)) {
+    if let Ok(tool) = extrude_straight_regions(&plane, profiles, end.min(0.0), end.max(0.0)) {
         if let Ok((record, order)) = tool.to_record() {
             let end_plane = Plane {
                 origin: plane.origin + cross(plane.x, plane.y) * end,
@@ -1954,6 +2210,77 @@ fn reverse_seg2(seg: Seg2) -> Seg2 {
             p[..count].reverse();
             Seg2::Bezier { n, p }
         }
+    }
+}
+
+fn combine_arcs(a: Seg2, b: Seg2) -> Option<Seg2> {
+    let (
+        Seg2::Arc {
+            center: c1,
+            radius: r1,
+            start: s1,
+            sweep: w1,
+        },
+        Seg2::Arc {
+            center: c2,
+            radius: r2,
+            start: s2,
+            sweep: w2,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    if !w1.is_finite() || !w2.is_finite() || w1 == 0.0 || w2 == 0.0 || (w1 > 0.0) != (w2 > 0.0) {
+        return None;
+    }
+    let tol = r1.max(r2).mul_add(1e-6, 0.0).max(1e-6);
+    if (c1.x - c2.x).hypot(c1.y - c2.y) > tol || (r1 - r2).abs() > tol {
+        return None;
+    }
+    let tau = std::f64::consts::TAU;
+    let diff = (s1 + w1 - s2).rem_euclid(tau);
+    if diff.min(tau - diff) > 1e-5 {
+        return None;
+    }
+    let mut sweep = w1 + w2;
+    if sweep.abs() > tau + 1e-5 {
+        return None;
+    }
+    if (sweep.abs() - tau).abs() <= 1e-5 {
+        sweep = if sweep > 0.0 { tau } else { -tau };
+    }
+    Some(Seg2::Arc {
+        center: c1,
+        radius: r1,
+        start: s1,
+        sweep,
+    })
+}
+
+fn merge_circular_arcs(lp: Loop2) -> Loop2 {
+    let mut merged: Vec<Seg2> = Vec::with_capacity(lp.segs.len());
+    for seg in lp.segs {
+        if let Some(combined) = merged.last().copied().and_then(|prev| combine_arcs(prev, seg)) {
+            *merged.last_mut().unwrap() = combined;
+        } else {
+            merged.push(seg);
+        }
+    }
+    while merged.len() > 1 {
+        let Some(combined) = combine_arcs(*merged.last().unwrap(), merged[0]) else {
+            break;
+        };
+        merged[0] = combined;
+        merged.pop();
+    }
+    Loop2 { segs: merged }
+}
+
+fn normalize_region(region: Region2) -> Region2 {
+    Region2 {
+        outer: merge_circular_arcs(region.outer),
+        holes: region.holes.into_iter().map(merge_circular_arcs).collect(),
     }
 }
 
@@ -2230,6 +2557,7 @@ mod tests {
                             flip,
                         },
                         tangent_chain: true,
+                        corner_type: FilletCornerType::RollingBall,
                     })
                     .unwrap()
                     .unwrap()
@@ -2288,6 +2616,7 @@ mod tests {
                 }],
                 parameters,
                 tangent_chain: false,
+                corner_type: FilletCornerType::RollingBall,
             })
             .unwrap()
             .unwrap()
@@ -2402,6 +2731,7 @@ mod tests {
                 edges: vec![FilletEdge { body: 1, edge }],
                 parameters: FilletParameters::Constant { radius: 1.0 },
                 tangent_chain: true,
+                corner_type: FilletCornerType::RollingBall,
             })
             .unwrap()
             .unwrap()
@@ -2520,6 +2850,7 @@ mod tests {
             edges,
             parameters: FilletParameters::Constant { radius: 0.4 },
             tangent_chain: false,
+            corner_type: FilletCornerType::RollingBall,
         }))
         .unwrap();
         for (body, prior) in part.bodies.iter().zip(volumes) {
@@ -2576,6 +2907,7 @@ mod tests {
                         }],
                         parameters: FilletParameters::Constant { radius: 1.0 },
                         tangent_chain: false,
+                        corner_type: FilletCornerType::RollingBall,
                     }),
                 ])
                 .unwrap();
@@ -2600,6 +2932,7 @@ mod tests {
                     }],
                     parameters: FilletParameters::Constant { radius: 1.0 },
                     tangent_chain: false,
+                    corner_type: FilletCornerType::RollingBall,
                 }),
                 new_solid(4, rectangle(90.0, 90.0, 2.0, 2.0), 2.0),
             ]);
@@ -2727,6 +3060,38 @@ mod tests {
     }
 
     #[test]
+    fn revolves_about_a_straight_body_edge() {
+        let mut part = Part::build(vec![new_solid(1, rectangle(2.0, 0.0, 2.0, 6.0), 3.0)]).unwrap();
+        let body = part.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let axis = record
+            .edges
+            .iter()
+            .zip(body.edge_keys(&record))
+            .find_map(|(edge, key)| {
+                let points = straight_edge_points(&record, edge)?;
+                let on_axis = points
+                    .iter()
+                    .all(|p| (p.x - 2.0).abs() < 1e-7 && (p.z - 3.0).abs() < 1e-7);
+                key.filter(|_| on_axis)
+            })
+            .expect("the left edge of the top face");
+        let mut step = revolution(rectangle(0.0, 0.0, 1.0, 1.0), 0.0, 360.0);
+        step.profiles.clear();
+        step.faces.push(FaceKey {
+            feature: 1,
+            role: "end".into(),
+        });
+        step.axis = RevolutionAxis::Edge {
+            body: 1,
+            edge: axis,
+        };
+        part.apply_step(Step::Revolution(step)).unwrap();
+        let expected = std::f64::consts::PI * 4.0 * 6.0;
+        assert!((part.body(2).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+    }
+
+    #[test]
     fn revolves_a_body_face_about_the_intersection_with_another_face() {
         let mut part = Part::build(vec![new_solid(1, rectangle(2.0, 0.0, 2.0, 6.0), 3.0)]).unwrap();
         let top = FaceKey {
@@ -2794,6 +3159,72 @@ mod tests {
         part.apply_step(Step::Revolution(step)).unwrap();
         let expected = std::f64::consts::PI * 4.0 * 6.0;
         assert!((part.body(2).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+    }
+
+    #[test]
+    fn joins_a_full_revolution_of_a_rounded_body_face() {
+        let mut profile = rectangle(0.0, 0.0, 60.0, 40.0);
+        let mut sides = profile_line_sides(&profile);
+        for (i, side) in sides.iter_mut().enumerate() {
+            side.id = format!("Line-{}", i + 1);
+        }
+        profile
+            .holes
+            .push(Loop2::circle(Vec2::new(18.0, 20.0), 5.0));
+        let mut base = new_solid(2, profile, 12.0);
+        if let Step::Extrusion(step) = &mut base {
+            step.sides = sides;
+        }
+        let face = |role: &str| FaceKey {
+            feature: 2,
+            role: role.into(),
+        };
+        let mut part = Part::build(vec![
+            base,
+            Step::Fillet(FilletStep {
+                id: 3,
+                edges: vec![FilletEdge {
+                    body: 2,
+                    edge: EdgeKey::Faces {
+                        faces: [face("end"), face("side:Line-2")],
+                    },
+                }],
+                parameters: FilletParameters::Constant { radius: 8.0 },
+                tangent_chain: true,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+        ])
+        .unwrap();
+        assert!(part.blocked_fillets.is_empty());
+        let prior_volume = part.body(2).unwrap().solid.volume().unwrap();
+        let profile_face = face("side:Line-3");
+        part.apply_step(Step::Revolution(RevolutionStep {
+            id: 4,
+            support: Some(profile_face.clone()),
+            plane: None,
+            profiles: vec![],
+            faces: vec![profile_face.clone()],
+            axis: RevolutionAxis::Face {
+                face: profile_face,
+                intersection: true,
+                boundary: Some("face:2:side:Line-4".into()),
+            },
+            start_angle: 0.0,
+            sweep_angle: 360.0,
+            profile_sides: vec![],
+            operation: Operation::Join,
+            target: Some(2),
+        }))
+        .unwrap();
+
+        assert_eq!(part.bodies.len(), 1);
+        let result = &part.body(2).unwrap().solid;
+        assert!(result.volume().unwrap() > prior_volume);
+        assert_eq!(
+            result.body.classify_point([-20.0, 40.0, 4.0]).unwrap(),
+            PointClass::Inside
+        );
+        assert!(!result.mesh().unwrap().triangles.is_empty());
     }
 
     #[test]
@@ -3470,5 +3901,527 @@ mod tests {
         let vol = part.body(1).unwrap().solid.volume().unwrap();
         assert!(vol > base_vol);
         assert!(vol < base_vol + straight_add);
+    }
+
+    #[test]
+    fn chamfer_types_build_exact_volumes_and_match_frame_directions() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let base_volume = body.solid.volume().unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let key = body
+            .edge_keys(&record)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, key)| {
+                let on_top_front = record.edges[i].vertices.iter().all(|&j| {
+                    let [_, y, z] = record.vertices[j as usize].point;
+                    y.abs() < 1e-6 && (z - 12.0).abs() < 1e-6
+                });
+                if on_top_front { key } else { None }
+            })
+            .expect("front top edge");
+
+        let pick = FilletEdge {
+            body: 1,
+            edge: key.clone(),
+        };
+        let frame = base.chamfer_frame(&[pick], false).unwrap().unwrap();
+        assert!((frame.origin[0] - 15.0).abs() < 1e-5);
+        assert!(frame.origin[1].abs() < 1e-5);
+        assert!((frame.origin[2] - 12.0).abs() < 1e-5);
+        assert!((frame.wedge - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+
+        let make = |parameters| {
+            base.chamfer(&ChamferStep {
+                id: 2,
+                edges: vec![FilletEdge {
+                    body: 1,
+                    edge: key.clone(),
+                }],
+                parameters,
+                tangent_chain: false,
+                corner_type: ChamferCornerType::Miter,
+            })
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap()
+            .body
+        };
+
+        // Equal distance: removes 0.5 * 2 * 2 * 30 = 60
+        let equal = make(ChamferParameters::EqualDistance { distance: 2.0 });
+        assert!((base_volume - equal.solid.volume().unwrap() - 60.0).abs() < 1e-3);
+        assert!(!equal.solid.mesh().unwrap().triangles.is_empty());
+
+        // Two distances: removes 0.5 * 1 * 3 * 30 = 45, with setback 1 along dir1 and 3 along dir2
+        let two = make(ChamferParameters::TwoDistances {
+            distance1: 1.0,
+            distance2: 3.0,
+        });
+        assert!((base_volume - two.solid.volume().unwrap() - 45.0).abs() < 1e-3);
+        let two_mesh = two.solid.mesh().unwrap();
+        let project_max_setback = |mesh: &solidcore_tess::Mesh, dir: [f64; 3], other_dir: [f64; 3]| {
+            let origin = Vec3::from(frame.origin);
+            let d = Vec3::from(dir);
+            let o = Vec3::from(other_dir);
+            mesh.positions
+                .iter()
+                .filter(|p| {
+                    let delta = **p - origin;
+                    delta.x.abs() < 15.0 + 1e-5 && dot(delta, o).abs() < 1e-5 && dot(delta, d) > 1e-5
+                })
+                .map(|p| dot(*p - origin, d))
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!((project_max_setback(&two_mesh, frame.dir1, frame.dir2) - 1.0).abs() < 1e-4);
+        assert!((project_max_setback(&two_mesh, frame.dir2, frame.dir1) - 3.0).abs() < 1e-4);
+
+        // Distance and angle: 2 mm along primary face, 30° -> second setback = 2 * tan(30°)
+        let expected_d2 = 2.0 * 30.0_f64.to_radians().tan();
+        let expected_removed = 0.5 * 2.0 * expected_d2 * 30.0;
+        for flip in [false, true] {
+            let angled = make(ChamferParameters::DistanceAngle {
+                distance: 2.0,
+                angle: 30.0,
+                flip,
+            });
+            assert!((base_volume - angled.solid.volume().unwrap() - expected_removed).abs() < 1e-3);
+            let mesh = angled.solid.mesh().unwrap();
+            let (primary, secondary) = if flip {
+                (frame.dir2, frame.dir1)
+            } else {
+                (frame.dir1, frame.dir2)
+            };
+            assert!((project_max_setback(&mesh, primary, secondary) - 2.0).abs() < 1e-4);
+            assert!((project_max_setback(&mesh, secondary, primary) - expected_d2).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn chamfer_tangent_chain_keeps_consistent_sides() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let outer = Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, -5.0),
+                    b: Vec2::new(20.0, -5.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::new(20.0, 0.0),
+                    radius: 5.0,
+                    start: -FRAC_PI_2,
+                    sweep: PI,
+                },
+                Seg2::Line {
+                    a: Vec2::new(20.0, 5.0),
+                    b: Vec2::new(0.0, 5.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::ZERO,
+                    radius: 5.0,
+                    start: FRAC_PI_2,
+                    sweep: PI,
+                },
+            ],
+        };
+        let base = Part::build(vec![new_solid(
+            1,
+            Region2 {
+                outer,
+                holes: vec![],
+            },
+            8.0,
+        )])
+        .unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let edge = body
+            .edge_keys(&record)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, key)| {
+                let planar = record.edges[i]
+                    .vertices
+                    .iter()
+                    .all(|&j| (record.vertices[j as usize].point[2] - 8.0).abs() < 1e-6);
+                if planar && matches!(record.edges[i].curve, Curve::Line { .. }) {
+                    key
+                } else {
+                    None
+                }
+            })
+            .expect("top tangent profile edge");
+        let bevelled = base
+            .chamfer(&ChamferStep {
+                id: 2,
+                edges: vec![FilletEdge { body: 1, edge }],
+                parameters: ChamferParameters::TwoDistances {
+                    distance1: 1.0,
+                    distance2: 2.0,
+                },
+                tangent_chain: true,
+                corner_type: ChamferCornerType::Miter,
+            })
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(bevelled.chain.len(), 3);
+        assert!(bevelled.body.solid.volume().unwrap() < body.solid.volume().unwrap());
+        assert!(!bevelled.body.solid.mesh().unwrap().triangles.is_empty());
+    }
+
+    #[test]
+    fn chamfer_corner_types_build_distinct_corner_geometries() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 20.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let base_vol = body.solid.volume().unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let keys = body.edge_keys(&record);
+        // Three edges meeting at corner (40, 30, 20)
+        let corner = [40.0, 30.0, 20.0];
+        let corner_edges: Vec<FilletEdge> = record
+            .edges
+            .iter()
+            .zip(&keys)
+            .filter_map(|(edge, key)| {
+                let touches = edge.vertices.iter().any(|&v| {
+                    let p = record.vertices[v as usize].point;
+                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs() < 1e-6
+                });
+                touches.then(|| FilletEdge {
+                    body: 1,
+                    edge: key.clone().unwrap(),
+                })
+            })
+            .collect();
+        assert_eq!(corner_edges.len(), 3);
+
+        let build = |corner_type: ChamferCornerType| {
+            base.chamfer(&ChamferStep {
+                id: 2,
+                edges: corner_edges.clone(),
+                parameters: ChamferParameters::EqualDistance { distance: 2.0 },
+                tangent_chain: false,
+                corner_type,
+            })
+            .unwrap_or_else(|e| panic!("corner_type {corner_type:?} failed: {e}"))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .body
+        };
+
+        // 1. Miter: 9 faces, removes 174
+        let miter = build(ChamferCornerType::Miter);
+        let miter_vol = miter.solid.volume().unwrap();
+        assert!((base_vol - miter_vol - 174.0).abs() < 1e-3, "miter removed {}", base_vol - miter_vol);
+        assert_eq!(miter.faces.len(), 9);
+        assert!(!miter.solid.mesh().unwrap().triangles.is_empty());
+
+        // 2. Chamfer (Facet): 10 faces (triangular corner), removes 174 + 2/3
+        let facet = build(ChamferCornerType::Chamfer);
+        let facet_vol = facet.solid.volume().unwrap();
+        assert!(
+            (base_vol - facet_vol - (174.0 + 2.0 / 3.0)).abs() < 1e-3,
+            "facet removed {}",
+            base_vol - facet_vol
+        );
+        assert_eq!(facet.faces.len(), 10);
+        assert!(!facet.solid.mesh().unwrap().triangles.is_empty());
+
+        // 3. Blend (Hexagonal flat corner): 10 faces, removes more than Facet (plane u+v+w = 3d = 6)
+        // Volume of pyramid u+v+w < 6 is 6^3/6 = 36, minus 3 outer tips? Wait: u+v+w < 6 minus the 3
+        // chamfer wedges beyond u+v+w=6: let's verify exact closed form!
+        // Compared to facet (u+v+w = 4), moving plane from 4 to 6 removes the frustum between
+        // u+v+w = 4 and u+v+w = 6 inside the corner, strictly more volume than facet.
+        let blend = build(ChamferCornerType::Blend);
+        let blend_vol = blend.solid.volume().unwrap();
+        assert!(blend_vol < facet_vol - 1.0, "blend_vol {blend_vol} vs facet_vol {facet_vol}");
+        assert_eq!(blend.faces.len(), 10);
+        // Check the corner face has 6 edges (a hexagon!)
+        let (blend_rec, _) = blend.solid.body.to_record().unwrap();
+        let hex_face = blend_rec.faces.iter().enumerate().find(|(i, f)| {
+            blend.faces[*i].is_none()
+                && matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. })
+                && f.loops.iter().any(|l| matches!(l, Loop::Edges { edges } if edges.len() == 6))
+        });
+        assert!(hex_face.is_some(), "expected hexagonal corner face in Blend mode");
+        assert!(!blend.solid.mesh().unwrap().triangles.is_empty());
+
+        // 4. Smooth Blend (curved 6-sided setback patch)
+        let smooth = build(ChamferCornerType::SmoothBlend);
+        let smooth_vol = smooth.solid.volume().unwrap();
+        assert!(smooth_vol < miter_vol, "smooth_vol {smooth_vol} vs miter_vol {miter_vol}");
+        assert!(smooth.faces.len() >= 10, "smooth faces {}", smooth.faces.len());
+        let (smooth_rec, _) = smooth.solid.body.to_record().unwrap();
+        let curved_corner = smooth_rec.faces.iter().enumerate().any(|(i, f)| {
+            smooth.faces[i].is_none()
+                && !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. })
+        });
+        assert!(curved_corner, "expected curved corner patch in SmoothBlend mode");
+        assert!(!smooth.solid.mesh().unwrap().triangles.is_empty());
+
+        // Also verify TwoDistances, DistanceAngle, and single-edge across all 4 corner types
+        for corner_type in [
+            ChamferCornerType::Miter,
+            ChamferCornerType::Chamfer,
+            ChamferCornerType::Blend,
+            ChamferCornerType::SmoothBlend,
+        ] {
+            for params in [
+                ChamferParameters::TwoDistances {
+                    distance1: 1.0,
+                    distance2: 2.0,
+                },
+                ChamferParameters::DistanceAngle {
+                    distance: 1.5,
+                    angle: 35.0,
+                    flip: false,
+                },
+            ] {
+                let res = base
+                    .chamfer(&ChamferStep {
+                        id: 2,
+                        edges: corner_edges.clone(),
+                        parameters: params,
+                        tangent_chain: false,
+                        corner_type,
+                    })
+                    .unwrap_or_else(|e| panic!("3-edge {corner_type:?} failed: {e}"))
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                    .body;
+                assert!(!res.solid.mesh().unwrap().triangles.is_empty());
+            }
+            // Single edge (no 3-edge corner) must also succeed cleanly
+            let single = base
+                .chamfer(&ChamferStep {
+                    id: 2,
+                    edges: vec![corner_edges[0].clone()],
+                    parameters: ChamferParameters::EqualDistance { distance: 2.0 },
+                    tangent_chain: false,
+                    corner_type,
+                })
+                .unwrap_or_else(|e| panic!("1-edge {corner_type:?} failed: {e}"))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .body;
+            assert!(!single.solid.mesh().unwrap().triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn fillet_corner_types_build_rolling_ball_and_setback() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 20.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let keys = body.edge_keys(&record);
+        let corner = [40.0, 30.0, 20.0];
+        let corner_edges: Vec<FilletEdge> = record
+            .edges
+            .iter()
+            .zip(&keys)
+            .filter_map(|(edge, key)| {
+                let touches = edge.vertices.iter().any(|&v| {
+                    let p = record.vertices[v as usize].point;
+                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs() < 1e-6
+                });
+                touches.then(|| FilletEdge {
+                    body: 1,
+                    edge: key.clone().unwrap(),
+                })
+            })
+            .collect();
+        assert_eq!(corner_edges.len(), 3);
+
+        // Verify ChamferFrame also returns valid start_point / end_point along the edge
+        let frame = base
+            .chamfer_frame(&corner_edges[..1], false)
+            .expect("chamfer_frame result")
+            .expect("chamfer_frame for fillet gizmo");
+        let span = Vec3::from(frame.end_point) - Vec3::from(frame.start_point);
+        assert!(magnitude(span) > 10.0);
+
+        let build = |parameters: FilletParameters, corner_type: FilletCornerType, edges: Vec<FilletEdge>| {
+            base.fillet(&FilletStep {
+                id: 2,
+                edges,
+                parameters,
+                tangent_chain: false,
+                corner_type,
+            })
+            .unwrap_or_else(|e| panic!("fillet {parameters:?} {corner_type:?} failed: {e}"))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .body
+        };
+
+        // Constant radius: RollingBall (3-sided spherical corner) vs Setback (6-sided setback patch)
+        let rolling = build(
+            FilletParameters::Constant { radius: 2.0 },
+            FilletCornerType::RollingBall,
+            corner_edges.clone(),
+        );
+        let setback = build(
+            FilletParameters::Constant { radius: 2.0 },
+            FilletCornerType::Setback,
+            corner_edges.clone(),
+        );
+        let rolling_vol = rolling.solid.volume().unwrap();
+        let setback_vol = setback.solid.volume().unwrap();
+        assert!(
+            (rolling_vol - setback_vol).abs() > 0.1,
+            "expected distinct volumes: rolling={rolling_vol}, setback={setback_vol}"
+        );
+        assert!(!rolling.solid.mesh().unwrap().triangles.is_empty());
+        assert!(!setback.solid.mesh().unwrap().triangles.is_empty());
+
+        let (setback_rec, _) = setback.solid.body.to_record().unwrap();
+        let has_six_sided_corner = setback_rec.faces.iter().enumerate().any(|(i, f)| {
+            setback.faces[i].is_none()
+                && f.loops
+                    .iter()
+                    .any(|l| matches!(l, Loop::Edges { edges } if edges.len() == 6))
+        });
+        assert!(has_six_sided_corner, "expected 6-sided setback corner face");
+
+        // Chord and Asymmetric on 3-edge corner for both RollingBall and Setback
+        for corner_type in [FilletCornerType::RollingBall, FilletCornerType::Setback] {
+            for params in [
+                FilletParameters::Chord { length: 3.0 },
+                FilletParameters::Asymmetric {
+                    offset1: 1.5,
+                    offset2: 2.5,
+                    flip: false,
+                },
+            ] {
+                let res = build(params, corner_type, corner_edges.clone());
+                assert!(!res.solid.mesh().unwrap().triangles.is_empty());
+            }
+            // Single edge must succeed cleanly in both modes
+            let single = build(
+                FilletParameters::Constant { radius: 2.0 },
+                corner_type,
+                vec![corner_edges[0].clone()],
+            );
+            assert!(!single.solid.mesh().unwrap().triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn extruding_example_box_with_split_circular_hole_produces_single_cylinder_face() {
+        use std::f64::consts::{PI, TAU};
+        let split_hole = Loop2 {
+            segs: vec![
+                Seg2::Arc {
+                    center: Vec2::new(18.0, 20.0),
+                    radius: 5.0,
+                    start: 0.0,
+                    sweep: -PI,
+                },
+                Seg2::Arc {
+                    center: Vec2::new(18.0, 20.0),
+                    radius: 5.0,
+                    start: PI,
+                    sweep: -PI,
+                },
+            ],
+        };
+        let whole_hole = Loop2 {
+            segs: vec![Seg2::Arc {
+                center: Vec2::new(18.0, 20.0),
+                radius: 5.0,
+                start: 0.0,
+                sweep: -TAU,
+            }],
+        };
+        let expected_volume = (60.0 * 40.0 - PI * 25.0) * 12.0;
+        for hole in [split_hole, whole_hole] {
+            let mut profile = rectangle(0.0, 0.0, 60.0, 40.0);
+            profile.holes.push(hole);
+            let part = Part::build(vec![new_solid(1, profile, 12.0)]).unwrap();
+            let body = part.body(1).unwrap();
+            let volume = body.solid.volume().unwrap();
+            assert!((volume - expected_volume).abs() < 1e-3);
+            assert!(body.solid.body.is_manifold_solid().unwrap());
+            assert!(
+                body.solid
+                    .body
+                    .check(solidcore_ops::CheckLevel::Geometry)
+                    .unwrap()
+                    .is_valid()
+            );
+            let (record, _) = body.solid.body.to_record().unwrap();
+            assert_eq!(record.faces.len(), 7, "expected 6 box faces + 1 whole cylinder face");
+            let cylinder_faces = record
+                .faces
+                .iter()
+                .filter(|face| matches!(face.surface, Surface::Cylinder { .. }))
+                .count();
+            assert_eq!(cylinder_faces, 1, "hole wall must be one analytic cylinder face");
+            let circle_edges = record
+                .edges
+                .iter()
+                .filter(|edge| matches!(edge.curve, Curve::Circle { .. }))
+                .count();
+            assert_eq!(circle_edges, 2, "expected one full top rim and one full bottom rim");
+            assert!(part.step().unwrap().contains("CYLINDRICAL_SURFACE"));
+            assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+
+            // Verify filleting and chamfering the single circular rim work cleanly.
+            let top_rim = record
+                .edges
+                .iter()
+                .zip(body.edge_keys(&record))
+                .find_map(|(edge, key)| {
+                    let is_circle = matches!(edge.curve, Curve::Circle { .. });
+                    let on_top = edge
+                        .vertices
+                        .iter()
+                        .all(|&v| (record.vertices[v as usize].point[2] - 12.0).abs() < 1e-6);
+                    (is_circle && on_top).then_some(key).flatten()
+                })
+                .expect("top circular rim edge");
+            let filleted = body
+                .fillet(
+                    &FilletStep {
+                        id: 2,
+                        edges: vec![FilletEdge {
+                            body: 1,
+                            edge: top_rim.clone(),
+                        }],
+                        parameters: FilletParameters::Constant { radius: 1.0 },
+                        tangent_chain: false,
+                        corner_type: FilletCornerType::RollingBall,
+                    },
+                    &[&top_rim],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(filleted.body.solid.volume().unwrap() < volume);
+            let chamfered = body
+                .chamfer(
+                    &ChamferStep {
+                        id: 2,
+                        edges: vec![FilletEdge {
+                            body: 1,
+                            edge: top_rim.clone(),
+                        }],
+                        parameters: ChamferParameters::EqualDistance { distance: 1.0 },
+                        tangent_chain: false,
+                        corner_type: ChamferCornerType::Miter,
+                    },
+                    &[&top_rim],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(chamfered.body.solid.volume().unwrap() < volume);
+        }
     }
 }

@@ -1,0 +1,184 @@
+import { Box2, Box3, MathUtils, Matrix4, OrthographicCamera, PerspectiveCamera, Vector3, type BufferAttribute, type InterleavedBufferAttribute } from 'three';
+
+export type CameraProjection = 'orthographic' | 'perspective';
+export type ViewportCamera = PerspectiveCamera | OrthographicCamera;
+export type FitPositions = BufferAttribute | InterleavedBufferAttribute;
+
+const FIT_FRACTION = 0.9;
+const MIN_HALF_HEIGHT = 0.0005;
+
+export function setOrthographicFrustum(camera: OrthographicCamera, aspect: number, halfHeight: number, x = 0, y = 0): void {
+	camera.left = x - halfHeight * aspect;
+	camera.right = x + halfHeight * aspect;
+	camera.top = y + halfHeight;
+	camera.bottom = y - halfHeight;
+	camera.updateProjectionMatrix();
+}
+
+// The perspective center is expressed as x/depth and y/depth in camera space.
+export function setPerspectiveFrustum(camera: PerspectiveCamera, aspect: number, x: number, y: number): void {
+	const height = 2 * Math.tan(Math.PI * camera.fov / 360) / camera.zoom;
+	camera.setViewOffset(aspect, 1, x / height, -y / height, aspect, 1);
+}
+
+export function fitCamera(camera: ViewportCamera, currentTarget: Vector3, aspect: number, attributes: readonly FitPositions[], scene: Box3): { target: Vector3; planeZ: number } | undefined {
+	const rotation = new Matrix4().makeRotationFromQuaternion(camera.quaternion).transpose();
+	const point = new Vector3();
+	const worldBounds = new Box3();
+	const bounds = new Box3();
+	const vertices = new Float64Array(camera instanceof PerspectiveCamera
+		? attributes.reduce((count, attribute) => count + attribute.count * 3, 0) : 0);
+	let origin: Vector3 | undefined;
+	let length = 0;
+	for (const attribute of attributes) {
+		for (let i = 0; i < attribute.count; i++) {
+			point.fromBufferAttribute(attribute, i);
+			if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(point.z)) continue;
+			origin ??= point.clone();
+			worldBounds.expandByPoint(point);
+			point.sub(origin).applyMatrix4(rotation);
+			bounds.expandByPoint(point);
+			if (vertices.length) {
+				point.toArray(vertices, length);
+				length += 3;
+			}
+		}
+	}
+	if (!origin) return undefined;
+
+	const target = worldBounds.getCenter(new Vector3());
+	const targetOffset = point.copy(target).sub(origin).applyMatrix4(rotation);
+	bounds.min.sub(targetOffset);
+	bounds.max.sub(targetOffset);
+	const size = bounds.getSize(new Vector3());
+	const halfHeight = Math.max(size.x / aspect, size.y) / (2 * FIT_FRACTION);
+	const center = bounds.getCenter(new Vector3());
+	const padding = Math.max(1e-6, size.length() / 1000);
+	const isPoint = halfHeight <= Number.EPSILON * 8 * Math.max(1, Math.abs(center.x / aspect), Math.abs(center.y), size.z);
+	const sceneFrame = scene.clone().translate(target.clone().negate()).applyMatrix4(rotation).union(bounds);
+	let distance: number;
+	if (camera instanceof OrthographicCamera) {
+		distance = Math.max(camera.position.distanceTo(currentTarget), sceneFrame.max.z + 2 * padding);
+		camera.zoom = 1;
+		setOrthographicFrustum(camera, aspect, isPoint ? MIN_HALF_HEIGHT : halfHeight, center.x, center.y);
+	} else {
+		for (let i = 0; i < length; i += 3) {
+			vertices[i] -= targetOffset.x;
+			vertices[i + 1] -= targetOffset.y;
+			vertices[i + 2] -= targetOffset.z;
+		}
+		const halfTan = Math.tan(Math.PI * camera.fov / 360);
+		const projected = new Box2();
+		const projectedHalfHeight = (distance: number): number => {
+			projected.makeEmpty();
+			const { min, max } = projected;
+			for (let i = 0; i < length; i += 3) {
+				const depth = distance - vertices[i + 2];
+				const x = vertices[i] / depth;
+				const y = vertices[i + 1] / depth;
+				min.x = Math.min(min.x, x);
+				min.y = Math.min(min.y, y);
+				max.x = Math.max(max.x, x);
+				max.y = Math.max(max.y, y);
+			}
+			return Math.max((max.x - min.x) / aspect, max.y - min.y) / (2 * FIT_FRACTION);
+		};
+
+		// Search for a dolly distance at the regular FOV. If the target limits
+		// how close the camera can get, use the lens zoom for the remaining fit.
+		let low = Math.max(2 * padding, bounds.max.z + 2 * padding);
+		let high = low;
+		if (isPoint && size.z <= 2 * MIN_HALF_HEIGHT) {
+			high = Math.max(low, camera.position.distanceTo(currentTarget));
+		} else if (projectedHalfHeight(low) > halfTan) {
+			const base = low;
+			let step = Math.max(padding, halfHeight / halfTan);
+			high = base + step;
+			while (projectedHalfHeight(high) > halfTan) {
+				low = high;
+				step *= 2;
+				high = base + step;
+			}
+			for (let i = 0; i < 24; i++) {
+				const mid = (low + high) / 2;
+				if (projectedHalfHeight(mid) > halfTan) low = mid;
+				else high = mid;
+			}
+		}
+		distance = high;
+		const slope = projectedHalfHeight(distance);
+		const { min, max } = projected;
+		const slopeTolerance = Number.EPSILON * 8 * Math.max(1, Math.abs(min.x / aspect), Math.abs(min.y));
+		camera.zoom = halfTan / (slope > slopeTolerance ? slope : MIN_HALF_HEIGHT / (distance - center.z));
+		setPerspectiveFrustum(camera, aspect, (min.x + max.x) / 2, (min.y + max.y) / 2);
+	}
+
+	const closest = distance - sceneFrame.max.z;
+	camera.near = Math.min(padding, (distance - bounds.max.z) / 2, closest > 0 ? closest / 2 : padding);
+	camera.far = Math.max(scene.getSize(point).length() * 100, distance * 4, distance - sceneFrame.min.z + padding);
+	point.set(0, 0, distance).applyQuaternion(camera.quaternion);
+	camera.position.copy(target).add(point);
+	camera.updateProjectionMatrix();
+	camera.updateMatrixWorld();
+	return { target, planeZ: center.z };
+}
+
+export function interpolateCameraFit(camera: ViewportCamera, destination: ViewportCamera, destinationTarget: Vector3, planeZ: number): (t: number, aspect: number) => void {
+	// Interpolate the center and scale on the fit plane so an off-axis dolly
+	// moves smoothly in the viewport as the camera depth changes.
+	const backward = new Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
+	function frameAtPlane(view: ViewportCamera) {
+		const { elements } = view.projectionMatrix;
+		const perspective = view instanceof PerspectiveCamera;
+		const depth = perspective ? Math.max(view.near, view.position.clone().sub(destinationTarget).dot(backward) - planeZ) : 1;
+		return {
+			position: view.position.clone(), depth, near: view.near, far: view.far, zoom: view.zoom,
+			x: (perspective ? elements[8] : -elements[12]) * depth / elements[0],
+			y: (perspective ? elements[9] : -elements[13]) * depth / elements[5],
+			halfHeight: depth / elements[5],
+		};
+	}
+
+	const from = frameAtPlane(camera);
+	const to = frameAtPlane(destination);
+	const { lerp } = MathUtils;
+	return (t, aspect) => {
+		camera.position.copy(from.position).multiplyScalar(1 - t).addScaledVector(to.position, t);
+		camera.near = lerp(from.near, to.near, t);
+		camera.far = lerp(from.far, to.far, t);
+		const x = lerp(from.x, to.x, t);
+		const y = lerp(from.y, to.y, t);
+		const halfHeight = lerp(from.halfHeight, to.halfHeight, t);
+		if (camera instanceof OrthographicCamera) {
+			camera.zoom = lerp(from.zoom, to.zoom, t);
+			setOrthographicFrustum(camera, aspect, halfHeight * camera.zoom, x, y);
+		} else {
+			const depth = lerp(from.depth, to.depth, t);
+			camera.zoom = depth * Math.tan(Math.PI * camera.fov / 360) / halfHeight;
+			setPerspectiveFrustum(camera, aspect, x / depth, y / depth);
+		}
+		camera.updateMatrixWorld();
+	};
+}
+
+const viewDir = new Vector3();
+const tempVec = new Vector3();
+
+export function worldPerPixelAt(camera: ViewportCamera, point: Vector3, viewportHeight: number): number {
+	if (!viewportHeight) return 0.1;
+	camera.updateMatrixWorld();
+	if (camera instanceof OrthographicCamera) {
+		return (camera.top - camera.bottom) / (camera.zoom * viewportHeight);
+	}
+	camera.getWorldDirection(viewDir);
+	const depth = tempVec.copy(point).sub(camera.position).dot(viewDir);
+	const effective = depth > camera.near ? depth : Math.max(camera.near * 10, camera.position.distanceTo(point));
+	return 2 * effective * Math.tan(Math.PI * camera.fov / 360) / (camera.zoom * viewportHeight);
+}
+
+export function cameraDirectionFrom(camera: ViewportCamera, point: Vector3, out = new Vector3()): Vector3 {
+	if (camera instanceof OrthographicCamera) {
+		return camera.getWorldDirection(out).negate();
+	}
+	return out.copy(camera.position).sub(point);
+}

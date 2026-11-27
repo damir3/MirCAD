@@ -97,6 +97,38 @@ function ellipticalArc(
 	});
 }
 
+function combineArcs(a: Segment, b: Segment): Segment | undefined {
+	if (a.type !== 'arc' || b.type !== 'arc') return undefined;
+	if (!Number.isFinite(a.sweep) || !Number.isFinite(b.sweep) || a.sweep === 0 || b.sweep === 0) return undefined;
+	if ((a.sweep > 0) !== (b.sweep > 0)) return undefined;
+	const tol = Math.max(1e-6, Math.max(a.radius, b.radius) * 1e-6);
+	if (Math.hypot(a.center[0] - b.center[0], a.center[1] - b.center[1]) > tol) return undefined;
+	if (Math.abs(a.radius - b.radius) > tol) return undefined;
+	const diff = (((a.start + a.sweep - b.start) % tau) + tau) % tau;
+	if (Math.min(diff, tau - diff) > 1e-5) return undefined;
+	let sweep = a.sweep + b.sweep;
+	if (Math.abs(sweep) > tau + 1e-5) return undefined;
+	if (Math.abs(Math.abs(sweep) - tau) <= 1e-5) sweep = sweep > 0 ? tau : -tau;
+	return { type: 'arc', center: a.center, radius: a.radius, start: a.start, sweep };
+}
+
+function mergeCircularArcs(segs: Segment[]): Segment[] {
+	const merged: Segment[] = [];
+	for (const seg of segs) {
+		const prev = merged[merged.length - 1];
+		const combined = prev ? combineArcs(prev, seg) : undefined;
+		if (combined) merged[merged.length - 1] = combined;
+		else merged.push(seg);
+	}
+	while (merged.length > 1) {
+		const combined = combineArcs(merged[merged.length - 1], merged[0]);
+		if (!combined) break;
+		merged[0] = combined;
+		merged.pop();
+	}
+	return merged;
+}
+
 function readLoop(
 	commands: Float64Array,
 	points: readonly Point2[],
@@ -142,7 +174,8 @@ function readLoop(
 		const b = points[(i + 1) % points.length];
 		return area + a.x * b.y - a.y * b.x;
 	}, 0);
-	return { segs: (signedArea > 0) === outer ? segs : segs.reverse().map(reverse) };
+	const oriented = (signedArea > 0) === outer ? segs : segs.reverse().map(reverse);
+	return { segs: mergeCircularArcs(oriented) };
 }
 
 function findSides(loops: Loop[], lines: GeoSegment[]): NamedSide[] {
@@ -264,18 +297,6 @@ export function connectMirCAD({
 		}
 		send({ type: 'sketcher:show-model' });
 	};
-	const modes = document.createElement('nav');
-	modes.className = 'mircad-mode-switch';
-	modes.setAttribute('aria-label', 'Workspace');
-	modes.innerHTML = `
-    <button id="return-to-model" class="btn-header" type="button" aria-pressed="false">Model</button>
-    <button class="btn-header active" type="button" aria-pressed="true">Sketch</button>
-  `;
-	modes.querySelector('button')!.onclick = finishSketch;
-	const brand = document.querySelector('.brand')!;
-	const modeDivider = document.createElement('div');
-	modeDivider.className = 'header-divider';
-	brand.after(modes, modeDivider);
 	const finishDivider = document.createElement('div');
 	finishDivider.className = 'header-divider';
 	const finishButton = document.createElement('button');

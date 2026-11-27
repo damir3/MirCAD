@@ -1,6 +1,9 @@
-use serde::Deserialize;
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
 use solidcore::blend::chamfer_side::wedge_at_middle;
 use solidcore::blend::fillet_executive::session::FilletSession;
+use solidcore::blend::fillet_geom::p1::FilletCornerType as KernelCornerType;
 use solidcore::blend::fillet_section::section::{GN_THUMBWEIGHT_EQUAL_AREA, GnSectionFsg};
 use solidcore::blend::fillet_solver::FilletSurfaceGenerator;
 use solidcore::geom::attribute::{Attribute, Behavior, ids};
@@ -10,7 +13,7 @@ use solidcore::topology::brep::{StitchAndOrientOptions, stitch_and_orient};
 use solidcore::topology::edgeuse::p1 as edgeuse;
 use solidcore::{Brep, EntityRef, Kernel};
 use solidcore_convert::brep::{to_kernel, to_record};
-use solidcore_ops::blend::{Blend, Corners, blend_ordered, fillet_variable_ordered};
+use solidcore_ops::blend::{Blend, Corners, SetBack, blend_ordered, fillet_variable_ordered};
 use solidcore_ops::history::{Change, FaceHistory, FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::{Body, Order};
 use solidcore_record::Vec3;
@@ -19,7 +22,15 @@ use solidcore_record::brep::{Brep as Record, Curve, Surface};
 use crate::model::at;
 use crate::timeline::{cross, dot, surface_plane};
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilletCornerType {
+    #[default]
+    RollingBall,
+    Setback,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -80,7 +91,9 @@ impl FilletParameters {
         record: &Record,
         order: &Order,
         edges: &[usize],
+        corner_type: FilletCornerType,
     ) -> Result<(Body, History), String> {
+        let use_setback = corner_type == FilletCornerType::Setback;
         if let Self::Asymmetric {
             offset1,
             offset2,
@@ -93,13 +106,25 @@ impl FilletParameters {
                 } else {
                     (offset1, offset2)
                 };
+                let setbacks = if use_setback {
+                    corner_setbacks(record, edges, on_plane * 2.0)
+                } else {
+                    Vec::new()
+                };
                 let scaled = recorded_into(base, order, Made::Plain, || {
                     let (copy, mapped) = base.copy_with_order(order)?;
                     let scale = on_plane / on_wall;
                     if scale != 1.0 {
                         copy.transform(&axial_scale(origin, axis, scale))?;
                     }
-                    round_uniform(&copy, &mapped, edges, Blend::Round, on_plane)?;
+                    round_uniform_with_setbacks(
+                        &copy,
+                        &mapped,
+                        edges,
+                        Blend::Round,
+                        &[on_plane],
+                        &setbacks,
+                    )?;
                     if scale != 1.0 {
                         copy.transform(&axial_scale(origin, axis, 1.0 / scale))?;
                     }
@@ -107,7 +132,8 @@ impl FilletParameters {
                 });
                 return scaled.map_err(at("Asymmetric fillet"));
             }
-            return round_asymmetric(record, edges, [offset1, offset2], flip);
+            let setback = use_setback.then_some(offset1.max(offset2) * 2.0);
+            return round_asymmetric(record, edges, [offset1, offset2], flip, setback);
         }
         if matches!(self, Self::Variable { .. }) && edges.len() != 1 {
             return Err(
@@ -115,14 +141,50 @@ impl FilletParameters {
                     .into(),
             );
         }
+        let setbacks = if use_setback {
+            let base_dist = match self {
+                Self::Constant { radius } => radius * 2.0,
+                Self::Chord { length } => (length / std::f64::consts::SQRT_2) * 2.0,
+                Self::Variable { .. } | Self::Asymmetric { .. } => 0.0,
+            };
+            if base_dist > 0.0 {
+                corner_setbacks(record, edges, base_dist)
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let chord_planar_radii = match self {
+            Self::Chord { length } if !setbacks.is_empty() => {
+                planar_chord_radii(record, edges, length)
+            }
+            _ => None,
+        };
         recorded_into(base, order, Made::Plain, || {
             let (copy, copied_order) = base.copy_with_order(order)?;
             match self {
-                Self::Constant { radius } => {
-                    round_uniform(&copy, &copied_order, edges, Blend::Round, radius)?
-                }
+                Self::Constant { radius } => round_uniform_with_setbacks(
+                    &copy,
+                    &copied_order,
+                    edges,
+                    Blend::Round,
+                    &[radius],
+                    &setbacks,
+                )?,
                 Self::Chord { length } => {
-                    round_uniform(&copy, &copied_order, edges, Blend::Chord, length)?
+                    if let Some(radii) = chord_planar_radii.as_deref() {
+                        round_uniform_with_setbacks(
+                            &copy,
+                            &copied_order,
+                            edges,
+                            Blend::Round,
+                            radii,
+                            &setbacks,
+                        )?;
+                    } else {
+                        round_uniform(&copy, &copied_order, edges, Blend::Chord, &[length], &[])?;
+                    }
                 }
                 Self::Variable {
                     start_radius,
@@ -148,20 +210,138 @@ impl FilletParameters {
     }
 }
 
+fn corner_setbacks(record: &Record, edges: &[usize], distance: f64) -> Vec<SetBack> {
+    let picked: HashSet<usize> = edges.iter().copied().collect();
+    let mut total = vec![0usize; record.vertices.len()];
+    let mut selected = vec![0usize; record.vertices.len()];
+    for (i, edge) in record.edges.iter().enumerate() {
+        for &v in &edge.vertices {
+            let vi = v as usize;
+            total[vi] += 1;
+            if picked.contains(&i) {
+                selected[vi] += 1;
+            }
+        }
+    }
+    (0..record.vertices.len())
+        .filter(|&v| total[v] >= 3 && selected[v] == total[v])
+        .map(|vertex| SetBack { vertex, distance })
+        .collect()
+}
+
+fn planar_chord_radii(record: &Record, edges: &[usize], length: f64) -> Option<Vec<f64>> {
+    let mut face_sign = vec![1.0_f64; record.faces.len()];
+    for shell in &record.shells {
+        if let solidcore_record::brep::Shell::Faces { faces, .. } = shell {
+            for oriented in faces {
+                if let Some(sign) = face_sign.get_mut(oriented.face as usize) {
+                    *sign = if oriented.forward { 1.0 } else { -1.0 };
+                }
+            }
+        }
+    }
+    let mut radii = Vec::with_capacity(edges.len());
+    for &edge_idx in edges {
+        let edge = &record.edges[edge_idx];
+        let [a, b] = edge.uses.as_slice() else {
+            return None;
+        };
+        let fa = a.face as usize;
+        let fb = b.face as usize;
+        let (_, na) = surface_plane(&record.faces[fa].surface)?;
+        let (_, nb) = surface_plane(&record.faces[fb].surface)?;
+        let na = na * face_sign[fa];
+        let nb = nb * face_sign[fb];
+        // Exterior angle between outward face normals equals `pi - wedge`;
+        // half-angle sine equals `cos(wedge / 2)`.
+        let cos_ext = dot(na, nb).clamp(-1.0, 1.0);
+        let sin_half_ext = ((1.0 - cos_ext) * 0.5).max(0.0).sqrt();
+        if sin_half_ext < 1e-6 {
+            return None;
+        }
+        radii.push(length / (2.0 * sin_half_ext));
+    }
+    Some(radii)
+}
+
+fn round_uniform_with_setbacks(
+    body: &Body,
+    order: &Order,
+    edges: &[usize],
+    blend: Blend,
+    sizes: &[f64],
+    initial_setbacks: &[SetBack],
+) -> solidcore_ops::Result<()> {
+    if initial_setbacks.is_empty() {
+        return round_uniform(body, order, edges, blend, sizes, &[]);
+    }
+    let mut setbacks = initial_setbacks.to_vec();
+    for _ in 0..8 {
+        match round_uniform(body, order, edges, blend, sizes, &setbacks) {
+            Ok(()) => return Ok(()),
+            Err(solidcore_ops::Error::SetbackTooShort { vertex, least, .. }) => {
+                let target = least * 1.05;
+                let mut updated = false;
+                if let Some(v) = vertex {
+                    for sb in &mut setbacks {
+                        if sb.vertex == v && sb.distance < target {
+                            sb.distance = target;
+                            updated = true;
+                        }
+                    }
+                } else {
+                    for sb in &mut setbacks {
+                        if sb.distance < target {
+                            sb.distance = target;
+                            updated = true;
+                        }
+                    }
+                }
+                if !updated {
+                    return round_uniform(body, order, edges, blend, sizes, &[]);
+                }
+            }
+            Err(solidcore_ops::Error::SetbackTooLong { vertex, largest }) => {
+                if largest > 0.0 {
+                    let target = largest * 0.95;
+                    let mut updated = false;
+                    for sb in &mut setbacks {
+                        if sb.vertex == vertex && sb.distance > target {
+                            sb.distance = target;
+                            updated = true;
+                        }
+                    }
+                    if !updated {
+                        setbacks.retain(|sb| sb.vertex != vertex);
+                    }
+                } else {
+                    setbacks.retain(|sb| sb.vertex != vertex);
+                }
+            }
+            Err(solidcore_ops::Error::CornerRefused { corner }) if corner < setbacks.len() => {
+                setbacks.remove(corner);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    round_uniform(body, order, edges, blend, sizes, &[])
+}
+
 fn round_uniform(
     body: &Body,
     order: &Order,
     edges: &[usize],
     blend: Blend,
-    size: f64,
+    sizes: &[f64],
+    setbacks: &[SetBack],
 ) -> solidcore_ops::Result<()> {
     blend_ordered(
         body,
         order,
         blend,
         edges,
-        &[size],
-        &[],
+        sizes,
+        setbacks,
         Corners::Filled,
         Default::default(),
     )
@@ -275,6 +455,7 @@ fn round_asymmetric(
     indices: &[usize],
     setbacks: [f64; 2],
     flip: bool,
+    corner_setback: Option<f64>,
 ) -> Result<(Body, History), String> {
     let mut kernel = Kernel::default();
     let (mut body, order) =
@@ -338,9 +519,39 @@ fn round_asymmetric(
     session
         .prepare_per_edge_two_offsets(&kernel, &picked, &first, &second, &[section])
         .map_err(at("Prepare asymmetric fillet"))?;
-    session
-        .do_fillet(&mut kernel)
-        .map_err(at("Asymmetric fillet"))?;
+    if let Some(dist) = corner_setback {
+        let setback_verts = corner_setbacks(record, indices, dist);
+        for sb in &setback_verts {
+            session.add_set_back_vertex(order.vertices[sb.vertex]);
+        }
+        session
+            .create_corners(&kernel, None)
+            .map_err(at("Build asymmetric fillet corners"))?;
+        for id in session
+            .fillet_corners()
+            .map_err(at("Read asymmetric fillet corners"))?
+        {
+            let kind = session
+                .corner(id)
+                .map_err(at("Inspect asymmetric fillet corner"))?
+                .corner_type();
+            if matches!(
+                kind,
+                KernelCornerType::NByNConvex | KernelCornerType::NByNConcave
+            ) {
+                session
+                    .set_corner_setback(id, dist)
+                    .map_err(at("Set asymmetric fillet setback"))?;
+            }
+        }
+        session
+            .do_filleting(&mut kernel, None)
+            .map_err(at("Asymmetric fillet"))?;
+    } else {
+        session
+            .do_fillet(&mut kernel)
+            .map_err(at("Asymmetric fillet"))?;
+    }
     drop(session);
     stitch_and_orient(&mut kernel, &mut body, &StitchAndOrientOptions::default())
         .map_err(at("Close asymmetric fillet"))?;

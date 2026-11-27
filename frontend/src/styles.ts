@@ -1,0 +1,338 @@
+import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import type { DatumAxis } from './modelProtocol';
+
+export type ColorValue = string | ((theme: Theme) => string);
+
+export interface ThemedValue<T> {
+	light: T;
+	dark: T;
+}
+
+export type ThemedColor = ColorValue | ThemedValue<ColorValue>;
+export type ThemedNumber = number | ThemedValue<number>;
+
+function isThemedValue<T>(value: unknown): value is ThemedValue<T> {
+	return typeof value === 'object' && value !== null && 'light' in value && 'dark' in value;
+}
+
+export function resolveColor(spec: ThemedColor, theme: Theme): string {
+	const chosen = isThemedValue<ColorValue>(spec)
+		? (theme.colorScheme === 'dark' ? spec.dark : spec.light)
+		: spec;
+	return typeof chosen === 'function' ? chosen(theme) : chosen;
+}
+
+export function resolveNumber(spec: ThemedNumber, theme: Theme): number {
+	return isThemedValue<number>(spec)
+		? (theme.colorScheme === 'dark' ? spec.dark : spec.light)
+		: spec;
+}
+
+/**
+ * Centralized 3D rendering colors, opacities, and styles for MirCAD.
+ *
+ * Any color field accepts:
+ *  - a fixed color string (`'#ff8533'`),
+ *  - a light/dark pair (`{ light: '#...', dark: '#...' }`),
+ *  - a function of the active theme (`(theme) => theme.canvas.primary`).
+ */
+export const VIEWPORT_STYLES = {
+	scene: {
+		background: (t: Theme) => t.canvas.background,
+	},
+
+	lights: {
+		directional: {
+			color: '#ffffff',
+			intensity: 3.2,
+			position: [-35, -80, 115] as const,
+		},
+		hemisphere: {
+			skyColor: '#f4f9ff',
+			groundColor: '#8296aa',
+			intensity: 2.15,
+		},
+	},
+
+	grid: {
+		centerLineColor: (t: Theme) => t.ui['border-strong'],
+		gridLineColor: (t: Theme) => t.ui['border-color'],
+		zOffset: -0.04,
+	},
+
+	body: {
+		surface: {
+			color: { light: '#8eb3d4', dark: '#557f9e' },
+			roughness: 0.62,
+			metalness: 0,
+		},
+		edges: {
+			color: { light: '#294966', dark: '#a5c6df' },
+			opacity: 0.7,
+			thresholdAngle: 24,
+		},
+		selected: {
+			surfaceColor: (t: Theme) => t.canvas.selected,
+			edgeColor: (t: Theme) => t.canvas.primary,
+		},
+	},
+
+	faces: {
+		hover: {
+			color: { light: '#f3b63f', dark: '#ffdd82' },
+			opacity: 0.48,
+		},
+		selected: {
+			color: { light: '#e5a11b', dark: '#ffcb4f' },
+			opacity: 0.85,
+		},
+		outline: {
+			color: { light: '#704508', dark: '#fff0c4' },
+			linewidth: 2.5,
+			opacity: 1,
+		},
+	},
+
+	edges: {
+		hover: {
+			color: { light: '#ff922b', dark: '#ffb35c' },
+			opacity: 1,
+			linewidth: 4,
+			depthTest: false,
+			alphaToCoverage: false,
+		},
+		selected: {
+			color: { light: '#f06400', dark: '#ff8533' },
+			opacity: 1,
+			/** Opacity of selected edges while Fillet or Chamfer tools are active. */
+			edgeToolOpacity: 0.4,
+			linewidth: 4,
+			depthTest: false,
+			alphaToCoverage: false,
+		},
+	},
+
+	profiles: {
+		idle: {
+			color: { light: '#38bdf8', dark: '#38bdf8' },
+			opacity: 0.22,
+		},
+		hover: {
+			color: { light: '#ff996d', dark: '#ffab86' },
+			opacity: 0.50,
+		},
+		selected: {
+			color: { light: '#ff7639', dark: '#ff854f' },
+			opacity: 0.64,
+		},
+		outline: {
+			color: { light: '#812c16', dark: '#ffd0aa' },
+			linewidth: 2.5,
+			opacity: 1,
+		},
+	},
+
+	sketches: {
+		color: { light: '#5b9bd5', dark: '#5a9bc4' },
+		highlightedColor: { light: '#2c74b3', dark: '#8cc8eb' },
+		lines: {
+			linewidth: 2,
+			highlightedLinewidth: 2,
+			opacity: 0.85,
+			highlightedOpacity: 1,
+		},
+		construction: {
+			linewidth: 1.5,
+			highlightedLinewidth: 2,
+			opacity: 0.65,
+			highlightedOpacity: 0.9,
+			dashSize: 1.6,
+			gapSize: 0.8,
+		},
+		points: {
+			size: 4,
+			highlightedSize: 6,
+			opacity: 0.85,
+		},
+	},
+
+	originPlanes: {
+		sizePx: 200,
+		renderOrder: 20,
+		colors: {
+			XY: (t: Theme) => t.ui['cad-blue'],
+			XZ: (t: Theme) => t.ui['cad-green'],
+			YZ: (t: Theme) => t.ui['cad-red'],
+		} satisfies Record<DatumAxis, ThemedColor>,
+		fillOpacity: {
+			idle: { light: 0.26, dark: 0.30 },
+			hover: { light: 0.46, dark: 0.52 },
+		},
+		outlineOpacity: {
+			idle: 0.78,
+			hover: 1,
+		},
+		label: {
+			opacity: {
+				idle: 0.85,
+				hover: 1,
+			},
+			haloColor: (t: Theme) => t.canvas.background,
+			haloWidth: 10,
+			font: '700 44px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+		},
+	},
+
+	renderOrder: {
+		faceOverlay: 1,
+		bodyEdges: 2,
+		profileIdle: 2,
+		faceOutline: 3,
+		profileHighlighted: 4,
+		revolveFallbackPreview: 4,
+		profileOutline: 5,
+		previewFill: 6,
+		previewEdges: 7,
+		sketchPrimitives: 9,
+		sketchPrimitivesSelected: 10,
+		selectedEdges: 12,
+		hoverEdges: 13,
+		gizmoAnchor: 80,
+		gizmoShaft: 81,
+		gizmoCone: 82,
+	},
+
+	previews: {
+		extrude: {
+			color: (t: Theme) => t.canvas.primary,
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			fillOpacity: 0.28,
+			edgeOpacity: 0.9,
+			edgeThresholdAngle: 24,
+		},
+		revolve: {
+			color: (t: Theme) => t.canvas.primary,
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			fillOpacity: 0.28,
+			edgeOpacity: 0.9,
+			fallbackFillOpacity: 0.36,
+			edgeThresholdAngle: 24,
+		},
+	},
+
+	gizmos: {
+		arrow: {
+			color: (t: Theme) => t.canvas.primary,
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			activeColor: (t: Theme) => t.canvas.selected,
+			opacity: 0.95,
+			minLengthPx: 42,
+			anchorRadiusPx: 3.5,
+			shaftRadiusPx: 1.7,
+			activeShaftRadiusPx: 2.4,
+			coneRadiusPx: 6.5,
+			coneLengthPx: 18,
+		},
+		arc: {
+			taperRadiusPx: 100,
+			revolveRadiusPx: 96,
+			chamferRadiusPx: 96,
+			handleRadiusPx: 7,
+			activeHandleRadiusPx: 8.5,
+			centerDotRadiusPx: 3,
+		},
+		axisOverlay: {
+			stroke: '#f4a428',
+			strokeWidth: 2.5,
+			dashArray: '12 4 2 4',
+		},
+		svg: {
+			accentColor: (t: Theme) => t.ui['cad-blue'],
+			accentSoftColor: (t: Theme) => t.ui['cad-blue-soft'],
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			cutSoftColor: (t: Theme) => t.ui['cad-red-soft'],
+			trackColor: (t: Theme) => t.ui['text-muted'],
+			trackWidth: 1.5,
+			trackOpacity: 0.7,
+			sweepWidth: 2.5,
+			zeroLineColor: (t: Theme) => t.ui['text-muted'],
+			zeroLineWidth: 1,
+			zeroLineOpacity: 0.65,
+			zeroLineDash: '3 3',
+			radialWidth: 1.25,
+			radialOpacity: 0.75,
+			radialDash: '4 3',
+			centerFill: (t: Theme) => t.ui['bg-surface'],
+			centerStrokeWidth: 1.75,
+			tickColor: (t: Theme) => t.ui['text-muted'],
+			tickWidth: 1.25,
+			tickOpacity: 0.75,
+			tickMediumColor: (t: Theme) => t.ui['text-secondary'],
+			tickMediumWidth: 1.5,
+			tickMediumOpacity: 0.85,
+			tickMajorColor: (t: Theme) => t.ui['text-secondary'],
+			tickMajorWidth: 1.75,
+			tickMajorOpacity: 0.9,
+			tickActiveWidth: 2.25,
+			tickActiveOpacity: 1,
+			handleFill: (t: Theme) => t.ui['bg-surface'],
+			handleStrokeWidth: 2.5,
+			handleSnappedStrokeWidth: 3,
+			pillFill: (t: Theme) => t.ui['bg-surface'],
+			pillFillOpacity: 0.92,
+			pillStroke: (t: Theme) => t.ui['border-strong'],
+			pillStrokeWidth: 1,
+			pillTextColor: (t: Theme) => t.ui['text-primary'],
+			pillFontSizePx: 11,
+		},
+	},
+} as const;
+
+export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
+	const { axisOverlay, svg } = VIEWPORT_STYLES.gizmos;
+	const vars: Record<string, string> = {
+		'--gizmo-axis-stroke': resolveColor(axisOverlay.stroke, theme),
+		'--gizmo-axis-width': String(axisOverlay.strokeWidth),
+		'--gizmo-axis-dash': axisOverlay.dashArray,
+		'--gizmo-accent': resolveColor(svg.accentColor, theme),
+		'--gizmo-accent-soft': resolveColor(svg.accentSoftColor, theme),
+		'--gizmo-cut': resolveColor(svg.cutColor, theme),
+		'--gizmo-cut-soft': resolveColor(svg.cutSoftColor, theme),
+		'--gizmo-track-color': resolveColor(svg.trackColor, theme),
+		'--gizmo-track-width': String(svg.trackWidth),
+		'--gizmo-track-opacity': String(svg.trackOpacity),
+		'--gizmo-sweep-width': String(svg.sweepWidth),
+		'--gizmo-zero-color': resolveColor(svg.zeroLineColor, theme),
+		'--gizmo-zero-width': String(svg.zeroLineWidth),
+		'--gizmo-zero-opacity': String(svg.zeroLineOpacity),
+		'--gizmo-zero-dash': svg.zeroLineDash,
+		'--gizmo-radial-width': String(svg.radialWidth),
+		'--gizmo-radial-opacity': String(svg.radialOpacity),
+		'--gizmo-radial-dash': svg.radialDash,
+		'--gizmo-center-fill': resolveColor(svg.centerFill, theme),
+		'--gizmo-center-stroke-width': String(svg.centerStrokeWidth),
+		'--gizmo-tick-color': resolveColor(svg.tickColor, theme),
+		'--gizmo-tick-width': String(svg.tickWidth),
+		'--gizmo-tick-opacity': String(svg.tickOpacity),
+		'--gizmo-tick-medium-color': resolveColor(svg.tickMediumColor, theme),
+		'--gizmo-tick-medium-width': String(svg.tickMediumWidth),
+		'--gizmo-tick-medium-opacity': String(svg.tickMediumOpacity),
+		'--gizmo-tick-major-color': resolveColor(svg.tickMajorColor, theme),
+		'--gizmo-tick-major-width': String(svg.tickMajorWidth),
+		'--gizmo-tick-major-opacity': String(svg.tickMajorOpacity),
+		'--gizmo-tick-active-width': String(svg.tickActiveWidth),
+		'--gizmo-tick-active-opacity': String(svg.tickActiveOpacity),
+		'--gizmo-handle-fill': resolveColor(svg.handleFill, theme),
+		'--gizmo-handle-stroke-width': String(svg.handleStrokeWidth),
+		'--gizmo-handle-snapped-width': String(svg.handleSnappedStrokeWidth),
+		'--gizmo-pill-fill': resolveColor(svg.pillFill, theme),
+		'--gizmo-pill-fill-opacity': String(svg.pillFillOpacity),
+		'--gizmo-pill-stroke': resolveColor(svg.pillStroke, theme),
+		'--gizmo-pill-stroke-width': String(svg.pillStrokeWidth),
+		'--gizmo-pill-text': resolveColor(svg.pillTextColor, theme),
+		'--gizmo-pill-font-size': `${svg.pillFontSizePx}px`,
+	};
+	for (const [key, value] of Object.entries(vars)) {
+		host.style.setProperty(key, value);
+	}
+}
