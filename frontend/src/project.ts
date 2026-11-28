@@ -360,6 +360,7 @@ function readPlane(value: unknown): ProfilePlane {
 		if ((axis !== 'XY' && axis !== 'XZ' && axis !== 'YZ') || typeof offset !== 'number' || !Number.isFinite(offset)) {
 			throw new Error('Invalid sketch plane.');
 		}
+		if (axis === 'XZ' && data.z_up === true) return { axis, offset, z_up: true };
 		return { axis, offset };
 	}
 	const vector = (coordinates: unknown): Point3 => {

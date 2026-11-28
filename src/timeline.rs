@@ -102,6 +102,8 @@ pub enum DatumAxis {
 pub struct DatumPlane {
     pub axis: DatumAxis,
     pub offset: f64,
+    #[serde(default)]
+    pub z_up: bool,
 }
 
 impl DatumPlane {
@@ -114,7 +116,11 @@ impl DatumPlane {
             DatumAxis::Xz => Plane::XZ,
             DatumAxis::Yz => Plane::YZ,
         };
+        // Datum offsets keep their world-axis sign when the sketch axes turn.
         plane.origin = cross(plane.x, plane.y) * self.offset;
+        if matches!(self.axis, DatumAxis::Xz) && self.z_up {
+            plane.y = Vec3::Z;
+        }
         Ok(plane)
     }
 }
@@ -4417,16 +4423,18 @@ mod tests {
             feature: 1,
             role: "end".into(),
         };
-        for (axis, normal, inside) in [
-            (DatumAxis::Xy, Vec3::Z, Vec3::new(3.0, 4.0, 0.0)),
-            (DatumAxis::Xz, Vec3::Y, Vec3::new(3.0, 0.0, -4.0)),
-            (DatumAxis::Yz, Vec3::X, Vec3::new(0.0, 3.0, 4.0)),
+        for (axis, z_up, normal, inside) in [
+            (DatumAxis::Xy, false, Vec3::Z, Vec3::new(3.0, 4.0, 0.0)),
+            (DatumAxis::Xz, false, Vec3::Y, Vec3::new(3.0, 0.0, -4.0)),
+            (DatumAxis::Xz, true, -Vec3::Y, Vec3::new(3.0, 0.0, 4.0)),
+            (DatumAxis::Yz, false, Vec3::X, Vec3::new(0.0, 3.0, 4.0)),
         ] {
             for offset in [-7.5, 19.0] {
+                let origin = if z_up { Vec3::Y } else { normal } * offset;
                 let base = Step::Extrusion(ExtrusionStep {
                     id: 1,
                     support: None,
-                    plane: Some(ProfilePlane::Datum(DatumPlane { axis, offset })),
+                    plane: Some(ProfilePlane::Datum(DatumPlane { axis, offset, z_up })),
                     profile: Some(rectangle(0.0, 0.0, 12.0, 10.0)),
                     depth: 5.0,
                     profiles: vec![],
@@ -4454,7 +4462,7 @@ mod tests {
                 let part = Part::build(vec![base, join]).unwrap();
                 let solid = &part.body(1).unwrap().solid;
                 assert!((solid.volume().unwrap() - 618.0).abs() < 1e-3);
-                let joined = inside + normal * (offset + 6.0);
+                let joined = origin + inside + normal * 6.0;
                 assert_eq!(
                     solid
                         .body
@@ -4463,7 +4471,7 @@ mod tests {
                     PointClass::Inside
                 );
                 let projection = part.face_projection(&end).unwrap();
-                assert_eq!(projection.frame.origin, normal * (offset + 5.0));
+                assert_eq!(projection.frame.origin, origin + normal * 5.0);
                 assert!(!projection.edges.is_empty());
             }
         }
@@ -5589,6 +5597,7 @@ mod tests {
             plane: Some(ProfilePlane::Datum(DatumPlane {
                 axis: DatumAxis::Xy,
                 offset,
+                z_up: false,
             })),
             profile,
         }
@@ -5905,6 +5914,7 @@ mod tests {
         ProfilePlane::Datum(DatumPlane {
             axis: DatumAxis::Xz,
             offset: 0.0,
+            z_up: false,
         })
     }
 

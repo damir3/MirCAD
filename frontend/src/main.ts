@@ -236,17 +236,18 @@ let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
 let bodies: BodySummary[] = [];
 const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
-// Use the same sketch axes and positive normals as Solidcore's named planes.
+// Default axes for saved datum planes and construction references.
 const datumAxes: Record<DatumAxis, Omit<SketchPlane, 'origin'>> = {
 	XY: { x_dir: [1, 0, 0], y_dir: [0, 1, 0] },
 	XZ: { x_dir: [1, 0, 0], y_dir: [0, 0, -1] },
 	YZ: { x_dir: [0, 1, 0], y_dir: [0, 0, 1] },
 };
+const xzUpAxes: Omit<SketchPlane, 'origin'> = { x_dir: datumAxes.XZ.x_dir, y_dir: [0, 0, 1] };
 
-function datumFrame({ axis, offset }: DatumPlane): SketchPlane {
+function datumFrame({ axis, offset, z_up }: DatumPlane): SketchPlane {
 	const origin: SketchPlane['origin'] = axis === 'XY' ? [0, 0, offset]
 		: axis === 'XZ' ? [0, offset, 0] : [offset, 0, 0];
-	return { origin, ...datumAxes[axis] };
+	return { origin, ...(axis === 'XZ' && z_up ? xzUpAxes : datumAxes[axis]) };
 }
 let placements = new Map<number, { support: FaceKey; projection: FaceProjection }>();
 const visibility = {
@@ -1900,7 +1901,8 @@ function selectModelTarget(target: ModelSelectionTarget | undefined): void {
 function pickSketchTarget(target: SketchPickTarget): void {
 	if (tool !== 'sketch' || !editorReady || opening) return;
 	if (target.kind === 'plane') {
-		addSketch(null, { axis: target.axis, offset: 0 });
+		const axis = target.axis;
+		addSketch(null, axis === 'XZ' ? { axis, offset: 0, z_up: true } : { axis, offset: 0 });
 		return;
 	}
 	if (target.kind === 'construction') {

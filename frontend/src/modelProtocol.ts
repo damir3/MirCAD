@@ -111,6 +111,7 @@ export type DatumAxis = 'XY' | 'XZ' | 'YZ';
 export interface DatumPlane {
 	axis: DatumAxis;
 	offset: number;
+	z_up?: true;
 }
 
 export type ProfilePlane = DatumPlane | SketchPlane;
