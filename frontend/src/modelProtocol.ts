@@ -3,8 +3,8 @@ import type { Coordinates, FaceKey, NamedSide, Profile, ProjectedEdge, SketchDra
 
 export type { FaceKey } from './sketchProtocol';
 
-export type Operation = 'new' | 'join' | 'cut';
-export type RevolveOperation = Operation | 'intersect';
+export type Operation = 'new' | 'join' | 'cut' | 'intersect';
+export type RevolveOperation = Operation;
 
 export type EdgeKey =
 	| { faces: [FaceKey, FaceKey] }

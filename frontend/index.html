@@ -162,18 +162,6 @@
                     title="Clear selection" aria-label="Clear selection" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="operation">
-                <span class="inspector-param-label">Operation</span>
-                <select id="operation" class="mircad-field">
-                  <option value="new">New Solid</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                </select>
-              </label>
-              <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
-                <span class="inspector-param-label">Target Body</span>
-                <select id="extrusion-target" class="mircad-field"></select>
-              </label>
               <label class="inspector-param-row" for="depth">
                 <span class="inspector-param-label">Distance</span>
                 <span class="inspector-value-group mircad-unit-input">
@@ -187,6 +175,19 @@
                   <input id="taper-angle" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" required>
                   <span>°</span>
                 </span>
+              </label>
+              <label class="inspector-param-row" for="operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="operation" class="mircad-field">
+                  <option value="new">New Solid</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="extrusion-target" class="mircad-field"></select>
               </label>
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>

@@ -585,7 +585,7 @@ export function readProject(text: string): Project {
 			extruded.add(sketchId);
 		}
 		const operation = feature.operation;
-		if ((operation !== 'new' && operation !== 'join' && operation !== 'cut')
+		if ((operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')
 			|| (legacy && (i === 0 ? operation !== 'new' : operation === 'new'))
 			|| typeof feature.reverse !== 'boolean') throw new Error('Invalid extrusion operation.');
 		let target: number | null = null;

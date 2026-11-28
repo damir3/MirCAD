@@ -5003,4 +5003,55 @@ mod tests {
         })]);
         assert!(coplanar.is_err());
     }
+
+    #[test]
+    fn extrudes_intersect_with_target_body() {
+        // Base box 20x20x10 at [0,20] x [0,20] x [0,10]
+        // Intersecting extrusion 20x20x10 at [10,30] x [0,20] x [0,10] => overlap 10x20x10 = 2000
+        let part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 20.0, 20.0), 10.0),
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: None,
+                plane: None,
+                profile: Some(rectangle(10.0, 0.0, 20.0, 20.0)),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                operation: Operation::Intersect,
+                target: Some(1),
+                reverse: false,
+                sides: vec![],
+            }),
+        ])
+        .unwrap();
+        let vol = part.body(1).unwrap().solid.volume().unwrap();
+        assert!((vol - 2000.0).abs() < 1e-3, "intersect volume={vol}");
+
+        // Reverse intersect from top cap (z=10) downward by 4mm over [5,15] x [5,15] => 10x10x4 = 400
+        let reversed = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 20.0, 20.0), 10.0),
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: Some(FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                }),
+                plane: None,
+                profile: Some(rectangle(5.0, 5.0, 10.0, 10.0)),
+                profiles: vec![],
+                faces: vec![],
+                depth: 4.0,
+                taper_angle: 0.0,
+                operation: Operation::Intersect,
+                target: Some(1),
+                reverse: true,
+                sides: vec![],
+            }),
+        ])
+        .unwrap();
+        let rev_vol = reversed.body(1).unwrap().solid.volume().unwrap();
+        assert!((rev_vol - 400.0).abs() < 1e-3, "reversed intersect volume={rev_vol}");
+    }
 }

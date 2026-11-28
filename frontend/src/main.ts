@@ -317,7 +317,10 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
-	const opLabel = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
+	const opLabel = feature.operation === 'join' ? 'Join'
+		: feature.operation === 'cut' ? 'Cut'
+		: feature.operation === 'intersect' ? 'Intersect'
+		: 'Extrude';
 	return `${opLabel} ${index + 1}`;
 }
 
@@ -3084,6 +3087,7 @@ function extrusionTargets(): number[] {
 
 function setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
 	for (const option of Array.from(operation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+	if (!candidates.length) operation.value = 'new';
 	bodyOptions(extrusionTarget, candidates, target, 'Choose a target');
 }
 
