@@ -56,6 +56,8 @@
                 title="Revolve (R)" aria-label="Revolve" aria-keyshortcuts="R" aria-pressed="false"></button>
               <button id="loft-tool" class="tool-btn" type="button" data-icon="loft"
                 title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false"></button>
+              <button id="sweep-tool" class="tool-btn" type="button" data-icon="sweep"
+                title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -296,6 +298,66 @@
               <div class="mircad-inspector-actions">
                 <button id="loft" class="btn-header primary" type="submit" disabled>Loft</button>
                 <button id="cancel-loft" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="sweep-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sweep"></span>Sweep</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Profiles</span>
+                <span class="mircad-profile-picker">
+                  <button id="sweep-pick-profiles" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select profiles" aria-pressed="false">Select</button>
+                  <button id="sweep-clear-profiles" class="mircad-clear-btn" type="button"
+                    title="Clear profiles" aria-label="Clear profiles" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="sweep-pick-path">Path</label>
+                <span class="mircad-profile-picker">
+                  <button id="sweep-pick-path" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select path" aria-pressed="false">Select</button>
+                  <button id="sweep-clear-path" class="mircad-clear-btn" type="button"
+                    title="Clear path" aria-label="Clear path" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="sweep-chain">
+                <span class="inspector-param-label">Chain Selection</span>
+                <input id="sweep-chain" type="checkbox" checked>
+              </label>
+              <label class="inspector-param-row" for="sweep-orientation">
+                <span class="inspector-param-label">Orientation</span>
+                <select id="sweep-orientation" class="mircad-field">
+                  <option value="parallel">Parallel</option>
+                  <option value="perpendicular">Perpendicular</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="sweep-twist">
+                <span class="inspector-param-label">Twist</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="sweep-twist" class="mircad-field" type="number" min="-1440" max="1440" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="sweep-end-scale">
+                <span class="inspector-param-label">End Scale</span>
+                <input id="sweep-end-scale" class="mircad-field" type="number" min="0.01" max="100" step="any" value="1" required>
+              </label>
+              <label class="inspector-param-row" for="sweep-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="sweep-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="sweep-target-row" class="inspector-param-row" for="sweep-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="sweep-target" class="mircad-field"></select>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="sweep" class="btn-header primary" type="submit" disabled>Sweep</button>
+                <button id="cancel-sweep" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="fillet-settings" class="inspector-card" hidden>

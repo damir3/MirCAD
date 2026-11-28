@@ -7,6 +7,7 @@ mod timeline;
 pub use timeline::{
     ChamferStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep,
     LoftProfile, LoftStep, Operation, Part, ProfilePlane, RevolutionAxis, RevolutionStep, Step,
+    SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
@@ -213,6 +214,22 @@ mod browser {
         pub fn fillet_chain(&self) -> Result<String, JsError> {
             serde_json::to_string(&self.fillet_chain)
                 .map_err(model::at("Write fillet chain"))
+                .map_err(js_error)
+        }
+
+        pub fn edge_tangent_chain(&self, edges: &str) -> Result<String, JsError> {
+            let edges: Vec<crate::FilletEdge> = serde_json::from_str(edges)
+                .map_err(model::at("Read edges"))
+                .map_err(js_error)?;
+            let chains = self
+                .part()?
+                .edge_tangent_chain(&edges)
+                .map_err(js_error)?
+                .into_iter()
+                .map(|(body, indices)| FilletChain { body, indices })
+                .collect::<Vec<_>>();
+            serde_json::to_string(&chains)
+                .map_err(model::at("Write edge tangent chain"))
                 .map_err(js_error)
         }
 

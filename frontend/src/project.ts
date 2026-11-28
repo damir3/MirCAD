@@ -1,5 +1,5 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
-import { sameEdgePick, sketchAxisLines, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation } from './modelProtocol';
+import { sameEdgePick, sketchAxisLines, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -66,6 +66,25 @@ export interface LoftFeature {
 	target: number | null;
 }
 
+export type SweepPathRef =
+	| { kind: 'sketch'; sketch: number; curve: string }
+	| ({ kind: 'edge' } & EdgePick);
+
+export interface SweepFeature {
+	kind: 'sweep';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	sources: ProfileSourceRef[];
+	path: SweepPathRef[];
+	chainSelection: boolean;
+	orientation: SweepOrientation;
+	twist: number;
+	endScale: number;
+	operation: Operation;
+	target: number | null;
+}
+
 export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
 	if (extent === 'full') return { startAngle: 0, sweepAngle: 360 };
 	if (!Number.isFinite(angle)) return;
@@ -95,7 +114,7 @@ export function sketchAxis(state: SketchState | undefined, line: string, project
 }
 
 export function profileSources(feature: ProfileFeature): ProfileSourceRef[] {
-	if (feature.kind === 'revolution' || feature.kind === 'loft') return feature.sources;
+	if (feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep') return feature.sources;
 	if (feature.sources?.length) return feature.sources;
 	if (feature.sketch !== null) return [{ kind: 'sketch', sketch: feature.sketch, region: feature.region }];
 	if (feature.face) return [{ kind: 'face', face: feature.face }];
@@ -114,16 +133,21 @@ export interface UnionFeature {
 export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
 
-export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature;
+export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type Feature = ProfileFeature | UnionFeature | FilletFeature | ChamferFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
-	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft';
+	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
 }
 
 export function featureSketchIds(feature: ProfileFeature): Set<number> {
 	const ids = new Set(profileSources(feature).flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
+	if (feature.kind === 'sweep') {
+		for (const item of feature.path) {
+			if (item.kind === 'sketch') ids.add(item.sketch);
+		}
+	}
 	return ids;
 }
 
@@ -170,7 +194,8 @@ export function planDeletion(project: Project, item: ProjectItem): DeletionPlan 
 		const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
 			? feature.edges.some(edge => removedFeatures.has(edge.body))
 			: (feature.target !== null && removedFeatures.has(feature.target))
-				|| (feature.kind === 'union' && removedFeatures.has(feature.source));
+				|| (feature.kind === 'union' && removedFeatures.has(feature.source))
+				|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && removedFeatures.has(entry.body)));
 		const missingSketch = item.kind === 'sketch' && profile && featureSketchIds(profile).has(item.id);
 		const missingSupport = removedFeatures.size > 0
 			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
@@ -209,6 +234,11 @@ export class FeatureChain {
 		if (feature.kind === 'revolution' && feature.axis.kind === 'edge' && !this.bodies.has(feature.axis.body)) {
 			return `Axis body ${feature.axis.body} is unavailable.`;
 		}
+		if (feature.kind === 'sweep') {
+			const missingEdge = feature.path.find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
+				entry.kind === 'edge' && !this.bodies.has(entry.body));
+			if (missingEdge) return `Path body ${missingEdge.body} is unavailable.`;
+		}
 	}
 
 	add(feature: Feature | ModelStep): void {
@@ -246,6 +276,16 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 		} else {
 			const support = axis.kind === 'face' ? axis.face : project.sketches.find(sketch => sketch.id === axis.sketch)?.support;
 			if (support) keys.push(support);
+		}
+	}
+	if (feature.kind === 'sweep') {
+		for (const item of feature.path) {
+			if (item.kind === 'edge') {
+				keys.push({ feature: item.body, role: '' }, ...edgeSupports(item.edge));
+			} else {
+				const support = project.sketches.find(sketch => sketch.id === item.sketch)?.support;
+				if (support) keys.push(support);
+			}
 		}
 	}
 	return keys;
@@ -495,7 +535,7 @@ export function readProject(text: string): Project {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, cornerType, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);
@@ -514,6 +554,40 @@ export function readProject(text: string): Project {
 				if (src.kind === 'sketch') return { kind: 'sketch', sketch: readSketch(src.sketch), region: region(src.region) };
 				throw new Error('Invalid profile source.');
 			});
+		}
+		if (kind === 'sweep') {
+			if (!sources?.length) throw new Error('Choose a profile for Sweep.');
+			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error('Choose a path for Sweep.');
+			const path: SweepPathRef[] = feature.path.map((entry): SweepPathRef => {
+				const item = object(entry);
+				if (item.kind === 'sketch' && typeof item.curve === 'string') {
+					return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
+				}
+				if (item.kind === 'edge') {
+					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
+				}
+				throw new Error('Invalid Sweep path.');
+			});
+			const chainSelection = feature.chainSelection ?? true;
+			const orientation = feature.orientation ?? 'parallel';
+			const twist = feature.twist ?? 0;
+			const endScale = feature.endScale ?? 1;
+			const operation = feature.operation;
+			if (typeof chainSelection !== 'boolean'
+				|| (orientation !== 'parallel' && orientation !== 'perpendicular')
+				|| typeof twist !== 'number' || !Number.isFinite(twist) || Math.abs(twist) > 1440
+				|| typeof endScale !== 'number' || !Number.isFinite(endScale) || endScale < 0.01 || endScale > 100
+				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {
+				throw new Error('Invalid Sweep parameters.');
+			}
+			if (operation === 'new' && feature.target !== null) throw new Error('A new solid cannot target an existing body.');
+			const target = operation === 'new' ? null : body(feature.target);
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				suppressed, sources, path, chainSelection, orientation, twist, endScale, operation, target,
+			};
 		}
 		if (kind === 'loft') {
 			if (!sources || sources.length < 2) throw new Error('Choose at least two profiles for Loft.');

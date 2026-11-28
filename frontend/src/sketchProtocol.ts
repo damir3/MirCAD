@@ -63,7 +63,9 @@ export interface Region {
 }
 
 export interface SketchPath {
+	id?: string;
 	lineId?: string;
+	segments?: Segment[];
 	points: Coordinates[];
 	construction: boolean;
 }
@@ -108,7 +110,7 @@ export type EditorRequest =
 export type EditorEvent =
 	| { type: 'sketcher:projection-solved'; request: number; state: SketchState }
 	| { type: 'sketcher:projection-error'; request: number; message: string }
-	| { type: 'sketcher:ready' }
+	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }
 	| { type: 'sketcher:theme'; themeId: string }
 	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean }

@@ -225,6 +225,12 @@ export const VIEWPORT_STYLES = {
 			fillOpacity: 0.32,
 			edgeOpacity: 0.9,
 		},
+		sweep: {
+			color: (t: Theme) => t.canvas.primary,
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			fillOpacity: 0.32,
+			edgeOpacity: 0.9,
+		},
 	},
 
 	gizmos: {

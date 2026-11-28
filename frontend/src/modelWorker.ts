@@ -179,6 +179,46 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'sweep-preview') {
+		const { request, steps, step } = data;
+		try {
+			await (initialization ??= init());
+			const needsBody = Boolean(step.support) || step.faces.length > 0
+				|| step.path.some(item => item.kind === 'edge' || item.support !== null);
+			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			try {
+				const failure = part.failure();
+				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
+				const transfer: Transferable[] = [];
+				const mesh = readMesh(part, step.id, transfer);
+				send({ type: 'sweep-preview', request, mesh }, transfer);
+			} finally {
+				part.free();
+			}
+		} catch (error) {
+			send({ type: 'sweep-preview', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'edge-chain') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const chain = JSON.parse(part.edge_tangent_chain(JSON.stringify(data.edges))) as { body: number; indices: number[] }[];
+				send({ type: 'edge-chain', request, chain });
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'edge-chain', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	try {
 		if (data.type === 'export') {
 			if (current?.revision === data.revision) {

@@ -6,13 +6,13 @@ import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
-	Operation, Point3, ProfilePlane, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
-import { faceAxisSegment, sameEdge, sameEdgePick, sketchPoint, validChamferParameters, validFilletParameters } from './modelProtocol';
+	Operation, Point3, ProfilePlane, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
+import { expandSketchTangentChain, faceAxisSegment, sameEdge, sameEdgePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, validChamferParameters, validFilletParameters } from './modelProtocol';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, RevolutionFeature, RevolveDirection, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -43,6 +43,20 @@ const loftProfileList = element<HTMLOListElement>('loft-profile-list');
 const loftOperation = select('loft-operation');
 const loftTarget = select('loft-target');
 const loftTargetRow = element('loft-target-row');
+const sweepTool = button('sweep-tool');
+const sweepSettings = element<HTMLFormElement>('sweep-settings');
+const sweepButton = button('sweep');
+const sweepProfilesBtn = button('sweep-pick-profiles');
+const sweepClearProfiles = button('sweep-clear-profiles');
+const sweepPathBtn = button('sweep-pick-path');
+const sweepClearPath = button('sweep-clear-path');
+const sweepChain = input('sweep-chain');
+const sweepOrientation = select('sweep-orientation');
+const sweepTwist = input('sweep-twist');
+const sweepEndScale = input('sweep-end-scale');
+const sweepOperation = select('sweep-operation');
+const sweepTarget = select('sweep-target');
+const sweepTargetRow = element('sweep-target-row');
 const filletTool = button('fillet-tool');
 const filletSettings = element<HTMLFormElement>('fillet-settings');
 const filletRadiusType = select('fillet-radius-type');
@@ -167,6 +181,7 @@ try {
 		pickFilletEdge,
 		handleChamferChange,
 		handleFilletChange,
+		pickSweepPath,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -210,7 +225,7 @@ let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'fillet' | 'chamfer' | 'sketch' | 'construct' = 'select';
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'sketch' | 'construct' = 'select';
 let pick: BodyPick | undefined;
 let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
@@ -246,6 +261,7 @@ let selectedFeatureId: number | undefined;
 let extrudeFeatureId: number | undefined;
 let revolveFeatureId: number | undefined;
 let loftFeatureId: number | undefined;
+let sweepFeatureId: number | undefined;
 let filletFeature: FilletFeature | undefined;
 let selectedEdges: EdgePick[] = [];
 let filletEdges: EdgePick[] = [];
@@ -291,6 +307,20 @@ let loftPreviewReady = false;
 let loftSelectionActive = false;
 let loftPreviewMesh: ModelMesh | undefined;
 let loftDragIndex: number | undefined;
+let pickingSweepPath = false;
+let sweepPath: SweepPathRef[] = [];
+let sweepOperationManual = false;
+let sweepPreviewRequest = 0;
+let sweepPreviewKey = '';
+let sweepPreviewTimer: number | undefined;
+let sweepPreviewInFlight = false;
+let pendingSweepPreview: { request: number; steps: ModelStep[]; step: SweepStep } | undefined;
+let sweepPreviewReady = false;
+let sweepPreviewMesh: ModelMesh | undefined;
+let sweepSelectionActive = false;
+let sweepEdgeChainRequest = 0;
+let sweepEdgeChainKey = '';
+let sweepEdgeChain: { body: number; indices: number[] }[] = [];
 let profileSelection: ProfileSelectionItem[] = [];
 let extrudeSignedDistance = depth.valueAsNumber;
 let extrudeTaperAngle = 0;
@@ -317,6 +347,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
+	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join'
 		: feature.operation === 'cut' ? 'Cut'
 		: feature.operation === 'intersect' ? 'Intersect'
@@ -597,7 +628,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sketch' | 'fillet' | 'chamfer' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -711,6 +742,7 @@ function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolled
 		}
 		if (tool === 'revolve') setRevolveTargets(revolveTarget.value ? Number(revolveTarget.value) : undefined);
 		if (tool === 'loft') setLoftTargets(loftTarget.value ? Number(loftTarget.value) : undefined);
+		if (tool === 'sweep') setSweepTargets(sweepTarget.value ? Number(sweepTarget.value) : undefined);
 		updateUnion();
 		updateInspector();
 		void rebuild();
@@ -723,6 +755,7 @@ function featureSelected(feature: Feature): boolean {
 	if (feature.kind === 'union') return currentUnion === feature;
 	if (feature.kind === 'revolution' && tool === 'revolve') return revolveFeatureId === feature.id;
 	if (feature.kind === 'loft' && tool === 'loft') return loftFeatureId === feature.id;
+	if (feature.kind === 'sweep' && tool === 'sweep') return sweepFeatureId === feature.id;
 	if (feature.kind === 'extrusion' && tool === 'extrude') return extrudeFeatureId === feature.id;
 	return selectedFeatureId === feature.id;
 }
@@ -731,6 +764,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'extrude') return extrudeFeatureId;
 	if (tool === 'revolve') return revolveFeatureId;
 	if (tool === 'loft') return loftFeatureId;
+	if (tool === 'sweep') return sweepFeatureId;
 	if (tool === 'fillet') return filletFeature?.id;
 	if (tool === 'chamfer') return chamferFeature?.id;
 	return currentUnion?.id;
@@ -751,6 +785,7 @@ function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'extrusion') return tool === 'extrude' && extrudeFeatureId === feature.id;
 	if (feature.kind === 'revolution') return tool === 'revolve' && revolveFeatureId === feature.id;
 	if (feature.kind === 'loft') return tool === 'loft' && loftFeatureId === feature.id;
+	if (feature.kind === 'sweep') return tool === 'sweep' && sweepFeatureId === feature.id;
 	if (feature.kind === 'chamfer') return tool === 'chamfer' && chamferFeature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -766,6 +801,9 @@ function editFeature(feature: Feature): void {
 	} else if (feature.kind === 'loft') {
 		if (tool === 'loft' && loftFeatureId === feature.id) return;
 		beginLoft(feature);
+	} else if (feature.kind === 'sweep') {
+		if (tool === 'sweep' && sweepFeatureId === feature.id) return;
+		beginSweep(feature);
 	} else if (feature.kind === 'fillet') {
 		beginFillet(feature);
 	} else if (feature.kind === 'chamfer') {
@@ -1577,7 +1615,7 @@ function startInlineRename(target = resolveRenameTarget()): void {
 	field.select();
 }
 
-function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | FilletFeature | ChamferFeature): void {
+function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature | FilletFeature | ChamferFeature): void {
 	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !pick && currentId === undefined) return;
 	profileRequestSeq++;
 	selectedFeatureId = feature.id;
@@ -1707,6 +1745,9 @@ function updateFeatureTree(): void {
 			const detail = `${feature.sources.length} profiles`;
 			entry = treeItem(label, 'loft', selected, status ?? detail, editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'sweep') {
+			entry = treeItem(label, 'sweep', selected, status, editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else {
 			const detail = feature.taperAngle ? `${number.format(feature.depth)} mm · ${number.format(feature.taperAngle)}°` : `${number.format(feature.depth)} mm`;
 			entry = treeItem(label, 'extrude', selected, status ?? detail, editAction);
@@ -1764,15 +1805,17 @@ function updateInspector(rebuildFeatures = true): void {
 	const sketch = currentSketch();
 	const body = selectedBody();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = filletTool.disabled = chamferTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = !editorReady || Boolean(opening);
 	const revolving = tool === 'revolve';
 	const lofting = tool === 'loft';
+	const sweeping = tool === 'sweep';
 	const filleting = tool === 'fillet';
 	const chamfering = tool === 'chamfer';
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	revolutionSettings.hidden = !revolving;
 	loftSettings.hidden = !lofting;
+	sweepSettings.hidden = !sweeping;
 	const extruding = tool === 'extrude';
 	const creating = tool === 'sketch';
 	newSketchSettings.hidden = !creating;
@@ -1782,7 +1825,7 @@ function updateInspector(rebuildFeatures = true): void {
 	extrudeProfilesStatus.classList.toggle('empty', count === 0);
 	extrudeClearProfiles.hidden = count === 0;
 	extrude.textContent = currentExtrusion() ? 'Update' : 'Extrude';
-	unionSettings.hidden = constructing || revolving || lofting || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
+	unionSettings.hidden = constructing || revolving || lofting || sweeping || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
 	save.disabled = !editorReady || Boolean(opening) || project.sketches.some(sketch => sketch.snapshot === undefined);
 	const key = pickedFace();
 	reattach.disabled = Boolean(opening);
@@ -1792,11 +1835,11 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [filletTool, filleting], [chamferTool, chamfering], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -1816,6 +1859,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncExtrudeGizmo();
 	syncRevolve();
 	syncLoft();
+	syncSweep();
 	syncFillet();
 	syncChamfer();
 	refreshConstruction();
@@ -1869,6 +1913,7 @@ function pickSketchTarget(target: SketchPickTarget): void {
 function profileFeatureId(): number | undefined {
 	if (tool === 'revolve') return revolveFeatureId;
 	if (tool === 'loft') return loftFeatureId;
+	if (tool === 'sweep') return sweepFeatureId;
 	return extrudeFeatureId;
 }
 
@@ -1902,6 +1947,8 @@ function setDefaultsForFirstSketchProfilePick(preferredBodyId: number | undefine
 		setDefaultsForFirstExtrudePick(preferredBodyId);
 	} else if (tool === 'loft') {
 		if (loftFeatureId === undefined && !loftOperationManual) setLoftTargets(preferredBodyId);
+	} else if (tool === 'sweep') {
+		if (sweepFeatureId === undefined && !sweepOperationManual) setSweepTargets(preferredBodyId);
 	} else if (revolveFeatureId === undefined && !revolveOperationManual) {
 		setRevolveTargets(preferredBodyId);
 	}
@@ -1938,7 +1985,7 @@ function addSketchProfiles(sketchId: number, selection: SketchRegionSelection): 
 }
 
 async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
-	if ((tool !== 'extrude' && tool !== 'revolve' && tool !== 'loft') || !editorReady || opening) return;
+	if ((tool !== 'extrude' && tool !== 'revolve' && tool !== 'loft' && tool !== 'sweep') || !editorReady || opening) return;
 	const activeTool = tool;
 	const seq = ++profileRequestSeq;
 	if (target.kind === 'profile') {
@@ -1954,7 +2001,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 	const body = bodies.find(entry => entry.id === target.pick.body);
 	const axis = target.pick.face === undefined ? undefined : body?.faceAxes[target.pick.face];
 	const key = target.pick.face === undefined ? undefined
-		: body?.faces[target.pick.face]?.key ?? ((activeTool === 'revolve' || activeTool === 'loft') && axis?.planar ? axis.key : undefined);
+		: body?.faces[target.pick.face]?.key ?? ((activeTool === 'revolve' || activeTool === 'loft' || activeTool === 'sweep') && axis?.planar ? axis.key : undefined);
 	if (!body || !key) {
 		show('Select a sketch profile or a planar face.', true);
 		return;
@@ -1966,6 +2013,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 		profileSelection.splice(existingIndex, 1);
 		if (activeTool === 'revolve' && wasFirstFace) setRevolveProfileDefaults();
 		else if (activeTool === 'loft' && wasFirstFace) setLoftProfileDefaults();
+		else if (activeTool === 'sweep' && wasFirstFace) setSweepProfileDefaults();
 		updateInspector();
 		return;
 	}
@@ -1997,6 +2045,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 		});
 		if (activeTool === 'revolve' && wasWithoutFaces) setRevolveProfileDefaults();
 		else if (activeTool === 'loft' && wasWithoutFaces) setLoftProfileDefaults();
+		else if (activeTool === 'sweep' && wasWithoutFaces) setSweepProfileDefaults();
 		else if (activeTool === 'extrude' && wasEmpty) setDefaultsForFirstExtrudePick(body.id);
 		updateInspector();
 		showProfileHint();
@@ -2165,6 +2214,14 @@ function showProfileHint(): void {
 		if (!profileSelection.length) show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
 		else if (profileSelection.length === 1) show('Select at least one more profile or planar face on a different plane.');
 		else show('Select more profiles, reorder them in the list, or apply Loft.');
+	}
+	else if (tool === 'sweep') {
+		if (pickingSweepPath) show(sweepPath.length
+			? 'Click sketch curves or body edges to add/remove path segments, or apply Sweep.'
+			: 'Select a sketch curve or body edge for the sweep path. Alt-click to pick a body edge behind a sketch.');
+		else if (!profileSelection.length) show('Select one or more sketch profiles or planar faces, then click Path.');
+		else if (!sweepPath.length) show('Click Path to select the sweep trajectory.');
+		else show('Adjust Orientation, Twist or End Scale, then apply Sweep.');
 	}
 	else if (pickingAxis && !revolveAxis) {
 		if (revolveAxisSource.value === 'face') show('Click a body face. For a parallel planar face, click near the straight edge to use.');
@@ -2697,6 +2754,329 @@ function applyLoft(): void {
 	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
 }
 
+function sameSweepPathItem(a: SweepPathRef, b: SweepPathRef): boolean {
+	if (a.kind === 'sketch') return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
+	return b.kind === 'edge' && sameEdgePick(a, b);
+}
+
+function collectWorldSketchCurves(
+	allowedSketch: (sketch: SketchFeature) => boolean,
+	getState: (sketch: SketchFeature) => { state: SketchState; plane: SketchPlane; projection?: FaceProjection } | undefined,
+): WorldCurveCandidate[] {
+	const candidates: WorldCurveCandidate[] = [];
+	for (const sketch of project.sketches) {
+		if (!allowedSketch(sketch)) continue;
+		const resolved = getState(sketch);
+		if (!resolved || resolved.state.projectionError) continue;
+		const { state, plane, projection } = resolved;
+		for (const entry of sketchCurves(state.drawing, projection).values()) {
+			const ends = sketchCurveWorldEndpoints(plane, entry.segments);
+			if (!ends) continue;
+			candidates.push({
+				sketchId: sketch.id,
+				curveId: entry.id,
+				segments: entry.segments,
+				points3D: entry.points.map(point => sketchPoint(plane, point)),
+				...ends,
+			});
+		}
+	}
+	return candidates;
+}
+
+function setSweepTargets(preferred?: number | null): void {
+	const index = featureIndexById(sweepFeatureId);
+	const candidates = bodyIdsBefore(project, index < 0 ? project.features.length : index);
+	for (const option of Array.from(sweepOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+	if (!candidates.length) sweepOperation.value = 'new';
+	bodyOptions(sweepTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
+}
+
+function setSweepProfileDefaults(): void {
+	if (sweepOperationManual) return;
+	const face = profileSelection.find(item => item.kind === 'face');
+	sweepOperation.value = face ? 'join' : 'new';
+	setSweepTargets(face?.bodyId);
+}
+
+function beginSweep(feature?: SweepFeature): void {
+	if (!editorReady || opening || (!feature && tool === 'sweep' && sweepFeatureId === undefined)) return;
+	const useSelection = !feature && tool === 'select';
+	const sketchId = useSelection ? selectedSketch() : undefined;
+	const regions = useSelection ? selectedRegions : undefined;
+	const faceIndex = useSelection ? pick?.face : undefined;
+	const body = faceIndex === undefined ? undefined : selectedBody();
+	const faceAxis = faceIndex === undefined ? undefined : body?.faceAxes[faceIndex];
+	const profileFace = faceIndex !== undefined && (body?.faces[faceIndex] || faceAxis?.planar) ? pick : undefined;
+	const initialPath: SweepPathRef[] = [];
+	if (useSelection && sketchId !== undefined && selectedSketchLine !== undefined) {
+		initialPath.push({ kind: 'sketch', sketch: sketchId, curve: selectedSketchLine });
+	} else if (useSelection && selectedEdges.length) {
+		for (const edge of selectedEdges) initialPath.push({ kind: 'edge', ...edge });
+	}
+	const sequence = ++profileRequestSeq;
+	tool = 'sweep';
+	pick = undefined;
+	currentUnion = undefined;
+	selectedFeatureId = sweepFeatureId = feature?.id;
+	profileSelection = [];
+	sweepPath = feature ? structuredClone(feature.path) : initialPath;
+	sweepChain.checked = feature?.chainSelection ?? true;
+	sweepOrientation.value = feature?.orientation ?? 'parallel';
+	sweepTwist.value = String(feature?.twist ?? 0);
+	sweepEndScale.value = String(feature?.endScale ?? 1);
+	sweepOperationManual = Boolean(feature);
+	sweepOperation.value = feature?.operation ?? 'new';
+	setSweepTargets(feature?.target ?? profileFace?.body);
+	const addedProfiles = sketchId !== undefined && regions !== undefined && addSketchProfiles(sketchId, regions);
+	pickingSweepPath = !sweepPath.length && Boolean(addedProfiles || profileFace);
+	updateInspector();
+	if (feature) {
+		void activeRebuild.then(() => {
+			if (sequence !== profileRequestSeq || tool !== 'sweep' || sweepFeatureId !== feature.id || opening) return;
+			return loadProfileSelection(feature, sequence);
+		});
+	} else if (profileFace) {
+		void pickProfileTarget({ kind: 'face', pick: profileFace });
+	}
+	showProfileHint();
+}
+
+function pickSweepPath(target: SweepPathPick): void {
+	if (tool !== 'sweep' || !pickingSweepPath || opening) return;
+	let item: SweepPathRef;
+	if (target.kind === 'sketch') {
+		const sketch = project.sketches.find(entry => entry.id === target.sketchId);
+		if (!sketch) return;
+		if (sketch.support && !canReferenceProfileFeature(sketch.support.feature)) {
+			show('Choose a curve supported by an earlier operation.', true);
+			return;
+		}
+		item = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
+	} else {
+		if (!canReferenceProfileFeature(target.body)) {
+			show('Choose an edge from an earlier body.', true);
+			return;
+		}
+		item = { kind: 'edge', body: target.body, edge: target.edge };
+	}
+	const existing = sweepPath.findIndex(entry => sameSweepPathItem(entry, item));
+	if (existing >= 0) sweepPath.splice(existing, 1);
+	else sweepPath.push(item);
+	updateInspector();
+	showProfileHint();
+}
+
+function updateSweepButton(): void {
+	const targetRequired = sweepOperation.value !== 'new';
+	sweepTargetRow.hidden = !targetRequired;
+	const twist = sweepTwist.valueAsNumber;
+	const endScale = sweepEndScale.valueAsNumber;
+	const paramsOk = Number.isFinite(twist) && Math.abs(twist) <= 1440
+		&& Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
+	sweepButton.disabled = Boolean(opening) || !sweepPreviewReady || !paramsOk || (targetRequired && !sweepTarget.value);
+}
+
+function dispatchSweepPreview(payload: { request: number; steps: ModelStep[]; step: SweepStep }): void {
+	sweepPreviewTimer = undefined;
+	pendingSweepPreview = undefined;
+	sweepPreviewInFlight = true;
+	workerSend({ type: 'sweep-preview', ...payload });
+}
+
+function syncSweep(immediatePreview = false): void {
+	const active = tool === 'sweep' && !opening;
+	if (!active) {
+		if (sweepPreviewKey || sweepPreviewMesh) view?.setSweepPreview(undefined, false);
+		if (sweepSelectionActive) {
+			view?.setSweepSelection([], [], [], [], []);
+			sweepSelectionActive = false;
+		}
+		if (sweepPreviewKey) sweepPreviewRequest++;
+		if (sweepEdgeChainKey) sweepEdgeChainRequest++;
+		window.clearTimeout(sweepPreviewTimer);
+		sweepPreviewTimer = undefined;
+		pendingSweepPreview = undefined;
+		sweepPreviewKey = '';
+		sweepEdgeChainKey = '';
+		sweepEdgeChain = [];
+		sweepPreviewReady = false;
+		sweepPreviewMesh = undefined;
+		sweepPath = [];
+		pickingSweepPath = false;
+		sweepFeatureId = undefined;
+		return;
+	}
+	const chainEnabled = sweepChain.checked;
+	const orientation = sweepOrientation.value as SweepOrientation;
+	const twist = sweepTwist.valueAsNumber;
+	const endScale = sweepEndScale.valueAsNumber;
+	const twistValid = Number.isFinite(twist) && Math.abs(twist) <= 1440;
+	const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
+
+	// Resolve sketch path curves (with live tangent-chain expansion when chainSelection is enabled).
+	const sketchSeeds = sweepPath
+		.filter((entry): entry is Extract<SweepPathRef, { kind: 'sketch' }> => entry.kind === 'sketch')
+		.map(entry => ({ sketchId: entry.sketch, curveId: entry.curve }));
+	const edgePicks = sweepPath
+		.filter((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> => entry.kind === 'edge')
+		.map(({ body, edge }): EdgePick => ({ body, edge }));
+
+	const candidates = sketchSeeds.length ? collectWorldSketchCurves(
+		sketch => !sketch.support || canReferenceProfileFeature(sketch.support.feature),
+		sketch => {
+			const state = states.get(sketch.id);
+			const plane = sketchPlaneFrame(sketch);
+			return state && plane ? { state, plane, projection: sketchProjection(sketch) } : undefined;
+		},
+	) : [];
+	const resolvedSketchCurves = chainEnabled
+		? expandSketchTangentChain(candidates, sketchSeeds)
+		: sketchSeeds.flatMap(seed => {
+			const match = candidates.find(c => c.sketchId === seed.sketchId && c.curveId === seed.curveId);
+			return match ? [match] : [];
+		});
+
+	const pathCount = resolvedSketchCurves.length + edgePicks.length
+		+ (chainEnabled ? sweepEdgeChain.reduce((sum, entry) => sum + entry.indices.length, 0) : 0);
+	const counts = [profileSelection.length, pathCount];
+	for (const [index, control] of [sweepProfilesBtn, sweepPathBtn].entries()) {
+		const count = counts[index];
+		control.textContent = count ? `${count} selected` : 'Select';
+		control.classList.toggle('empty', count === 0);
+		control.setAttribute('aria-pressed', String(index === Number(pickingSweepPath)));
+	}
+	sweepClearProfiles.hidden = !profileSelection.length;
+	sweepClearPath.hidden = !sweepPath.length;
+	sweepButton.textContent = sweepFeatureId === undefined ? 'Sweep' : 'Update';
+
+	// Query body edge tangent chain when chainSelection is enabled so 3D highlight shows the full chain.
+	const steps = profileSteps();
+	const chainKey = chainEnabled && edgePicks.length ? JSON.stringify([steps, edgePicks]) : '';
+	if (chainKey !== sweepEdgeChainKey) {
+		sweepEdgeChainKey = chainKey;
+		sweepEdgeChain = [];
+		const request = ++sweepEdgeChainRequest;
+		if (chainKey) workerSend({ type: 'edge-chain', request, steps, edges: edgePicks });
+	}
+
+	const profiles = profileSelection.flatMap(item => item.kind === 'profile'
+		? [{ kind: 'profile' as const, sketchId: item.sketchId, regionIndex: item.regionIndex }] : []);
+	const faces = profileSelection.flatMap(item => {
+		if (item.kind !== 'face') return [];
+		const match = findBodyPickForFace(item.face);
+		return match ? [match] : [];
+	});
+	const sketchPolylines = resolvedSketchCurves.map(curve => curve.points3D);
+	const activeEdgeChain = chainEnabled ? sweepEdgeChain : [];
+	sweepSelectionActive = profiles.length > 0 || faces.length > 0 || sketchPolylines.length > 0 || edgePicks.length > 0;
+	view?.setSweepSelection(profiles, faces, sketchPolylines, edgePicks, activeEdgeChain);
+
+	const first = profileSelection[0];
+	let step: SweepStep | undefined;
+	if (first && (resolvedSketchCurves.length || edgePicks.length) && twistValid && scaleValid) {
+		const sketchId = first.kind === 'profile' ? first.sketchId : undefined;
+		const anchor = project.sketches.find(sketch => sketch.id === sketchId);
+		const support = first.kind === 'face' ? first.face : anchor?.support ?? null;
+		const pathSteps: SweepPathStep[] = [
+			...resolvedSketchCurves.flatMap((curve): SweepPathStep[] => {
+				const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
+				if (!sketch) return [];
+				return [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }];
+			}),
+			...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
+		];
+		if (pathSteps.length) {
+			step = {
+				kind: 'sweep',
+				id: sweepFeatureId ?? newId(),
+				support,
+				plane: support ? undefined : anchor?.plane,
+				profiles: profileSelection.flatMap(item => item.kind === 'profile'
+					? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
+				faces: profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
+				path: pathSteps,
+				chainSelection: chainEnabled,
+				orientation,
+				twist,
+				endScale,
+				operation: 'new',
+				target: null,
+			};
+		}
+	}
+	const key = step ? JSON.stringify([steps, step]) : '';
+	if (key !== sweepPreviewKey) {
+		const request = ++sweepPreviewRequest;
+		sweepPreviewKey = key;
+		sweepPreviewReady = false;
+		sweepPreviewMesh = undefined;
+		window.clearTimeout(sweepPreviewTimer);
+		sweepPreviewTimer = undefined;
+		pendingSweepPreview = undefined;
+		view?.setSweepPreview(undefined, sweepOperation.value === 'cut');
+		if (step) {
+			const payload = { request, steps, step };
+			if (sweepPreviewInFlight) {
+				pendingSweepPreview = payload;
+			} else if (immediatePreview) {
+				dispatchSweepPreview(payload);
+			} else {
+				pendingSweepPreview = payload;
+				sweepPreviewTimer = window.setTimeout(() => {
+					if (pendingSweepPreview && !sweepPreviewInFlight) dispatchSweepPreview(pendingSweepPreview);
+				}, 80);
+			}
+		}
+	} else {
+		if (sweepPreviewMesh) view?.setSweepPreview(sweepPreviewMesh, sweepOperation.value === 'cut');
+		if (immediatePreview && pendingSweepPreview && !sweepPreviewInFlight) {
+			window.clearTimeout(sweepPreviewTimer);
+			dispatchSweepPreview(pendingSweepPreview);
+		}
+	}
+	if (first && sweepPath.length && (!twistValid || !scaleValid)) {
+		show(!twistValid ? 'Twist must be between -1440° and +1440°.' : 'End Scale must be between 0.01 and 100.', true);
+	}
+	updateSweepButton();
+}
+
+function applySweep(): void {
+	if (tool !== 'sweep' || sweepButton.disabled || !profileSelection.length || !sweepPath.length) return;
+	const feature = project.features.find((entry): entry is SweepFeature =>
+		entry.kind === 'sweep' && entry.id === sweepFeatureId);
+	const op = sweepOperation.value as Operation;
+	const updated: SweepFeature = {
+		kind: 'sweep',
+		id: feature?.id ?? newId(),
+		...(feature?.name ? { name: feature.name } : {}),
+		suppressed: feature?.suppressed,
+		sources: selectedProfileSources(),
+		path: structuredClone(sweepPath),
+		chainSelection: sweepChain.checked,
+		orientation: sweepOrientation.value as SweepOrientation,
+		twist: sweepTwist.valueAsNumber,
+		endScale: sweepEndScale.valueAsNumber,
+		operation: op,
+		target: op === 'new' ? null : Number(sweepTarget.value),
+	};
+	const changed = JSON.stringify(updated) !== JSON.stringify(feature);
+	if (changed) {
+		const before = checkpoint();
+		if (feature) project.features[project.features.indexOf(feature)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	tool = 'select';
+	sweepFeatureId = undefined;
+	profileSelection = [];
+	sweepPath = [];
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
+}
+
 function filletDetail(parameters: FilletParameters): string {
 	switch (parameters.type) {
 		case 'constant': return `R ${number.format(parameters.radius)} mm`;
@@ -3157,7 +3537,7 @@ async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	await loadProfileSelection(feature, seq);
 }
 
-async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature, seq: number): Promise<void> {
+async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature, seq: number): Promise<void> {
 	const sources = profileSources(feature);
 	const earlierSteps = profileSteps();
 	const activeTool = tool;
@@ -3470,8 +3850,13 @@ async function rebuild(appended?: Feature): Promise<void> {
 
 		const axisRef = feature.kind === 'revolution' ? feature.axis : undefined;
 		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef;
+		const sweepPathSketches = feature.kind === 'sweep'
+			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
+				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))
+			: [];
 		const inputs = axisRef?.kind === 'line'
-			? [...sources, { kind: 'axisSketch' as const, sketch: axisRef.sketch, line: axisRef.line }] : sources;
+			? [...sources, { kind: 'axisSketch' as const, sketch: axisRef.sketch, line: axisRef.line }]
+			: [...sources, ...sweepPathSketches];
 		const solvedSketches = new Map<number, { state: SketchState; frame: SketchPlane }>();
 		for (const src of inputs) {
 			if (src.kind === 'face') {
@@ -3559,6 +3944,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 				break;
 			}
 			solvedSketches.set(sketch.id, { state, frame: sketchFrame });
+			if (src.kind === 'pathSketch') continue;
 			if (src.kind === 'axisSketch') {
 				const line = sketchAxis(state, src.line, applied.get(sketch.id)?.projection);
 				if (!line) {
@@ -3609,6 +3995,55 @@ async function rebuild(appended?: Feature): Promise<void> {
 				break;
 			}
 			steps.push({ ...inputsForStep, ...angles, kind: 'revolution', axis, profileSides, operation: feature.operation });
+		} else if (feature.kind === 'sweep') {
+			const sketchSeeds = feature.path
+				.filter((entry): entry is Extract<SweepPathRef, { kind: 'sketch' }> => entry.kind === 'sketch')
+				.map(entry => ({ sketchId: entry.sketch, curveId: entry.curve }));
+			const edgePicks = feature.path.filter((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> => entry.kind === 'edge');
+			const candidates = sketchSeeds.length ? collectWorldSketchCurves(
+				sketch => !sketch.support || chain.solids.has(sketch.support.feature),
+				sketch => {
+					const solved = solvedSketches.get(sketch.id);
+					if (solved) return { state: solved.state, plane: solved.frame, projection: applied.get(sketch.id)?.projection };
+					const state = states.get(sketch.id);
+					const placement = applied.get(sketch.id);
+					const plane = sketch.support
+						? placement?.projection.frame
+						: (() => {
+							const p = sketch.plane ?? defaultPlane;
+							return 'axis' in p ? datumFrame(p) : p;
+						})();
+					return state && plane ? { state, plane, projection: placement?.projection } : undefined;
+				},
+			) : [];
+			const resolvedSketchCurves = feature.chainSelection
+				? expandSketchTangentChain(candidates, sketchSeeds)
+				: sketchSeeds.flatMap(seed => {
+					const match = candidates.find(c => c.sketchId === seed.sketchId && c.curveId === seed.curveId);
+					return match ? [match] : [];
+				});
+			const pathSteps: SweepPathStep[] = [
+				...resolvedSketchCurves.flatMap((curve): SweepPathStep[] => {
+					const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
+					if (!sketch) return [];
+					return [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }];
+				}),
+				...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
+			];
+			if (!pathSteps.length) {
+				incomplete = `Operation ${feature.id}: The Sweep path is unavailable.`;
+				break;
+			}
+			steps.push({
+				...inputsForStep,
+				kind: 'sweep',
+				path: pathSteps,
+				chainSelection: feature.chainSelection,
+				orientation: feature.orientation,
+				twist: feature.twist,
+				endScale: feature.endScale,
+				operation: feature.operation,
+			});
 		} else {
 			steps.push({
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
@@ -3739,6 +4174,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 	switch (data?.type) {
 		case 'sketcher:ready':
 			editorReady = true;
+			sketcherHasCurves = Boolean(data.curves);
 			for (const control of [newSketch, newPart, sample, open]) control.disabled = false;
 			editorSend({ type: 'mircad:theme', themeId: getTheme().id });
 			replacePart(true, false);
@@ -3780,7 +4216,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			if (sketch.id === currentId) updateInspector();
 			if (sketchFeatureIndex(sketch.id) >= 0) rebuild();
 			else if (data.state.projectionError) show(data.state.projectionError, true);
-			else show(data.state.regions.length ? 'Choose a profile to extrude, revolve or loft.'
+			else show(data.state.regions.length ? 'Choose a profile to extrude, revolve, loft or sweep.'
 				: data.state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
 					: 'Draw a closed profile in the sketch.');
 			break;
@@ -3878,6 +4314,27 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		else showProfileHint();
 		return;
 	}
+	if (data.type === 'sweep-preview') {
+		sweepPreviewInFlight = false;
+		if (pendingSweepPreview && tool === 'sweep' && !opening) {
+			window.clearTimeout(sweepPreviewTimer);
+			dispatchSweepPreview(pendingSweepPreview);
+		}
+		if (tool !== 'sweep' || data.request !== sweepPreviewRequest || opening) return;
+		sweepPreviewReady = Boolean(data.mesh);
+		sweepPreviewMesh = data.mesh;
+		view?.setSweepPreview(data.mesh, sweepOperation.value === 'cut');
+		updateSweepButton();
+		if (data.failure) show(data.failure, true);
+		else showProfileHint();
+		return;
+	}
+	if (data.type === 'edge-chain') {
+		if (tool !== 'sweep' || data.request !== sweepEdgeChainRequest || opening) return;
+		sweepEdgeChain = data.chain ?? [];
+		syncSweep();
+		return;
+	}
 	if (data.revision !== revision) return;
 	if (data.type === 'error') {
 		if (data.operation === 'rebuild') {
@@ -3931,6 +4388,8 @@ worker.onerror = () => {
 	pendingPreview = undefined;
 	loftPreviewInFlight = false;
 	pendingLoftPreview = undefined;
+	sweepPreviewInFlight = false;
+	pendingSweepPreview = undefined;
 	const startedAt = buildStartedAt;
 	for (const pending of projectionRequests.values()) pending.reject(new Error('The modelling worker could not load.'));
 	projectionRequests.clear();
@@ -4049,6 +4508,7 @@ redo.onclick = () => restoreHistory('redo');
 extrudeTool.onclick = beginNewExtrude;
 revolveTool.onclick = () => beginRevolve();
 loftTool.onclick = () => beginLoft();
+sweepTool.onclick = () => beginSweep();
 sidebarTreePane.addEventListener('click', event => {
 	const target = event.target instanceof Element ? event.target : null;
 	const itemButton = target?.closest<HTMLButtonElement>('.tree-item-button');
@@ -4102,6 +4562,7 @@ const modelToolShortcuts = new Map([
 	['KeyE', extrudeTool],
 	['KeyR', revolveTool],
 	['KeyL', loftTool],
+	['KeyS', sweepTool],
 	['KeyC', chamferTool],
 	['KeyF', filletTool],
 ]);
@@ -4173,6 +4634,10 @@ window.addEventListener('keydown', event => {
 		event.preventDefault();
 		applyLoft();
 	}
+	if (event.key === 'Enter' && tool === 'sweep' && !sweepButton.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applySweep();
+	}
 	if (event.key === 'Enter' && tool === 'extrude' && profileSelection.length && !extrude.disabled) {
 		event.preventDefault();
 		applyExtrusion();
@@ -4227,6 +4692,42 @@ loftTarget.oninput = () => updateLoftButton();
 loftSettings.onsubmit = event => {
 	event.preventDefault();
 	applyLoft();
+};
+button('cancel-sweep').onclick = () => chooseSketch(currentId);
+sweepProfilesBtn.onclick = () => {
+	pickingSweepPath = false;
+	updateInspector();
+	showProfileHint();
+};
+sweepPathBtn.onclick = () => {
+	pickingSweepPath = true;
+	updateInspector();
+	showProfileHint();
+};
+sweepClearProfiles.onclick = () => {
+	if (tool !== 'sweep') return;
+	profileRequestSeq++;
+	profileSelection = [];
+	setSweepProfileDefaults();
+	updateInspector();
+	showProfileHint();
+};
+sweepClearPath.onclick = () => {
+	if (tool !== 'sweep') return;
+	sweepPath = [];
+	pickingSweepPath = true;
+	updateInspector();
+	showProfileHint();
+};
+for (const field of [sweepTwist, sweepEndScale, sweepOrientation, sweepTarget]) field.oninput = () => syncSweep();
+sweepChain.onchange = () => syncSweep();
+sweepOperation.onchange = () => {
+	sweepOperationManual = true;
+	syncSweep();
+};
+sweepSettings.onsubmit = event => {
+	event.preventDefault();
+	applySweep();
 };
 filletTool.onclick = () => beginFillet();
 button('cancel-fillet').onclick = () => {
@@ -4481,9 +4982,16 @@ exportStep.onclick = () => {
 	exportStep.disabled = true;
 	workerSend({ type: 'export', revision: solidRevision });
 };
+let sketcherHasCurves = false;
 frame.src = './sketcher/';
 
 if ('serviceWorker' in navigator) {
+	navigator.serviceWorker.addEventListener('controllerchange', () => {
+		if (!sketcherHasCurves && frame.hidden && !history.dirty) {
+			editorReady = false;
+			frame.src = './sketcher/';
+		}
+	});
 	navigator.serviceWorker.register('./sw.js')
 		.then(() => navigator.serviceWorker.ready)
 		.then(() => { element('offline-status').hidden = false; })

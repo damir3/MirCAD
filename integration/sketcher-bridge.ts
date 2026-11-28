@@ -203,6 +203,64 @@ function findSides(loops: Loop[], lines: GeoSegment[]): NamedSide[] {
 	return [...sides.values()];
 }
 
+function geoCurveToSegments(curve: GeoCurve): Segment[] {
+	switch (curve.type) {
+		case 'segment':
+			return [{ type: 'line', a: coordinates(curve.p1), b: coordinates(curve.p2) }];
+		case 'circle':
+			return [{ type: 'arc', center: coordinates(curve.center), radius: curve.radius, start: 0, sweep: tau }];
+		case 'arc': {
+			const start = Math.atan2(curve.start.y - curve.center.y, curve.start.x - curve.center.x);
+			const end = Math.atan2(curve.end.y - curve.center.y, curve.end.x - curve.center.x);
+			let sweep = curve.clockwise ? -((start - end + tau) % tau) : (end - start + tau) % tau;
+			if (Math.abs(sweep) < 1e-12) sweep = curve.clockwise ? -tau : tau;
+			return [{ type: 'arc', center: coordinates(curve.center), radius: curve.radius, start, sweep }];
+		}
+		case 'ellipse':
+		case 'elliptical_arc': {
+			const cx = curve.center.x, cy = curve.center.y;
+			const ux = curve.majorAxisPoint.x - cx, uy = curve.majorAxisPoint.y - cy;
+			const vx = curve.minorAxisPoint.x - cx, vy = curve.minorAxisPoint.y - cy;
+			const rx = Math.hypot(ux, uy), ry = Math.hypot(vx, vy);
+			if (rx <= 1e-10 || ry <= 1e-10) return [];
+			const ax = ux / rx, ay = uy / rx;
+			const bx = vx / ry, by = vy / ry;
+			const at = (t: number, scale = 1): Coordinates => {
+				const c = scale * rx * Math.cos(t), s = scale * ry * Math.sin(t);
+				return [cx + ax * c + bx * s, cy + ay * c + by * s];
+			};
+			let start = 0, sweep = tau;
+			if (curve.type === 'elliptical_arc') {
+				const param = (p: Point2) => {
+					const dx = p.x - cx, dy = p.y - cy;
+					return Math.atan2((dx * bx + dy * by) / ry, (dx * ax + dy * ay) / rx);
+				};
+				start = param(curve.start);
+				const end = param(curve.end);
+				sweep = curve.clockwise ? -((start - end + tau) % tau) : (end - start + tau) % tau;
+				if (Math.abs(sweep) < 1e-12) sweep = curve.clockwise ? -tau : tau;
+			}
+			const count = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-8));
+			return Array.from({ length: count }, (_, i): Segment => {
+				const t1 = start + sweep * i / count;
+				const t2 = start + sweep * (i + 1) / count;
+				const w = Math.cos((t2 - t1) / 2);
+				const a = curve.type === 'elliptical_arc' && i === 0 ? coordinates(curve.start) : at(t1);
+				const b = curve.type === 'elliptical_arc' && i === count - 1 ? coordinates(curve.end) : at(t2);
+				return { type: 'conic', a, apex: at((t1 + t2) / 2, 1 / w), b, w };
+			});
+		}
+		case 'spline':
+			return curve.bezierSegments.map(([p0, p1, p2, p3]): Segment => ({
+				type: 'cubic',
+				p0: coordinates(p0),
+				p1: coordinates(p1),
+				p2: coordinates(p2),
+				p3: coordinates(p3),
+			}));
+	}
+}
+
 function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawing {
 	const used = new Set([...sketch.getCurvePrimitives()].flatMap(primitive => primitive.getPointIds(sketch)));
 	const points = [...sketch.points.values()]
@@ -211,14 +269,15 @@ function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawin
 	const paths = curves.flatMap(curve => {
 		if (!isQueryableCurve(curve)) return [];
 		const construction = Boolean(curve.isConstruction);
+		const segments = geoCurveToSegments(curve);
 		if (curve.type === 'segment') {
-			return [{ construction, lineId: curve.id, points: [coordinates(curve.p1), coordinates(curve.p2)] }];
+			return [{ id: curve.id, lineId: curve.id, construction, segments, points: [coordinates(curve.p1), coordinates(curve.p2)] }];
 		}
 		const range = curve.type === 'circle' || curve.type === 'ellipse' ? tau : 1;
-		const segments = curve.type === 'spline' ? 20 * curve.bezierSegments.length : 64;
-		if (!segments) return [];
-		const parameters = Array.from({ length: segments + 1 }, (_, i) => i * range / segments);
-		return [{ construction, points: pointsAtCurveParameters(curve, parameters).map(coordinates) }];
+		const count = curve.type === 'spline' ? 20 * curve.bezierSegments.length : 64;
+		if (!count) return [];
+		const parameters = Array.from({ length: count + 1 }, (_, i) => i * range / count);
+		return [{ id: curve.id, construction, segments, points: pointsAtCurveParameters(curve, parameters).map(coordinates) }];
 	});
 	return { paths, points };
 }
@@ -295,6 +354,14 @@ export function connectMirCAD({
 			timer = 0;
 			publish(false, true);
 		}
+		const wasRestoring = restoring;
+		restoring = true;
+		try {
+			sketch.clearSelection();
+		} finally {
+			restoring = wasRestoring;
+		}
+		redraw();
 		send({ type: 'sketcher:show-model' });
 	};
 	const finishDivider = document.createElement('div');
@@ -439,7 +506,7 @@ export function connectMirCAD({
 				sketch.restoreSnapshot(request.snapshot as SketchSnapshot);
 			} else {
 				sketch.restoreSnapshot({ points: [], lines: [], circles: [], arcs: [],
-					ellipses: [], ellipticalArcs: [], constraints: [], idCounter: 0 });
+					ellipses: [], ellipticalArcs: [], splines: [], constraints: [], idCounter: 0 });
 				if (request.example) addExample(sketch);
 			}
 			sketch.clearHistory();
@@ -458,5 +525,5 @@ export function connectMirCAD({
 			restoring = false;
 		}
 	});
-	send({ type: 'sketcher:ready' });
+	send({ type: 'sketcher:ready', curves: true });
 }

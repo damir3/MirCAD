@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import type { Coordinates, FaceKey, NamedSide, Profile, ProjectedEdge, SketchDrawing } from './sketchProtocol';
+import type { Coordinates, FaceKey, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
 
@@ -147,6 +147,24 @@ export type LoftStep = {
 	target: number | null;
 };
 
+export type SweepOrientation = 'parallel' | 'perpendicular';
+
+export type SweepPathStep =
+	| { kind: 'sketch'; support: FaceKey | null; plane?: ProfilePlane; segments: Segment[] }
+	| { kind: 'edge'; body: number; edge: EdgeKey };
+
+export type SweepStep = ProfileInputs & {
+	kind: 'sweep';
+	faces: FaceKey[];
+	profiles: Profile[];
+	path: SweepPathStep[];
+	chainSelection: boolean;
+	orientation: SweepOrientation;
+	twist: number;
+	endScale: number;
+	operation: Operation;
+};
+
 export type ModelStep =
 	| (ProfileInputs & {
 			kind: 'extrusion';
@@ -159,6 +177,7 @@ export type ModelStep =
 		})
 	| RevolutionStep
 	| LoftStep
+	| SweepStep
 	| FilletStep
 	| ChamferStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -206,6 +225,151 @@ export interface FaceProjection {
 	frame: SketchPlane;
 	edges: ProjectedEdge[];
 	region?: Profile | null;
+}
+
+export interface SketchCurveEntry {
+	id: string;
+	segments: Segment[];
+	points: Coordinates[];
+}
+
+export function sketchCurves(drawing: SketchDrawing, projection?: FaceProjection): Map<string, SketchCurveEntry> {
+	const curves = new Map<string, SketchCurveEntry>();
+	for (const [index, path] of drawing.paths.entries()) {
+		if (path.points.length < 2) continue;
+		const id = path.id ?? path.lineId ?? `path:${index}`;
+		const segments: Segment[] = path.segments?.length
+			? path.segments
+			: path.points.slice(1).flatMap((point, i): Segment[] => {
+				const prev = path.points[i];
+				return prev.every(Number.isFinite) && point.every(Number.isFinite)
+					&& Math.hypot(point[0] - prev[0], point[1] - prev[1]) > 1e-8
+					? [{ type: 'line', a: prev, b: point }]
+					: [];
+			});
+		if (segments.length) curves.set(id, { id, segments, points: path.points });
+	}
+	for (const edge of projection?.edges ?? []) {
+		if (!edge.segments.length || edge.points.length < 2) continue;
+		curves.set(`projection:${edge.key}`, { id: `projection:${edge.key}`, segments: edge.segments, points: edge.points });
+	}
+	return curves;
+}
+
+function unit2(x: number, y: number): [number, number] | undefined {
+	const len = Math.hypot(x, y);
+	return len > 1e-12 ? [x / len, y / len] : undefined;
+}
+
+function segmentEnds2D(seg: Segment): { start: Coordinates; startTan: [number, number]; end: Coordinates; endTan: [number, number] } | undefined {
+	switch (seg.type) {
+		case 'line': {
+			const tan = unit2(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+			return tan ? { start: seg.a, startTan: tan, end: seg.b, endTan: tan } : undefined;
+		}
+		case 'arc': {
+			const sgn = seg.sweep >= 0 ? 1 : -1;
+			const a0 = seg.start, a1 = seg.start + seg.sweep;
+			return {
+				start: [seg.center[0] + seg.radius * Math.cos(a0), seg.center[1] + seg.radius * Math.sin(a0)],
+				startTan: [-Math.sin(a0) * sgn, Math.cos(a0) * sgn],
+				end: [seg.center[0] + seg.radius * Math.cos(a1), seg.center[1] + seg.radius * Math.sin(a1)],
+				endTan: [-Math.sin(a1) * sgn, Math.cos(a1) * sgn],
+			};
+		}
+		case 'conic': {
+			const st = unit2(seg.apex[0] - seg.a[0], seg.apex[1] - seg.a[1]) ?? unit2(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+			const et = unit2(seg.b[0] - seg.apex[0], seg.b[1] - seg.apex[1]) ?? unit2(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+			return st && et ? { start: seg.a, startTan: st, end: seg.b, endTan: et } : undefined;
+		}
+		case 'cubic': {
+			const st = unit2(seg.p1[0] - seg.p0[0], seg.p1[1] - seg.p0[1])
+				?? unit2(seg.p2[0] - seg.p0[0], seg.p2[1] - seg.p0[1])
+				?? unit2(seg.p3[0] - seg.p0[0], seg.p3[1] - seg.p0[1]);
+			const et = unit2(seg.p3[0] - seg.p2[0], seg.p3[1] - seg.p2[1])
+				?? unit2(seg.p3[0] - seg.p1[0], seg.p3[1] - seg.p1[1])
+				?? unit2(seg.p3[0] - seg.p0[0], seg.p3[1] - seg.p0[1]);
+			return st && et ? { start: seg.p0, startTan: st, end: seg.p3, endTan: et } : undefined;
+		}
+	}
+}
+
+export interface WorldCurveCandidate {
+	sketchId: number;
+	curveId: string;
+	segments: Segment[];
+	points3D: Point3[];
+	start: Vector3;
+	startTan: Vector3;
+	end: Vector3;
+	endTan: Vector3;
+}
+
+export function sketchCurveWorldEndpoints(
+	plane: SketchPlane,
+	segments: readonly Segment[],
+): { start: Vector3; startTan: Vector3; end: Vector3; endTan: Vector3 } | undefined {
+	if (!segments.length) return;
+	const first = segmentEnds2D(segments[0]);
+	const last = segmentEnds2D(segments[segments.length - 1]);
+	if (!first || !last) return;
+	const x = new Vector3(...plane.x_dir);
+	const y = new Vector3(...plane.y_dir);
+	const toVec = ([u, v]: [number, number]) => x.clone().multiplyScalar(u).addScaledVector(y, v).normalize();
+	return {
+		start: new Vector3(...sketchPoint(plane, first.start)),
+		startTan: toVec(first.startTan),
+		end: new Vector3(...sketchPoint(plane, last.end)),
+		endTan: toVec(last.endTan),
+	};
+}
+
+/** Expand seed sketch curves along smooth G1 tangent-continuous neighbours in 3D space. */
+export function expandSketchTangentChain(
+	candidates: readonly WorldCurveCandidate[],
+	seeds: readonly { sketchId: number; curveId: string }[],
+): WorldCurveCandidate[] {
+	const POS_TOL_SQ = 1e-3 * 1e-3;
+	const TAN_COS = Math.cos(0.02); // ~1.15 degrees
+	const keyOf = (s: number, c: string) => `${s}:${c}`;
+	const byKey = new Map(candidates.map(item => [keyOf(item.sketchId, item.curveId), item]));
+	const visited = new Set<string>();
+	const queue: WorldCurveCandidate[] = [];
+	const result: WorldCurveCandidate[] = [];
+	for (const seed of seeds) {
+		const k = keyOf(seed.sketchId, seed.curveId);
+		const item = byKey.get(k);
+		if (item && !visited.has(k)) {
+			visited.add(k);
+			queue.push(item);
+			result.push(item);
+		}
+	}
+	const matchesEnd = (pt: Vector3, outTan: Vector3, other: WorldCurveCandidate): boolean => {
+		if (pt.distanceToSquared(other.start) <= POS_TOL_SQ && outTan.dot(other.startTan) >= TAN_COS) return true;
+		if (pt.distanceToSquared(other.end) <= POS_TOL_SQ && outTan.dot(other.endTan) <= -TAN_COS) return true;
+		return false;
+	};
+	while (queue.length) {
+		const current = queue.shift()!;
+		// Check smooth continuations from both ends of current curve.
+		const ends: [Vector3, Vector3][] = [
+			[current.end, current.endTan],
+			[current.start, current.startTan.clone().negate()],
+		];
+		for (const [pt, outTan] of ends) {
+			for (const other of candidates) {
+				const k = keyOf(other.sketchId, other.curveId);
+				if (visited.has(k)) continue;
+				if (matchesEnd(pt, outTan, other)) {
+					visited.add(k);
+					queue.push(other);
+					result.push(other);
+				}
+			}
+		}
+	}
+	return result;
 }
 
 export function sketchAxisLines(drawing: SketchDrawing, projection?: FaceProjection): Map<string, [Coordinates, Coordinates]> {
@@ -287,6 +451,8 @@ export type ModelRequest =
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
+	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
+	| { type: 'edge-chain'; request: number; steps: ModelStep[]; edges: EdgePick[] }
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
 
@@ -298,6 +464,8 @@ export type ModelResult =
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'sweep-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
 	| { type: 'step'; revision: number; contents: string }
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

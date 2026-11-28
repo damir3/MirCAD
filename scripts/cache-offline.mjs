@@ -29,7 +29,7 @@ const scope = new URL(self.registration.scope);
 const resources = new Set(${JSON.stringify(assets)}.map(path => new URL(path, scope).href));
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache =>
-    cache.addAll([...resources].map(url => new Request(url, { cache: 'reload' })))));
+    cache.addAll([...resources].map(url => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
@@ -43,8 +43,21 @@ self.addEventListener('fetch', event => {
   if (path.pathname.endsWith('/')) path.pathname += 'index.html';
   path.search = '';
   if (!resources.has(path.href)) return;
-  event.respondWith(caches.open(cacheName).then(async cache =>
-    (await cache.match(path.href)) ?? fetch(event.request)));
+  const isHtml = event.request.mode === 'navigate' || path.pathname.endsWith('.html');
+  event.respondWith(caches.open(cacheName).then(async cache => {
+    if (isHtml) {
+      try {
+        const fresh = await fetch(event.request, { cache: 'no-cache' });
+        if (fresh.ok) cache.put(path.href, fresh.clone());
+        return fresh;
+      } catch {
+        const cached = await cache.match(path.href);
+        if (cached) return cached;
+        throw new Error('Offline and not cached: ' + path.href);
+      }
+    }
+    return (await cache.match(path.href)) ?? fetch(event.request);
+  }));
 });
 `;
 await writeFile(new URL('sw.js', root), script);
