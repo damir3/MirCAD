@@ -1,6 +1,6 @@
 import {
 	BufferAttribute, BufferGeometry, DoubleSide, EdgesGeometry, Group,
-	LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, Path,
+	LineBasicMaterial, LineSegments, Mesh, MeshPhysicalMaterial, Path,
 	Raycaster, Scene, Shape, ShapeGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -349,8 +349,9 @@ export function createRevolveGizmo(
 	const hoveredSide: Record<1 | 2, boolean> = { 1: false, 2: false };
 
 	// Instant 60 FPS 3D Revolve Preview mesh (fill + feature edges, matching extrudeGizmo)
-	const previewFillMaterial = new MeshBasicMaterial({
-		transparent: true, opacity: VIEWPORT_STYLES.previews.revolve.fillOpacity, depthWrite: false, side: DoubleSide,
+	const previewFillMaterial = new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
+		side: DoubleSide,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
 	const previewEdgeMaterial = new LineBasicMaterial({

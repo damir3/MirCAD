@@ -2,15 +2,17 @@ import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, typ
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { bodySnapPoints, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import {
-	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, Group,
-	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Points, PointsMaterial,
+	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Group,
+	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import studioEnvironmentUrl from './assets/sky.hdr?url';
 import { cameraDirectionFrom, fitCamera, interpolateCameraFit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type FitPositions, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
@@ -174,16 +176,17 @@ export function createViewport(
 	controls.minZoom = 1e-4;
 	controls.maxZoom = 1e4;
 	const constructionGizmo = createConstructionGizmo(host, getCamera, controls);
-	const dirLight = VIEWPORT_STYLES.lights.directional;
-	const hemiLight = VIEWPORT_STYLES.lights.hemisphere;
+	const dirLight = VIEWPORT_STYLES.fallbackLights.directional;
+	const hemiLight = VIEWPORT_STYLES.fallbackLights.hemisphere;
 	const light = new DirectionalLight(dirLight.color, dirLight.intensity);
 	light.position.set(...dirLight.position);
-	scene.add(light, new HemisphereLight(hemiLight.skyColor, hemiLight.groundColor, hemiLight.intensity));
+	const fallbackLights = new Group();
+	fallbackLights.add(light, new HemisphereLight(hemiLight.skyColor, hemiLight.groundColor, hemiLight.intensity));
+	scene.add(fallbackLights);
 
-	const material = new MeshStandardMaterial({
+	const material = new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
 		color: resolveColor(VIEWPORT_STYLES.body.surface.color, theme),
-		roughness: VIEWPORT_STYLES.body.surface.roughness,
-		metalness: VIEWPORT_STYLES.body.surface.metalness,
 	});
 	const edgeMaterial = new LineBasicMaterial({
 		color: resolveColor(VIEWPORT_STYLES.body.edges.color, theme),
@@ -193,7 +196,7 @@ export function createViewport(
 	const selectedMaterial = material.clone();
 	const selectedBodyEdges = edgeMaterial.clone();
 	const models = new Map<number, {
-		surface: Mesh<BufferGeometry, MeshStandardMaterial>;
+		surface: Mesh<BufferGeometry, MeshPhysicalMaterial>;
 		edges: LineSegments<BufferGeometry, LineBasicMaterial>;
 		mesh: ModelMesh;
 		faceTriangles: Map<number, number[]>;
@@ -225,22 +228,18 @@ export function createViewport(
 	const hoverAxisLine = document.createElementNS(svgNamespace, 'line');
 	axisOverlay.append(axisLine, hoverAxisLine);
 	host.append(axisOverlay);
-	const revolvePreview = new Mesh(new BufferGeometry(), new MeshBasicMaterial({
+	const revolvePreview = new Mesh(new BufferGeometry(), new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
 		side: DoubleSide,
 		color: resolveColor(VIEWPORT_STYLES.previews.revolve.color, theme),
-		transparent: true,
-		opacity: VIEWPORT_STYLES.previews.revolve.fallbackFillOpacity,
-		depthWrite: false,
 	}));
 	revolvePreview.visible = false;
 	revolvePreview.renderOrder = VIEWPORT_STYLES.renderOrder.revolveFallbackPreview;
 	scene.add(revolvePreview);
-	const loftPreview = new Mesh(new BufferGeometry(), new MeshBasicMaterial({
+	const loftPreview = new Mesh(new BufferGeometry(), new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
 		side: DoubleSide,
 		color: resolveColor(VIEWPORT_STYLES.previews.loft.color, theme),
-		transparent: true,
-		opacity: VIEWPORT_STYLES.previews.loft.fillOpacity,
-		depthWrite: false,
 	}));
 	loftPreview.visible = false;
 	loftPreview.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;
@@ -253,12 +252,10 @@ export function createViewport(
 	loftPreviewEdges.visible = false;
 	loftPreviewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
 	scene.add(loftPreviewEdges);
-	const sweepPreview = new Mesh(new BufferGeometry(), new MeshBasicMaterial({
+	const sweepPreview = new Mesh(new BufferGeometry(), new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
 		side: DoubleSide,
 		color: resolveColor(VIEWPORT_STYLES.previews.sweep.color, theme),
-		transparent: true,
-		opacity: VIEWPORT_STYLES.previews.sweep.fillOpacity,
-		depthWrite: false,
 	}));
 	sweepPreview.visible = false;
 	sweepPreview.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;
@@ -1714,6 +1711,14 @@ export function createViewport(
 	});
 	observer.observe(host);
 	setTheme(theme);
+	new HDRLoader().load(studioEnvironmentUrl, texture => {
+		texture.mapping = EquirectangularReflectionMapping;
+		// Align the HDR image's Y-up orientation with the CAD scene's Z-up axes.
+		scene.environmentRotation.x = Math.PI / 2;
+		scene.environment = texture;
+		scene.remove(fallbackLights);
+		render();
+	}, undefined, error => console.warn('Could not load the studio environment', error));
 
 	function releaseModels(keep?: ReadonlySet<number>): void {
 		for (const [id, { surface, edges }] of models) {
@@ -2058,6 +2063,7 @@ export function createViewport(
 		loftPreviewEdges.geometry = new BufferGeometry();
 		if (mesh) {
 			loftPreview.geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+			loftPreview.geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
 			loftPreview.geometry.setIndex(new BufferAttribute(mesh.indices, 1));
 			const segments: number[] = [];
 			const { edgeOffsets, edgePoints } = mesh;
@@ -2110,6 +2116,7 @@ export function createViewport(
 		sweepPreviewEdges.geometry = new BufferGeometry();
 		if (mesh) {
 			sweepPreview.geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+			sweepPreview.geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
 			sweepPreview.geometry.setIndex(new BufferAttribute(mesh.indices, 1));
 			const segments: number[] = [];
 			const { edgeOffsets, edgePoints } = mesh;
@@ -2134,6 +2141,7 @@ export function createViewport(
 		revolvePreview.geometry = new BufferGeometry();
 		if (mesh) {
 			revolvePreview.geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+			revolvePreview.geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
 			revolvePreview.geometry.setIndex(new BufferAttribute(mesh.indices, 1));
 		}
 		render();

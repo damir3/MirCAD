@@ -9,7 +9,7 @@ async function files(directory, prefix = '') {
     const relative = prefix + entry.name;
     if (entry.isDirectory()) {
       result.push(...await files(new URL(relative + '/', root), relative + '/'));
-    } else if (/\.(html|css|js|wasm|svg|ttf)$/.test(entry.name) && relative !== 'sw.js') {
+    } else if (/\.(html|css|js|wasm|svg|ttf|hdr)$/.test(entry.name) && relative !== 'sw.js') {
       result.push(relative);
     }
   }

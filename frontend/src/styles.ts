@@ -37,7 +37,7 @@ export function resolveNumber(spec: ThemedNumber, theme: Theme): number {
  *  - a function of the active theme (`(theme) => theme.canvas.primary`).
  */
 export const VIEWPORT_STYLES = {
-	lights: {
+	fallbackLights: {
 		directional: {
 			color: '#ffffff',
 			intensity: 3.2,
@@ -49,12 +49,15 @@ export const VIEWPORT_STYLES = {
 			intensity: 2.15,
 		},
 	},
+	solidMaterial: {
+		ior: 1.5,
+		roughness: 0.25,
+		metalness: 0.5,
+	},
 
 	body: {
 		surface: {
 			color: { light: '#8eb3d4', dark: '#557f9e' },
-			roughness: 0.62,
-			metalness: 0,
 		},
 		edges: {
 			color: { light: '#294966', dark: '#a5c6df' },
@@ -197,28 +200,23 @@ export const VIEWPORT_STYLES = {
 		extrude: {
 			color: (t: Theme) => t.canvas.primary,
 			cutColor: (t: Theme) => t.ui['cad-red'],
-			fillOpacity: 0.28,
 			edgeOpacity: 0.9,
 			edgeThresholdAngle: 24,
 		},
 		revolve: {
 			color: (t: Theme) => t.canvas.primary,
 			cutColor: (t: Theme) => t.ui['cad-red'],
-			fillOpacity: 0.28,
 			edgeOpacity: 0.9,
-			fallbackFillOpacity: 0.36,
 			edgeThresholdAngle: 24,
 		},
 		loft: {
 			color: (t: Theme) => t.canvas.primary,
 			cutColor: (t: Theme) => t.ui['cad-red'],
-			fillOpacity: 0.32,
 			edgeOpacity: 0.9,
 		},
 		sweep: {
 			color: (t: Theme) => t.canvas.primary,
 			cutColor: (t: Theme) => t.ui['cad-red'],
-			fillOpacity: 0.32,
 			edgeOpacity: 0.9,
 		},
 	},

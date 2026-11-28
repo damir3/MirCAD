@@ -1,6 +1,6 @@
 import {
 	BufferAttribute, BufferGeometry, ConeGeometry, CylinderGeometry, DoubleSide, EdgesGeometry, Group,
-	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, Path,
+	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Path,
 	Quaternion, Raycaster, Scene, Shape, ShapeGeometry, SphereGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -400,8 +400,9 @@ export function createExtrudeGizmo(
 	let snappedAngle = true;
 
 	// 3D Preview mesh
-	const previewFillMaterial = new MeshBasicMaterial({
-		transparent: true, opacity: VIEWPORT_STYLES.previews.extrude.fillOpacity, depthWrite: false, side: DoubleSide,
+	const previewFillMaterial = new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial,
+		side: DoubleSide,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
 	const previewEdgeMaterial = new LineBasicMaterial({
