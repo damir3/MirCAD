@@ -2,7 +2,7 @@ import init, { run_probe } from './pkg/mircad_kernel.js';
 
 self.onmessage = async () => {
   try {
-    await init();
+    await init({ module_or_path: new URL('./pkg/mircad_kernel_bg.wasm', import.meta.url) });
     const output = run_probe();
     const mesh = output.take_mesh();
     try {

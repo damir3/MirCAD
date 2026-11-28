@@ -1,15 +1,35 @@
-import init, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import { gunzipSync } from 'three/addons/libs/fflate.module.js';
+import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
+import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
 let generation = 0;
-let current: { revision: number; part: Model; steps: string[]; bodies: BodySummary[] } | undefined;
+type BuiltTimeline = { part: Model; steps: string[] };
+let current: (BuiltTimeline & { revision: number; bodies: BodySummary[] }) | undefined;
+let projectionBase: BuiltTimeline | undefined;
+
+async function init(): ReturnType<typeof initKernel> {
+	const response = await fetch(kernelUrl);
+	if (!response.ok) throw new Error(`Could not load the modeling kernel (${response.status}).`);
+	if (response.body && typeof DecompressionStream === 'function') {
+		const wasm = response.body.pipeThrough(new DecompressionStream('gzip'));
+		return initKernel({ module_or_path: new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } }) });
+	}
+	return initKernel({ module_or_path: gunzipSync(new Uint8Array(await response.arrayBuffer())) });
+}
+
+function clearProjectionBase(): void {
+	projectionBase?.part.free();
+	projectionBase = undefined;
+}
 
 function clear(): void {
 	current?.part.free();
 	current = undefined;
+	clearProjectionBase();
 }
 
 function send(message: ModelResult, transfer: Transferable[] = []): void {
@@ -22,6 +42,26 @@ function projectFace(part: Model, support: FaceKey): FaceProjection {
 
 function matchesPrefix(prefix: string[], steps: string[]): boolean {
 	return prefix.length <= steps.length && prefix.every((step, index) => step === steps[index]);
+}
+
+function replayFromProjection(steps: string[]): { part: Model; failure?: string } {
+	const base = projectionBase;
+	if (base && matchesPrefix(base.steps, steps)) {
+		projectionBase = undefined;
+		try {
+			for (let i = base.steps.length; i < steps.length; i++) {
+				const failure = base.part.append_step(steps[i]);
+				if (failure !== undefined) return { part: base.part, failure };
+			}
+			return { part: base.part };
+		} catch (error) {
+			base.part.free();
+			throw error;
+		}
+	}
+	clearProjectionBase();
+	const part = rebuild_part(`[${steps.join(',')}]`);
+	return { part, failure: part.failure() };
 }
 
 function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMesh {
@@ -49,17 +89,20 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		return;
 	}
 	if (data.type === 'projection') {
+		const requested = generation;
 		try {
 			await (initialization ??= init());
 			const steps = data.steps.map(step => JSON.stringify(step));
 			const cached = current && current.steps.length === steps.length && matchesPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const { part, failure } = cached ? { part: cached, failure: undefined } : replayFromProjection(steps);
 			try {
-				if (!part.has_part()) throw new Error(part.failure() ?? 'No supporting solid.');
+				if (!part.has_part()) throw new Error(failure ?? 'No supporting solid.');
+				// Consecutive face projections often need successively longer prefixes of the timeline.
+				if (!cached && !failure && requested === generation) projectionBase = { part, steps };
 				send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
 			} finally {
-				if (!cached) part.free();
+				if (!cached && projectionBase?.part !== part) part.free();
 			}
 		} catch (error) {
 			send({ type: 'projection-error', request: data.request,
@@ -232,12 +275,18 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const steps = data.steps.map(step => JSON.stringify(step));
 		const previous = current && steps.length <= current.steps.length + 1 && matchesPrefix(current.steps, steps)
 			? current : undefined;
-		if (!previous) clear();
-		const part = previous?.part ?? rebuild_part(`[${steps.join(',')}]`);
+		if (!previous) {
+			current?.part.free();
+			current = undefined;
+		}
+		const { part, failure: replayFailure } = previous
+			? { part: previous.part, failure: undefined }
+			: replayFromProjection(steps);
 		current = undefined;
 		try {
+			clearProjectionBase();
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
-			const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : part.failure();
+			const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : replayFailure;
 			const blockedFillets = Array.from(part.blocked_fillets());
 			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique edge.` : undefined;
 			const failure = operationFailure ?? data.incomplete ?? edgeFailure;

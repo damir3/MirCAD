@@ -9,7 +9,7 @@ async function files(directory, prefix = '') {
     const relative = prefix + entry.name;
     if (entry.isDirectory()) {
       result.push(...await files(new URL(relative + '/', root), relative + '/'));
-    } else if (/\.(html|css|js|wasm|svg|ttf|hdr)$/.test(entry.name) && relative !== 'sw.js') {
+    } else if (/\.(html|css|js|wasm|svg|ttf|hdr|gz)$/.test(entry.name) && relative !== 'sw.js') {
       result.push(relative);
     }
   }
@@ -28,8 +28,20 @@ const cacheName = prefix + ${JSON.stringify(version)};
 const scope = new URL(self.registration.scope);
 const resources = new Set(${JSON.stringify(assets)}.map(path => new URL(path, scope).href));
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache =>
-    cache.addAll([...resources].map(url => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(cacheName).then(async cache => {
+    const requests = [...resources].map(url => new Request(url, { cache: 'reload' }));
+    const packed = request => new URL(request.url).pathname.endsWith('.gz');
+    await cache.addAll(requests.filter(request => !packed(request)));
+    for (const request of requests.filter(packed)) {
+      // Large packed kernels can fail in Cache.addAll's streaming write path.
+      const response = await fetch(request);
+      if (!response.ok) throw new Error('Could not cache ' + request.url + ' (' + response.status + ')');
+      await cache.put(request, new Response(await response.arrayBuffer(), {
+        headers: { 'Content-Type': 'application/gzip' },
+      }));
+    }
+    await self.skipWaiting();
+  }));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
