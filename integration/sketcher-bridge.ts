@@ -332,8 +332,14 @@ function addExample(sketch: SketchDocument): void {
 	sketch.addRadiusConstraint(circle.id, 5, 'diameter');
 }
 
+export function reportGridVisibility(visible: boolean): void {
+	if (parent === window) return;
+	const event: EditorEvent = { type: 'sketcher:grid', visible };
+	parent.postMessage(event, location.origin);
+}
+
 export function connectMirCAD({
-	sketch, fit, setSketchName, canvas: svg, viewport, redraw, setReferenceGeometry, getHoveredId,
+	sketch, fit, setSketchName, canvas: svg, viewport, redraw, setGridVisible, setReferenceGeometry, getHoveredId,
 }: SketcherApp): void {
 	if (parent === window) return;
 	const send = (data: EditorEvent) => parent.postMessage(data, location.origin);
@@ -484,6 +490,10 @@ export function connectMirCAD({
 		if (request?.type === 'mircad:theme') {
 			const theme = findTheme(request.themeId);
 			if (theme && theme !== getTheme()) setTheme(theme, false);
+			return;
+		}
+		if (request?.type === 'mircad:grid') {
+			setGridVisible(request.visible);
 			return;
 		}
 		if (request?.type === 'mircad:fit') {

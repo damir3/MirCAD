@@ -1,7 +1,8 @@
 import { startSketcher } from './app';
-import { connectMirCAD } from './mircad-embed';
+import { connectMirCAD, reportGridVisibility } from './mircad-embed';
 
 void startSketcher({
 	useFileNameAsSketchName: false,
 	onReady: connectMirCAD,
+	onGridVisibilityChange: reportGridVisibility,
 });

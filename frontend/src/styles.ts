@@ -37,10 +37,6 @@ export function resolveNumber(spec: ThemedNumber, theme: Theme): number {
  *  - a function of the active theme (`(theme) => theme.canvas.primary`).
  */
 export const VIEWPORT_STYLES = {
-	scene: {
-		background: (t: Theme) => t.canvas.background,
-	},
-
 	lights: {
 		directional: {
 			color: '#ffffff',
@@ -52,12 +48,6 @@ export const VIEWPORT_STYLES = {
 			groundColor: '#8296aa',
 			intensity: 2.15,
 		},
-	},
-
-	grid: {
-		centerLineColor: (t: Theme) => t.ui['border-strong'],
-		gridLineColor: (t: Theme) => t.ui['border-color'],
-		zOffset: -0.04,
 	},
 
 	body: {

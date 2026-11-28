@@ -1,4 +1,5 @@
 import './style.css';
+import { setupGridToggle } from '../../vendor/svg-sketcher/src/ui/gridToggle';
 import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, resolveConstruction,
 	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
 import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
@@ -193,6 +194,10 @@ try {
 const worker = new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' });
 const workerSend = (message: ModelRequest) => worker.postMessage(message);
 const editorSend = (message: EditorRequest) => frame.contentWindow?.postMessage(message, location.origin);
+const gridToggle = setupGridToggle(button('grid-toggle'), visible => {
+	view?.setGridVisible(visible);
+	editorSend({ type: 'mircad:grid', visible });
+});
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 
 let project = emptyProject();
@@ -4177,6 +4182,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			sketcherHasCurves = Boolean(data.curves);
 			for (const control of [newSketch, newPart, sample, open]) control.disabled = false;
 			editorSend({ type: 'mircad:theme', themeId: getTheme().id });
+			editorSend({ type: 'mircad:grid', visible: gridToggle.isVisible() });
 			replacePart(true, false);
 			break;
 		case 'sketcher:show-model':
@@ -4190,6 +4196,10 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			if (theme && theme !== getTheme()) setTheme(theme, false);
 			break;
 		}
+		case 'sketcher:grid':
+			gridToggle.setVisible(data.visible);
+			view?.setGridVisible(data.visible);
+			break;
 		case 'sketcher:projection-solved':
 		case 'sketcher:projection-error': {
 			const pending = projectedStateRequests.get(data.request);

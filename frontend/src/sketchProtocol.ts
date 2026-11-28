@@ -105,6 +105,7 @@ export type EditorRequest =
 	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string }
 	| { type: 'mircad:fit' }
 	| { type: 'mircad:name'; name: string }
+	| { type: 'mircad:grid'; visible: boolean }
 	| { type: 'mircad:theme'; themeId: string };
 
 export type EditorEvent =
@@ -112,6 +113,7 @@ export type EditorEvent =
 	| { type: 'sketcher:projection-error'; request: number; message: string }
 	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }
+	| { type: 'sketcher:grid'; visible: boolean }
 	| { type: 'sketcher:theme'; themeId: string }
 	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean }
 	| { type: 'sketcher:resolved'; request: number; sketches: { id: number; state: SketchState }[] }

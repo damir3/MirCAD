@@ -2,7 +2,7 @@ import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, typ
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { bodySnapPoints, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import {
-	Box3, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, EdgesGeometry, GridHelper, Group,
+	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, Group,
 	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -19,6 +19,7 @@ import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type SketchPlane } from './modelProtocol';
 import type { Coordinates, ViewRect } from './sketchProtocol';
+import { createViewportGrid } from './viewportGrid';
 
 export type { CameraProjection } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
@@ -147,13 +148,13 @@ export function createViewport(
 	let sketchesVisible = true;
 	let hiddenBodies: ReadonlySet<number> = new Set();
 	let hiddenSketches: ReadonlySet<number> = new Set();
-	const renderer = new WebGLRenderer({ antialias: true });
+	const renderer = new WebGLRenderer({ antialias: true, alpha: true });
 	renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 	renderer.domElement.setAttribute('aria-label', '3D model viewport');
+	const grid = createViewportGrid(host);
 	host.append(renderer.domElement);
 
 	const scene = new Scene();
-	scene.background = new Color(resolveColor(VIEWPORT_STYLES.scene.background, theme));
 	const perspectiveCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, 0.01, 10_000);
 	perspectiveCamera.up.set(0, 0, 1);
 	const orthographicCamera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 10_000);
@@ -401,7 +402,6 @@ export function createViewport(
 	let hovered: BodyPick | undefined;
 	let hoveredPlane: DatumAxis | undefined;
 	let hoveredProfile: ProfilePick | undefined;
-	let grid: GridHelper | undefined;
 	const raycaster = new Raycaster();
 	let pointerStart: { id: number; x: number; y: number; construction?: ConstructionInput } | undefined;
 	let hoverPosition: { x: number; y: number; altKey: boolean } | undefined;
@@ -1441,7 +1441,7 @@ export function createViewport(
 		sketchCamera.updateProjectionMatrix();
 
 		const activeSketch = sketches.get(id)?.group;
-		const hidden = [grid, activeSketch, originPlanes].flatMap(object => object?.visible ? [object] : []);
+		const hidden = [activeSketch, originPlanes].flatMap(object => object?.visible ? [object] : []);
 		for (const object of hidden) object.visible = false;
 		try {
 			renderer.render(scene, sketchCamera);
@@ -1469,6 +1469,7 @@ export function createViewport(
 			renderSketchView(sketchView);
 			return;
 		}
+		grid.render(camera, controls.target, width, height);
 		syncOriginPlanes();
 		extrudeGizmo.sync();
 		revolveGizmo.sync();
@@ -1519,25 +1520,9 @@ export function createViewport(
 		return bounds;
 	}
 
-	function resetGrid(): void {
-		if (grid) {
-			scene.remove(grid);
-			grid.dispose();
-		}
-		const bounds = contentBounds();
-		const center = bounds.getCenter(new Vector3());
-		const size = bounds.isEmpty() ? 120 : Math.max(10, bounds.getSize(new Vector3()).length() * 2);
-		const step = 10 ** Math.floor(Math.log10(size / 6));
-		const divisions = Math.min(40, Math.max(6, Math.ceil(size / step)));
-		grid = new GridHelper(
-			step * divisions,
-			divisions,
-			resolveColor(VIEWPORT_STYLES.grid.centerLineColor, theme),
-			resolveColor(VIEWPORT_STYLES.grid.gridLineColor, theme),
-		);
-		grid.rotation.x = Math.PI / 2;
-		grid.position.set(center.x, center.y, VIEWPORT_STYLES.grid.zOffset);
-		scene.add(grid);
+	function setGridVisible(visible: boolean): void {
+		grid.setVisible(visible);
+		if (visible) render();
 	}
 
 	function viewportAspect(): number {
@@ -1747,7 +1732,6 @@ export function createViewport(
 	function clear(preserveCamera = false): void {
 		if (!preserveCamera) cancelFitAnimation();
 		releaseModels();
-		resetGrid();
 		render();
 	}
 
@@ -1782,7 +1766,6 @@ export function createViewport(
 		}
 		syncSelection();
 		syncEdgeHighlights();
-		resetGrid();
 		if (framing === 'fit') fitScene();
 		else {
 			if (framing === 'adjust') ensureCameraClipRange();
@@ -1901,7 +1884,6 @@ export function createViewport(
 		syncVisibility();
 		syncSelection();
 		const firstGeometry = wasEmpty && !contentBounds().isEmpty();
-		if (firstGeometry) resetGrid();
 		if (firstGeometry && !preserveCamera) fitScene();
 		else render();
 	}
@@ -2160,7 +2142,6 @@ export function createViewport(
 	function setTheme(value: Theme): void {
 		theme = value;
 		applyViewportCssStyles(host, theme);
-		scene.background = new Color(resolveColor(VIEWPORT_STYLES.scene.background, theme));
 		material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		selectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.selected.surfaceColor, theme));
@@ -2195,7 +2176,6 @@ export function createViewport(
 		const highlightedSketchColor = resolveColor(VIEWPORT_STYLES.sketches.highlightedColor, theme);
 		for (const paint of [sketchLines, sketchConstruction, sketchPoints]) paint.color.set(sketchColor);
 		for (const paint of [highlightedLines, highlightedConstruction, highlightedPoints]) paint.color.set(highlightedSketchColor);
-		resetGrid();
 		render();
 	}
 
@@ -2264,5 +2244,5 @@ export function createViewport(
 		if (!bounds.isEmpty()) return bounds.getCenter(center).toArray();
 	}
 
-	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, getProjection: () => projection, setProjection, setSketchView, update, updateSketches, setSelection, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
+	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
 }
