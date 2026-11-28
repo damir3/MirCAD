@@ -135,6 +135,18 @@ export type RevolutionStep = ProfileInputs & {
 	operation: RevolveOperation;
 };
 
+export type LoftProfileStep =
+	| { kind: 'sketch'; support: FaceKey | null; plane?: ProfilePlane; profile: Profile }
+	| { kind: 'face'; face: FaceKey };
+
+export type LoftStep = {
+	kind: 'loft';
+	id: number;
+	profiles: LoftProfileStep[];
+	operation: RevolveOperation;
+	target: number | null;
+};
+
 export type ModelStep =
 	| (ProfileInputs & {
 			kind: 'extrusion';
@@ -146,6 +158,7 @@ export type ModelStep =
 			sides: NamedSide[];
 		})
 	| RevolutionStep
+	| LoftStep
 	| FilletStep
 	| ChamferStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -273,6 +286,7 @@ export type ModelRequest =
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
+	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
 
@@ -283,6 +297,7 @@ export type ModelResult =
 	| { type: 'chamfer-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
 	| { type: 'step'; revision: number; contents: string }
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

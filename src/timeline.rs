@@ -11,7 +11,8 @@ use solidcore_ops::prism::{
 };
 use solidcore_ops::spline_projection::split_spline;
 use solidcore_ops::sweep::{
-    Curve as SweepCurve, DraftCorner, extrude as sweep_extrude, revolve as sweep_revolve,
+    Curve as SweepCurve, DraftCorner, LoftSection, extrude as sweep_extrude, loft as sweep_loft,
+    match_loft_sections, revolve as sweep_revolve,
 };
 use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::brep::{Brep, Curve, Edge, Face, Loop, Surface};
@@ -217,9 +218,32 @@ struct AxisBoundary {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LoftProfile {
+    Sketch {
+        support: Option<FaceKey>,
+        plane: Option<ProfilePlane>,
+        profile: Region2,
+    },
+    Face {
+        face: FaceKey,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoftStep {
+    pub id: u32,
+    pub profiles: Vec<LoftProfile>,
+    pub operation: Operation,
+    pub target: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
+    Loft(LoftStep),
     Fillet(FilletStep),
     Chamfer(ChamferStep),
     Union { id: u32, target: u32, source: u32 },
@@ -230,6 +254,7 @@ impl Step {
         match self {
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
+            Self::Loft(step) => step.id,
             Self::Fillet(step) => step.id,
             Self::Chamfer(step) => step.id,
             Self::Union { id, .. } => *id,
@@ -305,7 +330,7 @@ impl Part {
         if let Some(failure) = failure {
             return Err(failure);
         }
-        let part = part.ok_or("Add an Extrude or Revolve first")?;
+        let part = part.ok_or("Add an Extrude, Revolve or Loft first")?;
         if let Some(id) = part.blocked_fillets.first() {
             return Err(format!("Operation {id}: {MISSING_FILLET_EDGE}"));
         }
@@ -472,6 +497,7 @@ impl Part {
         let body = match step {
             Step::Extrusion(step) => self.extrude(step)?,
             Step::Revolution(step) => self.revolve(step)?,
+            Step::Loft(step) => self.loft(step)?,
             Step::Fillet(step) => {
                 if let Some(results) = self.fillet(&step)? {
                     for RoundedBody { body: rounded, .. } in results {
@@ -798,6 +824,69 @@ impl Part {
         })?;
         body.name_revolution_faces(step.id, origin, axis, &cylinders, &radial_faces)?;
         Ok(body)
+    }
+
+    fn loft(&self, step: LoftStep) -> Result<ModelBody, String> {
+        if step.profiles.len() < 2 {
+            return Err("Select at least two profiles to loft.".into());
+        }
+        let mut resolved: Vec<(Plane, Region2)> = Vec::with_capacity(step.profiles.len());
+        for entry in step.profiles {
+            let (plane, region) = match entry {
+                LoftProfile::Sketch {
+                    support,
+                    plane,
+                    profile,
+                } => {
+                    if support.is_some() && plane.is_some() {
+                        return Err("A face sketch cannot also use a separate plane.".into());
+                    }
+                    let frame = self.profile_plane(support.as_ref(), plane, &[])?;
+                    (frame, normalize_region(profile))
+                }
+                LoftProfile::Face { face } => {
+                    let (body, index, named) = self.support(&face)?;
+                    let region = normalize_region(body.face_region(index, named.frame)?);
+                    (named.frame, region)
+                }
+            };
+            if let Some((previous, _)) = resolved.last() {
+                if coplanar_planes(*previous, plane) {
+                    return Err(
+                        "Consecutive loft profiles cannot lie on the same plane.".into(),
+                    );
+                }
+            }
+            resolved.push((plane, region));
+        }
+
+        let outer_sections: Vec<(Plane, Loop2)> = resolved
+            .iter()
+            .map(|(plane, region)| (*plane, region.outer.clone()))
+            .collect();
+        let mut tool = loft_loops(&outer_sections)?;
+
+        let hole_count = resolved[0].1.holes.len();
+        if hole_count > 0
+            && resolved
+                .iter()
+                .all(|(_, region)| region.holes.len() == hole_count)
+        {
+            for hole_sections in match_hole_chains(&resolved, hole_count) {
+                let inner = loft_loops(&hole_sections)?;
+                tool = boolean(tool, inner, BooleanOp::Subtract)
+                    .map_err(at("Loft profile hole"))?
+                    .ok_or("The profile hole removes the entire loft.")?;
+            }
+        }
+
+        let first_plane = resolved[0].0;
+        let last_plane = resolved.last().unwrap().0;
+        let mut candidates = vec![("start".into(), first_plane)];
+        if !coplanar_planes(first_plane, last_plane) {
+            candidates.push(("end".into(), last_plane));
+        }
+        self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
     }
 
     fn finish_feature(
@@ -2309,6 +2398,190 @@ fn normalize_region(region: Region2) -> Region2 {
         outer: merge_circular_arcs(region.outer),
         holes: region.holes.into_iter().map(merge_circular_arcs).collect(),
     }
+}
+
+fn loft_loops(sections: &[(Plane, Loop2)]) -> Result<Body, String> {
+    const MAX_LOFT_MATCH_SEGMENTS: usize = 2048;
+    if sections.len() < 2 {
+        return Err("Select at least two profiles to loft.".into());
+    }
+    let mut first = sections[0].1.clone();
+    if loop_signed_area(&first) < 0.0 {
+        first = reverse_loop(first);
+    }
+    let loft_sections: Vec<LoftSection> = sections
+        .iter()
+        .enumerate()
+        .map(|(index, (plane, lp))| LoftSection {
+            plane: *plane,
+            segs: if index == 0 {
+                first.segs.clone()
+            } else {
+                lp.segs.clone()
+            },
+        })
+        .collect();
+    let matched_segs: Vec<Vec<Seg2>> =
+        match match_loft_sections(&loft_sections, MAX_LOFT_MATCH_SEGMENTS)
+            .map_err(at("Match loft profiles"))?
+        {
+            Some(matched) => matched.into_iter().map(|section| section.segs).collect(),
+            None => loft_sections
+                .into_iter()
+                .map(|section| section.segs)
+                .collect(),
+        };
+    let mut curve_sections = Vec::with_capacity(sections.len());
+    for ((plane, _), segs) in sections.iter().zip(matched_segs) {
+        let curves = segs
+            .iter()
+            .map(|seg| SweepCurve::from_seg2(seg, plane))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Unsupported curve segment in loft profile.")?;
+        if curves.is_empty() {
+            return Err("Each loft profile must contain at least one curve.".into());
+        }
+        curve_sections.push(curves);
+    }
+    let degree = (sections.len() - 1).min(3) as u32;
+    sweep_loft(&curve_sections, degree, true).map_err(at("Loft profiles"))
+}
+
+fn loop_centroid_3d(plane: Plane, lp: &Loop2) -> Vec3 {
+    let mut sum = Vec2::new(0.0, 0.0);
+    let mut count = 0usize;
+    let mut push = |p: Vec2| {
+        sum = sum + p;
+        count += 1;
+    };
+    for seg in &lp.segs {
+        match *seg {
+            Seg2::Line { a, b } => {
+                push(a);
+                push(b);
+            }
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let steps = ((sweep.abs() / (std::f64::consts::FRAC_PI_4)).ceil() as usize).max(4);
+                for i in 0..steps {
+                    let t = start + sweep * (i as f64 / steps as f64);
+                    push(center + Vec2::new(t.cos(), t.sin()) * radius);
+                }
+            }
+            Seg2::Cubic { p0, p1, p2, p3 } => {
+                push(p0);
+                push(p1);
+                push(p2);
+                push(p3);
+            }
+            Seg2::Conic { a, b, .. } => {
+                push(a);
+                push(b);
+            }
+            Seg2::Bezier { n, p } => {
+                for point in p.iter().take((n as usize).min(p.len())) {
+                    push(*point);
+                }
+            }
+        }
+    }
+    let center2 = if count > 0 {
+        sum * (1.0 / count as f64)
+    } else {
+        Vec2::new(0.0, 0.0)
+    };
+    plane.origin + plane.x * center2.x + plane.y * center2.y
+}
+
+fn best_hole_assignment(prev: &[Vec3], next: &[Vec3]) -> Vec<usize> {
+    let n = prev.len();
+    let dist2 = |i: usize, j: usize| {
+        let d = prev[i] - next[j];
+        dot(d, d)
+    };
+    if n <= 1 {
+        return (0..n).collect();
+    }
+    if n <= 6 {
+        let mut current: Vec<usize> = (0..n).collect();
+        let mut best = current.clone();
+        let mut best_cost = f64::INFINITY;
+        fn permute(
+            start: usize,
+            current: &mut [usize],
+            best: &mut Vec<usize>,
+            best_cost: &mut f64,
+            dist2: &impl Fn(usize, usize) -> f64,
+        ) {
+            if start == current.len() {
+                let cost: f64 = current
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &j)| dist2(i, j))
+                    .sum();
+                if cost < *best_cost {
+                    *best_cost = cost;
+                    *best = current.to_vec();
+                }
+                return;
+            }
+            for i in start..current.len() {
+                current.swap(start, i);
+                permute(start + 1, current, best, best_cost, dist2);
+                current.swap(start, i);
+            }
+        }
+        permute(0, &mut current, &mut best, &mut best_cost, &dist2);
+        return best;
+    }
+    let mut pairs = Vec::with_capacity(n * n);
+    for i in 0..n {
+        for j in 0..n {
+            pairs.push((dist2(i, j), i, j));
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut assignment = vec![usize::MAX; n];
+    let mut used = vec![false; n];
+    for (_, i, j) in pairs {
+        if assignment[i] == usize::MAX && !used[j] {
+            assignment[i] = j;
+            used[j] = true;
+        }
+    }
+    assignment
+}
+
+fn match_hole_chains(resolved: &[(Plane, Region2)], hole_count: usize) -> Vec<Vec<(Plane, Loop2)>> {
+    let mut chains: Vec<Vec<(Plane, Loop2)>> = (0..hole_count)
+        .map(|i| {
+            let mut chain = Vec::with_capacity(resolved.len());
+            chain.push((resolved[0].0, resolved[0].1.holes[i].clone()));
+            chain
+        })
+        .collect();
+    let mut prev_centroids: Vec<Vec3> = (0..hole_count)
+        .map(|i| loop_centroid_3d(resolved[0].0, &resolved[0].1.holes[i]))
+        .collect();
+    for (plane, region) in resolved.iter().skip(1) {
+        let next_centroids: Vec<Vec3> = region
+            .holes
+            .iter()
+            .map(|hole| loop_centroid_3d(*plane, hole))
+            .collect();
+        let assignment = best_hole_assignment(&prev_centroids, &next_centroids);
+        let mut updated = Vec::with_capacity(hole_count);
+        for (chain_idx, &hole_idx) in assignment.iter().enumerate() {
+            chains[chain_idx].push((*plane, region.holes[hole_idx].clone()));
+            updated.push(next_centroids[hole_idx]);
+        }
+        prev_centroids = updated;
+    }
+    chains
 }
 
 fn reverse_loop(lp: Loop2) -> Loop2 {
@@ -4450,5 +4723,284 @@ mod tests {
                 .unwrap();
             assert!(chamfered.body.solid.volume().unwrap() < volume);
         }
+    }
+
+    fn circle_loop(cx: f64, cy: f64, r: f64, ccw: bool) -> Loop2 {
+        use std::f64::consts::TAU;
+        Loop2 {
+            segs: vec![Seg2::Arc {
+                center: Vec2::new(cx, cy),
+                radius: r,
+                start: 0.0,
+                sweep: if ccw { TAU } else { -TAU },
+            }],
+        }
+    }
+
+    fn loft_sketch_profile(offset: f64, profile: Region2) -> LoftProfile {
+        LoftProfile::Sketch {
+            support: None,
+            plane: Some(ProfilePlane::Datum(DatumPlane {
+                axis: DatumAxis::Xy,
+                offset,
+            })),
+            profile,
+        }
+    }
+
+    #[test]
+    fn loft_two_rectangles_and_three_smooth_sections() {
+        // Frustum from 20x20 at z=0 to 10x10 at z=15: V = h/3 * (A1 + A2 + sqrt(A1*A2)) = 5 * (400 + 100 + 200) = 3500
+        let part = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
+                loft_sketch_profile(15.0, rectangle(-5.0, -5.0, 10.0, 10.0)),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let body = part.body(1).unwrap();
+        let vol = body.solid.volume().unwrap();
+        assert!((vol - 3500.0).abs() < 1e-2, "frustum volume={vol}");
+        assert!(body.solid.body.is_manifold_solid().unwrap());
+        assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+        // Start and end caps should be named so subsequent sketches/lofts can attach to them.
+        assert!(body.faces.iter().flatten().any(|f| f.key == FaceKey {
+            feature: 1,
+            role: "start".into(),
+        }));
+        assert!(body.faces.iter().flatten().any(|f| f.key == FaceKey {
+            feature: 1,
+            role: "end".into(),
+        }));
+
+        // 3-section smooth loft: square -> larger circle -> smaller square
+        let circle = Region2 {
+            outer: circle_loop(0.0, 0.0, 12.0, true),
+            holes: vec![],
+        };
+        let smooth = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, rectangle(-8.0, -8.0, 16.0, 16.0)),
+                loft_sketch_profile(10.0, circle),
+                loft_sketch_profile(20.0, rectangle(-5.0, -5.0, 10.0, 10.0)),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let smooth_body = smooth.body(1).unwrap();
+        assert!(smooth_body.solid.body.is_manifold_solid().unwrap());
+        assert!(smooth_body.solid.volume().unwrap() > 4000.0);
+        assert!(!smooth_body.solid.mesh().unwrap().triangles.is_empty());
+    }
+
+    #[test]
+    fn loft_hollow_when_all_profiles_have_matching_holes_and_solid_otherwise() {
+        use std::f64::consts::PI;
+        // Single circular hole in both profiles:
+        // Outer frustum: 20x20 -> 16x16 over h=12: V_out = 4 * (400 + 256 + 320) = 3904
+        // Inner cone frustum: r=4 -> r=2 over h=12: V_in = 4 * PI * (16 + 4 + 8) = 112 * PI
+        let mut p0 = rectangle(-10.0, -10.0, 20.0, 20.0);
+        p0.holes.push(circle_loop(0.0, 0.0, 4.0, false));
+        let mut p1 = rectangle(-8.0, -8.0, 16.0, 16.0);
+        p1.holes.push(circle_loop(0.0, 0.0, 2.0, false));
+
+        let hollow = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, p0.clone()),
+                loft_sketch_profile(12.0, p1.clone()),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let hollow_vol = hollow.body(1).unwrap().solid.volume().unwrap();
+        let expected_hollow = 3904.0 - 112.0 * PI;
+        assert!(
+            (hollow_vol - expected_hollow).abs() < 1.0,
+            "hollow_vol={hollow_vol}, expected={expected_hollow}"
+        );
+        assert!(hollow.body(1).unwrap().solid.body.is_manifold_solid().unwrap());
+
+        // Multiple holes (2 holes in each profile, even in reversed order in the second profile):
+        let mut m0 = rectangle(-20.0, -10.0, 40.0, 20.0);
+        m0.holes.push(circle_loop(-10.0, 0.0, 3.0, false));
+        m0.holes.push(circle_loop(10.0, 0.0, 3.0, false));
+        let mut m1 = rectangle(-20.0, -10.0, 40.0, 20.0);
+        // Reversed order to verify centroid matching!
+        m1.holes.push(circle_loop(10.0, 0.0, 3.0, false));
+        m1.holes.push(circle_loop(-10.0, 0.0, 3.0, false));
+        let multi = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, m0),
+                loft_sketch_profile(10.0, m1),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let multi_vol = multi.body(1).unwrap().solid.volume().unwrap();
+        let expected_multi = (40.0 * 20.0 - 2.0 * PI * 9.0) * 10.0;
+        assert!(
+            (multi_vol - expected_multi).abs() < 1.0,
+            "multi_vol={multi_vol}, expected={expected_multi}"
+        );
+
+        // Only first profile has a hole -> falls back to solid outer loft:
+        let solid_fallback = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, p0),
+                loft_sketch_profile(12.0, rectangle(-8.0, -8.0, 16.0, 16.0)),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let solid_vol = solid_fallback.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (solid_vol - 3904.0).abs() < 1e-2,
+            "solid_vol={solid_vol}, expected=3904"
+        );
+
+        // 3-section smooth hollow loft (outer square -> circle -> square, inner circular hole in all 3)
+        let mut s0 = rectangle(-10.0, -10.0, 20.0, 20.0);
+        s0.holes.push(circle_loop(0.0, 0.0, 4.0, false));
+        let mut s1 = Region2 {
+            outer: circle_loop(0.0, 0.0, 14.0, true),
+            holes: vec![circle_loop(0.0, 0.0, 6.0, false)],
+        };
+        let mut s2 = rectangle(-8.0, -8.0, 16.0, 16.0);
+        s2.holes.push(circle_loop(0.0, 0.0, 3.0, false));
+        let smooth_hollow = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, s0),
+                loft_sketch_profile(10.0, s1.clone()),
+                loft_sketch_profile(20.0, s2),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let sh_body = smooth_hollow.body(1).unwrap();
+        assert!(sh_body.solid.body.is_manifold_solid().unwrap());
+        assert!(!sh_body.solid.mesh().unwrap().triangles.is_empty());
+        // Compare against solid 3-section loft: hollow volume must be strictly smaller.
+        s1.holes.clear();
+        let smooth_solid = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(0.0, rectangle(-10.0, -10.0, 20.0, 20.0)),
+                loft_sketch_profile(10.0, s1),
+                loft_sketch_profile(20.0, rectangle(-8.0, -8.0, 16.0, 16.0)),
+            ],
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        assert!(
+            sh_body.solid.volume().unwrap() < smooth_solid.body(1).unwrap().solid.volume().unwrap() - 500.0
+        );
+    }
+
+    #[test]
+    fn loft_supports_join_cut_intersect_and_face_profiles() {
+        // Base box 20x20x10 at [-10,10] x [-10,10] x [0,10] (volume = 4000)
+        let base = new_solid(1, rectangle(-10.0, -10.0, 20.0, 20.0), 10.0);
+
+        // Join a loft from the top face of base (z=10) to a smaller square at z=25:
+        // Top face is 20x20, top profile is 10x10, height 15 => +3500 => total 7500.
+        let joined = Part::build(vec![
+            new_solid(1, rectangle(-10.0, -10.0, 20.0, 20.0), 10.0),
+            Step::Loft(LoftStep {
+                id: 2,
+                profiles: vec![
+                    LoftProfile::Face {
+                        face: FaceKey {
+                            feature: 1,
+                            role: "end".into(),
+                        },
+                    },
+                    loft_sketch_profile(25.0, rectangle(-5.0, -5.0, 10.0, 10.0)),
+                ],
+                operation: Operation::Join,
+                target: Some(1),
+            }),
+        ])
+        .unwrap();
+        let join_vol = joined.body(1).unwrap().solid.volume().unwrap();
+        assert!((join_vol - 7500.0).abs() < 1e-1, "join_vol={join_vol}");
+
+        // Cut a tapered loft pocket through base (z=0..10): 8x8 at z=0 to 4x4 at z=10
+        // Pocket volume = 10/3 * (64 + 16 + 32) = 1120/3 ≈ 373.333
+        let cut = Part::build(vec![
+            base,
+            Step::Loft(LoftStep {
+                id: 2,
+                profiles: vec![
+                    loft_sketch_profile(0.0, rectangle(-4.0, -4.0, 8.0, 8.0)),
+                    loft_sketch_profile(10.0, rectangle(-2.0, -2.0, 4.0, 4.0)),
+                ],
+                operation: Operation::Cut,
+                target: Some(1),
+            }),
+        ])
+        .unwrap();
+        let cut_vol = cut.body(1).unwrap().solid.volume().unwrap();
+        let expected_cut = 4000.0 - 1120.0 / 3.0;
+        assert!(
+            (cut_vol - expected_cut).abs() < 1.0,
+            "cut_vol={cut_vol}, expected={expected_cut}"
+        );
+
+        // Intersect with base: keeps only the lofted frustum inside the box (1120/3)
+        let intersected = Part::build(vec![
+            new_solid(1, rectangle(-10.0, -10.0, 20.0, 20.0), 10.0),
+            Step::Loft(LoftStep {
+                id: 2,
+                profiles: vec![
+                    loft_sketch_profile(0.0, rectangle(-4.0, -4.0, 8.0, 8.0)),
+                    loft_sketch_profile(10.0, rectangle(-2.0, -2.0, 4.0, 4.0)),
+                ],
+                operation: Operation::Intersect,
+                target: Some(1),
+            }),
+        ])
+        .unwrap();
+        let intersect_vol = intersected.body(1).unwrap().solid.volume().unwrap();
+        let expected_intersect = 1120.0 / 3.0;
+        assert!(
+            (intersect_vol - expected_intersect).abs() < 1.0,
+            "intersect_vol={intersect_vol}, expected={expected_intersect}"
+        );
+    }
+
+    #[test]
+    fn loft_rejects_fewer_than_two_or_consecutive_coplanar_profiles() {
+        let one = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![loft_sketch_profile(0.0, rectangle(0.0, 0.0, 10.0, 10.0))],
+            operation: Operation::New,
+            target: None,
+        })]);
+        assert!(one.is_err());
+
+        let coplanar = Part::build(vec![Step::Loft(LoftStep {
+            id: 1,
+            profiles: vec![
+                loft_sketch_profile(5.0, rectangle(0.0, 0.0, 10.0, 10.0)),
+                loft_sketch_profile(5.0, rectangle(0.0, 0.0, 6.0, 6.0)),
+            ],
+            operation: Operation::New,
+            target: None,
+        })]);
+        assert!(coplanar.is_err());
     }
 }

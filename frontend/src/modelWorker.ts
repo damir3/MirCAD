@@ -159,6 +159,26 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'loft-preview') {
+		const { request, steps, step } = data;
+		try {
+			await (initialization ??= init());
+			const needsBody = step.profiles.some(profile => profile.kind === 'face' || profile.support !== null);
+			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			try {
+				const failure = part.failure();
+				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
+				const transfer: Transferable[] = [];
+				const mesh = readMesh(part, step.id, transfer);
+				send({ type: 'loft-preview', request, mesh }, transfer);
+			} finally {
+				part.free();
+			}
+		} catch (error) {
+			send({ type: 'loft-preview', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	try {
 		if (data.type === 'export') {
 			if (current?.revision === data.revision) {

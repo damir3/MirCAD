@@ -5,12 +5,12 @@ import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme 
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
-import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletCornerType, FilletParameters, ModelRequest, ModelResult, ModelStep,
+import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
 	Operation, Point3, ProfilePlane, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport } from './modelProtocol';
 import { faceAxisSegment, sameEdge, sameEdgePick, sketchPoint, validChamferParameters, validFilletParameters } from './modelProtocol';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, Project, ProjectItem, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, RevolutionFeature, RevolveDirection, SketchFeature, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type ViewportFraming, type ViewportPickMode } from './viewport';
 
@@ -34,6 +34,15 @@ const extrusionTarget = select('extrusion-target');
 const extrusionTargetRow = element('extrusion-target-row');
 const extrude = button('extrude');
 const revolveTool = button('revolve-tool');
+const loftTool = button('loft-tool');
+const loftSettings = element<HTMLFormElement>('loft-settings');
+const loftButton = button('loft');
+const loftProfilesStatus = element('loft-profiles-status');
+const loftClearProfiles = button('loft-clear-profiles');
+const loftProfileList = element<HTMLOListElement>('loft-profile-list');
+const loftOperation = select('loft-operation');
+const loftTarget = select('loft-target');
+const loftTargetRow = element('loft-target-row');
 const filletTool = button('fillet-tool');
 const filletSettings = element<HTMLFormElement>('fillet-settings');
 const filletRadiusType = select('fillet-radius-type');
@@ -201,7 +210,7 @@ let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'fillet' | 'chamfer' | 'sketch' | 'construct' = 'select';
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'fillet' | 'chamfer' | 'sketch' | 'construct' = 'select';
 let pick: BodyPick | undefined;
 let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
@@ -236,6 +245,7 @@ type ProfileSelectionItem =
 let selectedFeatureId: number | undefined;
 let extrudeFeatureId: number | undefined;
 let revolveFeatureId: number | undefined;
+let loftFeatureId: number | undefined;
 let filletFeature: FilletFeature | undefined;
 let selectedEdges: EdgePick[] = [];
 let filletEdges: EdgePick[] = [];
@@ -271,6 +281,16 @@ let previewInFlight = false;
 let pendingPreview: { request: number; steps: ModelStep[]; step: RevolutionStep } | undefined;
 let revolvePreviewReady = false;
 let revolvePreviewFailed = false;
+let loftOperationManual = false;
+let loftPreviewRequest = 0;
+let loftPreviewKey = '';
+let loftPreviewTimer: number | undefined;
+let loftPreviewInFlight = false;
+let pendingLoftPreview: { request: number; steps: ModelStep[]; step: LoftStep } | undefined;
+let loftPreviewReady = false;
+let loftSelectionActive = false;
+let loftPreviewMesh: ModelMesh | undefined;
+let loftDragIndex: number | undefined;
 let profileSelection: ProfileSelectionItem[] = [];
 let extrudeSignedDistance = depth.valueAsNumber;
 let extrudeTaperAngle = 0;
@@ -296,6 +316,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'fillet') return `Fillet ${index + 1}`;
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
+	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join' : feature.operation === 'cut' ? 'Cut' : 'Extrude';
 	return `${opLabel} ${index + 1}`;
 }
@@ -573,7 +594,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'sketch' | 'fillet' | 'chamfer' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sketch' | 'fillet' | 'chamfer' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -686,6 +707,7 @@ function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolled
 			setExtrusionTargets(extrusionTargets(), target);
 		}
 		if (tool === 'revolve') setRevolveTargets(revolveTarget.value ? Number(revolveTarget.value) : undefined);
+		if (tool === 'loft') setLoftTargets(loftTarget.value ? Number(loftTarget.value) : undefined);
 		updateUnion();
 		updateInspector();
 		void rebuild();
@@ -697,6 +719,7 @@ function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolled
 function featureSelected(feature: Feature): boolean {
 	if (feature.kind === 'union') return currentUnion === feature;
 	if (feature.kind === 'revolution' && tool === 'revolve') return revolveFeatureId === feature.id;
+	if (feature.kind === 'loft' && tool === 'loft') return loftFeatureId === feature.id;
 	if (feature.kind === 'extrusion' && tool === 'extrude') return extrudeFeatureId === feature.id;
 	return selectedFeatureId === feature.id;
 }
@@ -704,6 +727,7 @@ function featureSelected(feature: Feature): boolean {
 function editingFeatureId(): number | undefined {
 	if (tool === 'extrude') return extrudeFeatureId;
 	if (tool === 'revolve') return revolveFeatureId;
+	if (tool === 'loft') return loftFeatureId;
 	if (tool === 'fillet') return filletFeature?.id;
 	if (tool === 'chamfer') return chamferFeature?.id;
 	return currentUnion?.id;
@@ -723,6 +747,7 @@ function syncFeatureRollback(): void {
 function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'extrusion') return tool === 'extrude' && extrudeFeatureId === feature.id;
 	if (feature.kind === 'revolution') return tool === 'revolve' && revolveFeatureId === feature.id;
+	if (feature.kind === 'loft') return tool === 'loft' && loftFeatureId === feature.id;
 	if (feature.kind === 'chamfer') return tool === 'chamfer' && chamferFeature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -735,6 +760,9 @@ function editFeature(feature: Feature): void {
 	} else if (feature.kind === 'revolution') {
 		if (tool === 'revolve' && revolveFeatureId === feature.id) return;
 		beginRevolve(feature);
+	} else if (feature.kind === 'loft') {
+		if (tool === 'loft' && loftFeatureId === feature.id) return;
+		beginLoft(feature);
 	} else if (feature.kind === 'fillet') {
 		beginFillet(feature);
 	} else if (feature.kind === 'chamfer') {
@@ -1546,7 +1574,7 @@ function startInlineRename(target = resolveRenameTarget()): void {
 	field.select();
 }
 
-function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | FilletFeature | ChamferFeature): void {
+function selectModelFeature(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | FilletFeature | ChamferFeature): void {
 	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !pick && currentId === undefined) return;
 	profileRequestSeq++;
 	selectedFeatureId = feature.id;
@@ -1672,6 +1700,10 @@ function updateFeatureTree(): void {
 			const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
 			entry = treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`), editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'loft') {
+			const detail = `${feature.sources.length} profiles`;
+			entry = treeItem(label, 'loft', selected, status ?? detail, editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else {
 			const detail = feature.taperAngle ? `${number.format(feature.depth)} mm · ${number.format(feature.taperAngle)}°` : `${number.format(feature.depth)} mm`;
 			entry = treeItem(label, 'extrude', selected, status ?? detail, editAction);
@@ -1729,13 +1761,15 @@ function updateInspector(rebuildFeatures = true): void {
 	const sketch = currentSketch();
 	const body = selectedBody();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = filletTool.disabled = chamferTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = filletTool.disabled = chamferTool.disabled = !editorReady || Boolean(opening);
 	const revolving = tool === 'revolve';
+	const lofting = tool === 'loft';
 	const filleting = tool === 'fillet';
 	const chamfering = tool === 'chamfer';
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	revolutionSettings.hidden = !revolving;
+	loftSettings.hidden = !lofting;
 	const extruding = tool === 'extrude';
 	const creating = tool === 'sketch';
 	newSketchSettings.hidden = !creating;
@@ -1745,7 +1779,7 @@ function updateInspector(rebuildFeatures = true): void {
 	extrudeProfilesStatus.classList.toggle('empty', count === 0);
 	extrudeClearProfiles.hidden = count === 0;
 	extrude.textContent = currentExtrusion() ? 'Update' : 'Extrude';
-	unionSettings.hidden = constructing || revolving || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
+	unionSettings.hidden = constructing || revolving || lofting || filleting || chamfering || !currentUnion && !(body && bodies.length > 1 && solidRevision === revision);
 	save.disabled = !editorReady || Boolean(opening) || project.sketches.some(sketch => sketch.snapshot === undefined);
 	const key = pickedFace();
 	reattach.disabled = Boolean(opening);
@@ -1755,11 +1789,11 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [filletTool, filleting], [chamferTool, chamfering], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [filletTool, filleting], [chamferTool, chamfering], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -1778,6 +1812,7 @@ function updateInspector(rebuildFeatures = true): void {
 	updateSketchViewport();
 	syncExtrudeGizmo();
 	syncRevolve();
+	syncLoft();
 	syncFillet();
 	syncChamfer();
 	refreshConstruction();
@@ -1829,7 +1864,9 @@ function pickSketchTarget(target: SketchPickTarget): void {
 }
 
 function profileFeatureId(): number | undefined {
-	return tool === 'revolve' ? revolveFeatureId : extrudeFeatureId;
+	if (tool === 'revolve') return revolveFeatureId;
+	if (tool === 'loft') return loftFeatureId;
+	return extrudeFeatureId;
 }
 
 function profileSteps(): ModelStep[] {
@@ -1860,6 +1897,8 @@ function setDefaultsForFirstExtrudePick(preferredBodyId: number | undefined): vo
 function setDefaultsForFirstSketchProfilePick(preferredBodyId: number | undefined): void {
 	if (tool === 'extrude') {
 		setDefaultsForFirstExtrudePick(preferredBodyId);
+	} else if (tool === 'loft') {
+		if (loftFeatureId === undefined && !loftOperationManual) setLoftTargets(preferredBodyId);
 	} else if (revolveFeatureId === undefined && !revolveOperationManual) {
 		setRevolveTargets(preferredBodyId);
 	}
@@ -1876,12 +1915,14 @@ function addSketchProfiles(sketchId: number, selection: SketchRegionSelection): 
 		return false;
 	}
 	const activePlane = profileSelection[0]?.plane;
-	if (activePlane && !coplanarPlanes(plane, activePlane)) {
+	if (tool !== 'loft' && activePlane && !coplanarPlanes(plane, activePlane)) {
 		show('All selected profiles must lie on the same plane. Clear selection to switch planes.', true);
 		return false;
 	}
 	const wasEmpty = profileSelection.length === 0;
-	const indices = selection === 'all' ? state.regions.keys() : [selection];
+	const indices = selection === 'all'
+		? (tool === 'loft' ? [0] : Array.from(state.regions.keys()))
+		: [selection];
 	for (const regionIndex of indices) {
 		profileSelection.push({ kind: 'profile', sketchId, regionIndex, plane, region: state.regions[regionIndex] });
 	}
@@ -1894,7 +1935,7 @@ function addSketchProfiles(sketchId: number, selection: SketchRegionSelection): 
 }
 
 async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
-	if ((tool !== 'extrude' && tool !== 'revolve') || !editorReady || opening) return;
+	if ((tool !== 'extrude' && tool !== 'revolve' && tool !== 'loft') || !editorReady || opening) return;
 	const activeTool = tool;
 	const seq = ++profileRequestSeq;
 	if (target.kind === 'profile') {
@@ -1910,7 +1951,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 	const body = bodies.find(entry => entry.id === target.pick.body);
 	const axis = target.pick.face === undefined ? undefined : body?.faceAxes[target.pick.face];
 	const key = target.pick.face === undefined ? undefined
-		: body?.faces[target.pick.face]?.key ?? (activeTool === 'revolve' && axis?.planar ? axis.key : undefined);
+		: body?.faces[target.pick.face]?.key ?? ((activeTool === 'revolve' || activeTool === 'loft') && axis?.planar ? axis.key : undefined);
 	if (!body || !key) {
 		show('Select a sketch profile or a planar face.', true);
 		return;
@@ -1921,6 +1962,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 		const wasFirstFace = existingIndex === profileSelection.findIndex(item => item.kind === 'face');
 		profileSelection.splice(existingIndex, 1);
 		if (activeTool === 'revolve' && wasFirstFace) setRevolveProfileDefaults();
+		else if (activeTool === 'loft' && wasFirstFace) setLoftProfileDefaults();
 		updateInspector();
 		return;
 	}
@@ -1936,7 +1978,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 			return;
 		}
 		const activePlane = profileSelection[0]?.plane;
-		if (activePlane && !coplanarPlanes(projected.frame, activePlane)) {
+		if (activeTool !== 'loft' && activePlane && !coplanarPlanes(projected.frame, activePlane)) {
 			show('All selected profiles must lie on the same plane. Clear selection to switch planes.', true);
 			return;
 		}
@@ -1951,6 +1993,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 			profile: projected.region,
 		});
 		if (activeTool === 'revolve' && wasWithoutFaces) setRevolveProfileDefaults();
+		else if (activeTool === 'loft' && wasWithoutFaces) setLoftProfileDefaults();
 		else if (activeTool === 'extrude' && wasEmpty) setDefaultsForFirstExtrudePick(body.id);
 		updateInspector();
 		showProfileHint();
@@ -2115,6 +2158,11 @@ function beginRevolve(feature?: RevolutionFeature): void {
 
 function showProfileHint(): void {
 	if (tool === 'extrude') show(extrudeDragHint);
+	else if (tool === 'loft') {
+		if (!profileSelection.length) show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
+		else if (profileSelection.length === 1) show('Select at least one more profile or planar face on a different plane.');
+		else show('Select more profiles, reorder them in the list, or apply Loft.');
+	}
 	else if (pickingAxis && !revolveAxis) {
 		if (revolveAxisSource.value === 'face') show('Click a body face. For a parallel planar face, click near the straight edge to use.');
 		else if (revolveAxisSource.value === 'line') show('Click a straight sketch line.');
@@ -2338,6 +2386,308 @@ function applyRevolve(): void {
 	const wasRolledBack = rolledBackFeatureId !== undefined;
 	tool = 'select';
 	revolveFeatureId = undefined;
+	profileSelection = [];
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
+}
+
+function setLoftTargets(preferred?: number | null): void {
+	const index = featureIndexById(loftFeatureId);
+	const candidates = bodyIdsBefore(project, index < 0 ? project.features.length : index);
+	for (const option of Array.from(loftOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+	if (!candidates.length) loftOperation.value = 'new';
+	bodyOptions(loftTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
+}
+
+function setLoftProfileDefaults(): void {
+	if (loftOperationManual) return;
+	const face = profileSelection.find(item => item.kind === 'face');
+	loftOperation.value = face ? 'join' : 'new';
+	setLoftTargets(face?.bodyId);
+}
+
+function beginLoft(feature?: LoftFeature): void {
+	if (!editorReady || opening || (!feature && tool === 'loft' && loftFeatureId === undefined)) return;
+	const useSelection = !feature && tool === 'select';
+	const sketchId = useSelection ? selectedSketch() : undefined;
+	const regions = useSelection ? selectedRegions : undefined;
+	const faceIndex = useSelection ? pick?.face : undefined;
+	const body = faceIndex === undefined ? undefined : selectedBody();
+	const faceAxis = faceIndex === undefined ? undefined : body?.faceAxes[faceIndex];
+	const profileFace = faceIndex !== undefined && (body?.faces[faceIndex] || faceAxis?.planar) ? pick : undefined;
+	const sequence = ++profileRequestSeq;
+	tool = 'loft';
+	pick = undefined;
+	currentUnion = undefined;
+	selectedFeatureId = loftFeatureId = feature?.id;
+	profileSelection = [];
+	loftOperationManual = Boolean(feature);
+	loftOperation.value = feature?.operation ?? 'new';
+	setLoftTargets(feature?.target ?? profileFace?.body);
+	if (sketchId !== undefined && regions !== undefined) addSketchProfiles(sketchId, regions);
+	updateInspector();
+	if (feature) {
+		void activeRebuild.then(() => {
+			if (sequence !== profileRequestSeq || tool !== 'loft' || loftFeatureId !== feature.id || opening) return;
+			return loadProfileSelection(feature, sequence);
+		});
+	} else if (profileFace) {
+		void pickProfileTarget({ kind: 'face', pick: profileFace });
+	}
+	showProfileHint();
+}
+
+function loftProfileLabel(item: ProfileSelectionItem): string {
+	if (item.kind === 'profile') {
+		const sketch = project.sketches.find(entry => entry.id === item.sketchId);
+		const name = sketch?.name ?? `Sketch ${item.sketchId}`;
+		const regionCount = states.get(item.sketchId)?.regions.length ?? 0;
+		return regionCount > 1 ? `${name} · Profile ${item.regionIndex + 1}` : name;
+	}
+	const owner = bodies.find(body => body.faces.some(face => face && sameFace(face.key, item.face))
+		|| body.faceAxes.some(axis => axis && sameFace(axis.key, item.face)));
+	return `${bodyName(owner?.id ?? item.bodyId)} · Face`;
+}
+
+function moveLoftProfile(from: number, to: number): void {
+	if (tool !== 'loft' || from === to || from < 0 || to < 0 || from >= profileSelection.length || to >= profileSelection.length) return;
+	const [moved] = profileSelection.splice(from, 1);
+	profileSelection.splice(to, 0, moved);
+	updateInspector();
+	showProfileHint();
+}
+
+function removeLoftProfile(index: number): void {
+	if (tool !== 'loft' || index < 0 || index >= profileSelection.length) return;
+	const removed = profileSelection[index];
+	const wasFirstFace = removed.kind === 'face' && index === profileSelection.findIndex(item => item.kind === 'face');
+	profileSelection.splice(index, 1);
+	if (wasFirstFace) setLoftProfileDefaults();
+	updateInspector();
+	showProfileHint();
+}
+
+function renderLoftProfileList(): void {
+	loftProfileList.hidden = profileSelection.length === 0;
+	if (!profileSelection.length) {
+		loftProfileList.replaceChildren();
+		return;
+	}
+	loftProfileList.replaceChildren(...profileSelection.map((item, index) => {
+		const row = document.createElement('li');
+		row.className = 'mircad-ordered-item';
+		row.draggable = profileSelection.length > 1;
+		row.addEventListener('dragstart', event => {
+			loftDragIndex = index;
+			row.classList.add('is-dragging');
+			event.dataTransfer?.setData('text/plain', String(index));
+			if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+		});
+		row.addEventListener('dragend', () => {
+			loftDragIndex = undefined;
+			row.classList.remove('is-dragging');
+			for (const child of Array.from(loftProfileList.children)) child.classList.remove('is-drop-target');
+		});
+		row.addEventListener('dragover', event => {
+			if (loftDragIndex === undefined || loftDragIndex === index) return;
+			event.preventDefault();
+			if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+			row.classList.add('is-drop-target');
+		});
+		row.addEventListener('dragleave', () => {
+			row.classList.remove('is-drop-target');
+		});
+		row.addEventListener('drop', event => {
+			event.preventDefault();
+			row.classList.remove('is-drop-target');
+			const from = loftDragIndex;
+			loftDragIndex = undefined;
+			if (from !== undefined && from !== index) moveLoftProfile(from, index);
+		});
+
+		const badge = document.createElement('span');
+		badge.className = 'mircad-ordered-index';
+		badge.textContent = String(index + 1);
+
+		const label = document.createElement('span');
+		label.className = 'mircad-ordered-label';
+		const text = loftProfileLabel(item);
+		label.textContent = text;
+		label.title = text;
+
+		const actions = document.createElement('span');
+		actions.className = 'mircad-ordered-actions';
+
+		const up = document.createElement('button');
+		up.type = 'button';
+		up.className = 'mircad-ordered-btn';
+		up.textContent = '↑';
+		up.title = 'Move profile up';
+		up.setAttribute('aria-label', `Move ${text} up`);
+		up.disabled = index === 0;
+		up.onclick = () => moveLoftProfile(index, index - 1);
+
+		const down = document.createElement('button');
+		down.type = 'button';
+		down.className = 'mircad-ordered-btn';
+		down.textContent = '↓';
+		down.title = 'Move profile down';
+		down.setAttribute('aria-label', `Move ${text} down`);
+		down.disabled = index === profileSelection.length - 1;
+		down.onclick = () => moveLoftProfile(index, index + 1);
+
+		const remove = document.createElement('button');
+		remove.type = 'button';
+		remove.className = 'mircad-ordered-btn';
+		remove.innerHTML = '&times;';
+		remove.title = 'Remove profile';
+		remove.setAttribute('aria-label', `Remove ${text}`);
+		remove.onclick = () => removeLoftProfile(index);
+
+		actions.append(up, down, remove);
+		row.append(badge, label, actions);
+		return row;
+	}));
+}
+
+function updateLoftButton(): void {
+	const targetRequired = loftOperation.value !== 'new';
+	loftTargetRow.hidden = !targetRequired;
+	loftButton.disabled = Boolean(opening) || !loftPreviewReady || (targetRequired && !loftTarget.value);
+}
+
+function dispatchLoftPreview(payload: { request: number; steps: ModelStep[]; step: LoftStep }): void {
+	loftPreviewTimer = undefined;
+	pendingLoftPreview = undefined;
+	loftPreviewInFlight = true;
+	workerSend({ type: 'loft-preview', ...payload });
+}
+
+function syncLoft(immediatePreview = false): void {
+	const active = tool === 'loft' && !opening;
+	if (!active) {
+		if (loftPreviewKey || loftPreviewMesh) view?.setLoftPreview(undefined, false);
+		if (loftSelectionActive) {
+			view?.setLoftSelection([], []);
+			loftSelectionActive = false;
+		}
+		if (loftPreviewKey) loftPreviewRequest++;
+		window.clearTimeout(loftPreviewTimer);
+		loftPreviewTimer = undefined;
+		pendingLoftPreview = undefined;
+		loftPreviewKey = '';
+		loftPreviewReady = false;
+		loftPreviewMesh = undefined;
+		loftFeatureId = undefined;
+		return;
+	}
+	const count = profileSelection.length;
+	loftProfilesStatus.textContent = count ? `${count} selected` : 'Select 2+';
+	loftProfilesStatus.classList.toggle('empty', count === 0);
+	loftClearProfiles.hidden = count === 0;
+	loftButton.textContent = loftFeatureId === undefined ? 'Loft' : 'Update';
+	renderLoftProfileList();
+
+	const profiles = profileSelection.flatMap(item => item.kind === 'profile'
+		? [{ kind: 'profile' as const, sketchId: item.sketchId, regionIndex: item.regionIndex }] : []);
+	const faces = profileSelection.flatMap(item => {
+		if (item.kind !== 'face') return [];
+		const match = findBodyPickForFace(item.face);
+		return match ? [match] : [];
+	});
+	loftSelectionActive = profiles.length > 0 || faces.length > 0;
+	view?.setLoftSelection(profiles, faces);
+
+	let step: LoftStep | undefined;
+	if (profileSelection.length >= 2) {
+		const loftProfiles: LoftProfileStep[] = [];
+		let valid = true;
+		for (const item of profileSelection) {
+			if (item.kind === 'face') {
+				loftProfiles.push({ kind: 'face', face: item.face });
+			} else {
+				const sketch = project.sketches.find(entry => entry.id === item.sketchId);
+				if (!sketch) {
+					valid = false;
+					break;
+				}
+				loftProfiles.push({
+					kind: 'sketch',
+					support: sketch.support,
+					plane: sketch.support ? undefined : sketch.plane,
+					profile: item.region.profile,
+				});
+			}
+		}
+		if (valid) {
+			step = {
+				kind: 'loft',
+				id: loftFeatureId ?? newId(),
+				profiles: loftProfiles,
+				operation: 'new',
+				target: null,
+			};
+		}
+	}
+	const steps = step ? profileSteps() : [];
+	const key = step ? JSON.stringify([steps, step]) : '';
+	if (key !== loftPreviewKey) {
+		const request = ++loftPreviewRequest;
+		loftPreviewKey = key;
+		loftPreviewReady = false;
+		loftPreviewMesh = undefined;
+		window.clearTimeout(loftPreviewTimer);
+		loftPreviewTimer = undefined;
+		pendingLoftPreview = undefined;
+		view?.setLoftPreview(undefined, loftOperation.value === 'cut');
+		if (step) {
+			const payload = { request, steps, step };
+			if (loftPreviewInFlight) {
+				pendingLoftPreview = payload;
+			} else if (immediatePreview) {
+				dispatchLoftPreview(payload);
+			} else {
+				pendingLoftPreview = payload;
+				loftPreviewTimer = window.setTimeout(() => {
+					if (pendingLoftPreview && !loftPreviewInFlight) dispatchLoftPreview(pendingLoftPreview);
+				}, 80);
+			}
+		}
+	} else {
+		if (loftPreviewMesh) view?.setLoftPreview(loftPreviewMesh, loftOperation.value === 'cut');
+		if (immediatePreview && pendingLoftPreview && !loftPreviewInFlight) {
+			window.clearTimeout(loftPreviewTimer);
+			dispatchLoftPreview(pendingLoftPreview);
+		}
+	}
+	updateLoftButton();
+}
+
+function applyLoft(): void {
+	if (tool !== 'loft' || loftButton.disabled || profileSelection.length < 2) return;
+	const feature = project.features.find((entry): entry is LoftFeature =>
+		entry.kind === 'loft' && entry.id === loftFeatureId);
+	const op = loftOperation.value as RevolveOperation;
+	const updated: LoftFeature = {
+		kind: 'loft',
+		id: feature?.id ?? newId(),
+		...(feature?.name ? { name: feature.name } : {}),
+		suppressed: feature?.suppressed,
+		sources: selectedProfileSources(),
+		operation: op,
+		target: op === 'new' ? null : Number(loftTarget.value),
+	};
+	const changed = JSON.stringify(updated) !== JSON.stringify(feature);
+	if (changed) {
+		const before = checkpoint();
+		if (feature) project.features[project.features.indexOf(feature)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	tool = 'select';
+	loftFeatureId = undefined;
 	profileSelection = [];
 	selectedFeatureId = updated.id;
 	updateInspector();
@@ -2803,7 +3153,7 @@ async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	await loadProfileSelection(feature, seq);
 }
 
-async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature, seq: number): Promise<void> {
+async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature, seq: number): Promise<void> {
 	const sources = profileSources(feature);
 	const earlierSteps = profileSteps();
 	const activeTool = tool;
@@ -2829,11 +3179,12 @@ async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeatur
 				const projected = await askProjection(src.face, earlierSteps);
 				if (seq !== profileRequestSeq || tool !== activeTool || profileFeatureId() !== feature.id || opening) return;
 				if (projected.region) {
+					const match = findBodyPickForFace(src.face);
 					resolved.push({
 						kind: 'face',
 						face: src.face,
-						bodyId: feature.target ?? src.face.feature,
-						pick: findBodyPickForFace(src.face),
+						bodyId: match?.body ?? feature.target ?? src.face.feature,
+						pick: match,
 						plane: projected.frame,
 						profile: projected.region,
 					});
@@ -2995,6 +3346,113 @@ async function rebuild(appended?: Feature): Promise<void> {
 		if (!sources.length) {
 			incomplete = `Operation ${feature.id}: Choose at least one profile or face.`;
 			break;
+		}
+		if (feature.kind === 'loft') {
+			if (sources.length < 2) {
+				incomplete = `Operation ${feature.id}: Choose at least two profiles to loft.`;
+				break;
+			}
+			const loftProfiles: LoftProfileStep[] = [];
+			const solvedSketches = new Map<number, SketchState>();
+			let failed = false;
+			let blockedHere = false;
+			for (const src of sources) {
+				if (src.kind === 'face') {
+					try {
+						await askProjection(src.face, steps);
+						if (sequence !== buildSequence) return;
+					} catch (error) {
+						if (sequence !== buildSequence) return;
+						const message = error instanceof Error ? error.message : String(error);
+						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+							blocked.set(feature.id, message);
+							blockedHere = true;
+							break;
+						}
+						incomplete = `Operation ${feature.id}: ${message}`;
+						failed = true;
+						break;
+					}
+					loftProfiles.push({ kind: 'face', face: src.face });
+					continue;
+				}
+				const sketch = project.sketches.find(entry => entry.id === src.sketch);
+				if (!sketch) return;
+				let state = solvedSketches.get(sketch.id) ?? states.get(sketch.id);
+				if (!state) return;
+				if (!solvedSketches.has(sketch.id) && (sketch.support || sketch.links.length)) {
+					if (!resolvingProjection) {
+						resolvingProjection = true;
+						exportStep.disabled = true;
+						show('Updating projected edges…');
+					}
+					const support = sketch.support;
+					if (!support) {
+						incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
+						failed = true;
+						break;
+					}
+					let projected: FaceProjection;
+					try {
+						projected = await askProjection(support, steps);
+						if (sequence !== buildSequence) return;
+					} catch (error) {
+						if (sequence !== buildSequence) return;
+						const message = error instanceof Error ? error.message : String(error);
+						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+							blocked.set(feature.id, message);
+							blockedHere = true;
+							break;
+						}
+						incomplete = `${sketch.name}: ${message}`;
+						failed = true;
+						break;
+					}
+					applied.set(sketch.id, { support, projection: projected });
+					try {
+						state = await askProjectedState(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
+						if (sequence !== buildSequence) return;
+						if (JSON.stringify(states.get(sketch.id)) !== JSON.stringify(state)) {
+							states.set(sketch.id, state);
+							sketch.snapshot = state.snapshot;
+						}
+					} catch (error) {
+						if (sequence !== buildSequence) return;
+						incomplete = `${sketch.name}: ${error instanceof Error ? error.message : String(error)}`;
+						failed = true;
+						break;
+					}
+				}
+				if (state.projectionError) {
+					incomplete = `${sketch.name}: ${state.projectionError}`;
+					failed = true;
+					break;
+				}
+				solvedSketches.set(sketch.id, state);
+				const region = resolvedRegion(state, src.region);
+				if (!region) {
+					incomplete = `Choose a closed profile for ${sketch.name}.`;
+					failed = true;
+					break;
+				}
+				loftProfiles.push({
+					kind: 'sketch',
+					support: sketch.support,
+					plane: sketch.support ? undefined : sketch.plane,
+					profile: region.profile,
+				});
+			}
+			if (blockedHere) continue;
+			if (failed) break;
+			steps.push({
+				kind: 'loft',
+				id: feature.id,
+				profiles: loftProfiles,
+				operation: feature.operation,
+				target: feature.target,
+			});
+			chain.add(feature);
+			continue;
 		}
 		let anchorSupport: FaceKey | null = null;
 		let anchorPlane: ProfilePlane | undefined;
@@ -3318,7 +3776,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			if (sketch.id === currentId) updateInspector();
 			if (sketchFeatureIndex(sketch.id) >= 0) rebuild();
 			else if (data.state.projectionError) show(data.state.projectionError, true);
-			else show(data.state.regions.length ? 'Choose a profile to extrude or revolve.'
+			else show(data.state.regions.length ? 'Choose a profile to extrude, revolve or loft.'
 				: data.state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
 					: 'Draw a closed profile in the sketch.');
 			break;
@@ -3401,6 +3859,21 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		else showProfileHint();
 		return;
 	}
+	if (data.type === 'loft-preview') {
+		loftPreviewInFlight = false;
+		if (pendingLoftPreview && tool === 'loft' && !opening) {
+			window.clearTimeout(loftPreviewTimer);
+			dispatchLoftPreview(pendingLoftPreview);
+		}
+		if (tool !== 'loft' || data.request !== loftPreviewRequest || opening) return;
+		loftPreviewReady = Boolean(data.mesh);
+		loftPreviewMesh = data.mesh;
+		view?.setLoftPreview(data.mesh, loftOperation.value === 'cut');
+		updateLoftButton();
+		if (data.failure) show(data.failure, true);
+		else showProfileHint();
+		return;
+	}
 	if (data.revision !== revision) return;
 	if (data.type === 'error') {
 		if (data.operation === 'rebuild') {
@@ -3452,6 +3925,8 @@ worker.onerror = () => {
 	chamferPreviewInFlight = false;
 	previewInFlight = false;
 	pendingPreview = undefined;
+	loftPreviewInFlight = false;
+	pendingLoftPreview = undefined;
 	const startedAt = buildStartedAt;
 	for (const pending of projectionRequests.values()) pending.reject(new Error('The modelling worker could not load.'));
 	projectionRequests.clear();
@@ -3569,6 +4044,7 @@ undo.onclick = () => restoreHistory('undo');
 redo.onclick = () => restoreHistory('redo');
 extrudeTool.onclick = beginNewExtrude;
 revolveTool.onclick = () => beginRevolve();
+loftTool.onclick = () => beginLoft();
 sidebarTreePane.addEventListener('click', event => {
 	const target = event.target instanceof Element ? event.target : null;
 	const itemButton = target?.closest<HTMLButtonElement>('.tree-item-button');
@@ -3621,6 +4097,7 @@ updateTheme();
 const modelToolShortcuts = new Map([
 	['KeyE', extrudeTool],
 	['KeyR', revolveTool],
+	['KeyL', loftTool],
 	['KeyC', chamferTool],
 	['KeyF', filletTool],
 ]);
@@ -3688,6 +4165,10 @@ window.addEventListener('keydown', event => {
 		event.preventDefault();
 		applyRevolve();
 	}
+	if (event.key === 'Enter' && tool === 'loft' && !loftButton.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applyLoft();
+	}
 	if (event.key === 'Enter' && tool === 'extrude' && profileSelection.length && !extrude.disabled) {
 		event.preventDefault();
 		applyExtrusion();
@@ -3725,6 +4206,24 @@ button('cancel-sketch').onclick = () => {
 	if (!project.sketches.length) show('New part.');
 };
 button('cancel-revolve').onclick = () => chooseSketch(currentId);
+button('cancel-loft').onclick = () => chooseSketch(currentId);
+loftClearProfiles.onclick = () => {
+	if (tool !== 'loft') return;
+	profileRequestSeq++;
+	profileSelection = [];
+	setLoftProfileDefaults();
+	updateInspector();
+	showProfileHint();
+};
+loftOperation.onchange = () => {
+	loftOperationManual = true;
+	syncLoft();
+};
+loftTarget.oninput = () => updateLoftButton();
+loftSettings.onsubmit = event => {
+	event.preventDefault();
+	applyLoft();
+};
 filletTool.onclick = () => beginFillet();
 button('cancel-fillet').onclick = () => {
 	tool = 'select';

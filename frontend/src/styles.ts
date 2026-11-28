@@ -219,6 +219,12 @@ export const VIEWPORT_STYLES = {
 			fallbackFillOpacity: 0.36,
 			edgeThresholdAngle: 24,
 		},
+		loft: {
+			color: (t: Theme) => t.canvas.primary,
+			cutColor: (t: Theme) => t.ui['cad-red'],
+			fillOpacity: 0.32,
+			edgeOpacity: 0.9,
+		},
 	},
 
 	gizmos: {

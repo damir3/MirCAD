@@ -454,6 +454,111 @@
   background: var(--bg-surface-hover);
 }
 
+.mircad-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mircad-ordered-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.mircad-ordered-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: var(--bg-panel, transparent);
+  font-size: 12px;
+  cursor: grab;
+}
+
+.mircad-ordered-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.mircad-ordered-item.is-dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.mircad-ordered-item.is-drop-target {
+  border-color: var(--cad-blue);
+  background: var(--cad-blue-soft);
+}
+
+.mircad-ordered-index {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--cad-blue-soft);
+  color: var(--cad-blue);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mircad-ordered-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.mircad-ordered-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+}
+
+.mircad-ordered-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mircad-ordered-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.mircad-ordered-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
 .mircad-inspector-actions {
   display: flex;
   gap: 8px;

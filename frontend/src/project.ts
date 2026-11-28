@@ -56,6 +56,16 @@ export interface RevolutionFeature {
 	target: number | null;
 }
 
+export interface LoftFeature {
+	kind: 'loft';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	sources: ProfileSourceRef[];
+	operation: RevolveOperation;
+	target: number | null;
+}
+
 export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
 	if (extent === 'full') return { startAngle: 0, sweepAngle: 360 };
 	if (!Number.isFinite(angle)) return;
@@ -84,8 +94,8 @@ export function sketchAxis(state: SketchState | undefined, line: string, project
 	if (state && !state.projectionError) return sketchAxisLines(state.drawing, projection).get(line);
 }
 
-export function profileSources(feature: ExtrusionFeature | RevolutionFeature): ProfileSourceRef[] {
-	if (feature.kind === 'revolution') return feature.sources;
+export function profileSources(feature: ProfileFeature): ProfileSourceRef[] {
+	if (feature.kind === 'revolution' || feature.kind === 'loft') return feature.sources;
 	if (feature.sources?.length) return feature.sources;
 	if (feature.sketch !== null) return [{ kind: 'sketch', sketch: feature.sketch, region: feature.region }];
 	if (feature.face) return [{ kind: 'face', face: feature.face }];
@@ -104,11 +114,11 @@ export interface UnionFeature {
 export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
 
-export type ProfileFeature = ExtrusionFeature | RevolutionFeature;
+export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature;
 export type Feature = ProfileFeature | UnionFeature | FilletFeature | ChamferFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
-	return feature.kind === 'extrusion' || feature.kind === 'revolution';
+	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft';
 }
 
 export function featureSketchIds(feature: ProfileFeature): Set<number> {
@@ -485,7 +495,7 @@ export function readProject(text: string): Project {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, cornerType, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'revolution') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);
@@ -504,6 +514,21 @@ export function readProject(text: string): Project {
 				if (src.kind === 'sketch') return { kind: 'sketch', sketch: readSketch(src.sketch), region: region(src.region) };
 				throw new Error('Invalid profile source.');
 			});
+		}
+		if (kind === 'loft') {
+			if (!sources || sources.length < 2) throw new Error('Choose at least two profiles for Loft.');
+			const operation = feature.operation;
+			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
+				throw new Error('Invalid Loft operation.');
+			}
+			if (operation === 'new' && feature.target !== null) throw new Error('A new solid cannot target an existing body.');
+			const target = operation === 'new' ? null : body(feature.target);
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				suppressed, sources, operation, target,
+			};
 		}
 		if (kind === 'revolution') {
 			if (!sources?.length) throw new Error('Choose a profile for Revolve.');

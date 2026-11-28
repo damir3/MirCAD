@@ -6,7 +6,7 @@ mod timeline;
 
 pub use timeline::{
     ChamferStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep,
-    Operation, Part, ProfilePlane, RevolutionAxis, RevolutionStep, Step,
+    LoftProfile, LoftStep, Operation, Part, ProfilePlane, RevolutionAxis, RevolutionStep, Step,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};

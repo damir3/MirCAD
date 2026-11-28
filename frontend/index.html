@@ -54,6 +54,8 @@
                 title="Extrude (E)" aria-label="Extrude" aria-keyshortcuts="E" aria-pressed="false"></button>
               <button id="revolve-tool" class="tool-btn" type="button" data-icon="revolve"
                 title="Revolve (R)" aria-label="Revolve" aria-keyshortcuts="R" aria-pressed="false"></button>
+              <button id="loft-tool" class="tool-btn" type="button" data-icon="loft"
+                title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false"></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -262,6 +264,37 @@
               <div class="mircad-inspector-actions">
                 <button id="revolve" class="btn-header primary" type="submit" disabled>Revolve</button>
                 <button id="cancel-revolve" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="loft-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="loft"></span>Loft</h2>
+              <div class="mircad-list-section">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Profiles</span>
+                  <span class="mircad-profile-picker">
+                    <span id="loft-profiles-status" class="mircad-profile-status empty">Select 2+</span>
+                    <button id="loft-clear-profiles" class="mircad-clear-btn" type="button"
+                      title="Clear profiles" aria-label="Clear profiles" hidden>&times;</button>
+                  </span>
+                </div>
+                <ol id="loft-profile-list" class="mircad-ordered-list" aria-label="Loft profiles" hidden></ol>
+              </div>
+              <label class="inspector-param-row" for="loft-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="loft-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="loft-target-row" class="inspector-param-row" for="loft-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="loft-target" class="mircad-field"></select>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="loft" class="btn-header primary" type="submit" disabled>Loft</button>
+                <button id="cancel-loft" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="fillet-settings" class="inspector-card" hidden>
