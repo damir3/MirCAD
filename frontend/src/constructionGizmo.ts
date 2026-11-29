@@ -185,13 +185,18 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			screenAxis = fallback ? new Vector2(0, -1) : delta.normalize();
 			movementScale = fallback ? scale : scale / Math.max(length, 0.05);
 			tip = center.clone().addScaledVector(screenAxis, style.lengthPx);
-			const shaft = [center, tip].map(pointText).join(' ');
-			group.append(svgElement('polyline', { points: shaft }));
 			const base = tip.clone().addScaledVector(screenAxis, -style.coneLengthPx);
+			const shaft = [center, base].map(pointText).join(' ');
+			const fullShaft = [center, tip].map(pointText).join(' ');
 			const cross = new Vector2(-screenAxis.y, screenAxis.x).multiplyScalar(style.coneRadiusPx);
-			const arrow = [tip, base.clone().add(cross), base.sub(cross)];
-			group.append(svgElement('polygon', { points: arrow.map(pointText).join(' ') }));
-			shaftHit = svgElement('polyline', { class: 'construction-shaft-hit', points: shaft });
+			const arrow = [tip, base.clone().add(cross), base.sub(cross)].map(pointText).join(' ');
+			group.append(
+				svgElement('polyline', { class: 'construction-shaft-outline', points: shaft }),
+				svgElement('polygon', { class: 'construction-arrow-outline', points: arrow }),
+				svgElement('polyline', { points: shaft }),
+				svgElement('polygon', { points: arrow }),
+			);
+			shaftHit = svgElement('polyline', { class: 'construction-shaft-hit', points: fullShaft });
 			group.append(shaftHit);
 		}
 		const x = String(tip.x), y = String(tip.y);

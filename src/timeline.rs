@@ -6700,4 +6700,89 @@ mod tests {
         let v = swept.body(2).unwrap().solid.volume().unwrap();
         assert!((v - 160.0).abs() < 1e-2, "body edge sweep vol={v}");
     }
+
+    #[test]
+    fn extrudes_a_chamfer_face() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        // Verify outward normal orientation on opposite edges (top-front and bottom-back).
+        for (target_y, target_z, expected_out) in [
+            (0.0, 12.0, unit(Vec3::new(0.0, -1.0, 1.0)).unwrap()),
+            (20.0, 0.0, unit(Vec3::new(0.0, 1.0, -1.0)).unwrap()),
+        ] {
+            let edge_key = body
+                .edge_keys(&record)
+                .into_iter()
+                .enumerate()
+                .find_map(|(i, key)| {
+                    let matches = record.edges[i].vertices.iter().all(|&j| {
+                        let [_, y, z] = record.vertices[j as usize].point;
+                        (y - target_y).abs() < 1e-6 && (z - target_z).abs() < 1e-6
+                    });
+                    if matches { key } else { None }
+                })
+                .expect("box edge");
+
+            let make_chamfer = || {
+                Step::Chamfer(ChamferStep {
+                    id: 2,
+                    edges: vec![FilletEdge {
+                        body: 1,
+                        edge: edge_key.clone(),
+                    }],
+                    parameters: ChamferParameters::EqualDistance { distance: 2.0 },
+                    tangent_chain: false,
+                    corner_type: ChamferCornerType::Miter,
+                })
+            };
+            let chamfered = Part::build(vec![
+                new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0),
+                make_chamfer(),
+            ])
+            .unwrap();
+            let cbody = chamfered.body(1).unwrap();
+            let bevel_axis = cbody
+                .face_axes
+                .iter()
+                .flatten()
+                .find(|axis| axis.key.feature == 2 && axis.planar)
+                .expect("chamfer bevel planar face axis");
+            assert!(
+                dot(bevel_axis.direction, expected_out) > 0.999,
+                "chamfer face normal at ({target_y}, {target_z}) should point outward {:?}, got {:?}",
+                expected_out,
+                bevel_axis.direction
+            );
+            let proj = chamfered.face_projection(&bevel_axis.key).unwrap();
+            assert!(proj.region.is_some(), "chamfer face should produce a projected region");
+
+            let chamfered_vol = cbody.solid.volume().unwrap();
+            let extruded = Part::build(vec![
+                new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0),
+                make_chamfer(),
+                Step::Extrusion(ExtrusionStep {
+                    id: 3,
+                    support: None,
+                    plane: None,
+                    profile: None,
+                    depth: 5.0,
+                    profiles: vec![],
+                    faces: vec![bevel_axis.key.clone()],
+                    taper_angle: 0.0,
+                    operation: Operation::Join,
+                    target: Some(1),
+                    reverse: false,
+                    sides: vec![],
+                }),
+            ])
+            .unwrap();
+            let vol = extruded.body(1).unwrap().solid.volume().unwrap();
+            let expected = chamfered_vol + 300.0 * std::f64::consts::SQRT_2;
+            assert!(
+                (vol - expected).abs() < 1e-2,
+                "at ({target_y}, {target_z}): vol={vol}, expected={expected}"
+            );
+        }
+    }
 }

@@ -421,22 +421,32 @@ export function createExtrudeGizmo(
 	const arrowMaterial = new MeshBasicMaterial({
 		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
 	});
+	const arrowOutlineMaterial = new MeshBasicMaterial({
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+	});
 	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
-	const anchorDot = new Mesh(new SphereGeometry(1, 14, 10), arrowMaterial);
+	const dotGeo = new SphereGeometry(1, 14, 10);
+	const anchorDotOutline = new Mesh(dotGeo, arrowOutlineMaterial);
+	const anchorDot = new Mesh(dotGeo, arrowMaterial);
 	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
 	shaftGeo.translate(0, 0.5, 0);
+	const shaftOutlineMesh = new Mesh(shaftGeo, arrowOutlineMaterial);
 	const shaftMesh = new Mesh(shaftGeo, arrowMaterial);
 	const shaftHitMesh = new Mesh(shaftGeo, arrowHitMaterial);
 	const coneGeo = new ConeGeometry(1, 1, 16);
 	coneGeo.translate(0, 0.5, 0);
+	const coneOutlineMesh = new Mesh(coneGeo, arrowOutlineMaterial);
 	const coneMesh = new Mesh(coneGeo, arrowMaterial);
 	const coneHitMesh = new Mesh(coneGeo, arrowHitMaterial);
+	anchorDotOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
+	shaftOutlineMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
+	coneOutlineMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
 	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
 	shaftMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
 	coneMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoCone;
 	const arrowGroup = new Group();
 	arrowGroup.visible = false;
-	arrowGroup.add(anchorDot, shaftMesh, shaftHitMesh, coneMesh, coneHitMesh);
+	arrowGroup.add(anchorDotOutline, shaftOutlineMesh, coneOutlineMesh, anchorDot, shaftMesh, shaftHitMesh, coneMesh, coneHitMesh);
 	scene.add(arrowGroup);
 	const arrowHitMeshes = [coneHitMesh, shaftHitMesh];
 
@@ -476,6 +486,7 @@ export function createExtrudeGizmo(
 	const tempQuat = new Quaternion();
 	const tempDir = new Vector3();
 	const tempTip = new Vector3();
+	const tempConeOutlineBase = new Vector3();
 	const projectedAnchor = new Vector3();
 	const projectedTip = new Vector3();
 	let lastCenter = { x: 0, y: 0 };
@@ -513,6 +524,7 @@ export function createExtrudeGizmo(
 		previewFillMaterial.color.set(previewColor);
 		previewEdgeMaterial.color.set(previewColor);
 		arrowMaterial.color.set(arrowHovered || arrowDrag ? activeArrowColor : arrowColor);
+		arrowOutlineMaterial.color.set(resolveColor(arrowStyle.outlineColor, theme));
 	}
 
 	let currentTheme: Theme | undefined;
@@ -551,14 +563,26 @@ export function createExtrudeGizmo(
 		const sign = state.signedDistance < 0 ? -1 : 1;
 		tempDir.copy(cameraFacingAxis(camera, anchor3D, normal3D)).multiplyScalar(sign);
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
+		const outline = arrowStyle.outlineWidthPx * wpp;
 		const shaftLen = (arrowStyle.lengthPx - arrowStyle.coneLengthPx) * wpp;
 		const coneLen = arrowStyle.coneLengthPx * wpp;
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
 		const shaftRad = (arrowHovered || arrowDrag ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
+		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
+		const coneSlant = Math.hypot(coneRad, coneLen);
+		const coneOutlineRad = outline > 0 && coneLen > 1e-9 ? coneRad + outline * (coneSlant + coneRad) / coneLen : coneRad;
+		const coneOutlineLen = coneLen + outline + (outline > 0 && coneRad > 1e-9 ? outline * coneSlant / coneRad : 0);
 
 		tempQuat.setFromUnitVectors(upAxis, tempDir);
+		anchorDotOutline.position.copy(anchor3D);
+		anchorDotOutline.scale.setScalar(anchorRad + outline);
+
 		anchorDot.position.copy(anchor3D);
-		anchorDot.scale.setScalar(arrowStyle.anchorRadiusPx * wpp);
+		anchorDot.scale.setScalar(anchorRad);
+
+		shaftOutlineMesh.position.copy(anchor3D);
+		shaftOutlineMesh.quaternion.copy(tempQuat);
+		shaftOutlineMesh.scale.set(shaftRad + outline, shaftLen, shaftRad + outline);
 
 		shaftMesh.position.copy(anchor3D);
 		shaftMesh.quaternion.copy(tempQuat);
@@ -569,6 +593,11 @@ export function createExtrudeGizmo(
 		shaftHitMesh.scale.set(11 * wpp, shaftLen, 11 * wpp);
 
 		tempTip.copy(anchor3D).addScaledVector(tempDir, shaftLen);
+		tempConeOutlineBase.copy(tempTip).addScaledVector(tempDir, -outline);
+		coneOutlineMesh.position.copy(tempConeOutlineBase);
+		coneOutlineMesh.quaternion.copy(tempQuat);
+		coneOutlineMesh.scale.set(coneOutlineRad, coneOutlineLen, coneOutlineRad);
+
 		coneMesh.position.copy(tempTip);
 		coneMesh.quaternion.copy(tempQuat);
 		coneMesh.scale.set(coneRad, coneLen, coneRad);

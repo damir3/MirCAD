@@ -2103,7 +2103,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 	const body = bodies.find(entry => entry.id === target.pick.body);
 	const axis = target.pick.face === undefined ? undefined : body?.faceAxes[target.pick.face];
 	const key = target.pick.face === undefined ? undefined
-		: body?.faces[target.pick.face]?.key ?? ((activeTool === 'revolve' || activeTool === 'loft' || activeTool === 'sweep') && axis?.planar ? axis.key : undefined);
+		: body?.faces[target.pick.face]?.key ?? (axis?.planar ? axis.key : undefined);
 	if (!body || !key) {
 		show('Select a sketch profile or a planar face.', true);
 		return;
@@ -3707,7 +3707,9 @@ function beginNewExtrude(): void {
 	if (!editorReady || opening || (tool === 'extrude' && extrudeFeatureId === undefined)) return;
 	const sketchId = selectedSketch();
 	const regions = selectedRegions;
-	const face = pickedFace() ? pick : undefined;
+	const selected = selectedBody();
+	const faceIndex = pick?.face;
+	const face = faceIndex !== undefined && (selected?.faces[faceIndex] || selected?.faceAxes[faceIndex]?.planar) ? pick : undefined;
 	profileRequestSeq++;
 	tool = 'extrude';
 	pick = undefined;

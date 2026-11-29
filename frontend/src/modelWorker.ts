@@ -82,6 +82,16 @@ function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMes
 	}
 }
 
+function readFeatureEdges(preview: Model, id: number, featureId: number): number[] {
+	const [summary] = JSON.parse(preview.bodies(BigInt(id))) as BodySummary[];
+	if (!summary) return [];
+	const indices: number[] = [];
+	summary.edges.forEach((edge, index) => {
+		if (edge && 'feature' in edge && edge.feature === featureId) indices.push(index);
+	});
+	return indices;
+}
+
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'clear') {
 		generation++;
@@ -155,7 +165,11 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				try {
 					const transfer: Transferable[] = [];
 					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
-						.map(id => ({ id, mesh: readMesh(preview, id, transfer) }));
+						.map(id => ({
+							id,
+							mesh: readMesh(preview, id, transfer),
+							featureEdges: readFeatureEdges(preview, id, data.step.id),
+						}));
 					send({ type: 'fillet-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
 				} finally {
 					preview.free();
@@ -181,7 +195,11 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				try {
 					const transfer: Transferable[] = [];
 					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
-						.map(id => ({ id, mesh: readMesh(preview, id, transfer) }));
+						.map(id => ({
+							id,
+							mesh: readMesh(preview, id, transfer),
+							featureEdges: readFeatureEdges(preview, id, data.step.id),
+						}));
 					send({ type: 'chamfer-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
 				} finally {
 					preview.free();

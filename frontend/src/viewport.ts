@@ -19,7 +19,7 @@ import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
-import { faceAxisSegment, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type SketchPlane } from './modelProtocol';
+import { faceAxisSegment, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type SketchPlane } from './modelProtocol';
 import type { Coordinates, ViewRect } from './sketchProtocol';
 import { createViewportGrid } from './viewportGrid';
 
@@ -277,7 +277,11 @@ export function createViewport(
 	sweepPreviewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
 	scene.add(sweepPreviewEdges);
 	let filletAutomatic: readonly { body: number; indices: number[] }[] = [];
-	const filletPreviews = new Map<number, { surface: Mesh; edges: LineSegments }>();
+	const filletPreviews = new Map<number, { surface: Mesh; edges: LineSegments; featureEdges?: LineSegments2 }>();
+	const edgeToolPreviewEdgeMaterial = highlightOutlineMaterial(
+		VIEWPORT_STYLES.previews.edgeTool.edgeLinewidth,
+		VIEWPORT_STYLES.previews.edgeTool.edgeOpacity,
+	);
 	let combinePreview: { target: number; meshes: ReturnType<typeof makeSolidPreview>[] } | undefined;
 	const profileIdleMaterial = new MeshBasicMaterial({
 		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false,
@@ -585,13 +589,14 @@ export function createViewport(
 	}
 
 	function isTargetCompatibleWithExtrudePlane(target: ModelPickTarget): boolean {
+		if (target.kind === 'face' && !isPlanarFace(target.pick)) return false;
 		const activePlane = extrudeGizmo.getState()?.plane;
 		if (!activePlane) return true;
 		if (target.kind === 'profile') {
 			const view = sketches.get(target.sketchId);
 			return Boolean(view && coplanarPlanes(view.data.plane, activePlane));
 		}
-		return isSketchableFace(target.pick) && faceCoplanarWithPlane(target.pick, activePlane);
+		return faceCoplanarWithPlane(target.pick, activePlane);
 	}
 
 	function pickModelTargetAt(x: number, y: number, preferFace = false): ModelPickTarget | undefined {
@@ -1276,7 +1281,7 @@ export function createViewport(
 				const ndc = pickMode === 'extrude' ? pointerNdc(x, y) : undefined;
 				const overArrow = Boolean(ndc && extrudeGizmo.isArrowHit(ndc));
 				arrowChanged = extrudeGizmo.setArrowHovered(overArrow) || arrowChanged;
-				const target = overArrow ? undefined : pickModelTargetAt(x, y, (pickMode === 'select' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && altKey);
+				const target = overArrow ? undefined : pickModelTargetAt(x, y, (pickMode === 'select' || pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && altKey);
 				const hit = target && (
 					pickMode === 'select'
 						? true
@@ -1428,7 +1433,7 @@ export function createViewport(
 					const line = event.altKey ? undefined : pickSketchAxisAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 12 : 6);
 					onSelect(line?.target ?? pickModelTargetAt(event.clientX, event.clientY, event.altKey));
 				} else {
-					const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && event.altKey);
+					const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && event.altKey);
 					if (target) onProfilePick(target);
 				}
 			}
@@ -1501,8 +1506,10 @@ export function createViewport(
 		const originals: NonNullable<ReturnType<typeof models.get>>[] = [];
 		for (const [id, preview] of filletPreviews) {
 			const model = models.get(id);
-			preview.surface.visible = preview.edges.visible = pickMode === 'edge' && Boolean(model?.surface.visible);
-			if (model && preview.surface.visible) {
+			const visible = pickMode === 'edge' && Boolean(model?.surface.visible);
+			preview.surface.visible = preview.edges.visible = visible;
+			if (preview.featureEdges) preview.featureEdges.visible = visible;
+			if (model && visible) {
 				originals.push(model);
 				model.surface.visible = model.edges.visible = false;
 			}
@@ -2000,8 +2007,8 @@ export function createViewport(
 		if (mode !== 'sweepPath') hoveredSweepCurve = undefined;
 		if (mode === 'none' || mode === 'edge' || mode === 'sweepPath') hovered = undefined;
 		syncEdgeHighlights();
-		if ((mode === 'sketch' || mode === 'extrude') && !isSketchableFace(hovered)) hovered = undefined;
-		if ((mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
+		if (mode === 'sketch' && !isSketchableFace(hovered)) hovered = undefined;
+		if ((mode === 'extrude' || mode === 'revolve' || mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
 		syncOriginPlaneStyles();
 		syncSelection();
 		syncCursor();
@@ -2080,16 +2087,39 @@ export function createViewport(
 		render();
 	}
 
+	function makeFilletPreview(mesh: ModelMesh, edgeIndices: readonly number[]) {
+		const base = makeSolidPreview(mesh);
+		const positions: number[] = [];
+		for (const index of edgeIndices) {
+			if (index >= 0 && index + 1 < mesh.edgeOffsets.length) appendEdge(positions, mesh, index);
+		}
+		if (!positions.length) return base;
+		const geometry = new LineSegmentsGeometry();
+		geometry.setPositions(positions);
+		const featureEdges = new LineSegments2(geometry, edgeToolPreviewEdgeMaterial);
+		featureEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
+		scene.add(featureEdges);
+		return { ...base, featureEdges };
+	}
+
+	function releaseFilletPreview(preview: { surface: Mesh; edges: LineSegments; featureEdges?: LineSegments2 }): void {
+		releaseSolidPreview(preview);
+		if (preview.featureEdges) {
+			scene.remove(preview.featureEdges);
+			preview.featureEdges.geometry.dispose();
+		}
+	}
+
 	function setFilletPreview(
-		bodies: readonly { id: number; mesh: ModelMesh }[] = [],
+		bodies: readonly EdgeToolPreviewBody[] = [],
 		tangent: readonly { body: number; indices: number[] }[] = [],
 	): void {
 		if (!bodies.length && !filletPreviews.size && !filletAutomatic.length) return;
 		filletAutomatic = tangent;
-		for (const preview of filletPreviews.values()) releaseSolidPreview(preview);
+		for (const preview of filletPreviews.values()) releaseFilletPreview(preview);
 		filletPreviews.clear();
-		for (const { id, mesh } of bodies) {
-			filletPreviews.set(id, makeSolidPreview(mesh));
+		for (const { id, mesh, featureEdges } of bodies) {
+			filletPreviews.set(id, makeFilletPreview(mesh, featureEdges));
 		}
 		syncEdgeHighlights();
 		render();
@@ -2214,6 +2244,7 @@ export function createViewport(
 		faceOutlineMaterial.color.set(resolveColor(VIEWPORT_STYLES.faces.outline.color, theme));
 		hoverEdgeLine.material.color.set(resolveColor(VIEWPORT_STYLES.edges.hover.color, theme));
 		selectedEdgeLine.material.color.set(resolveColor(VIEWPORT_STYLES.edges.selected.color, theme));
+		edgeToolPreviewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.edgeTool.edgeColor, theme));
 		profileIdleMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.idle.color, theme));
 		profileHoverMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.hover.color, theme));
 		profileSelectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.selected.color, theme));

@@ -497,14 +497,20 @@ export type ModelRequest =
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
 
+export interface EdgeToolPreviewBody {
+	id: number;
+	mesh: ModelMesh;
+	featureEdges: number[];
+}
+
 export type ModelResult =
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'body-ids'; request: number; bodies: number[] }
 	| { type: 'body-ids-error'; request: number; message: string }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
-	| { type: 'fillet-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
-	| { type: 'chamfer-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
+	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
+	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
