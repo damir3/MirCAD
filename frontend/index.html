@@ -70,6 +70,8 @@
                 title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false"></button>
               <button id="chamfer-tool" class="tool-btn" type="button" data-icon="chamfer"
                 title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
+              <button id="combine-tool" class="tool-btn" type="button" data-icon="combine"
+                title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -519,6 +521,51 @@
               </div>
             </form>
             <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>
+            <form id="combine-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="combine"></span>Combine</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label" id="combine-target-label">Target Body</span>
+                <span class="mircad-profile-picker">
+                  <button id="combine-target" class="mircad-field combine-picker" type="button" aria-pressed="false"
+                    title="Choose a target in the viewport or tree" aria-labelledby="combine-target-label combine-target">Select body</button>
+                  <button id="combine-clear-target" class="mircad-clear-btn" type="button"
+                    title="Clear target body" aria-label="Clear target body" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label" id="combine-tools-label">Tool Bodies</span>
+                <span class="mircad-profile-picker">
+                  <button id="combine-tools" class="mircad-field combine-picker" type="button" aria-pressed="false"
+                    aria-labelledby="combine-tools-label combine-tools">Select bodies</button>
+                  <button id="combine-clear-tools" class="mircad-clear-btn" type="button"
+                    title="Clear tool bodies" aria-label="Clear tool bodies" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="combine-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="combine-operation" class="mircad-field">
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersection</option>
+                </select>
+              </label>
+              <label id="combine-offset-row" class="inspector-param-row" for="combine-offset" hidden>
+                <span class="inspector-param-label">Offset</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="combine-offset" class="mircad-field" type="number" step="any" value="0" required disabled>
+                  <span>mm</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="combine-keep-tools">
+                <span class="inspector-param-label">Keep Tools</span>
+                <input id="combine-keep-tools" type="checkbox">
+              </label>
+              <p id="combine-preview-status" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="combine" class="btn-header primary" type="submit" disabled>Combine</button>
+                <button id="cancel-combine" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
             <form id="union-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">Union</h2>
               <label class="inspector-param-row" for="union-target">

@@ -65,7 +65,7 @@ function replayFromProjection(steps: string[]): { part: Model; failure?: string 
 }
 
 function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMesh {
-	const result = part.mesh(body);
+	const result = part.mesh(BigInt(body));
 	try {
 		const mesh = {
 			positions: result.positions(),
@@ -88,7 +88,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		clear();
 		return;
 	}
-	if (data.type === 'projection') {
+	if (data.type === 'projection' || data.type === 'body-ids') {
 		const requested = generation;
 		try {
 			await (initialization ??= init());
@@ -100,13 +100,45 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!part.has_part()) throw new Error(failure ?? 'No supporting solid.');
 				// Consecutive face projections often need successively longer prefixes of the timeline.
 				if (!cached && !failure && requested === generation) projectionBase = { part, steps };
-				send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
+				if (data.type === 'projection') {
+					send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
+				} else {
+					if (failure) throw new Error(failure);
+					send({ type: 'body-ids', request: data.request, bodies: Array.from(part.body_ids(), Number) });
+				}
 			} finally {
 				if (!cached && projectionBase?.part !== part) part.free();
 			}
 		} catch (error) {
-			send({ type: 'projection-error', request: data.request,
+			send({ type: data.type === 'projection' ? 'projection-error' : 'body-ids-error', request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'combine-preview') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = [current, projectionBase].find(entry =>
+				entry && entry.steps.length === steps.length && matchesPrefix(entry.steps, steps))?.part;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const failure = part.failure();
+				if (failure) throw new Error(failure);
+				const preview = part.preview_combine(JSON.stringify(data.step));
+				try {
+					const transfer: Transferable[] = [];
+					const meshes = Array.from(preview.body_ids(), id => readMesh(preview, Number(id), transfer));
+					send({ type: 'combine-preview', request, meshes }, transfer);
+				} finally {
+					preview.free();
+				}
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
@@ -273,7 +305,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		await (initialization ??= init());
 		if (requested !== generation) return;
 		const steps = data.steps.map(step => JSON.stringify(step));
-		const previous = current && steps.length <= current.steps.length + 1 && matchesPrefix(current.steps, steps)
+		const hasPreparedPart = projectionBase?.steps.length === steps.length && matchesPrefix(projectionBase.steps, steps);
+		const previous = !hasPreparedPart && current && steps.length <= current.steps.length + 1 && matchesPrefix(current.steps, steps)
 			? current : undefined;
 		if (!previous) {
 			current?.part.free();
@@ -295,12 +328,17 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
 			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer';
-			const baseBodies = previous && previous.revision === data.baseRevision && !isEdgeOp ? previous.bodies : undefined;
+			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
+				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
+					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);
+			const canReuseMeshes = !isEdgeOp && !maySplit;
+			const baseBodies = previous && previous.revision === data.baseRevision && canReuseMeshes ? previous.bodies : undefined;
 			const changedId = changed && !isEdgeOp ? changed.target ?? changed.id : undefined;
-			const removedId = changed?.kind === 'union' ? changed.source : undefined;
-			const summaries = new Map(baseBodies?.filter(body => body.id !== removedId).map(body => [body.id, body]));
+			const removed = changed?.kind === 'union' ? [changed.source]
+				: changed?.kind === 'combine' && !changed.keepTools ? changed.tools : [];
+			const summaries = new Map(baseBodies?.filter(body => !removed.includes(body.id)).map(body => [body.id, body]));
 			if (!baseBodies || changedId !== undefined) {
-				const updated = JSON.parse(part.bodies(baseBodies ? changedId : undefined)) as BodySummary[];
+				const updated = JSON.parse(part.bodies(baseBodies && changedId !== undefined ? BigInt(changedId) : undefined)) as BodySummary[];
 				for (const body of updated) summaries.set(body.id, body);
 			}
 			const transfer: Transferable[] = [];

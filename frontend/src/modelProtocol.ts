@@ -5,6 +5,43 @@ export type { FaceKey } from './sketchProtocol';
 
 export type Operation = 'new' | 'join' | 'cut' | 'intersect';
 export type RevolveOperation = Operation;
+export type CombineOperation = Exclude<Operation, 'new'>;
+
+// Matches the kernel's reserved ID range for extra bodies created by one feature.
+const splitBodyBase = 2 ** 32;
+const splitBodyStride = 2 ** 20;
+
+export function splitBodyOwner(id: number): number | undefined {
+	const owner = Math.floor((id - splitBodyBase) / splitBodyStride);
+	return owner > 0 && owner < splitBodyBase ? owner : undefined;
+}
+
+export function bodyOwner(id: number): number {
+	return splitBodyOwner(id) ?? id;
+}
+
+export function readBodyId(value: unknown): number {
+	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1
+		|| (value >= splitBodyBase && splitBodyOwner(value) === undefined)) {
+		throw new Error('Invalid body identifier.');
+	}
+	return value;
+}
+
+export function defaultBodyName(id: number): string {
+	const owner = splitBodyOwner(id);
+	return owner === undefined ? `Body ${id}` : `Body ${owner}.${(id - splitBodyBase) % splitBodyStride + 2}`;
+}
+
+export interface CombineStep {
+	kind: 'combine';
+	id: number;
+	target: number;
+	tools: number[];
+	operation: CombineOperation;
+	offset: number;
+	keepTools: boolean;
+}
 
 export type EdgeKey =
 	| { faces: [FaceKey, FaceKey] }
@@ -181,6 +218,7 @@ export type ModelStep =
 	| SweepStep
 	| FilletStep
 	| ChamferStep
+	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -446,7 +484,9 @@ export interface DisplaySketch {
 
 export type ModelRequest =
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
+	| { type: 'body-ids'; request: number; steps: ModelStep[] }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
+	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
@@ -460,6 +500,9 @@ export type ModelRequest =
 export type ModelResult =
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
+	| { type: 'body-ids'; request: number; bodies: number[] }
+	| { type: 'body-ids-error'; request: number; message: string }
+	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: { id: number; mesh: ModelMesh }[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }

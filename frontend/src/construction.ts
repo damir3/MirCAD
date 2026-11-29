@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { bodyOwner, readBodyId } from './modelProtocol';
 import type { DatumAxis, EdgePick, FaceKey, Point3, SketchPlane } from './modelProtocol';
 import type { RegionRef } from './project';
 
@@ -398,7 +399,7 @@ function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 		return { kind: 'faceAxis', face: readFace(input.face), ...(input.boundary ? { boundary: input.boundary } : {}) };
 	}
 	if (mode !== 'surfaceAxis' && input.kind === 'edge') {
-		const body = readId(input.body);
+		const body = readBodyId(input.body);
 		const edge = readObject(input.edge);
 		if (Array.isArray(edge.faces) && edge.faces.length === 2) {
 			return { kind: 'edge', body, edge: { faces: [readFace(edge.faces[0]), readFace(edge.faces[1])] } };
@@ -476,7 +477,7 @@ export function constructionDependents(items: readonly ConstructionItem[], remov
 			case 'face':
 			case 'faceAxis': return features.has(input.face.feature);
 			case 'edge':
-				return features.has(input.body) || ('faces' in input.edge
+				return features.has(bodyOwner(input.body)) || ('faces' in input.edge
 					? input.edge.faces.some(face => features.has(face.feature)) : features.has(input.edge.feature));
 			default: return false;
 		}

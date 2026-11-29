@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use solidcore_ops::blend::tangent_chain;
 use solidcore_ops::boolean::{boolean, union_all, union_copies};
 use solidcore_ops::history::{FaceOrigin, History, Made, recorded_into};
-use solidcore_ops::offset::draft;
+use solidcore_ops::offset::{draft, offset_faces};
 use solidcore_ops::prism::{
     EXTRUDE_TOLERANCE, LoopPlacement, PlanarPiece, extrude_planar_regions, loop_placement,
     planar_edges, planar_regions_boolean, region_area,
@@ -26,6 +26,13 @@ use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer_edge_frame};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
+
+pub type BodyId = u64;
+
+// Extra bodies from one feature live above the u32 feature ID range. Keep this encoding in
+// sync with splitBodyOwner in the frontend, and within JavaScript's safe integer range.
+const SPLIT_BODY_BASE: BodyId = 1 << 32;
+const SPLIT_BODY_STRIDE: BodyId = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FaceKey {
@@ -49,7 +56,7 @@ pub enum EdgeKey {
 
 #[derive(Clone, Deserialize)]
 pub struct FilletEdge {
-    pub body: u32,
+    pub body: BodyId,
     pub edge: EdgeKey,
 }
 
@@ -168,7 +175,7 @@ pub struct ExtrusionStep {
     #[serde(default)]
     pub taper_angle: f64,
     pub operation: Operation,
-    pub target: Option<u32>,
+    pub target: Option<BodyId>,
     pub reverse: bool,
     #[serde(default)]
     pub sides: Vec<Side>,
@@ -188,7 +195,7 @@ pub struct RevolutionStep {
     #[serde(default)]
     pub profile_sides: Vec<Vec<Side>>,
     pub operation: Operation,
-    pub target: Option<u32>,
+    pub target: Option<BodyId>,
 }
 
 #[derive(Deserialize)]
@@ -199,7 +206,7 @@ pub enum RevolutionAxis {
         b: Vec3,
     },
     Edge {
-        body: u32,
+        body: BodyId,
         edge: EdgeKey,
     },
     Face {
@@ -246,7 +253,7 @@ pub struct LoftStep {
     pub id: u32,
     pub profiles: Vec<LoftProfile>,
     pub operation: Operation,
-    pub target: Option<u32>,
+    pub target: Option<BodyId>,
 }
 
 fn default_true() -> bool {
@@ -274,7 +281,7 @@ pub enum SweepPathItem {
         segments: Vec<Seg2>,
     },
     Edge {
-        body: u32,
+        body: BodyId,
         edge: EdgeKey,
     },
 }
@@ -299,7 +306,29 @@ pub struct SweepStep {
     #[serde(default = "default_one")]
     pub end_scale: f64,
     pub operation: Operation,
-    pub target: Option<u32>,
+    pub target: Option<BodyId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombineOperation {
+    Join,
+    Cut,
+    #[serde(alias = "intersection")]
+    Intersect,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombineStep {
+    pub id: u32,
+    pub target: BodyId,
+    pub tools: Vec<BodyId>,
+    pub operation: CombineOperation,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub keep_tools: bool,
 }
 
 #[derive(Deserialize)]
@@ -311,7 +340,12 @@ pub enum Step {
     Sweep(SweepStep),
     Fillet(FilletStep),
     Chamfer(ChamferStep),
-    Union { id: u32, target: u32, source: u32 },
+    Combine(CombineStep),
+    Union {
+        id: u32,
+        target: BodyId,
+        source: BodyId,
+    },
 }
 
 impl Step {
@@ -323,6 +357,7 @@ impl Step {
             Self::Sweep(step) => step.id,
             Self::Fillet(step) => step.id,
             Self::Chamfer(step) => step.id,
+            Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
     }
@@ -350,7 +385,7 @@ pub struct Part {
 }
 
 pub struct ModelBody {
-    pub id: u32,
+    pub id: BodyId,
     pub solid: Solid,
     /// Entries are in the same face order as the display mesh.
     pub faces: Vec<Option<NamedFace>>,
@@ -427,7 +462,7 @@ impl Part {
             return Err("Select edges to fillet.".into());
         }
         step.parameters.validate(step.edges.len())?;
-        let mut groups = std::collections::BTreeMap::<u32, Vec<&EdgeKey>>::new();
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<&EdgeKey>>::new();
         for pick in &step.edges {
             let edges = groups.entry(pick.body).or_default();
             if edges.contains(&&pick.edge) {
@@ -450,7 +485,7 @@ impl Part {
             return Err("Select edges to chamfer.".into());
         }
         step.parameters.validate()?;
-        let mut groups = std::collections::BTreeMap::<u32, Vec<&EdgeKey>>::new();
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<&EdgeKey>>::new();
         for pick in &step.edges {
             let edges = groups.entry(pick.body).or_default();
             if edges.contains(&&pick.edge) {
@@ -488,8 +523,8 @@ impl Part {
     pub fn edge_tangent_chain(
         &self,
         edges: &[FilletEdge],
-    ) -> Result<Vec<(u32, Vec<usize>)>, String> {
-        let mut groups = std::collections::BTreeMap::<u32, Vec<&EdgeKey>>::new();
+    ) -> Result<Vec<(BodyId, Vec<usize>)>, String> {
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<&EdgeKey>>::new();
         for pick in edges {
             let group = groups.entry(pick.body).or_default();
             if !group.contains(&&pick.edge) {
@@ -521,7 +556,7 @@ impl Part {
         Ok(result)
     }
 
-    pub(crate) fn body(&self, id: u32) -> Result<&ModelBody, String> {
+    pub(crate) fn body(&self, id: BodyId) -> Result<&ModelBody, String> {
         self.bodies
             .iter()
             .find(|body| body.id == id)
@@ -542,22 +577,7 @@ impl Part {
                         let axis = axis
                             .as_ref()
                             .filter(|axis| axis.planar && &axis.key == key)?;
-                        let normal = axis.direction;
-                        let reference = if dot(normal, Vec3::X).abs() < 0.9 {
-                            Vec3::X
-                        } else {
-                            Vec3::Y
-                        };
-                        let x = unit(reference - normal * dot(reference, normal))?;
-                        let frame = Plane {
-                            origin: axis.origin,
-                            x,
-                            y: cross(normal, x),
-                        };
-                        Some(NamedFace {
-                            key: key.clone(),
-                            frame,
-                        })
+                        axis.planar_face()
                     })?;
                     Some((body, index, face))
                 })
@@ -585,7 +605,14 @@ impl Part {
         let names = self
             .bodies
             .iter()
-            .map(|body| format!("Body {}", body.id))
+            .map(|body| {
+                if body.id <= u32::MAX.into() {
+                    format!("Body {}", body.id)
+                } else {
+                    let index = body.id - SPLIT_BODY_BASE;
+                    format!("Body {}.{}", index / SPLIT_BODY_STRIDE, index % SPLIT_BODY_STRIDE + 2)
+                }
+            })
             .collect::<Vec<_>>();
         let bodies = names
             .iter()
@@ -597,7 +624,14 @@ impl Part {
 
     fn apply(&mut self, step: Step) -> Result<(), String> {
         let body = match step {
-            Step::Extrusion(step) => self.extrude(step)?,
+            Step::Extrusion(step) => {
+                let mut results = self.extrude(step)?;
+                if results.len() > 1 {
+                    self.bodies.extend(results);
+                    return Ok(());
+                }
+                results.pop().unwrap()
+            }
             Step::Revolution(step) => self.revolve(step)?,
             Step::Loft(step) => self.loft(step)?,
             Step::Sweep(step) => self.sweep(step)?,
@@ -631,6 +665,20 @@ impl Part {
                 }
                 return Ok(());
             }
+            Step::Combine(step) => {
+                let mut results = self.combine(&step)?.into_iter();
+                if !step.keep_tools {
+                    self.bodies.retain(|body| !step.tools.contains(&body.id));
+                }
+                let target = self
+                    .bodies
+                    .iter_mut()
+                    .find(|body| body.id == step.target)
+                    .unwrap();
+                *target = results.next().unwrap();
+                self.bodies.extend(results);
+                return Ok(());
+            }
             Step::Union { id, target, source } => {
                 if target == source {
                     return Err("Choose two different bodies for Union.".into());
@@ -654,7 +702,42 @@ impl Part {
         Ok(())
     }
 
-    fn extrude(&self, step: ExtrusionStep) -> Result<ModelBody, String> {
+    pub(crate) fn combine(&self, step: &CombineStep) -> Result<Vec<ModelBody>, String> {
+        if step.tools.is_empty() {
+            return Err("Select at least one tool body.".into());
+        }
+        let mut seen = HashSet::from([step.target]);
+        if !step.tools.iter().all(|id| seen.insert(*id)) {
+            return Err("Select distinct target and tool bodies.".into());
+        }
+        let operation = match step.operation {
+            CombineOperation::Join => BooleanOp::Union,
+            CombineOperation::Cut => BooleanOp::Subtract,
+            CombineOperation::Intersect => BooleanOp::Intersect,
+        };
+        let offset = if matches!(step.operation, CombineOperation::Cut) {
+            if !step.offset.is_finite() {
+                return Err("Cut offset must be finite.".into());
+            }
+            step.offset
+        } else {
+            0.0
+        };
+        let target = self.body(step.target)?;
+        let tools = step
+            .tools
+            .iter()
+            .map(|&id| self.body(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(step.operation, CombineOperation::Intersect) {
+            return target.intersect_bodies(step.id, &tools);
+        }
+        let mut result = target.combine_bodies(step.id, &tools, operation, offset, step.keep_tools)?;
+        result.name_generated_faces(step.id, false)?;
+        Ok(vec![result])
+    }
+
+    fn extrude(&self, step: ExtrusionStep) -> Result<Vec<ModelBody>, String> {
         if !step.depth.is_finite() || step.depth <= 0.0 {
             return Err("Depth must be positive".into());
         }
@@ -708,7 +791,26 @@ impl Part {
         } else {
             drafted_face_candidates(&tool, plane, end, &sides)?
         };
+        if matches!(step.operation, Operation::New)
+            && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
+        {
+            return separate_solids(&tool, None)?
+                .into_iter()
+                .enumerate()
+                .map(|(index, (solid, _))| {
+                    let id = split_body_id(step.id.into(), step.id, index);
+                    let named = candidates
+                        .iter()
+                        .map(|(role, frame)| (format!("{role}:body:{index}"), *frame))
+                        .collect::<Vec<_>>();
+                    let mut body = finish_body(id, solid, None, step.id, &named)?;
+                    body.name_generated_faces(step.id, true)?;
+                    Ok(body)
+                })
+                .collect();
+        }
         self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
+            .map(|body| vec![body])
     }
 
     fn profile_plane(
@@ -1022,7 +1124,7 @@ impl Part {
 
         // Collect all 3D path curves from sketch segments and body edges.
         let mut raw_curves: Vec<SweepCurve> = Vec::new();
-        let mut body_edges = std::collections::BTreeMap::<u32, Vec<EdgeKey>>::new();
+        let mut body_edges = std::collections::BTreeMap::<BodyId, Vec<EdgeKey>>::new();
         for item in step.path {
             match item {
                 SweepPathItem::Sketch {
@@ -1131,12 +1233,12 @@ impl Part {
         &self,
         feature: u32,
         operation: Operation,
-        target: Option<u32>,
+        target: Option<BodyId>,
         tool: Body,
         candidates: &[(String, Plane)],
     ) -> Result<ModelBody, String> {
         let op = match operation {
-            Operation::New => return finish_body(feature, tool, None, feature, candidates),
+            Operation::New => return finish_body(feature.into(), tool, None, feature, candidates),
             Operation::Cut => BooleanOp::Subtract,
             Operation::Join => BooleanOp::Union,
             Operation::Intersect => BooleanOp::Intersect,
@@ -1683,40 +1785,47 @@ impl ModelBody {
     }
 
     fn union(&self, feature: u32, source: &Self) -> Result<Self, String> {
-        let base = &self.solid.body;
-        let (_, order) = base.to_record().map_err(at("Read Union target"))?;
-        let (body, history) = recorded_into(base, &order, Made::Plain, || {
-            union_copies(base, &source.solid.body)?.ok_or(Error::Empty)
-        })
-        .map_err(at("Union"))?;
+        self.combine_bodies(feature, &[source], BooleanOp::Union, 0.0, false)
+    }
 
-        let (source_record, _) = source
-            .solid
-            .body
-            .to_record()
-            .map_err(at("Read Union source"))?;
-        let candidates = source
-            .faces
-            .iter()
-            .flatten()
-            .filter_map(|named| {
+    fn combine_bodies(
+        &self,
+        feature: u32,
+        tools: &[&Self],
+        operation: BooleanOp,
+        offset: f64,
+        keep_tools: bool,
+    ) -> Result<Self, String> {
+        let (body, history) = self.boolean_bodies(tools, operation, offset)?;
+        let mut candidates = Vec::new();
+        if !keep_tools && matches!(operation, BooleanOp::Union) {
+            for source in tools {
+                let (source_record, _) = source
+                    .solid
+                    .body
+                    .to_record()
+                    .map_err(at("Read Combine tool"))?;
                 // The kernel reports history for the target. Match source planes only where the
                 // source itself has a single face on that plane.
-                let planes = [(named.key.role.clone(), named.frame)];
-                let count = source_record
-                    .faces
-                    .iter()
-                    .filter(|face| matching_plane(&source_record, &face.surface, &planes).is_some())
-                    .count();
-                (count == 1).then_some((named.key.clone(), named.frame))
-            })
-            .collect::<Vec<_>>();
+                candidates.extend(source.faces.iter().flatten().filter_map(|named| {
+                    let count = source_record
+                        .faces
+                        .iter()
+                        .filter(|face| lies_on_plane(&source_record, &face.surface, &named.frame))
+                        .count();
+                    (count == 1).then_some((named.key.clone(), named.frame))
+                }));
+            }
+        }
         let mut built = finish_body(self.id, body, Some((self, &history)), feature, &[])?;
+        if candidates.is_empty() {
+            return Ok(built);
+        }
         let (record, order) = built
             .solid
             .body
             .to_record()
-            .map_err(at("Read Union result"))?;
+            .map_err(at("Read Combine result"))?;
         for ((index, output), origin) in built.faces.iter_mut().enumerate().zip(&history.faces) {
             if !origin.origins.is_empty() {
                 continue;
@@ -1736,6 +1845,197 @@ impl ModelBody {
         populate_axis_boundaries(&record, &mut built.face_axes);
         Ok(built)
     }
+
+    fn boolean_bodies(
+        &self,
+        tools: &[&Self],
+        operation: BooleanOp,
+        offset: f64,
+    ) -> Result<(Body, History), String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read Combine target"))?;
+        let mut operands = Vec::with_capacity(tools.len());
+        for source in tools {
+            let body = &source.solid.body;
+            let moved = if offset != 0.0 {
+                let moved = body.copy().map_err(at("Copy tool body"))?;
+                let (record, order) = moved.to_record().map_err(at("Read tool faces"))?;
+                let faces = (0..record.faces.len()).collect::<Vec<_>>();
+                offset_faces(&moved, &order, &faces, offset)
+                    .map_err(at(&format!("Offset tool body {}", source.id)))?;
+                Some(moved)
+            } else {
+                None
+            };
+            operands.push((body, moved));
+        }
+        recorded_into(base, &order, Made::Plain, || {
+            if matches!(operation, BooleanOp::Intersect) {
+                let tools = operands
+                    .into_iter()
+                    .map(|(source, _)| source.copy())
+                    .collect::<Result<Vec<_>, _>>()?;
+                let tools = union_all(tools)?;
+                return boolean(base.copy()?, tools, operation)?.ok_or(Error::Empty);
+            }
+            let mut result = None;
+            for (source, moved) in operands {
+                result = Some(
+                    if matches!(operation, BooleanOp::Union) {
+                        union_copies(result.as_ref().unwrap_or(base), source)?
+                    } else {
+                        let target = match result.take() {
+                            Some(target) => target,
+                            None => base.copy()?,
+                        };
+                        let tool = match moved {
+                            Some(tool) => tool,
+                            None => source.copy()?,
+                        };
+                        boolean(target, tool, operation)?
+                    }
+                    .ok_or(Error::Empty)?,
+                );
+            }
+            result.ok_or(Error::Empty)
+        })
+        .map_err(at("Combine bodies"))
+    }
+
+    fn intersect_bodies(&self, feature: u32, tools: &[&Self]) -> Result<Vec<Self>, String> {
+        let (body, history) = self.boolean_bodies(tools, BooleanOp::Intersect, 0.0)?;
+        if body
+            .solid_count()
+            .map_err(at("Count Intersection solids"))?
+            == 1
+        {
+            let mut result = finish_body(self.id, body, Some((self, &history)), feature, &[])?;
+            result.name_generated_faces(feature, false)?;
+            return Ok(vec![result]);
+        }
+
+        separate_solids(&body, Some((self, &history)))?
+            .into_iter()
+            .enumerate()
+            .map(|(index, (solid, history))| {
+                let id = split_body_id(self.id, feature, index);
+                let mut result = finish_body(
+                    id,
+                    solid,
+                    history.as_ref().map(|history| (self, history)),
+                    feature,
+                    &[],
+                )?;
+                result.name_generated_faces(feature, true)?;
+                Ok(result)
+            })
+            .collect()
+    }
+
+    fn name_generated_faces(&mut self, feature: u32, split: bool) -> Result<(), String> {
+        let body = &self.solid.body;
+        let (record, order) = body.to_record().map_err(at("Read generated faces"))?;
+        for (index, (face, axis)) in self.faces.iter_mut().zip(&mut self.face_axes).enumerate() {
+            if face.is_some() {
+                continue;
+            }
+            let Some(axis) = axis.as_mut().filter(|axis| axis.key.feature == feature) else {
+                continue;
+            };
+            if split {
+                axis.key.role = format!("{}:{}", axis.key.role, self.id);
+            }
+            if let Some(plane) = axis.planar_face() {
+                *face = oriented_face(body, &order, index, plane.key, plane.frame)?;
+                if let Some(named) = face {
+                    axis.direction = cross(named.frame.x, named.frame.y);
+                }
+            }
+        }
+        if split {
+            populate_axis_boundaries(&record, &mut self.face_axes);
+        }
+        Ok(())
+    }
+}
+
+fn split_body_id(primary: BodyId, feature: u32, index: usize) -> BodyId {
+    if index == 0 {
+        primary
+    } else {
+        SPLIT_BODY_BASE + BodyId::from(feature) * SPLIT_BODY_STRIDE + index as BodyId - 1
+    }
+}
+
+fn separate_solids(
+    body: &Body,
+    previous: Option<(&ModelBody, &History)>,
+) -> Result<Vec<(Body, Option<History>)>, String> {
+    let (record, _) = body.to_record().map_err(at("Read solid components"))?;
+    let regions = record.material_regions();
+    if regions.is_empty() || regions.len() as u64 > SPLIT_BODY_STRIDE {
+        return Err("The operation returned an invalid number of solids.".into());
+    }
+    let face_uses = previous.map(|(source, history)| {
+        let mut uses = vec![0; source.faces.len()];
+        for entry in &history.faces {
+            if let [FaceOrigin::Face(index)] = entry.origins.as_slice() {
+                uses[*index] += 1;
+            }
+        }
+        uses
+    });
+    let mut solids = Vec::with_capacity(regions.len());
+    for region in regions {
+        let part = record
+            .part(&[region])
+            .map_err(at("Separate solid component"))?;
+        let (solid, imported) =
+            Body::from_record(&part.brep, true).map_err(at("Build solid component"))?;
+        let history = if let (Some((_, history)), Some(face_uses)) = (previous, &face_uses) {
+            let (_, order) = solid
+                .to_record()
+                .map_err(at("Read solid component topology"))?;
+            let source_faces: HashMap<_, _> = imported.faces.into_iter().zip(part.faces).collect();
+            let source_edges: HashMap<_, _> = imported.edges.into_iter().zip(part.edges).collect();
+            let faces = order
+                .faces
+                .iter()
+                .map(|face| {
+                    let mut entry = history.faces[source_faces[face] as usize].clone();
+                    if let [FaceOrigin::Face(source)] = entry.origins.as_slice() {
+                        if face_uses[*source] > 1 {
+                            entry.origins.clear();
+                        }
+                    }
+                    entry
+                })
+                .collect();
+            let edges = order
+                .edges
+                .iter()
+                .map(|edge| history.edges[source_edges[edge] as usize].clone())
+                .collect();
+            Some(History { faces, edges })
+        } else {
+            None
+        };
+        let (min, max) = solid.bounds().map_err(at("Measure solid component"))?;
+        solids.push((min, max, solid, history));
+    }
+    // Use spatial order so replay keeps the same IDs even if the kernel enumerates regions differently.
+    solids.sort_by(|a, b| {
+        a.0.iter()
+            .chain(&a.1)
+            .zip(b.0.iter().chain(&b.1))
+            .map(|(a, b)| a.total_cmp(b))
+            .find(|order| !order.is_eq())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(solids
+        .into_iter()
+        .map(|(_, _, solid, history)| (solid, history))
+        .collect())
 }
 
 fn oriented_face(
@@ -1755,7 +2055,7 @@ fn oriented_face(
 }
 
 fn finish_body(
-    id: u32,
+    id: BodyId,
     body: Body,
     previous: Option<(&ModelBody, &History)>,
     feature: u32,
@@ -1912,6 +2212,29 @@ fn reference_topology_edges(
             })
         })
         .collect()
+}
+
+impl FaceAxis {
+    fn planar_face(&self) -> Option<NamedFace> {
+        if !self.planar {
+            return None;
+        }
+        let normal = self.direction;
+        let reference = if dot(normal, Vec3::X).abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let x = unit(reference - normal * dot(reference, normal))?;
+        Some(NamedFace {
+            key: self.key.clone(),
+            frame: Plane {
+                origin: self.origin,
+                x,
+                y: cross(normal, x),
+            },
+        })
+    }
 }
 
 impl From<&NamedFace> for FaceAxis {
@@ -4278,7 +4601,7 @@ mod tests {
             };
             part.apply_step(Step::Revolution(step)).unwrap();
             let expected = std::f64::consts::PI * radius.powi(2) * 6.0;
-            assert!((part.body(id).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+            assert!((part.body(id.into()).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
         }
     }
 
@@ -4737,7 +5060,7 @@ mod tests {
         })
     }
 
-    fn cut(id: u32, support: FaceKey, target: u32, profile: Region2) -> Step {
+    fn cut(id: u32, support: FaceKey, target: BodyId, profile: Region2) -> Step {
         Step::Extrusion(ExtrusionStep {
             id,
             support: Some(support),
@@ -4818,6 +5141,227 @@ mod tests {
         assert_eq!(part.bodies.len(), 2);
         assert!((part.body(1).unwrap().solid.volume().unwrap() - 192.0).abs() < 1e-3);
         assert!((part.body(2).unwrap().solid.volume().unwrap() - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn combines_multiple_bodies_and_keeps_the_target_id() {
+        let join = serde_json::from_str(
+            r#"{"kind":"combine","id":4,"target":1,"tools":[3,2],"operation":"join"}"#,
+        )
+        .unwrap();
+        let joined = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(8.0, 0.0, 8.0, 10.0), 10.0),
+            new_solid(3, rectangle(14.0, 0.0, 8.0, 10.0), 10.0),
+            join,
+        ])
+        .unwrap();
+        assert_eq!(joined.bodies.len(), 1);
+        assert!((joined.body(1).unwrap().solid.volume().unwrap() - 2200.0).abs() < 1e-3);
+
+        let intersect = serde_json::from_str(
+            r#"{"kind":"combine","id":4,"target":1,"tools":[2,3],"operation":"intersect","keepTools":true}"#,
+        )
+        .unwrap();
+        let overlap = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(4.0, 2.0, 8.0, 6.0), 8.0),
+            new_solid(3, rectangle(6.0, 3.0, 6.0, 4.0), 6.0),
+            intersect,
+        ])
+        .unwrap();
+        assert_eq!(overlap.bodies.len(), 3);
+        for (id, expected) in [(1, 288.0), (2, 384.0), (3, 144.0)] {
+            assert!((overlap.body(id).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn intersection_separates_disconnected_solids_for_later_operations() {
+        let target = Region2 {
+            outer: Loop2::polygon(
+                &[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 10.0],
+                    [8.0, 10.0],
+                    [8.0, 2.0],
+                    [2.0, 2.0],
+                    [2.0, 10.0],
+                    [0.0, 10.0],
+                ]
+                .map(Vec2::from),
+            ),
+            holes: vec![],
+        };
+        let mut part = Part::build(vec![
+            new_solid(1, target, 4.0),
+            new_solid(2, rectangle(-1.0, 5.0, 12.0, 4.0), 3.0),
+            Step::Combine(CombineStep {
+                id: 3,
+                target: 1,
+                tools: vec![2],
+                operation: CombineOperation::Intersect,
+                offset: 0.0,
+                keep_tools: false,
+            }),
+        ])
+        .unwrap();
+        let extra = SPLIT_BODY_BASE + 3 * SPLIT_BODY_STRIDE;
+        assert_eq!(
+            part.bodies.iter().map(|body| body.id).collect::<Vec<_>>(),
+            [1, extra]
+        );
+        let mut keys = HashSet::new();
+        for body in &part.bodies {
+            assert!((body.solid.volume().unwrap() - 24.0).abs() < 1e-3);
+            assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+            for face in body.faces.iter().flatten() {
+                assert!(keys.insert(face.key.clone()));
+                assert_eq!(part.projection(&face.key).unwrap().len(), 4);
+            }
+        }
+        assert!(keys.len() >= 8);
+        assert_eq!(
+            part.step().unwrap().matches("MANIFOLD_SOLID_BREP(").count(),
+            2
+        );
+
+        part.apply_step(new_solid(4, rectangle(9.0, 5.0, 2.0, 4.0), 3.0))
+            .unwrap();
+        part.apply_step(Step::Combine(CombineStep {
+            id: 5,
+            target: extra,
+            tools: vec![4],
+            operation: CombineOperation::Join,
+            offset: 0.0,
+            keep_tools: false,
+        }))
+        .unwrap();
+        assert_eq!(part.bodies.len(), 2);
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - 24.0).abs() < 1e-3);
+        assert!((part.body(extra).unwrap().solid.volume().unwrap() - 36.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn combine_cut_offsets_tool_copies_and_keeps_the_originals() {
+        for (offset, expected_volume) in [(0.0, 920.0), (0.5, 820.0), (-0.5, 980.0)] {
+            let cutters = [2.0, 6.0].into_iter().enumerate().map(|(index, xy)| {
+                let Step::Extrusion(mut tool) =
+                    new_solid(index as u32 + 2, rectangle(xy, xy, 2.0, 2.0), 16.0)
+                else {
+                    unreachable!()
+                };
+                tool.plane = Some(ProfilePlane::Datum(DatumPlane {
+                    axis: DatumAxis::Xy,
+                    offset: -3.0,
+                    z_up: false,
+                }));
+                Step::Extrusion(tool)
+            });
+            let mut steps = vec![new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0)];
+            steps.extend(cutters);
+            steps.push(Step::Combine(CombineStep {
+                id: 4,
+                target: 1,
+                tools: vec![2, 3],
+                operation: CombineOperation::Cut,
+                offset,
+                keep_tools: true,
+            }));
+            let part = Part::build(steps).unwrap();
+            assert_eq!(part.bodies.len(), 3);
+            assert!((part.body(1).unwrap().solid.volume().unwrap() - expected_volume).abs() < 1e-3);
+            assert!((part.body(2).unwrap().solid.volume().unwrap() - 64.0).abs() < 1e-3);
+            assert!((part.body(3).unwrap().solid.volume().unwrap() - 64.0).abs() < 1e-3);
+            let cut_face = part
+                .body(1)
+                .unwrap()
+                .faces
+                .iter()
+                .flatten()
+                .find(|face| face.key.feature == 4)
+                .unwrap();
+            assert_eq!(part.projection(&cut_face.key).unwrap().len(), 4);
+        }
+    }
+
+    #[test]
+    fn extrudes_disjoint_regions_and_intersects_each_tool_with_the_target() {
+        let Step::Extrusion(mut extrusion) = new_solid(2, rectangle(1.0, 1.0, 2.0, 3.0), 8.0)
+        else {
+            unreachable!()
+        };
+        extrusion.profiles.push(rectangle(7.0, 1.0, 2.0, 3.0));
+        let mut part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 5.0),
+            Step::Extrusion(extrusion),
+            new_solid(3, rectangle(30.0, 30.0, 2.0, 2.0), 3.0),
+        ])
+        .unwrap();
+        let second_extrusion = split_body_id(2, 2, 1);
+        for (body_id, role) in [(2, "end:body:0"), (second_extrusion, "end:body:1")] {
+            let body = part.body(body_id).unwrap();
+            assert!((body.solid.volume().unwrap() - 48.0).abs() < 1e-3);
+            assert_eq!(
+                part.projection(&FaceKey {
+                    feature: 2,
+                    role: role.into()
+                })
+                .unwrap()
+                .len(),
+                4
+            );
+        }
+        let combine = CombineStep {
+            id: 4,
+            target: 1,
+            tools: vec![2, second_extrusion, 3],
+            operation: CombineOperation::Intersect,
+            offset: 0.0,
+            keep_tools: false,
+        };
+        let expected = [1, split_body_id(1, 4, 1)];
+        let preview = part.combine(&combine).unwrap();
+        assert_eq!(
+            preview.iter().map(|body| body.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            part.body(second_extrusion).is_ok(),
+            "preview changed the inputs"
+        );
+        part.apply_step(Step::Combine(combine)).unwrap();
+        assert_eq!(
+            part.bodies.iter().map(|body| body.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            part.bodies
+                .iter()
+                .all(|body| (body.solid.volume().unwrap() - 30.0).abs() < 1e-3)
+        );
+    }
+
+    #[test]
+    fn failed_combine_does_not_modify_or_consume_its_inputs() {
+        let mut part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(13.0, 13.0, 4.0, 4.0), 5.0),
+            new_solid(3, rectangle(20.0, 20.0, 2.0, 2.0), 10.0),
+        ])
+        .unwrap();
+        let step = Step::Combine(CombineStep {
+            id: 4,
+            target: 1,
+            tools: vec![2, 3],
+            operation: CombineOperation::Intersect,
+            offset: 0.0,
+            keep_tools: false,
+        });
+        assert!(part.apply_step(step).is_err());
+        assert_eq!(part.bodies.len(), 3);
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - 1000.0).abs() < 1e-3);
     }
 
     #[test]

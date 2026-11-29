@@ -1,6 +1,7 @@
 import axis from './assets/icons/axis.svg?raw';
 import body from './assets/icons/body.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
+import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
 import extrude from './assets/icons/extrude.svg?raw';
@@ -41,6 +42,7 @@ export const mircadIcons = {
 	extrude,
 	fillet,
 	chamfer,
+	combine,
 	loft,
 	sweep,
 	hole,

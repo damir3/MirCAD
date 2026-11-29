@@ -385,6 +385,42 @@
   width: 100%;
 }
 
+.combine-picker {
+  width: auto;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.combine-picker[aria-pressed="true"] {
+  border-color: var(--cad-blue);
+  background: var(--cad-blue-soft);
+}
+
+.mircad-profile-picker .combine-picker {
+  max-width: 100%;
+}
+
+#combine-preview-status[data-error] {
+  color: var(--cad-red);
+}
+
+#model-shell .tree-item[data-combine-tool] {
+  --combine-tool-color: var(--cad-green);
+  background-color: color-mix(in srgb, var(--combine-tool-color) 19%, transparent);
+  border-color: color-mix(in srgb, var(--combine-tool-color) 52%, transparent);
+}
+
+#model-shell .tree-item[data-combine-tool="cut"] {
+  --combine-tool-color: var(--cad-red);
+}
+
+#model-shell .tree-item[data-combine-tool="intersect"] {
+  --combine-tool-color: #d6aa1d;
+}
+
 .mircad-hint {
   margin: 0;
   font-size: 12px;

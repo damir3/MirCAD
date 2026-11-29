@@ -5,9 +5,9 @@ mod probe;
 mod timeline;
 
 pub use timeline::{
-    ChamferStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep, FaceKey, FilletEdge, FilletStep,
-    LoftProfile, LoftStep, Operation, Part, ProfilePlane, RevolutionAxis, RevolutionStep, Step,
-    SweepOrientation, SweepPathItem, SweepStep,
+    BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep,
+    FaceKey, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation, Part, ProfilePlane,
+    RevolutionAxis, RevolutionStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
@@ -18,7 +18,7 @@ pub use probe::{KernelProbe, run_probe};
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use crate::{
-        Part, model, probe,
+        BodyId, Part, model, probe,
         timeline::{FaceAxis, NamedFace},
     };
     use serde::Serialize;
@@ -83,7 +83,7 @@ mod browser {
 
     #[derive(Serialize)]
     struct FilletChain {
-        body: u32,
+        body: BodyId,
         indices: Vec<usize>,
     }
 
@@ -97,7 +97,7 @@ mod browser {
 
     #[wasm_bindgen]
     impl Model {
-        pub fn mesh(&self, body: u32) -> Result<DisplayMesh, JsError> {
+        pub fn mesh(&self, body: BodyId) -> Result<DisplayMesh, JsError> {
             self.part()?
                 .body(body)
                 .map_err(js_error)?
@@ -138,6 +138,19 @@ mod browser {
             serde_json::to_string(&projection)
                 .map_err(model::at("Write face projection"))
                 .map_err(js_error)
+        }
+
+        pub fn preview_combine(&self, step: &str) -> Result<Model, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read Combine"))
+                .map_err(js_error)?;
+            let mut part = Part::default();
+            part.bodies = self.part()?.combine(&step).map_err(js_error)?;
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+            })
         }
 
         pub fn preview_fillet(&self, step: &str) -> Result<Model, JsError> {
@@ -239,10 +252,16 @@ mod browser {
                 .map_or_else(Vec::new, |part| part.blocked_fillets.clone())
         }
 
-        pub fn bodies(&self, only: Option<u32>) -> Result<String, JsError> {
+        pub fn body_ids(&self) -> Vec<BodyId> {
+            self.part.as_ref().map_or_else(Vec::new, |part| {
+                part.bodies.iter().map(|body| body.id).collect()
+            })
+        }
+
+        pub fn bodies(&self, only: Option<BodyId>) -> Result<String, JsError> {
             #[derive(Serialize)]
             struct DisplayBody<'a> {
-                id: u32,
+                id: BodyId,
                 faces: &'a [Option<NamedFace>],
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],

@@ -1,10 +1,13 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
-import { sameEdgePick, sketchAxisLines, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { profileCentroid2D } from './extrudeGizmo';
+import { bodyOwner, defaultBodyName, readBodyId, sameEdgePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
 	signature: string;
 	area: number;
+	center?: Coordinates;
+	index?: number;
 }
 
 export interface SketchFeature {
@@ -134,7 +137,8 @@ export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean }
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
-export type Feature = ProfileFeature | UnionFeature | FilletFeature | ChamferFeature;
+export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -171,7 +175,7 @@ export interface DeletionPlan {
 	construction: Set<number>;
 }
 
-export function planDeletion(project: Project, item: ProjectItem): DeletionPlan | undefined {
+export function planDeletion(project: Project, item: ProjectItem, splitBodiesByFeature: ReadonlyMap<number, number[]>): DeletionPlan | undefined {
 	const removedSketches = new Set<number>();
 	const removedFeatures = new Set<number>();
 	const removedBodies = new Set<number>();
@@ -190,18 +194,23 @@ export function planDeletion(project: Project, item: ProjectItem): DeletionPlan 
 	for (const feature of project.features) {
 		const profile = isProfileFeature(feature) ? feature : undefined;
 		const createsBody = profile?.operation === 'new';
-		const selected = feature.id === item.id && (item.kind === 'feature' || (item.kind === 'body' && createsBody));
+		const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
+		const selected = (item.kind === 'feature' && feature.id === item.id)
+			|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
+		const missing = (body: number) => removedFeatures.has(bodyOwner(body));
 		const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
-			? feature.edges.some(edge => removedFeatures.has(edge.body))
-			: (feature.target !== null && removedFeatures.has(feature.target))
-				|| (feature.kind === 'union' && removedFeatures.has(feature.source))
-				|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && removedFeatures.has(entry.body)));
+			? feature.edges.some(edge => missing(edge.body))
+			: (feature.target !== null && missing(feature.target))
+				|| (feature.kind === 'union' && missing(feature.source))
+				|| (feature.kind === 'combine' && feature.tools.some(missing))
+				|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
 		const missingSketch = item.kind === 'sketch' && profile && featureSketchIds(profile).has(item.id);
 		const missingSupport = removedFeatures.size > 0
 			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
 		if (!selected && !missingBody && !missingSketch && !missingSupport) continue;
 		removedFeatures.add(feature.id);
 		if (createsBody) removedBodies.add(feature.id);
+		for (const id of splitBodies) removedBodies.add(id);
 	}
 	if (item.kind === 'body' && !removedBodies.has(item.id)) return;
 	if (item.kind === 'feature' && !removedFeatures.has(item.id)) return;
@@ -226,28 +235,35 @@ export class FeatureChain {
 		}
 		if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
-			return missing && `Target Body ${missing.body} is unavailable.`;
+			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
 		const target = feature.target;
-		if (target !== null && !this.bodies.has(target)) return `Target Body ${target} is unavailable.`;
-		if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `Body ${feature.source} is unavailable.`;
+		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
+		if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `${defaultBodyName(feature.source)} is unavailable.`;
+		if (feature.kind === 'combine') {
+			const missing = feature.tools.find(id => !this.bodies.has(id));
+			if (missing !== undefined) return `Tool ${defaultBodyName(missing)} is unavailable.`;
+		}
 		if (feature.kind === 'revolution' && feature.axis.kind === 'edge' && !this.bodies.has(feature.axis.body)) {
-			return `Axis body ${feature.axis.body} is unavailable.`;
+			return `Axis ${defaultBodyName(feature.axis.body)} is unavailable.`;
 		}
 		if (feature.kind === 'sweep') {
 			const missingEdge = feature.path.find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
 				entry.kind === 'edge' && !this.bodies.has(entry.body));
-			if (missingEdge) return `Path body ${missingEdge.body} is unavailable.`;
+			if (missingEdge) return `Path ${defaultBodyName(missingEdge.body)} is unavailable.`;
 		}
 	}
 
-	add(feature: Feature | ModelStep): void {
+	add(feature: Feature | ModelStep, splitBodies: readonly number[] = []): void {
 		this.solids.add(feature.id);
 		if (feature.kind === 'union') {
 			this.bodies.delete(feature.source);
+		} else if (feature.kind === 'combine') {
+			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
 		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
+		for (const id of splitBodies) this.bodies.add(id);
 	}
 }
 
@@ -256,7 +272,7 @@ function edgeSupports(edge: EdgeKey): FaceKey[] {
 }
 
 export function featureSupports(project: Project, feature: Feature): FaceKey[] {
-	if (feature.kind === 'union') return [];
+	if (feature.kind === 'union' || feature.kind === 'combine') return [];
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
@@ -272,7 +288,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'revolution') {
 		const axis = feature.axis;
 		if (axis.kind === 'edge') {
-			keys.push({ feature: axis.body, role: '' }, ...edgeSupports(axis.edge));
+			keys.push({ feature: bodyOwner(axis.body), role: '' }, ...edgeSupports(axis.edge));
 		} else {
 			const support = axis.kind === 'face' ? axis.face : project.sketches.find(sketch => sketch.id === axis.sketch)?.support;
 			if (support) keys.push(support);
@@ -281,7 +297,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'sweep') {
 		for (const item of feature.path) {
 			if (item.kind === 'edge') {
-				keys.push({ feature: item.body, role: '' }, ...edgeSupports(item.edge));
+				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
 			} else {
 				const support = project.sketches.find(sketch => sketch.id === item.sketch)?.support;
 				if (support) keys.push(support);
@@ -291,12 +307,12 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	return keys;
 }
 
-export function bodyIdsBefore(project: Project, end: number): number[] {
+export function bodyIdsBefore(project: Project, end: number, splitBodiesByFeature: ReadonlyMap<number, number[]>): number[] {
 	const chain = new FeatureChain();
 	for (const feature of project.features.slice(0, end)) {
 		if (feature.suppressed) continue;
 		const supports = featureSupports(project, feature);
-		if (!chain.missingInput(feature, supports)) chain.add(feature);
+		if (!chain.missingInput(feature, supports)) chain.add(feature, splitBodiesByFeature.get(feature.id));
 	}
 	return [...chain.bodies];
 }
@@ -350,7 +366,19 @@ function region(value: unknown): RegionRef | null {
 	if (typeof data.signature !== 'string' || typeof data.area !== 'number' || !Number.isFinite(data.area)) {
 		throw new Error('Invalid sketch profile reference.');
 	}
-	return { signature: data.signature, area: data.area };
+	const { center, index } = data;
+	if (center !== undefined && (!Array.isArray(center) || center.length !== 2
+		|| !center.every(value => typeof value === 'number' && Number.isFinite(value)))) {
+		throw new Error('Invalid sketch profile center.');
+	}
+	if (index !== undefined && (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0)) {
+		throw new Error('Invalid sketch profile index.');
+	}
+	return {
+		signature: data.signature, area: data.area,
+		...(center === undefined ? {} : { center: [center[0], center[1]] }),
+		...(index === undefined ? {} : { index }),
+	};
 }
 
 function readPlane(value: unknown): ProfilePlane {
@@ -439,10 +467,14 @@ export function readProject(text: string): Project {
 	const extruded = new Set<number>();
 	const priorFeatures = new Set<number>();
 	const priorBodies = new Set<number>();
+	const priorSplitFeatures = new Set<number>();
 	let legacyBody: number | null = null;
 	function body(value: unknown): number {
-		const candidate = id(value);
-		if (!priorBodies.has(candidate)) throw new Error('An operation refers to an unknown body.');
+		const candidate = readBodyId(value);
+		const split = splitBodyOwner(candidate);
+		if (split === undefined ? !priorBodies.has(candidate) : !priorSplitFeatures.has(split)) {
+			throw new Error('An operation refers to an unknown body.');
+		}
 		return candidate;
 	}
 
@@ -460,6 +492,24 @@ export function readProject(text: string): Project {
 			if (target === source) throw new Error('Union requires two different bodies.');
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, source, suppressed };
+		}
+		if (kind === 'combine') {
+			const target = body(feature.target);
+			if (!Array.isArray(feature.tools) || !feature.tools.length) throw new Error('Combine requires at least one tool body.');
+			const tools = feature.tools.map(body);
+			if (tools.includes(target) || new Set(tools).size !== tools.length) throw new Error('Combine requires distinct target and tool bodies.');
+			const operation = feature.operation === 'intersection' ? 'intersect' : feature.operation;
+			if (operation !== 'join' && operation !== 'cut' && operation !== 'intersect') throw new Error('Invalid Combine operation.');
+			const offset = feature.offset ?? 0;
+			if (typeof offset !== 'number' || !Number.isFinite(offset)) throw new Error('Invalid Combine offset.');
+			const keepTools = feature.keepTools ?? false;
+			if (typeof keepTools !== 'boolean') throw new Error('Invalid Keep Tools setting.');
+			priorFeatures.add(featureId);
+			priorSplitFeatures.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}), target, tools, operation,
+				offset: operation === 'cut' ? offset : 0, keepTools, suppressed,
+			};
 		}
 		function readFace(value: unknown): FaceKey {
 			const face = object(value);
@@ -669,6 +719,7 @@ export function readProject(text: string): Project {
 		else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
 		priorFeatures.add(featureId);
 		priorBodies.add(featureId);
+		priorSplitFeatures.add(featureId);
 		const taperAngle = readTaperAngle(feature.taperAngle);
 		const firstRegion = sources?.[0]?.kind === 'sketch'
 			? sources[0].region
@@ -692,9 +743,9 @@ export function readProject(text: string): Project {
 	let bodyNames: Record<number, string> | undefined;
 	if (!legacy && data.bodyNames !== undefined) {
 		for (const [key, value] of Object.entries(object(data.bodyNames))) {
-			const bodyId = id(Number(key));
+			const bodyId = readBodyId(Number(key));
 			const custom = optionalName(value);
-			if (custom && custom !== `Body ${bodyId}`) {
+			if (custom && custom !== defaultBodyName(bodyId)) {
 				(bodyNames ??= {})[bodyId] = custom;
 			}
 		}
@@ -717,9 +768,21 @@ export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | 
 		matching = state.regions.filter(region => region.signature === canonical);
 	}
 	if (matching.length === 1) return matching[0];
+	if (ref.center && matching.length > 1) {
+		// Regions with the same boundary types and area can still be far apart.
+		const [x, y] = ref.center;
+		const candidates = matching.map(region => {
+			const [cx, cy] = profileCentroid2D(region.profile);
+			return { region, distance: Math.hypot(x - cx, y - cy) };
+		});
+		const closest = Math.min(...candidates.map(candidate => candidate.distance));
+		matching = candidates.filter(candidate => candidate.distance - closest < 1e-6).map(candidate => candidate.region);
+		if (matching.length === 1) return matching[0];
+	}
 	// Prefer an exact saved area before considering approximate matches.
 	const exact = matching.filter(region => region.area === ref.area);
-	if (exact.length) return exact.length === 1 ? exact[0] : undefined;
-	const nearby = matching.filter(region => Math.abs(region.area - ref.area) < 1e-6);
-	return nearby.length === 1 ? nearby[0] : undefined;
+	const best = exact.length ? exact : matching.filter(region => Math.abs(region.area - ref.area) < 1e-6);
+	if (best.length === 1) return best[0];
+	const indexed = ref.index === undefined ? undefined : state.regions[ref.index];
+	return indexed && best.includes(indexed) ? indexed : undefined;
 }
