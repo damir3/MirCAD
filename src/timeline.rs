@@ -24,6 +24,9 @@ use solidcore_record::brep::{Brep, Curve, Edge, Face, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer_edge_frame};
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::draft::DraftFrame;
+use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
@@ -391,6 +394,7 @@ pub enum Step {
     Chamfer(ChamferStep),
     Pull(PullStep),
     Shell(ShellStep),
+    Draft(DraftStep),
     Combine(CombineStep),
     Union {
         id: u32,
@@ -410,6 +414,7 @@ impl Step {
             Self::Chamfer(step) => step.id,
             Self::Pull(step) => step.id,
             Self::Shell(step) => step.id,
+            Self::Draft(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
@@ -436,6 +441,21 @@ pub struct Part {
     used_ids: HashSet<u32>,
     pub(crate) blocked_fillets: Vec<u32>,
 }
+
+pub(crate) struct DraftInput<'a> {
+    source: &'a ModelBody,
+    record: Brep,
+    order: solidcore_ops::Order,
+    pub indices: Vec<usize>,
+    origin: Vec3,
+    neutral: Vec3,
+    pull: Vec3,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub frame: DraftFrame,
+}
+
+pub(crate) const MISSING_DRAFT_FACE: &str =
+    "A draft face or neutral plane is missing or ambiguous. Select it again.";
 
 pub struct ModelBody {
     pub id: BodyId,
@@ -645,6 +665,126 @@ impl Part {
         })
     }
 
+    pub(crate) fn draft_input(&self, step: &DraftStep) -> Result<DraftInput<'_>, String> {
+        let source = self.body(step.target)?;
+        let base = &source.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read draft target"))?;
+        let keys = source.face_keys();
+        let mut indices = Vec::with_capacity(step.faces.len());
+        for face in &step.faces {
+            let index = keys
+                .iter()
+                .position(|key| key.as_ref() == Some(face))
+                .ok_or(MISSING_DRAFT_FACE)?;
+            if indices.contains(&index) {
+                return Err("A face can only be selected once.".into());
+            }
+            indices.push(index);
+        }
+        let last = *indices.last().ok_or("Select faces to draft.")?;
+        let (origin, neutral) = match step.neutral_plane {
+            DraftNeutralPlane::Datum { axis } => {
+                let plane = DatumPlane {
+                    axis,
+                    offset: 0.0,
+                    z_up: false,
+                }
+                .frame()?;
+                (plane.origin, cross(plane.x, plane.y))
+            }
+            DraftNeutralPlane::Frame { plane } => {
+                let plane = plane.frame()?;
+                (plane.origin, cross(plane.x, plane.y))
+            }
+            DraftNeutralPlane::Face { body, ref face } => {
+                let reference = self.body(body)?;
+                let index = reference
+                    .face_keys()
+                    .iter()
+                    .position(|key| key.as_ref() == Some(face))
+                    .ok_or(MISSING_DRAFT_FACE)?;
+                if body == step.target && indices.contains(&index) {
+                    return Err("Choose a different face for the neutral plane.".into());
+                }
+                let (record, _) = reference
+                    .solid
+                    .body
+                    .to_record()
+                    .map_err(at("Read neutral plane"))?;
+                surface_plane(&record.faces[index].surface)
+                    .ok_or("The neutral face must be planar.")?
+            }
+        };
+        let (min, max) = base.bounds().map_err(at("Measure draft target"))?;
+        let center = (Vec3::from(min) + Vec3::from(max)) * 0.5;
+        // Pick the side of the neutral plane from the body. Reordering the face
+        // selection should move the gizmo without changing the taper direction.
+        let pull = if dot(center - origin, neutral) < -record.tolerance.max(1e-7) {
+            neutral * -1.0
+        } else {
+            neutral
+        };
+        let sample = pull_face_frame(base, &record, &order, last)?;
+        let (point, normal) = (Vec3::from(sample.origin), Vec3::from(sample.normal));
+        let face = &record.faces[last];
+        let axis = if surface_plane(&face.surface).is_some() {
+            None
+        } else {
+            let (_, _, axis) = surface_axis(&record, face)
+                .filter(|(kind, _, _)| matches!(*kind, "cylinder" | "cone"))
+                .ok_or("Draft requires planar, cylindrical or conical faces.")?;
+            Some(axis)
+        };
+        let frame = draft_tool::frame(point, normal, origin, pull, axis).ok_or(if axis.is_some() {
+            "Choose a neutral plane perpendicular to the drafted cylinder or cone axis."
+        } else {
+            "The drafted face and the neutral plane must intersect."
+        })?;
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        let _ = frame;
+        if step.tangent_chain {
+            indices =
+                solidcore_ops::tangent::tangent_face_chain_ordered(base, &order, &indices, 1e-3)
+                    .map_err(at("Find tangent faces"))?
+                    .members;
+        }
+        Ok(DraftInput {
+            source,
+            record,
+            order,
+            indices,
+            origin,
+            neutral,
+            pull,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            frame,
+        })
+    }
+
+    pub(crate) fn draft_body(
+        input: DraftInput<'_>,
+        step: &DraftStep,
+    ) -> Result<(ModelBody, History), String> {
+        let (body, history) = draft_tool::apply(
+            &input.source.solid.body,
+            &input.order,
+            input.record,
+            &input.indices,
+            input.origin,
+            input.neutral,
+            input.pull,
+            step.angle,
+        )?;
+        let body = finish_body(
+            step.target,
+            body,
+            Some((input.source, &history)),
+            step.id,
+            &[],
+        )?;
+        Ok((body, history))
+    }
+
     pub fn pull_frame(&self, faces: &[FacePick]) -> Result<Option<PullFrame>, String> {
         let Some(last) = faces.last() else {
             return Ok(None);
@@ -815,6 +955,14 @@ impl Part {
             Step::Shell(step) => match self.shell(&step, false) {
                 Ok(result) => result.body,
                 Err(error) if error == MISSING_SHELL_FACE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
+            Step::Draft(step) => match self.draft_input(&step) {
+                Ok(input) => Self::draft_body(input, &step)?.0,
+                Err(error) if error == MISSING_DRAFT_FACE => {
                     self.blocked_fillets.push(step.id);
                     return Ok(());
                 }
@@ -2307,9 +2455,24 @@ fn finish_body(
                 Some(old) => {
                     if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
                         let offset = dot(plane_origin - old.frame.origin, plane_normal);
-                        if offset.abs() > 1e-9 {
+                        let tilted = dot(old.frame.x, plane_normal).abs() > 1e-9
+                            || dot(old.frame.y, plane_normal).abs() > 1e-9;
+                        if tilted || offset.abs() > 1e-9 {
                             let mut frame = old.frame;
                             frame.origin = frame.origin + plane_normal * offset;
+                            if tilted {
+                                let x = old.frame.x - plane_normal * dot(old.frame.x, plane_normal);
+                                frame.x = unit(x)
+                                    .filter(|_| magnitude(x) > 1e-9)
+                                    .unwrap_or_else(|| cross(old.frame.y, plane_normal));
+                                let normal =
+                                    if dot(cross(old.frame.x, old.frame.y), plane_normal) < 0.0 {
+                                        plane_normal * -1.0
+                                    } else {
+                                        plane_normal
+                                    };
+                                frame.y = cross(normal, frame.x);
+                            }
                             oriented_face(&body, &order, index, old.key.clone(), frame)?
                         } else {
                             Some(old.clone())
@@ -2347,7 +2510,8 @@ fn finish_body(
             if next.planar {
                 if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
                     let offset = dot(plane_origin - next.origin, plane_normal);
-                    if offset.abs() > 1e-9 {
+                    if offset.abs() > 1e-9 || magnitude(cross(next.direction, plane_normal)) > 1e-9
+                    {
                         next.origin = next.origin + plane_normal * offset;
                         if let Ok(Some(normal)) = body.face_plane_normal(&order, index) {
                             next.direction = normal.value.into();
@@ -4234,7 +4398,7 @@ pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
         a.x * b.y - a.y * b.x,
     )
 }
-fn unit(a: Vec3) -> Option<Vec3> {
+pub(crate) fn unit(a: Vec3) -> Option<Vec3> {
     let length = a.x.hypot(a.y).hypot(a.z);
     (length.is_finite() && length > 0.0).then(|| a / length)
 }
@@ -7083,6 +7247,187 @@ mod tests {
                 "at ({target_y}, {target_z}): vol={vol}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn drafts_about_the_last_faces_neutral_hinge_and_updates_its_reference() {
+        let blank = || new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0);
+        let mut part = Part::build(vec![blank()]).unwrap();
+        let target = part.body(1).unwrap();
+        let keys = target.face_keys();
+        let wall = |axis: Vec3| {
+            target
+                .face_axes
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| {
+                    let item = item.as_ref()?;
+                    (item.planar && dot(item.direction, axis) > 0.99)
+                        .then(|| keys[i].clone())
+                        .flatten()
+                })
+                .unwrap()
+        };
+        let right = wall(Vec3::X);
+        let back = wall(Vec3::Y);
+        let top = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let mut step = DraftStep {
+            id: 2,
+            target: 1,
+            faces: vec![back, right.clone()],
+            neutral_plane: DraftNeutralPlane::Face {
+                body: 1,
+                face: top.clone(),
+            },
+            angle: 0.0,
+            tangent_chain: true,
+        };
+        let input = part.draft_input(&step).unwrap();
+        assert_eq!(input.indices.len(), 2);
+        assert!((input.frame.origin[0] - 20.0).abs() < 1e-6);
+        assert!((input.frame.origin[2] - 10.0).abs() < 1e-6);
+        assert!(input.frame.radial[0].abs() < 1e-6 && input.frame.radial[2] > 0.999);
+        assert!(input.frame.axis[1] > 0.999);
+
+        step.faces.remove(0);
+        for angle in [10.0_f64, -10.0] {
+            step.angle = angle;
+            let input = part.draft_input(&step).unwrap();
+            let (body, _) = Part::draft_body(input, &step).unwrap();
+            let expected = 2000.0 + 500.0 * angle.to_radians().tan();
+            assert!((body.solid.volume().unwrap() - expected).abs() < 1e-3);
+        }
+        step.angle = -10.0;
+        part.apply_step(Step::Draft(step)).unwrap();
+        let projection = part.face_projection(&right).unwrap();
+        let normal = cross(projection.frame.x, projection.frame.y);
+        assert!((normal.z + 10.0_f64.to_radians().sin()).abs() < 1e-6);
+
+        let second = DraftStep {
+            id: 3,
+            target: 1,
+            faces: vec![right.clone()],
+            neutral_plane: DraftNeutralPlane::Face { body: 1, face: top },
+            angle: -7.0,
+            tangent_chain: true,
+        };
+        let input = part.draft_input(&second).unwrap();
+        let original_hinge = [20.0, 5.0, 10.0];
+        for (actual, expected) in input.frame.origin.into_iter().zip(original_hinge) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert!((dot(Vec3::from(input.frame.radial), normal)).abs() < 1e-6);
+        assert!(input.frame.axis[1] > 0.999);
+        part.apply_step(Step::Draft(second)).unwrap();
+        let angle = -17.0_f64.to_radians();
+        let expected = 2000.0 + 500.0 * angle.tan();
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+        let projection = part.face_projection(&right).unwrap();
+        assert!((cross(projection.frame.x, projection.frame.y).z - angle.sin()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn drafts_a_cylindrical_wall_about_its_circle_on_the_datum() {
+        let part = Part::build(vec![new_solid(
+            1,
+            Region2 {
+                outer: Loop2::circle(Vec2::ZERO, 10.0),
+                holes: vec![],
+            },
+            12.0,
+        )])
+        .unwrap();
+        let target = part.body(1).unwrap();
+        let index = target
+            .face_axes
+            .iter()
+            .position(|axis| axis.as_ref().is_some_and(|axis| !axis.planar))
+            .unwrap();
+        let step = DraftStep {
+            id: 2,
+            target: 1,
+            faces: vec![target.face_keys()[index].clone().unwrap()],
+            neutral_plane: DraftNeutralPlane::Datum {
+                axis: DatumAxis::Xy,
+            },
+            angle: -8.0,
+            tangent_chain: false,
+        };
+        let input = part.draft_input(&step).unwrap();
+        let [x, y, z] = input.frame.origin;
+        assert!((x.hypot(y) - 10.0).abs() < 1e-6 && z.abs() < 1e-6);
+        let (body, _) = Part::draft_body(input, &step).unwrap();
+        let r = 10.0 + 12.0 * step.angle.to_radians().tan();
+        let expected = std::f64::consts::PI * 4.0 * (100.0 + 10.0 * r + r * r);
+        assert!((body.solid.volume().unwrap() - expected).abs() < 1e-3);
+    }
+
+    #[test]
+    fn draft_tangent_chain_rotates_smooth_planar_and_cylindrical_walls_together() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let outer = Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, 0.0),
+                    b: Vec2::new(20.0, 0.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::new(20.0, 5.0),
+                    radius: 5.0,
+                    start: -FRAC_PI_2,
+                    sweep: PI,
+                },
+                Seg2::Line {
+                    a: Vec2::new(20.0, 10.0),
+                    b: Vec2::new(0.0, 10.0),
+                },
+                Seg2::Arc {
+                    center: Vec2::new(0.0, 5.0),
+                    radius: 5.0,
+                    start: FRAC_PI_2,
+                    sweep: PI,
+                },
+            ],
+        };
+        let part = Part::build(vec![new_solid(
+            1,
+            Region2 {
+                outer,
+                holes: vec![],
+            },
+            10.0,
+        )])
+        .unwrap();
+        let target = part.body(1).unwrap();
+        let wall = target
+            .face_axes
+            .iter()
+            .position(|axis| {
+                axis.as_ref()
+                    .is_some_and(|axis| axis.planar && axis.direction.y < -0.99)
+            })
+            .unwrap();
+        let mut step = DraftStep {
+            id: 2,
+            target: 1,
+            faces: vec![target.face_keys()[wall].clone().unwrap()],
+            neutral_plane: DraftNeutralPlane::Datum {
+                axis: DatumAxis::Xy,
+            },
+            angle: -5.0,
+            tangent_chain: false,
+        };
+        assert_eq!(part.draft_input(&step).unwrap().indices, [wall]);
+        step.tangent_chain = true;
+        let input = part.draft_input(&step).unwrap();
+        assert_eq!(input.indices.len(), 4);
+        let (result, _) = Part::draft_body(input, &step).unwrap();
+        let r = 5.0 + 10.0 * step.angle.to_radians().tan();
+        let expected = 200.0 * (5.0 + r) + 10.0 * PI / 3.0 * (25.0 + 5.0 * r + r * r);
+        assert!((result.solid.volume().unwrap() - expected).abs() < 1e-3);
     }
 
     #[test]

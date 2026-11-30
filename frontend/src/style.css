@@ -662,7 +662,8 @@
   z-index: 5;
 }
 
-.mircad-revolve-axis line {
+.mircad-revolve-axis line,
+.mircad-draft-hinge {
   stroke: var(--gizmo-axis-stroke, #f4a428);
   stroke-width: var(--gizmo-axis-width, 2.5);
   stroke-dasharray: var(--gizmo-axis-dash, 12 4 2 4);

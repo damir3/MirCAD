@@ -1,6 +1,6 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
-import { bodyOwner, defaultShellThickness, maxShellThickness, validShellThickness, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, defaultShellThickness, maxShellThickness, validShellThickness, validDraftAngle, type DraftNeutralPlane, type DraftStep, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -135,12 +135,13 @@ export interface UnionFeature {
 
 export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
+export type DraftFeature = DraftStep & { name?: string; suppressed?: boolean };
 export type ShellFeature = ShellStep & { name?: string; suppressed?: boolean };
 export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature;
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -205,6 +206,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			: feature.kind === 'pull'
 				? feature.faces.some(face => missing(face.body))
 				: (feature.target !== null && missing(feature.target))
+					|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 					|| (feature.kind === 'union' && missing(feature.source))
 					|| (feature.kind === 'combine' && feature.tools.some(missing))
 					|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
@@ -247,6 +249,9 @@ export class FeatureChain {
 		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
+		if (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && !this.bodies.has(feature.neutralPlane.body)) {
+			return `The neutral plane's ${defaultBodyName(feature.neutralPlane.body)} is unavailable.`;
+		}
 		if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `${defaultBodyName(feature.source)} is unavailable.`;
 		if (feature.kind === 'combine') {
 			const missing = feature.tools.find(id => !this.bodies.has(id));
@@ -268,7 +273,7 @@ export class FeatureChain {
 			this.bodies.delete(feature.source);
 		} else if (feature.kind === 'combine') {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -285,6 +290,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
 	if (feature.kind === 'shell') return feature.faces;
+	if (feature.kind === 'draft') {
+		return feature.neutralPlane.kind === 'face' ? [...feature.faces, feature.neutralPlane.face] : feature.faces;
+	}
 	if (feature.kind === 'pull') {
 		return feature.faces.map(({ face }) => face);
 	}
@@ -391,6 +399,18 @@ function region(value: unknown): RegionRef | null {
 		...(center === undefined ? {} : { center: [center[0], center[1]] }),
 		...(index === undefined ? {} : { index }),
 	};
+}
+
+function readDistinctFaces(values: unknown[], readFace: (value: unknown) => FaceKey): FaceKey[] {
+	const faces: FaceKey[] = [];
+	for (const value of values) {
+		const face = readFace(value);
+		if (faces.some(other => other.feature === face.feature && other.role === face.role)) {
+			throw new Error('A face can only be selected once.');
+		}
+		faces.push(face);
+	}
+	return faces;
 }
 
 function readPlane(value: unknown): ProfilePlane {
@@ -598,18 +618,34 @@ export function readProject(text: string): Project {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, cornerType, suppressed };
 		}
+		if (kind === 'draft') {
+			const target = body(feature.target);
+			if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one draft face.');
+			const faces = readDistinctFaces(feature.faces, readFace);
+			const reference = object(feature.neutralPlane);
+			let neutralPlane: DraftNeutralPlane;
+			if (reference.kind === 'face') {
+				neutralPlane = { kind: 'face', body: body(reference.body), face: readFace(reference.face) };
+			} else if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
+				neutralPlane = { kind: 'datum', axis: reference.axis };
+			} else if (reference.kind === 'frame') {
+				const plane = readPlane(reference.plane);
+				if ('axis' in plane) throw new Error('Invalid neutral plane.');
+				neutralPlane = { kind: 'frame', plane, name: optionalName(reference.name) };
+			} else throw new Error('Invalid neutral plane.');
+			const angle = feature.angle;
+			if (typeof angle !== 'number' || !validDraftAngle(angle) || angle === 0) throw new Error('Invalid draft angle.');
+			const tangentChain = feature.tangentChain ?? true;
+			if (typeof tangentChain !== 'boolean') throw new Error('Invalid draft tangent chain setting.');
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, faces, neutralPlane,
+				angle, tangentChain, suppressed };
+		}
 		if (kind === 'shell') {
 			const target = body(feature.target);
 			const rawFaces = feature.faces ?? [];
 			if (!Array.isArray(rawFaces)) throw new Error('Invalid shell faces.');
-			const faces: FaceKey[] = [];
-			for (const value of rawFaces) {
-				const face = readFace(value);
-				if (faces.some(other => other.feature === face.feature && other.role === face.role)) {
-					throw new Error('Duplicate shell face.');
-				}
-				faces.push(face);
-			}
+			const faces = readDistinctFaces(rawFaces, readFace);
 			const direction = feature.direction ?? 'inside';
 			if (direction !== 'inside' && direction !== 'outside' && direction !== 'both') {
 				throw new Error('Invalid shell direction.');

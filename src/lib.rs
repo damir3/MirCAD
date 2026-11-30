@@ -1,4 +1,5 @@
 mod chamfer;
+mod draft;
 mod fillet;
 mod model;
 mod probe;
@@ -14,6 +15,7 @@ pub use timeline::{
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
+pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
@@ -102,13 +104,13 @@ mod browser {
     }
 
     #[wasm_bindgen]
-    pub struct ShellPreview {
+    pub struct FaceToolPreview {
         mesh: Option<DisplayMesh>,
         metadata: String,
     }
 
     #[wasm_bindgen]
-    impl ShellPreview {
+    impl FaceToolPreview {
         pub fn take_mesh(&mut self) -> Option<DisplayMesh> {
             self.mesh.take()
         }
@@ -241,7 +243,45 @@ mod browser {
             })
         }
 
-        pub fn preview_shell(&self, step: &str) -> Result<ShellPreview, JsError> {
+        pub fn preview_draft(&self, step: &str) -> Result<FaceToolPreview, JsError> {
+            let step: crate::DraftStep = serde_json::from_str(step)
+                .map_err(model::at("Read draft"))
+                .map_err(js_error)?;
+            let input = self.part()?.draft_input(&step).map_err(js_error)?;
+            let mut face_map = Vec::new();
+            let mut mesh = None;
+            let mut failure = None;
+            let frame = input.frame;
+            let faces = input.indices.clone();
+            if step.angle != 0.0 {
+                let result = Part::draft_body(input, &step).and_then(|(body, history)| {
+                    face_map = history
+                        .faces
+                        .iter()
+                        .map(|entry| match entry.origins.as_slice() {
+                            [solidcore_ops::history::FaceOrigin::Face(source)] => Some(*source),
+                            _ => None,
+                        })
+                        .collect();
+                    body.solid.mesh().map(DisplayMesh)
+                });
+                match result {
+                    Ok(result) => mesh = Some(result),
+                    Err(error) => failure = Some(error),
+                }
+            }
+            let metadata = serde_json::to_string(&serde_json::json!({
+                "frame": frame,
+                "faces": faces,
+                "faceMap": face_map,
+                "failure": failure,
+            }))
+            .map_err(model::at("Write draft metadata"))
+            .map_err(js_error)?;
+            Ok(FaceToolPreview { mesh, metadata })
+        }
+
+        pub fn preview_shell(&self, step: &str) -> Result<FaceToolPreview, JsError> {
             let step = serde_json::from_str(step)
                 .map_err(model::at("Read shell"))
                 .map_err(js_error)?;
@@ -259,7 +299,7 @@ mod browser {
                 .mesh()
                 .map(DisplayMesh)
                 .map_err(js_error)?;
-            Ok(ShellPreview {
+            Ok(FaceToolPreview {
                 mesh: Some(mesh),
                 metadata,
             })

@@ -72,6 +72,8 @@
                 title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
               <button id="pull-tool" class="tool-btn" type="button" data-icon="pull"
                 title="Pull (P)" aria-label="Pull" aria-keyshortcuts="P" aria-pressed="false"></button>
+              <button id="draft-tool" class="tool-btn" type="button" data-icon="draft"
+                title="Draft" aria-label="Draft" aria-pressed="false"></button>
               <button id="shell-tool" class="tool-btn" type="button" data-icon="shell"
                 title="Shell" aria-label="Shell" aria-pressed="false"></button>
               <button id="combine-tool" class="tool-btn" type="button" data-icon="combine"
@@ -544,6 +546,42 @@
               <div class="mircad-inspector-actions">
                 <button id="pull" class="btn-header primary" type="submit" disabled>Pull</button>
                 <button id="cancel-pull" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="draft-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="draft"></span>Draft</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Faces</span>
+                <span class="mircad-profile-picker">
+                  <button id="draft-pick-faces" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Pick draft faces" aria-pressed="false">Select in 3D</button>
+                  <button id="draft-clear-faces" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear draft faces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Neutral Plane</span>
+                <span class="mircad-profile-picker">
+                  <button id="draft-pick-plane" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Pick neutral plane" aria-pressed="false">Select in 3D</button>
+                  <button id="draft-clear-plane" class="mircad-clear-btn" type="button"
+                    title="Clear neutral plane" aria-label="Clear neutral plane" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="draft-angle">
+                <span class="inspector-param-label">Angle</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="draft-angle" class="mircad-field" type="number" min="-89.9" max="89.9" step="any" value="0">
+                  <span>°</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="draft-tangent-chain">
+                <span class="inspector-param-label">Tangent Chain</span>
+                <input id="draft-tangent-chain" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="draft" class="btn-header primary" type="submit" disabled>Draft</button>
+                <button id="cancel-draft" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="shell-settings" class="inspector-card" hidden>

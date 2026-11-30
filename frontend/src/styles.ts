@@ -79,6 +79,12 @@ export const VIEWPORT_STYLES = {
 			color: { light: '#e5a11b', dark: '#ffcb4f' },
 			opacity: 0.85,
 		},
+		neutral: {
+			color: { light: '#8953c4', dark: '#b78af4' },
+			outline: { light: '#59328b', dark: '#dec4ff' },
+			faceOpacity: 0.72,
+			planeOpacity: 0.26,
+		},
 		outline: {
 			color: { light: '#704508', dark: '#fff0c4' },
 			linewidth: 2.5,
@@ -249,6 +255,7 @@ export const VIEWPORT_STYLES = {
 			taperRadiusPx: 100,
 			revolveRadiusPx: 96,
 			chamferRadiusPx: 96,
+			draftRadiusPx: 82,
 			constructionRadiusPx: 100,
 			handleRadiusPx: 7,
 			activeHandleRadiusPx: 8.5,

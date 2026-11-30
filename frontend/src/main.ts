@@ -6,14 +6,14 @@ import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme 
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
-import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
+import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
 	Operation, Point3, ProfilePlane, PullFrame, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
-import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, validShellThickness } from './modelProtocol';
+import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validPullDistance, validShellThickness } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D, reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -90,6 +90,15 @@ const chamferParameterRows = Array.from(chamferSettings.querySelectorAll<HTMLEle
 const chamfer = button('chamfer');
 const chamferEdgeStatus = element('chamfer-edge-status');
 const clearChamferEdge = button('chamfer-clear-edge');
+const draftTool = button('draft-tool');
+const draftSettings = element<HTMLFormElement>('draft-settings');
+const draftPickFaces = button('draft-pick-faces');
+const draftPickPlane = button('draft-pick-plane');
+const draftClearFaces = button('draft-clear-faces');
+const draftClearPlane = button('draft-clear-plane');
+const draftTangentChain = input('draft-tangent-chain');
+const draftAngle = input('draft-angle');
+const draftButton = button('draft');
 const shellTool = button('shell-tool');
 const shellSettings = element<HTMLFormElement>('shell-settings');
 const shellDirection = select('shell-direction');
@@ -214,8 +223,14 @@ try {
 		handleFilletChange,
 		pickSweepPath,
 		handlePullChange,
-		(target, mode) => mode === 'pull' ? pickPullFace(target) : pickShellFace(target),
+		(target, mode) => {
+			if (mode === 'pull') pickPullFace(target);
+			else if (mode === 'shell') pickShellFace(target);
+			else pickDraftFace(target);
+		},
 		handleShellChange,
+		handleDraftAngle,
+		pickDraftNeutral,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -265,10 +280,12 @@ let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
+const missingDraftFace = 'A draft face or neutral plane is missing or ambiguous. Select it again.';
 const missingShellFace = 'The shell face is missing or ambiguous. Select a face again.';
 const missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'combine' | 'sketch' | 'construct' = 'select';
-let pick: BodyPick | undefined;
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'combine' | 'sketch' | 'construct' = 'select';
+let sceneSelection: readonly BodyPick[] = [];
+const primaryScenePick = () => sceneSelection.at(-1);
 let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
 let bodies: BodySummary[] = [];
@@ -337,6 +354,20 @@ let chamferTangentCount = 0;
 let chamferFrame: ChamferFrame | undefined;
 let chamferFrameKey = '';
 let chamferFrameRequest = 0;
+let draftEdit: {
+	feature?: DraftFeature;
+	target?: number;
+	faces: FaceKey[];
+	neutral?: DraftNeutralPlane;
+	pickingPlane: boolean;
+} | undefined;
+let draftSelectionKey = '';
+let draftFrame: DraftFrame | undefined;
+let draftTangentFaces: number[] | undefined;
+let draftWanted: { request: number; key: string; step: DraftStep } | undefined;
+let draftReady: DraftStep | undefined;
+let draftPreviewInFlight = false;
+let draftPreviewTimer: number | undefined;
 let shellFeature: ShellFeature | undefined;
 let shellTarget: number | undefined;
 let shellFaces: FaceKey[] = [];
@@ -408,8 +439,11 @@ const currentExtrusion = () => project.features.find((feature): feature is Extru
 const sketchFeatureIndex = (sketch: number | undefined) => sketch === undefined ? -1
 	: project.features.findIndex(feature => isProfileFeature(feature) && featureSketchIds(feature).has(sketch));
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(feature => feature.id === id);
-const selectedBody = () => bodies.find(body => body.id === pick?.body);
-const pickedFace = () => pick?.face === undefined ? undefined : selectedBody()?.faces[pick.face]?.key;
+const selectedBody = () => bodies.find(body => body.id === primaryScenePick()?.body);
+const pickedFace = () => {
+	const face = primaryScenePick()?.face;
+	return face === undefined ? undefined : selectedBody()?.faces[face]?.key;
+};
 const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id), ...project.construction.map(item => item.id)) + 1;
 const bodyName = (id: number) => project.bodyNames?.[id] ?? defaultBodyName(id);
 
@@ -420,6 +454,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
+	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
@@ -461,7 +496,7 @@ function sameFace(a: FaceKey | null, b: FaceKey): boolean {
 }
 
 function selectedSketch(): number | undefined {
-	return tool === 'select' && !pick && !currentUnion ? currentId : undefined;
+	return tool === 'select' && !sceneSelection.length && !currentUnion ? currentId : undefined;
 }
 
 function viewportFraming(): ViewportFraming {
@@ -488,9 +523,12 @@ function syncViewportVisibility(): void {
 }
 
 function updateVisibility(): void {
-	if (pick && (!visibility.bodies.group || visibility.bodies.hidden.has(pick.body))) {
-		pick = { body: pick.body };
+	const picks: BodyPick[] = [];
+	for (const pick of sceneSelection) {
+		const next = visibility.bodies.group && !visibility.bodies.hidden.has(pick.body) ? pick : { body: pick.body };
+		if (!picks.some(other => sameScenePick(other, next))) picks.push(next);
 	}
+	sceneSelection = picks;
 	syncViewportVisibility();
 	updateInspector();
 }
@@ -743,7 +781,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'combine' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'combine' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -885,6 +923,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'chamfer') return chamferFeature?.id;
 	if (tool === 'pull') return pullFeature?.id;
 	if (tool === 'shell') return shellFeature?.id;
+	if (tool === 'draft') return draftEdit?.feature?.id;
 	if (tool === 'combine') return combineDraft?.feature?.id;
 	return currentUnion?.id;
 }
@@ -908,6 +947,7 @@ function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'chamfer') return tool === 'chamfer' && chamferFeature === feature;
 	if (feature.kind === 'pull') return tool === 'pull' && pullFeature === feature;
 	if (feature.kind === 'shell') return tool === 'shell' && shellFeature === feature;
+	if (feature.kind === 'draft') return tool === 'draft' && draftEdit?.feature === feature;
 	if (feature.kind === 'combine') return tool === 'combine' && combineDraft?.feature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -934,6 +974,8 @@ function editFeature(feature: Feature): void {
 		beginPull(feature);
 	} else if (feature.kind === 'shell') {
 		beginShell(feature);
+	} else if (feature.kind === 'draft') {
+		beginDraft(feature);
 	} else if (feature.kind === 'combine') {
 		beginCombine(feature);
 	} else {
@@ -944,7 +986,7 @@ function editFeature(feature: Feature): void {
 		extrudeFeatureId = undefined;
 		profileSelection = [];
 		tool = 'select';
-		pick = undefined;
+		sceneSelection = [];
 		updateUnion();
 		updateInspector();
 		unionTarget.focus();
@@ -1198,7 +1240,8 @@ function selectConstruction(id: number | undefined): void {
 	selectedConstructionId = id;
 	selectedEdges = [];
 	selectedFeatureId = currentId = extrudeFeatureId = undefined;
-	currentUnion = pick = undefined;
+	currentUnion = undefined;
+	sceneSelection = [];
 	profileSelection = [];
 }
 
@@ -1272,7 +1315,7 @@ function findTargetButton(target: TreeTarget): HTMLButtonElement | null {
 
 function targetSelected(target: TreeTarget): boolean {
 	if (target.kind === 'construction') return selectedConstructionId === target.id;
-	if (target.kind === 'body') return pick?.body === target.id;
+	if (target.kind === 'body') return sceneSelection.some(pick => pick.body === target.id);
 	if (target.kind === 'sketch') return selectedSketch() === target.id;
 	const feature = project.features.find(entry => entry.id === target.id);
 	return Boolean(feature && featureSelected(feature));
@@ -1514,6 +1557,10 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 }
 
 function selectTreeTarget(target: TreeTarget): void {
+	if (tool === 'draft' && draftEdit?.pickingPlane && target.kind === 'construction') {
+		pickDraftNeutral({ kind: 'construction', id: target.id });
+		return;
+	}
 	if (tool === 'shell' && target.kind === 'body') {
 		if (filletBaseRevision !== revision || rolledBackFeatureId !== shellFeature?.id) return;
 		shellTarget = target.id;
@@ -1555,7 +1602,7 @@ function selectTreeTarget(target: TreeTarget): void {
 	selectedConstructionId = undefined;
 	if (target.kind === 'body') {
 		tool = 'select';
-		selectFace({ body: target.id });
+		selectScenePicks([{ body: target.id }]);
 		return;
 	}
 	if (target.kind === 'sketch') {
@@ -1572,7 +1619,7 @@ function selectTreeTarget(target: TreeTarget): void {
 		extrudeFeatureId = undefined;
 		profileSelection = [];
 		tool = 'select';
-		pick = undefined;
+		sceneSelection = [];
 		updateUnion();
 		updateInspector();
 	} else {
@@ -1762,13 +1809,13 @@ function startInlineRename(target = resolveRenameTarget()): void {
 }
 
 function selectModelFeature(feature: Exclude<Feature, UnionFeature>): void {
-	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !pick && currentId === undefined) return;
+	if (tool === 'select' && selectedFeatureId === feature.id && !currentUnion && !sceneSelection.length && currentId === undefined) return;
 	profileRequestSeq++;
 	selectedFeatureId = feature.id;
 	selectedEdges = [];
 	currentUnion = undefined;
 	currentId = undefined;
-	pick = undefined;
+	sceneSelection = [];
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	tool = 'select';
@@ -1790,9 +1837,10 @@ function updateTree(rebuildFeatures = true): void {
 		bodyTree.replaceChildren(...bodies.map(body => {
 			const name = bodyName(body.id);
 			const toolBody = combineDraft?.tools.includes(body.id) ?? false;
-			const selected = body.id === (tool === 'shell' ? shellTarget : combineDraft?.target ?? pick?.body) || toolBody;
+			const target = tool === 'shell' ? shellTarget : combineDraft?.target;
+			const selected = body.id === target || toolBody || sceneSelection.some(pick => pick.body === body.id);
 			const { item, main } = treeItem(name, 'body', selected);
-			if (combineDraft || tool === 'shell') main.setAttribute('aria-pressed', String(selected));
+			main.setAttribute('aria-pressed', String(selected));
 			if (toolBody) item.dataset.combineTool = combineOperation.value;
 			main.id = `body-item-${body.id}`;
 			main.dataset.body = String(body.id);
@@ -1868,7 +1916,7 @@ function updateFeatureTree(): void {
 		const editing = featureEditing(feature);
 		const blocked = blockedFeatures.get(feature.id)
 			?? (kernelBlockedFillets.includes(feature.id)
-				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : missingFilletEdge)
+				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : feature.kind === 'draft' ? missingDraftFace : missingFilletEdge)
 				: undefined);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 		const editAction: TreeEditAction = {
@@ -1888,6 +1936,9 @@ function updateFeatureTree(): void {
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'chamfer') {
 			entry = treeItem(label, 'chamfer', selected, status ?? chamferDetail(feature.parameters), editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'draft') {
+			entry = treeItem(label, 'draft', selected, status ?? `${number.format(feature.angle)}°`, editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'shell') {
 			const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
@@ -1966,7 +2017,7 @@ function updateInspector(rebuildFeatures = true): void {
 	}
 	const sketch = currentSketch();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
 	const lofting = tool === 'loft';
@@ -1975,10 +2026,12 @@ function updateInspector(rebuildFeatures = true): void {
 	const chamfering = tool === 'chamfer';
 	const pulling = tool === 'pull';
 	const shelling = tool === 'shell';
+	const drafting = tool === 'draft';
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	pullSettings.hidden = !pulling;
 	shellSettings.hidden = !shelling;
+	draftSettings.hidden = !drafting;
 	revolutionSettings.hidden = !revolving;
 	loftSettings.hidden = !lofting;
 	sweepSettings.hidden = !sweeping;
@@ -2002,11 +2055,11 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [combineTool, combining], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [combineTool, combining], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : combining ? 'combine' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -2020,8 +2073,8 @@ function updateInspector(rebuildFeatures = true): void {
 			|| !state?.regions[selectedRegions] || !sketch || !sketchPlaneFrame(sketch)) selectedRegions = undefined;
 	}
 	view?.setEdgeSelection(tool === 'fillet' ? filletEdges : tool === 'chamfer' ? chamferEdges : selectedEdges);
-	const bodyPick = combining && combineDraft?.target !== undefined ? { body: combineDraft.target } : pick;
-	view?.setSelection(bodyPick, sketchId, pickMode, pickMode === 'select' ? selectedRegions : undefined,
+	const picks = combining && combineDraft?.target !== undefined ? [{ body: combineDraft.target }] : sceneSelection;
+	view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? selectedRegions : undefined,
 		pickMode === 'select' ? selectedSketchLine : undefined);
 	syncCombine();
 	updateSketchViewport();
@@ -2033,16 +2086,21 @@ function updateInspector(rebuildFeatures = true): void {
 	syncChamfer();
 	syncPull();
 	syncShell();
+	syncDraft();
 	refreshConstruction();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
 }
 
-function selectFace(next: BodyPick | undefined, keepEdges = false): void {
-	if (tool !== 'select' && next) return;
+function sameScenePick(a: BodyPick, b: BodyPick): boolean {
+	return a.body === b.body && a.face === b.face;
+}
+
+function selectScenePicks(next: readonly BodyPick[], keepEdges = false): void {
+	if (tool !== 'select') return;
 	selectedConstructionId = undefined;
 	if (!keepEdges) selectedEdges = [];
-	pick = next;
+	sceneSelection = next;
 	selectedRegions = undefined;
 	selectedFeatureId = undefined;
 	currentUnion = undefined;
@@ -2052,7 +2110,11 @@ function selectFace(next: BodyPick | undefined, keepEdges = false): void {
 	updateInspector();
 }
 
-function selectModelTarget(target: ModelSelectionTarget | undefined): void {
+function selectModelTarget(
+	target: ModelSelectionTarget | undefined,
+	mode: SelectionMode = 'replace',
+	initial: readonly BodyPick[] = sceneSelection,
+): void {
 	if (tool === 'combine') {
 		if (target?.kind === 'face') pickCombineBody(target.pick.body);
 		return;
@@ -2061,9 +2123,16 @@ function selectModelTarget(target: ModelSelectionTarget | undefined): void {
 		chooseSketch(target.sketchId, target.regionIndex);
 	} else if (target?.kind === 'line') {
 		chooseSketch(target.sketchId, undefined, target.line);
+	} else if (target?.kind === 'face') {
+		const pick = target.pick;
+		const present = initial.some(other => sameScenePick(other, pick));
+		if (mode === 'add' && present && initial === sceneSelection) return;
+		selectScenePicks(mode === 'replace' ? [pick]
+			: !present ? [...initial, pick]
+			: mode === 'toggle' ? initial.filter(other => !sameScenePick(other, pick)) : initial);
 	} else {
-		if (!target) currentId = undefined;
-		selectFace(target?.pick);
+		currentId = undefined;
+		selectScenePicks([]);
 	}
 }
 
@@ -2292,7 +2361,7 @@ function unionBodies(): number[] {
 
 function updateUnion(): void {
 	const ids = unionBodies();
-	const target = currentUnion?.target ?? pick?.body;
+	const target = currentUnion?.target ?? primaryScenePick()?.body;
 	bodyOptions(unionTarget, ids, target, 'Choose a target');
 	const candidates = ids.filter(id => id !== target);
 	bodyOptions(unionSource, candidates, currentUnion?.source ?? candidates[0], 'Choose a body to merge');
@@ -2308,16 +2377,17 @@ function updateUnionButton(): void {
 function beginCombine(feature?: CombineFeature): void {
 	if (!editorReady || opening || (tool === 'combine' && combineDraft?.feature === feature)) return;
 	if (!feature && (bodies.length < 2 || solidRevision !== revision)) return;
-	const target = feature?.target ?? pick?.body;
+	const preselected = [...new Set(sceneSelection.map(pick => pick.body))];
+	const target = feature?.target ?? preselected[0];
 	profileRequestSeq++;
 	currentUnion = undefined;
 	currentId = undefined;
 	selectedEdges = [];
 	selectedFeatureId = feature?.id;
 	profileSelection = [];
-	pick = undefined;
+	sceneSelection = [];
 	tool = 'combine';
-	combineDraft = { feature, target, tools: [...(feature?.tools ?? [])], picking: target === undefined ? 'target' : 'tools' };
+	combineDraft = { feature, target, tools: [...(feature?.tools ?? preselected.slice(1))], picking: target === undefined ? 'target' : 'tools' };
 	combineSettings.reset();
 	combineOperation.value = feature?.operation ?? 'join';
 	combineOffset.value = String(feature?.offset ?? 0);
@@ -2472,15 +2542,31 @@ function straightBodyEdge({ body, edge }: EdgePick): [Point3, Point3] | undefine
 	return model.straightEdges[index] ?? undefined;
 }
 
+function selectedProfileFaces(): BodyPick[] {
+	return sceneSelection.filter(({ body, face }) => {
+		if (face === undefined) return false;
+		const model = bodies.find(entry => entry.id === body);
+		return Boolean(model?.faces[face] || model?.faceAxes[face]?.planar);
+	});
+}
+
+async function addSelectedProfileFaces(picks: readonly BodyPick[]): Promise<void> {
+	const activeTool = tool;
+	for (const pick of picks) {
+		const sequence = profileRequestSeq + 1;
+		await pickProfileTarget({ kind: 'face', pick });
+		if (sequence !== profileRequestSeq || tool !== activeTool || opening) return;
+	}
+}
+
 function beginRevolve(feature?: RevolutionFeature): void {
 	if (!editorReady || opening || (!feature && tool === 'revolve' && revolveFeatureId === undefined)) return;
 	const useSelection = !feature && tool === 'select';
 	const sketchId = useSelection ? selectedSketch() : undefined;
 	const regions = useSelection ? selectedRegions : undefined;
-	const faceIndex = useSelection ? pick?.face : undefined;
-	const body = faceIndex === undefined ? undefined : selectedBody();
-	const faceAxis = faceIndex === undefined ? undefined : body?.faceAxes[faceIndex];
-	const profileFace = faceIndex !== undefined && (body?.faces[faceIndex] || faceAxis?.planar) ? pick : undefined;
+	const preselected = useSelection ? selectedProfileFaces() : [];
+	const faceIndex = useSelection ? primaryScenePick()?.face : undefined;
+	const faceAxis = faceIndex === undefined ? undefined : selectedBody()?.faceAxes[faceIndex];
 	let initialAxis: AxisRef | undefined;
 	if (sketchId !== undefined && selectedSketchLine !== undefined) {
 		initialAxis = { kind: 'line', sketch: sketchId, line: selectedSketchLine };
@@ -2491,7 +2577,7 @@ function beginRevolve(feature?: RevolutionFeature): void {
 	}
 	const sequence = ++profileRequestSeq;
 	tool = 'revolve';
-	pick = undefined;
+	sceneSelection = [];
 	currentUnion = undefined;
 	selectedFeatureId = revolveFeatureId = feature?.id;
 	profileSelection = [];
@@ -2505,17 +2591,17 @@ function beginRevolve(feature?: RevolutionFeature): void {
 	revolveAngle.value = String(feature?.angle ?? 360);
 	revolveAngle2.value = String(feature?.angle2 ?? 0);
 	revolveOperation.value = feature?.operation ?? 'new';
-	setRevolveTargets(feature?.target ?? profileFace?.body);
+	setRevolveTargets(feature?.target ?? preselected[0]?.body);
 	const addedProfiles = sketchId !== undefined && regions !== undefined && addSketchProfiles(sketchId, regions);
-	pickingAxis = !revolveAxis && Boolean(addedProfiles || profileFace);
+	pickingAxis = !revolveAxis && Boolean(addedProfiles || preselected.length);
 	updateInspector();
 	if (feature) {
 		void activeRebuild.then(() => {
 			if (sequence !== profileRequestSeq || tool !== 'revolve' || revolveFeatureId !== feature.id || opening) return;
 			return loadProfileSelection(feature, sequence);
 		});
-	} else if (profileFace) {
-		void pickProfileTarget({ kind: 'face', pick: profileFace });
+	} else if (preselected.length) {
+		void addSelectedProfileFaces(preselected);
 	}
 	showProfileHint();
 }
@@ -2784,19 +2870,16 @@ function beginLoft(feature?: LoftFeature): void {
 	const useSelection = !feature && tool === 'select';
 	const sketchId = useSelection ? selectedSketch() : undefined;
 	const regions = useSelection ? selectedRegions : undefined;
-	const faceIndex = useSelection ? pick?.face : undefined;
-	const body = faceIndex === undefined ? undefined : selectedBody();
-	const faceAxis = faceIndex === undefined ? undefined : body?.faceAxes[faceIndex];
-	const profileFace = faceIndex !== undefined && (body?.faces[faceIndex] || faceAxis?.planar) ? pick : undefined;
+	const preselected = useSelection ? selectedProfileFaces() : [];
 	const sequence = ++profileRequestSeq;
 	tool = 'loft';
-	pick = undefined;
+	sceneSelection = [];
 	currentUnion = undefined;
 	selectedFeatureId = loftFeatureId = feature?.id;
 	profileSelection = [];
 	loftOperationManual = Boolean(feature);
 	loftOperation.value = feature?.operation ?? 'new';
-	setLoftTargets(feature?.target ?? profileFace?.body);
+	setLoftTargets(feature?.target ?? preselected[0]?.body);
 	if (sketchId !== undefined && regions !== undefined) addSketchProfiles(sketchId, regions);
 	updateInspector();
 	if (feature) {
@@ -2804,8 +2887,8 @@ function beginLoft(feature?: LoftFeature): void {
 			if (sequence !== profileRequestSeq || tool !== 'loft' || loftFeatureId !== feature.id || opening) return;
 			return loadProfileSelection(feature, sequence);
 		});
-	} else if (profileFace) {
-		void pickProfileTarget({ kind: 'face', pick: profileFace });
+	} else if (preselected.length) {
+		void addSelectedProfileFaces(preselected);
 	}
 	showProfileHint();
 }
@@ -3116,10 +3199,7 @@ function beginSweep(feature?: SweepFeature): void {
 	const useSelection = !feature && tool === 'select';
 	const sketchId = useSelection ? selectedSketch() : undefined;
 	const regions = useSelection ? selectedRegions : undefined;
-	const faceIndex = useSelection ? pick?.face : undefined;
-	const body = faceIndex === undefined ? undefined : selectedBody();
-	const faceAxis = faceIndex === undefined ? undefined : body?.faceAxes[faceIndex];
-	const profileFace = faceIndex !== undefined && (body?.faces[faceIndex] || faceAxis?.planar) ? pick : undefined;
+	const preselected = useSelection ? selectedProfileFaces() : [];
 	const initialPath: SweepPathRef[] = [];
 	if (useSelection && sketchId !== undefined && selectedSketchLine !== undefined) {
 		initialPath.push({ kind: 'sketch', sketch: sketchId, curve: selectedSketchLine });
@@ -3128,7 +3208,7 @@ function beginSweep(feature?: SweepFeature): void {
 	}
 	const sequence = ++profileRequestSeq;
 	tool = 'sweep';
-	pick = undefined;
+	sceneSelection = [];
 	currentUnion = undefined;
 	selectedFeatureId = sweepFeatureId = feature?.id;
 	profileSelection = [];
@@ -3139,17 +3219,17 @@ function beginSweep(feature?: SweepFeature): void {
 	sweepEndScale.value = String(feature?.endScale ?? 1);
 	sweepOperationManual = Boolean(feature);
 	sweepOperation.value = feature?.operation ?? 'new';
-	setSweepTargets(feature?.target ?? profileFace?.body);
+	setSweepTargets(feature?.target ?? preselected[0]?.body);
 	const addedProfiles = sketchId !== undefined && regions !== undefined && addSketchProfiles(sketchId, regions);
-	pickingSweepPath = !sweepPath.length && Boolean(addedProfiles || profileFace);
+	pickingSweepPath = !sweepPath.length && Boolean(addedProfiles || preselected.length);
 	updateInspector();
 	if (feature) {
 		void activeRebuild.then(() => {
 			if (sequence !== profileRequestSeq || tool !== 'sweep' || sweepFeatureId !== feature.id || opening) return;
 			return loadProfileSelection(feature, sequence);
 		});
-	} else if (profileFace) {
-		void pickProfileTarget({ kind: 'face', pick: profileFace });
+	} else if (preselected.length) {
+		void addSelectedProfileFaces(preselected);
 	}
 	showProfileHint();
 }
@@ -3436,7 +3516,7 @@ function beginFillet(feature?: FilletFeature): void {
 	currentId = undefined;
 	selectedFeatureId = feature?.id;
 	profileSelection = [];
-	pick = undefined;
+	sceneSelection = [];
 	tool = 'fillet';
 	filletFeature = feature;
 	filletEdges = [...(feature?.edges ?? selectedEdges)];
@@ -3448,7 +3528,7 @@ function beginFillet(feature?: FilletFeature): void {
 	updateInspector();
 }
 
-function pickFilletEdge(target: EdgePick, mode: EdgeSelectionMode): void {
+function pickFilletEdge(target: EdgePick, mode: SelectionMode): void {
 	if (opening || (tool !== 'fillet' && tool !== 'chamfer' && tool !== 'select')) return;
 	if ((tool === 'fillet' || tool === 'chamfer') && filletBaseRevision !== revision) return;
 	const edges = tool === 'fillet' ? filletEdges : tool === 'chamfer' ? chamferEdges : selectedEdges;
@@ -3458,7 +3538,7 @@ function pickFilletEdge(target: EdgePick, mode: EdgeSelectionMode): void {
 	if (tool === 'select') {
 		selectedEdges = next;
 		currentId = undefined;
-		selectFace(undefined, true);
+		selectScenePicks([], true);
 	} else if (tool === 'fillet') {
 		filletEdges = next;
 		updateInspector(false);
@@ -3632,7 +3712,7 @@ function beginChamfer(feature?: ChamferFeature): void {
 	currentId = undefined;
 	selectedFeatureId = feature?.id;
 	profileSelection = [];
-	pick = undefined;
+	sceneSelection = [];
 	tool = 'chamfer';
 	chamferFeature = feature;
 	chamferEdges = [...(feature?.edges ?? selectedEdges)];
@@ -3766,6 +3846,14 @@ function hasFace(ref: FacePick): boolean {
 	return Boolean(body?.faceKeys.some(candidate => candidate !== null && sameFace(candidate, ref.face)));
 }
 
+function selectedFaceRefs(bodyId?: number): FacePick[] {
+	return sceneSelection.flatMap(({ body, face }) => {
+		if (face === undefined || (bodyId !== undefined && body !== bodyId)) return [];
+		const key = bodies.find(entry => entry.id === body)?.faceKeys[face];
+		return key ? [{ body, face: key }] : [];
+	});
+}
+
 function resolveFacePicks(faces: readonly FacePick[]): BodyPick[] {
 	const picks: BodyPick[] = [];
 	for (const ref of faces) {
@@ -3779,18 +3867,13 @@ function resolveFacePicks(faces: readonly FacePick[]): BodyPick[] {
 
 function beginPull(feature?: PullFeature): void {
 	if (!editorReady || opening || (tool === 'pull' && pullFeature === feature)) return;
-	const preselected: FacePick[] = [];
-	if (!feature && pick?.face !== undefined) {
-		const body = bodies.find(entry => entry.id === pick!.body);
-		const key = body?.faceKeys[pick.face];
-		if (key) preselected.push({ body: pick.body, face: key });
-	}
+	const preselected = feature ? [] : selectedFaceRefs();
 	profileRequestSeq++;
 	currentUnion = undefined;
 	currentId = undefined;
 	selectedFeatureId = feature?.id;
 	profileSelection = [];
-	pick = undefined;
+	sceneSelection = [];
 	tool = 'pull';
 	facePreviewHold = false;
 	pullFeature = feature;
@@ -3933,16 +4016,14 @@ function applyPull(): void {
 
 function beginShell(feature?: ShellFeature): void {
 	if (!editorReady || opening || (tool === 'shell' && shellFeature === feature)) return;
-	const selectedFace = pick?.face === undefined ? undefined
-		: bodies.find(body => body.id === pick?.body)?.faceKeys[pick.face];
-	shellTarget = feature?.target ?? pick?.body;
-	shellFaces = feature ? [...feature.faces] : selectedFace ? [selectedFace] : [];
+	shellTarget = feature?.target ?? primaryScenePick()?.body;
+	shellFaces = feature ? [...feature.faces] : selectedFaceRefs(shellTarget).map(pick => pick.face);
 	profileRequestSeq++;
 	currentUnion = undefined;
 	currentId = undefined;
 	selectedFeatureId = feature?.id;
 	profileSelection = [];
-	pick = undefined;
+	sceneSelection = [];
 	tool = 'shell';
 	shellFeature = feature;
 	shellSettings.reset();
@@ -4115,6 +4196,214 @@ function applyShell(): void {
 	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
 }
 
+function beginDraft(feature?: DraftFeature): void {
+	if (!editorReady || opening || (tool === 'draft' && draftEdit?.feature === feature)) return;
+	const preselected = feature ? [] : selectedFaceRefs(primaryScenePick()?.body);
+	draftEdit = {
+		feature,
+		target: feature?.target ?? preselected[0]?.body,
+		faces: feature ? [...feature.faces] : preselected.map(pick => pick.face),
+		neutral: feature?.neutralPlane,
+		pickingPlane: !feature && preselected.length > 0,
+	};
+	profileRequestSeq++;
+	currentUnion = undefined;
+	currentId = undefined;
+	selectedFeatureId = feature?.id;
+	profileSelection = [];
+	sceneSelection = [];
+	tool = 'draft';
+	draftSettings.reset();
+	draftAngle.value = String(feature?.angle ?? 0);
+	draftTangentChain.checked = feature?.tangentChain ?? true;
+	updateInspector();
+}
+
+function draftBaseReady(): boolean {
+	return tool === 'draft' && !opening && filletBaseRevision === revision
+		&& rolledBackFeatureId === draftEdit?.feature?.id;
+}
+
+function pickDraftFace(target: BodyPick): void {
+	const edit = draftEdit;
+	if (!edit || !draftBaseReady() || target.face === undefined) return;
+	const face = bodies.find(body => body.id === target.body)?.faceKeys[target.face];
+	if (!face) return;
+	if (edit.neutral?.kind === 'face' && edit.neutral.body === target.body && sameFace(edit.neutral.face, face)) {
+		show('Choose a different face from the neutral plane.', true);
+		return;
+	}
+	if (edit.target !== target.body) edit.faces = [];
+	edit.target = target.body;
+	edit.faces = edit.faces.some(other => sameFace(other, face))
+		? edit.faces.filter(other => !sameFace(other, face)) : [...edit.faces, face];
+	if (!edit.faces.length) edit.target = undefined;
+	updateInspector();
+}
+
+function pickDraftNeutral(target: SketchPickTarget): void {
+	const edit = draftEdit;
+	if (!edit || !draftBaseReady() || !edit.pickingPlane) return;
+	let neutral: DraftNeutralPlane;
+	if (target.kind === 'plane') {
+		neutral = { kind: 'datum', axis: target.axis };
+	} else if (target.kind === 'construction') {
+		const item = constructionEntry(target.id);
+		const geometry = item && constructionResolver().item(item.id)?.geometry;
+		if (geometry?.kind !== 'plane') return;
+		neutral = { kind: 'frame', plane: geometry.plane, name: item?.name };
+	} else {
+		const { body, face: index } = target.pick;
+		const summary = bodies.find(entry => entry.id === body);
+		const face = index === undefined ? undefined : summary?.faceKeys[index];
+		if (!face) return;
+		if (body === edit.target && edit.faces.some(ref => sameFace(ref, face))) {
+			show('Choose a different face for the neutral plane.', true);
+			return;
+		}
+		neutral = { kind: 'face', body, face };
+	}
+	edit.neutral = neutral;
+	edit.pickingPlane = false;
+	updateInspector();
+}
+
+function dispatchDraftPreview(): void {
+	if (!draftWanted || draftPreviewInFlight || draftPreviewTimer !== undefined) return;
+	const { request, step } = draftWanted;
+	draftPreviewInFlight = true;
+	workerSend({ type: 'draft-preview', request, steps: builtSteps, step });
+}
+
+function syncDraft(immediate = false): void {
+	const edit = tool === 'draft' && !opening ? draftEdit : undefined;
+	if (!edit && !draftEdit) return;
+	const target = edit?.target;
+	const neutral = edit?.neutral;
+	const refs = edit && target !== undefined ? edit.faces.map(face => ({ body: target, face })) : [];
+	const ready = Boolean(edit && draftBaseReady());
+	const missing = ready && (refs.some(ref => !hasFace(ref)) || (neutral?.kind === 'face' && !hasFace(neutral)));
+	const tangentChain = draftTangentChain.checked;
+	const angle = draftAngle.valueAsNumber;
+	const valid = validDraftAngle(angle);
+	const available = ready && !missing && refs.length > 0 && neutral !== undefined;
+	const selectionKey = available ? JSON.stringify([revision, target, edit?.faces, neutral, tangentChain]) : '';
+	if (selectionKey !== draftSelectionKey) {
+		draftSelectionKey = selectionKey;
+		draftFrame = draftTangentFaces = undefined;
+		if (!facePreviewHold) view?.setFaceToolPreview('draft');
+	}
+	// Resolve the hinge at zero even when the angle field is empty or invalid.
+	const previewAngle = valid ? angle : 0;
+	const key = available ? JSON.stringify([selectionKey, previewAngle]) : undefined;
+	if (key !== draftWanted?.key) {
+		window.clearTimeout(draftPreviewTimer);
+		draftPreviewTimer = undefined;
+		draftWanted = draftReady = undefined;
+		if (key && edit && target !== undefined && neutral) {
+			const step: DraftStep = { kind: 'draft', id: edit.feature?.id ?? newId(), target,
+				faces: edit.faces, neutralPlane: neutral, angle: previewAngle, tangentChain };
+			draftWanted = { request: ++requestId, key, step };
+			if (immediate || angle === 0) dispatchDraftPreview();
+			else draftPreviewTimer = window.setTimeout(() => {
+				draftPreviewTimer = undefined;
+				dispatchDraftPreview();
+			}, 70);
+			if (valid) show(angle === 0 ? 'Locating the draft hinge…' : 'Updating draft preview…');
+		}
+	} else if (immediate && draftPreviewTimer !== undefined) {
+		window.clearTimeout(draftPreviewTimer);
+		draftPreviewTimer = undefined;
+		dispatchDraftPreview();
+	}
+	const highlighted = target !== undefined && draftTangentFaces
+		? draftTangentFaces.map(face => ({ body: target, face })) : resolveFacePicks(refs);
+	const neutralFace = neutral?.kind === 'face' ? resolveFacePicks([neutral])[0] : undefined;
+	const neutralPlane = neutral?.kind === 'datum' ? datumFrame({ axis: neutral.axis, offset: 0 })
+		: neutral?.kind === 'frame' ? neutral.plane : undefined;
+	const gizmo = draftFrame && target !== undefined && visibility.bodies.group && !visibility.bodies.hidden.has(target)
+		? { frame: draftFrame, angle: previewAngle } : undefined;
+	view?.setDraftState(gizmo, highlighted, neutralFace, neutralPlane);
+
+	if (!edit) {
+		draftEdit = undefined;
+		return;
+	}
+	if (missing) show(missingDraftFace, true);
+	else if (ready && edit.pickingPlane) show('Select a planar face, origin plane, or construction plane.');
+	else if (ready && !refs.length) show('Select faces to draft.');
+	else if (ready && !neutral) show('Pick the neutral plane.');
+	else if (ready && !valid) show('Enter an angle between −89.9° and 89.9°.', true);
+
+	const tangentCount = (draftTangentFaces?.length ?? refs.length) - refs.length;
+	draftPickFaces.textContent = refs.length ? `${refs.length} selected${tangentCount > 0 ? ` · ${tangentCount} tangent` : ''}` : 'Select in 3D';
+	draftPickFaces.classList.toggle('empty', !refs.length);
+	draftPickFaces.setAttribute('aria-pressed', String(!edit.pickingPlane));
+	draftPickPlane.textContent = neutral?.kind === 'face' ? 'Planar face'
+		: neutral?.kind === 'datum' ? neutral.axis : neutral?.name ?? (neutral ? 'Construction plane' : 'Select in 3D');
+	draftPickPlane.classList.toggle('empty', !neutral);
+	draftPickPlane.setAttribute('aria-pressed', String(edit.pickingPlane));
+	draftClearFaces.hidden = !refs.length;
+	draftClearPlane.hidden = !neutral;
+	draftButton.disabled = !draftReady;
+	draftButton.textContent = edit.feature ? 'Update' : 'Draft';
+}
+
+function handleDraftAngle(angle: number, commit: boolean): void {
+	if (tool !== 'draft') return;
+	draftAngle.value = String(angle);
+	syncDraft(commit);
+}
+
+function receiveDraftPreview(data: Extract<ModelResult, { type: 'draft-preview' }>): void {
+	draftPreviewInFlight = false;
+	if (draftWanted?.request !== data.request || tool !== 'draft' || opening) {
+		dispatchDraftPreview();
+		return;
+	}
+	const { step } = draftWanted;
+	const preview = data.preview;
+	draftFrame = preview?.frame;
+	draftTangentFaces = preview?.faces;
+	draftReady = preview?.mesh ? step : undefined;
+	view?.setFaceToolPreview('draft', preview?.mesh
+		? [{ id: step.target, mesh: preview.mesh, faceMap: preview.faceMap }] : []);
+	syncDraft();
+	const failure = data.failure ?? preview?.failure;
+	if (failure) show(failure, true);
+	else if (validDraftAngle(draftAngle.valueAsNumber) && !draftEdit?.pickingPlane) {
+		show(draftReady ? 'Apply Draft to keep the preview.' : 'Drag the angle gizmo or enter an angle.');
+	}
+}
+
+function draftStep(feature: DraftFeature): DraftStep {
+	const { kind, id, target, faces, neutralPlane, angle, tangentChain } = feature;
+	return { kind, id, target, faces, neutralPlane, angle, tangentChain };
+}
+
+function applyDraft(): void {
+	if (tool !== 'draft' || opening || !draftReady) return;
+	const step = draftReady;
+	const previous = draftEdit?.feature;
+	const updated = { ...step, name: previous?.name, suppressed: previous?.suppressed };
+	const changed = !previous || JSON.stringify(draftStep(previous)) !== JSON.stringify(step);
+	if (changed) {
+		const before = checkpoint();
+		if (previous) project.features[project.features.indexOf(previous)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) {
+		facePreviewHold = true;
+		view?.holdFaceToolPreview();
+	}
+	tool = 'select';
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
+}
+
 function updateExtrudeButton(): void {
 	const needsTarget = operation.value !== 'new';
 	extrusionTargetRow.hidden = !needsTarget;
@@ -4141,12 +4430,10 @@ function beginNewExtrude(): void {
 	if (!editorReady || opening || (tool === 'extrude' && extrudeFeatureId === undefined)) return;
 	const sketchId = selectedSketch();
 	const regions = selectedRegions;
-	const selected = selectedBody();
-	const faceIndex = pick?.face;
-	const face = faceIndex !== undefined && (selected?.faces[faceIndex] || selected?.faceAxes[faceIndex]?.planar) ? pick : undefined;
+	const preselected = selectedProfileFaces();
 	profileRequestSeq++;
 	tool = 'extrude';
-	pick = undefined;
+	sceneSelection = [];
 	selectedFeatureId = undefined;
 	currentUnion = undefined;
 	extrudeFeatureId = undefined;
@@ -4163,9 +4450,9 @@ function beginNewExtrude(): void {
 	updateInspector();
 	if (addedProfiles) {
 		show(extrudeDragHint);
-	} else if (face) {
-		show('Reading selected face…');
-		void pickProfileTarget({ kind: 'face', pick: face });
+	} else if (preselected.length) {
+		show('Reading selected faces…');
+		void addSelectedProfileFaces(preselected);
 	} else {
 		show('Select one or more sketch profiles or planar faces on the same plane.');
 	}
@@ -4185,7 +4472,7 @@ function findBodyPickForFace(key: FaceKey): BodyPick | undefined {
 async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	const seq = ++profileRequestSeq;
 	tool = 'extrude';
-	pick = undefined;
+	sceneSelection = [];
 	selectedFeatureId = feature.id;
 	currentUnion = undefined;
 	extrudeFeatureId = feature.id;
@@ -4264,7 +4551,7 @@ function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, l
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	tool = 'select';
-	pick = undefined;
+	sceneSelection = [];
 	updateInspector();
 }
 
@@ -4307,7 +4594,7 @@ function invalidate(): void {
 	buildStartedAt = undefined;
 	buildTime.hidden = true;
 	buildTime.value = '';
-	pick = undefined;
+	sceneSelection = [];
 	updateInspector();
 }
 
@@ -4412,6 +4699,11 @@ async function rebuild(appended?: Feature): Promise<void> {
 				if (!resolved) break;
 			}
 			chain.add(feature, splitBodies.get(id));
+			continue;
+		}
+		if (feature.kind === 'draft') {
+			steps.push(draftStep(feature));
+			chain.add(feature);
 			continue;
 		}
 		if (feature.kind === 'shell') {
@@ -4850,7 +5142,7 @@ function beginNewSketch(): void {
 	if (!editorReady || opening) return;
 	profileRequestSeq++;
 	tool = 'sketch';
-	pick = undefined;
+	sceneSelection = [];
 	selectedFeatureId = undefined;
 	currentUnion = undefined;
 	extrudeFeatureId = undefined;
@@ -5018,6 +5310,10 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		receiveChamferFrame(data);
 		return;
 	}
+	if (data.type === 'draft-preview') {
+		receiveDraftPreview(data);
+		return;
+	}
 	if (data.type === 'shell-preview') {
 		receiveShellPreview(data);
 		return;
@@ -5088,7 +5384,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			facePreviewHold = false;
 			lastRequest = '';
 			bodies = [];
-			pick = undefined;
+			sceneSelection = [];
 			view?.clear(viewportFraming() === 'preserve');
 			updateInspector();
 			modelFraming = 'fit';
@@ -5104,7 +5400,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		if (!rolledBack) kernelBlockedFillets = data.blockedFillets;
 		bodies = data.bodies.map(({ id, faces, faceKeys, faceAxes, edges, straightEdges }) => ({ id, faces, faceKeys, faceAxes, edges, straightEdges }));
 		if (!rolledBack) selectedEdges = selectedEdges.filter(hasEdge);
-		pick = undefined;
+		sceneSelection = [];
 		for (const placed of data.placements) {
 			const sketch = project.sketches.find(candidate => candidate.id === placed.id);
 			if (!sketch || sketchFeatureIndex(placed.id) >= 0 || !sameFace(sketch.support, placed.support)) continue;
@@ -5134,6 +5430,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 };
 
 worker.onerror = () => {
+	draftPreviewInFlight = false;
 	shellPreviewInFlight = false;
 	combinePreviewInFlight = false;
 	filletPreviewInFlight = false;
@@ -5386,6 +5683,7 @@ window.addEventListener('keydown', event => {
 		else if (tool === 'chamfer') button('cancel-chamfer').click();
 		else if (tool === 'pull') button('cancel-pull').click();
 		else if (tool === 'shell') button('cancel-shell').click();
+		else if (tool === 'draft') button('cancel-draft').click();
 		else chooseSketch(currentId);
 	}
 	if (event.key === 'Enter' && tool === 'construct' && !constructionApply.disabled && !(event.target instanceof HTMLButtonElement)) {
@@ -5403,6 +5701,10 @@ window.addEventListener('keydown', event => {
 	if (event.key === 'Enter' && tool === 'pull' && !pullButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyPull();
+	}
+	if (event.key === 'Enter' && tool === 'draft' && !draftButton.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applyDraft();
 	}
 	if (event.key === 'Enter' && tool === 'shell' && !shellButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
@@ -5550,6 +5852,39 @@ chamferTangentChain.onchange = chamferFlip.onchange = () => syncChamfer();
 chamferSettings.onsubmit = event => {
 	event.preventDefault();
 	applyChamfer();
+};
+draftTool.onclick = () => beginDraft();
+button('cancel-draft').onclick = () => {
+	tool = 'select';
+	updateInspector();
+};
+draftPickFaces.onclick = () => {
+	if (draftEdit) draftEdit.pickingPlane = false;
+	updateInspector();
+};
+draftPickPlane.onclick = () => {
+	if (draftEdit) draftEdit.pickingPlane = true;
+	updateInspector();
+};
+draftClearFaces.onclick = () => {
+	if (draftEdit) {
+		draftEdit.target = undefined;
+		draftEdit.faces = [];
+		draftEdit.pickingPlane = false;
+	}
+	updateInspector();
+};
+draftClearPlane.onclick = () => {
+	if (draftEdit) {
+		draftEdit.neutral = undefined;
+		draftEdit.pickingPlane = true;
+	}
+	updateInspector();
+};
+draftSettings.oninput = () => syncDraft();
+draftSettings.onsubmit = event => {
+	event.preventDefault();
+	applyDraft();
 };
 shellTool.onclick = () => beginShell();
 button('cancel-shell').onclick = () => {
@@ -5795,7 +6130,7 @@ unionSettings.onsubmit = event => {
 	currentUnion = undefined;
 	selectedFeatureId = existing.id;
 	currentId = undefined;
-	pick = undefined;
+	sceneSelection = [];
 	updateUnion();
 	updateInspector();
 	if (changed && !wasRolledBack) void rebuild();

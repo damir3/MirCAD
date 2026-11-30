@@ -2,7 +2,7 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
-import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -235,7 +235,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'shell-preview') {
+	if (data.type === 'shell-preview' || data.type === 'draft-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -244,14 +244,20 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				? current.part : undefined;
 			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
 			try {
-				const preview = part.preview_shell(JSON.stringify(data.step));
+				const step = JSON.stringify(data.step);
+				const preview = data.type === 'draft-preview' ? part.preview_draft(step) : part.preview_shell(step);
 				try {
-					const meta = JSON.parse(preview.metadata()) as Omit<ShellPreviewBody, 'id' | 'mesh'>;
-					const mesh = preview.take_mesh();
-					if (!mesh) throw new Error('Could not read the shell preview.');
+					const meta = JSON.parse(preview.metadata());
 					const transfer: Transferable[] = [];
-					const body = { id: data.step.target, mesh: readDisplayMesh(mesh, transfer), ...meta };
-					send({ type: 'shell-preview', request, body }, transfer);
+					const display = preview.take_mesh();
+					const mesh = display && readDisplayMesh(display, transfer);
+					if (data.type === 'draft-preview') {
+						send({ type: 'draft-preview', request, preview: { ...(meta as DraftPreview), mesh } }, transfer);
+					} else {
+						if (!mesh) throw new Error('Could not read the shell preview.');
+						const body = { id: data.step.target, mesh, ...(meta as Omit<ShellPreviewBody, 'id' | 'mesh'>) };
+						send({ type: 'shell-preview', request, body }, transfer);
+					}
 				} finally {
 					preview.free();
 				}
@@ -259,7 +265,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!cached) part.free();
 			}
 		} catch (error) {
-			send({ type: 'shell-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

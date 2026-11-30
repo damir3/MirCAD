@@ -113,6 +113,41 @@ export interface ShellPreviewBody {
 	openedFaces: number[];
 }
 
+export type DraftNeutralPlane =
+	| ({ kind: 'face' } & FacePick)
+	| { kind: 'datum'; axis: DatumAxis }
+	| { kind: 'frame'; plane: SketchPlane; name?: string };
+
+export interface DraftStep {
+	kind: 'draft';
+	id: number;
+	target: number;
+	faces: FaceKey[];
+	neutralPlane: DraftNeutralPlane;
+	angle: number;
+	tangentChain: boolean;
+}
+
+export const maxDraftAngle = 89.9;
+
+export function validDraftAngle(angle: number): boolean {
+	return Number.isFinite(angle) && Math.abs(angle) <= maxDraftAngle;
+}
+
+export interface DraftFrame {
+	origin: Point3;
+	axis: Point3;
+	radial: Point3;
+}
+
+export interface DraftPreview {
+	frame: DraftFrame;
+	faces: number[];
+	faceMap: (number | null)[];
+	failure: string | null;
+	mesh?: ModelMesh;
+}
+
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -281,6 +316,7 @@ export type ModelStep =
 	| ChamferStep
 	| PullStep
 	| ShellStep
+	| DraftStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
@@ -556,6 +592,7 @@ export type ModelRequest =
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'pull-preview'; request: number; steps: ModelStep[]; step: PullStep }
 	| { type: 'shell-preview'; request: number; steps: ModelStep[]; step: ShellStep }
+	| { type: 'draft-preview'; request: number; steps: ModelStep[]; step: DraftStep }
 	| { type: 'pull-frame'; request: number; steps: ModelStep[]; faces: FacePick[] }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
@@ -581,6 +618,7 @@ export type ModelResult =
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'pull-preview'; request: number; bodies?: PullPreviewBody[]; failure?: string }
 	| { type: 'shell-preview'; request: number; body?: ShellPreviewBody; failure?: string }
+	| { type: 'draft-preview'; request: number; preview?: DraftPreview; failure?: string }
 	| { type: 'pull-frame'; request: number; frame?: PullFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
