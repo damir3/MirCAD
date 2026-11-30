@@ -8,6 +8,7 @@ import extrude from './assets/icons/extrude.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
+import newDocument from './assets/icons/new-document.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import plane from './assets/icons/plane.svg?raw';
@@ -39,6 +40,7 @@ export const mircadIcons = {
 	axis,
 	point,
 	new: newSketch,
+	newDocument,
 	body,
 	revolve,
 	extrude,

@@ -19,6 +19,8 @@
             <div class="brand-title">MirCAD</div>
           </div>
           <div class="header-divider"></div>
+          <button id="new-document" class="btn-header btn-icon" type="button" data-icon="newDocument"
+            title="New MirCAD document" aria-label="New MirCAD document" disabled></button>
           <button id="open" class="btn-header btn-icon" type="button" data-icon="open"
             title="Open MirCAD document" aria-label="Open MirCAD document" disabled></button>
           <button id="save" class="btn-header btn-icon" type="button" data-icon="save"
@@ -683,7 +685,6 @@
               </label>
               <button id="union" class="btn-header primary" type="submit" disabled>Union</button>
             </form>
-            <button id="new-part" class="btn-header mircad-example" type="button" disabled>New Part</button>
             <button id="sample" class="btn-header mircad-example" type="button" disabled>Load Example</button>
           </div>
         </aside>
@@ -696,20 +697,6 @@
           <output id="build-time" hidden></output>
         </div>
       </footer>
-      <dialog id="delete-dialog" class="confirm-delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-message">
-        <form id="delete-form" class="confirm-delete-content" method="dialog">
-          <h2 id="delete-title"></h2>
-          <p id="delete-message"></p>
-          <div id="delete-dependencies" hidden>
-            <p>These dependent items will also be deleted.</p>
-            <ul id="delete-dependency-list"></ul>
-          </div>
-          <div class="confirm-delete-actions">
-            <button class="btn-header" type="submit" autofocus>Cancel</button>
-            <button id="confirm-delete" class="btn-header danger" type="submit">Delete</button>
-          </div>
-        </form>
-      </dialog>
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>

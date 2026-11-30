@@ -349,19 +349,64 @@
   color: var(--cad-red);
 }
 
-#delete-form {
+.mircad-dialog {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.22);
+}
+
+.mircad-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.mircad-dialog-content {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-#delete-dependency-list {
+.mircad-dialog-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.mircad-dialog-message,
+.mircad-dialog-details-heading {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.mircad-dialog-list {
   max-height: 160px;
-  margin-top: 6px;
+  margin: 6px 0 0;
   padding-inline-start: 20px;
   overflow-y: auto;
 }
 
-#delete-dependency-list li + li {
+.mircad-dialog-list li + li {
   margin-top: 4px;
+}
+
+.mircad-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mircad-dialog-action-start {
+  margin-inline-end: auto;
 }
 
 .mircad-field {

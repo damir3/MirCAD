@@ -61,6 +61,10 @@ export interface ConstructionSelection {
 
 const ORIGIN_POINT = new Vector3(0, 0, 0);
 const DEFAULT_VIEW_DIRECTION = new Vector3(1, -1.55, 1.06).normalize();
+const DEFAULT_ORTHO_DISTANCE = 240;
+const DEFAULT_ORTHO_HALF_HEIGHT = 40;
+const DEFAULT_CAMERA_NEAR = 0.01;
+const DEFAULT_CAMERA_FAR = 10_000;
 const PERSPECTIVE_FOV = 35;
 const FIT_DURATION = 500;
 const easeInOut = (t: number, power: number) =>
@@ -176,14 +180,14 @@ export function createViewport(
 	host.append(renderer.domElement);
 
 	const scene = new Scene();
-	const perspectiveCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, 0.01, 10_000);
+	const perspectiveCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
 	perspectiveCamera.up.set(0, 0, 1);
-	const orthographicCamera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 10_000);
+	const orthographicCamera = new OrthographicCamera(-1, 1, 1, -1, DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
 	const sketchCamera = new OrthographicCamera();
 	let sketchView: { id: number; plane: SketchPlane; viewBox: ViewRect } | undefined;
 	orthographicCamera.up.set(0, 0, 1);
-	orthographicCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(240);
-	setOrthographicFrustum(orthographicCamera, 1, 40);
+	orthographicCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(DEFAULT_ORTHO_DISTANCE);
+	setOrthographicFrustum(orthographicCamera, 1, DEFAULT_ORTHO_HALF_HEIGHT);
 	let projection: CameraProjection = 'orthographic';
 	let camera: ViewportCamera = orthographicCamera;
 	let framingPlaneZ = 0;
@@ -1924,6 +1928,38 @@ export function createViewport(
 		scheduleHover();
 	}
 
+	function resetCamera(): void {
+		cancelFitAnimation();
+		const aspect = viewportAspect();
+		const halfTanFov = Math.tan(Math.PI * PERSPECTIVE_FOV / 360);
+		const perspectiveDistance = DEFAULT_ORTHO_HALF_HEIGHT / halfTanFov;
+
+		orthographicCamera.up.set(0, 0, 1);
+		orthographicCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(DEFAULT_ORTHO_DISTANCE);
+		orthographicCamera.zoom = 1;
+		orthographicCamera.near = DEFAULT_CAMERA_NEAR;
+		orthographicCamera.far = DEFAULT_CAMERA_FAR;
+		orthographicCamera.lookAt(ORIGIN_POINT);
+		setOrthographicFrustum(orthographicCamera, aspect, DEFAULT_ORTHO_HALF_HEIGHT);
+
+		perspectiveCamera.up.set(0, 0, 1);
+		perspectiveCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(perspectiveDistance);
+		perspectiveCamera.zoom = 1;
+		perspectiveCamera.near = DEFAULT_CAMERA_NEAR;
+		perspectiveCamera.far = DEFAULT_CAMERA_FAR;
+		perspectiveCamera.aspect = aspect;
+		perspectiveCamera.clearViewOffset();
+		perspectiveCamera.lookAt(ORIGIN_POINT);
+		perspectiveCamera.updateProjectionMatrix();
+
+		controls.target.copy(ORIGIN_POINT);
+		framingPlaneZ = 0;
+		controls.object = camera;
+		controls.update();
+		render();
+		scheduleHover();
+	}
+
 	controls.addEventListener('start', cancelFitAnimation);
 	controls.addEventListener('change', () => {
 		cancelFitAnimation();
@@ -2629,5 +2665,5 @@ export function createViewport(
 		if (!bounds.isEmpty()) return bounds.getCenter(center).toArray();
 	}
 
-	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdFaceToolPreview, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
+	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdFaceToolPreview, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
 }

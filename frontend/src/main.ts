@@ -13,6 +13,7 @@ import { coplanarPlanes, profileCentroid2D, reprojectProfile } from './extrudeGi
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
+import { ConfirmDialog } from './confirmDialog';
 import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -131,7 +132,7 @@ const revolveAngle2 = input('revolve-angle-2');
 const revolveOperation = select('revolve-operation');
 const revolveTarget = select('revolve-target');
 const newSketch = button('new');
-const newPart = button('new-part');
+const newDocument = button('new-document');
 const sample = button('sample');
 const save = button('save');
 const exportStep = button('export');
@@ -177,13 +178,7 @@ const combinePreviewStatus = element('combine-preview-status');
 const modelSidebar = element('model-sidebar');
 const sidebarTreePane = element('sidebar-tree-pane');
 const sidebarSplitter = element('sidebar-splitter');
-const deleteDialog = element<HTMLDialogElement>('delete-dialog');
-const deleteForm = element<HTMLFormElement>('delete-form');
-const confirmDelete = button('confirm-delete');
-const deleteTitle = element('delete-title');
-const deleteMessage = element('delete-message');
-const deleteDependencies = element('delete-dependencies');
-const deleteDependencyList = element('delete-dependency-list');
+const confirmDialog = new ConfirmDialog(modelShell);
 
 const constructionKinds = { plane: 'Plane', axis: 'Axis', point: 'Point' } as const;
 const constructionTools = Object.keys(constructionKinds) as ConstructionKind[];
@@ -1476,7 +1471,7 @@ function resolveRenameTarget(): TreeTarget | undefined {
 }
 
 function requestDeletion(target: TreeTarget): boolean {
-	if (!editorReady || opening || !frame.hidden || deleteDialog.open) return false;
+	if (!editorReady || opening || !frame.hidden || confirmDialog.open) return false;
 	const name = targetCurrentName(target);
 	const deletion = planDeletion(project, target, splitBodiesByFeature);
 	if (name === undefined || !deletion) return false;
@@ -1491,29 +1486,27 @@ function requestDeletion(target: TreeTarget): boolean {
 		...project.features.flatMap((feature, index) => deletion.features.has(feature.id) && (target.kind !== 'feature' || feature.id !== target.id)
 			? [`Feature “${featureName(feature, index)}”`] : []),
 	];
-	deleteTitle.textContent = `Delete ${target.kind}?`;
-	deleteMessage.textContent = `“${name}” will be removed from the model.`;
-	deleteDependencies.hidden = !dependents.length;
-	deleteDependencyList.replaceChildren(...dependents.map(name => {
-		const entry = document.createElement('li');
-		entry.textContent = name;
-		return entry;
-	}));
 
 	const activeProject = project;
-	deleteForm.onsubmit = event => {
-		if (event.submitter !== confirmDelete) return;
-		event.preventDefault();
-		deleteDialog.close();
-		if (!opening && project === activeProject) deleteProjectItems(deletion, name);
-	};
-	deleteDialog.showModal();
+	void confirmDialog.ask({
+		title: `Delete ${target.kind}?`,
+		message: `“${name}” will be removed from the model.`,
+		details: dependents.length ? {
+			heading: 'These dependent items will also be deleted.',
+			items: dependents,
+		} : undefined,
+		buttons: [
+			{ id: 'cancel', label: 'Cancel', autofocus: true },
+			{ id: 'delete', label: 'Delete', tone: 'danger' },
+		],
+		cancelValue: 'cancel',
+	}).then(choice => {
+		if (choice === 'delete' && !opening && project === activeProject) {
+			deleteProjectItems(deletion, name);
+		}
+	});
 	return true;
 }
-
-deleteDialog.onclose = () => {
-	if (!deleteDialog.open) deleteForm.onsubmit = null;
-};
 
 function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 	const before = checkpoint();
@@ -2016,7 +2009,7 @@ function updateInspector(rebuildFeatures = true): void {
 		control.setAttribute('aria-pressed', String(pressed));
 	}
 	const sketch = currentSketch();
-	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
+	for (const control of [newSketch, newDocument, sample, open]) control.disabled = !editorReady || Boolean(opening);
 	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
@@ -5151,8 +5144,36 @@ function beginNewSketch(): void {
 	show('Select an origin plane, construction plane or planar face.');
 }
 
-function replacePart(example: boolean, ask = true): void {
-	if (ask && history.dirty && !confirm('Discard unsaved changes?')) return;
+function saveProject(): boolean {
+	if (save.disabled) return false;
+	download(JSON.stringify(project), 'part.mircad', 'application/json');
+	history.save();
+	return true;
+}
+
+async function confirmUnsavedChanges(action: string): Promise<boolean> {
+	if (!history.dirty) return true;
+	const canSave = !save.disabled;
+	const activeProject = project;
+	const choice = await confirmDialog.ask({
+		title: 'Save changes?',
+		message: `The current document has unsaved changes. Do you want to save them before ${action}?`,
+		buttons: [
+			{ id: 'discard', label: 'Don’t Save', tone: 'danger', align: 'start' },
+			{ id: 'cancel', label: 'Cancel', autofocus: !canSave },
+			{ id: 'save', label: 'Save', tone: 'primary', autofocus: canSave, disabled: !canSave },
+		],
+		cancelValue: 'cancel',
+	});
+	if (opening || project !== activeProject) return false;
+	if (choice === 'save') return saveProject();
+	return choice === 'discard';
+}
+
+async function replacePart(example: boolean, ask = true): Promise<void> {
+	if (!editorReady || opening) return;
+	if (ask && !(await confirmUnsavedChanges(example ? 'loading the example' : 'creating a new document'))) return;
+	if (!editorReady || opening) return;
 	finishInlineRename(false, false);
 	project = emptyProject();
 	history.reset();
@@ -5165,11 +5186,9 @@ function replacePart(example: boolean, ask = true): void {
 	currentUnion = undefined;
 	opening = undefined;
 	clearModel('fit');
+	view?.resetCamera();
 	if (example) addSketch(null, undefined, true);
-	else {
-		view?.fitScene();
-		beginNewSketch();
-	}
+	else beginNewSketch();
 }
 
 frame.addEventListener('sketcher:view', event => {
@@ -5185,10 +5204,10 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 		case 'sketcher:ready':
 			editorReady = true;
 			sketcherHasCurves = Boolean(data.curves);
-			for (const control of [newSketch, newPart, sample, open]) control.disabled = false;
+			for (const control of [newSketch, newDocument, sample, open]) control.disabled = false;
 			editorSend({ type: 'mircad:theme', themeId: getTheme().id });
 			editorSend({ type: 'mircad:grid', visible: gridToggle.isVisible() });
-			replacePart(true, false);
+			void replacePart(true, false);
 			break;
 		case 'sketcher:show-model':
 			finishSketchEdit();
@@ -5254,6 +5273,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			for (const sketch of data.sketches) states.set(sketch.id, sketch.state);
 			if (!project.features.length) syncExtrudedSketchVisibility([]);
 			clearModel(restore ? 'preserve' : 'fit');
+			if (!restore) view?.resetCamera();
 			const candidate = restore?.entry.sketch;
 			const restoredSketch = project.sketches.some(sketch => sketch.id === candidate) ? candidate : project.sketches.at(-1)?.id;
 			chooseSketch(restoredSketch);
@@ -5632,7 +5652,7 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || deleteDialog.open || event.defaultPrevented) return;
+	if (modelShell.hidden || confirmDialog.open || event.defaultPrevented) return;
 	if (event.altKey) {
 		if (tool === 'construct' && constructionDraft && !opening && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
 			const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
@@ -5986,8 +6006,8 @@ reattach.onclick = () => {
 	chooseSketch(sketch.id);
 	rebuild();
 };
-newPart.onclick = () => replacePart(false);
-sample.onclick = () => replacePart(true);
+newDocument.onclick = () => void replacePart(false);
+sample.onclick = () => void replacePart(true);
 
 function applyExtrusion(): void {
 	if (!profileSelection.length || extrude.disabled) return;
@@ -6142,16 +6162,15 @@ fileInput.onchange = async () => {
 	if (!editorReady || !file) return;
 	try {
 		const next = readProject(await file.text());
-		if (opening || (history.dirty && !confirm('Discard unsaved changes?'))) return;
+		if (opening || !(await confirmUnsavedChanges('opening another document'))) return;
+		if (!editorReady || opening) return;
 		beginOpen(next);
 	} catch (error) {
 		show(error instanceof Error ? error.message : String(error), true);
 	}
 };
 save.onclick = () => {
-	if (save.disabled) return;
-	download(JSON.stringify(project), 'part.mircad', 'application/json');
-	history.save();
+	saveProject();
 };
 exportStep.onclick = () => {
 	if (solidRevision === undefined) return;
