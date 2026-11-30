@@ -3,12 +3,14 @@ mod fillet;
 mod model;
 mod probe;
 mod pull;
+mod shell;
 mod timeline;
 
 pub use timeline::{
-    BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep,
-    FaceKey, FacePick, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation, Part, ProfilePlane,
-    PullStep, RevolutionAxis, RevolutionStep, Step, SweepOrientation, SweepPathItem, SweepStep,
+    BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey,
+    ExtrusionStep, FaceKey, FacePick, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation,
+    Part, ProfilePlane, PullStep, RevolutionAxis, RevolutionStep, ShellStep, Step,
+    SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
@@ -16,6 +18,7 @@ pub use fillet::{FilletCornerType, FilletParameters};
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
 pub use pull::PullFrame;
+pub use shell::{ShellDirection, ShellFrame, ShellParameters};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -96,6 +99,23 @@ mod browser {
         body: BodyId,
         moved_faces: Vec<usize>,
         face_map: Vec<Option<usize>>,
+    }
+
+    #[wasm_bindgen]
+    pub struct ShellPreview {
+        mesh: Option<DisplayMesh>,
+        metadata: String,
+    }
+
+    #[wasm_bindgen]
+    impl ShellPreview {
+        pub fn take_mesh(&mut self) -> Option<DisplayMesh> {
+            self.mesh.take()
+        }
+
+        pub fn metadata(&self) -> String {
+            self.metadata.clone()
+        }
     }
 
     impl Model {
@@ -218,6 +238,30 @@ mod browser {
                 failure: None,
                 fillet_chain,
                 pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn preview_shell(&self, step: &str) -> Result<ShellPreview, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read shell"))
+                .map_err(js_error)?;
+            let result = self.part()?.shell(&step, true).map_err(js_error)?;
+            let metadata = serde_json::to_string(&serde_json::json!({
+                "frame": result.frame,
+                "openedFaces": result.opened_faces,
+                "faceMap": result.face_map,
+            }))
+            .map_err(model::at("Write shell metadata"))
+            .map_err(js_error)?;
+            let mesh = result
+                .body
+                .solid
+                .mesh()
+                .map(DisplayMesh)
+                .map_err(js_error)?;
+            Ok(ShellPreview {
+                mesh: Some(mesh),
+                metadata,
             })
         }
 

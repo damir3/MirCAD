@@ -1,8 +1,8 @@
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
-import type { Model } from '../../web/pkg/mircad_kernel.js';
+import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
-import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -65,7 +65,10 @@ function replayFromProjection(steps: string[]): { part: Model; failure?: string 
 }
 
 function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMesh {
-	const result = part.mesh(BigInt(body));
+	return readDisplayMesh(part.mesh(BigInt(body)), transfer);
+}
+
+function readDisplayMesh(result: DisplayMesh, transfer: Transferable[]): ModelMesh {
 	try {
 		const mesh = {
 			positions: result.positions(),
@@ -229,6 +232,34 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			send({ type: 'chamfer-frame', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'shell-preview') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const preview = part.preview_shell(JSON.stringify(data.step));
+				try {
+					const meta = JSON.parse(preview.metadata()) as Omit<ShellPreviewBody, 'id' | 'mesh'>;
+					const mesh = preview.take_mesh();
+					if (!mesh) throw new Error('Could not read the shell preview.');
+					const transfer: Transferable[] = [];
+					const body = { id: data.step.target, mesh: readDisplayMesh(mesh, transfer), ...meta };
+					send({ type: 'shell-preview', request, body }, transfer);
+				} finally {
+					preview.free();
+				}
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'shell-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

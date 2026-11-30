@@ -7,13 +7,13 @@ import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
-	Operation, Point3, ProfilePlane, PullFrame, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
-import { defaultBodyName, expandSketchTangentChain, faceAxisSegment, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance } from './modelProtocol';
+	Operation, Point3, ProfilePlane, PullFrame, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
+import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, validShellThickness } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D, reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type EdgeSelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -90,6 +90,17 @@ const chamferParameterRows = Array.from(chamferSettings.querySelectorAll<HTMLEle
 const chamfer = button('chamfer');
 const chamferEdgeStatus = element('chamfer-edge-status');
 const clearChamferEdge = button('chamfer-clear-edge');
+const shellTool = button('shell-tool');
+const shellSettings = element<HTMLFormElement>('shell-settings');
+const shellDirection = select('shell-direction');
+const shellInside = input('shell-inside-thickness');
+const shellOutside = input('shell-outside-thickness');
+const shellInsideRow = element('shell-inside-row');
+const shellOutsideRow = element('shell-outside-row');
+const shellTangentChain = input('shell-tangent-chain');
+const shellButton = button('shell');
+const shellTargetStatus = element('shell-target-status');
+const clearShellTarget = button('shell-clear-target');
 const pullTool = button('pull-tool');
 const pullSettings = element<HTMLFormElement>('pull-settings');
 const pullDistance = input('pull-distance');
@@ -203,7 +214,8 @@ try {
 		handleFilletChange,
 		pickSweepPath,
 		handlePullChange,
-		pickPullFace,
+		(target, mode) => mode === 'pull' ? pickPullFace(target) : pickShellFace(target),
+		handleShellChange,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -253,8 +265,9 @@ let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
 const missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
+const missingShellFace = 'The shell face is missing or ambiguous. Select a face again.';
 const missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'combine' | 'sketch' | 'construct' = 'select';
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'combine' | 'sketch' | 'construct' = 'select';
 let pick: BodyPick | undefined;
 let selectedRegions: SketchRegionSelection | undefined;
 let selectedSketchLine: string | undefined;
@@ -324,13 +337,22 @@ let chamferTangentCount = 0;
 let chamferFrame: ChamferFrame | undefined;
 let chamferFrameKey = '';
 let chamferFrameRequest = 0;
+let shellFeature: ShellFeature | undefined;
+let shellTarget: number | undefined;
+let shellFaces: FaceKey[] = [];
+let shellSelectionKey = '';
+let shellWanted: { request: number; key: string; step: ShellStep } | undefined;
+let shellReady: ShellStep | undefined;
+let shellPreview: { step: ShellStep; preview: ShellPreviewBody } | undefined;
+let shellPreviewInFlight = false;
+let shellPreviewTimer: number | undefined;
 let pullFeature: PullFeature | undefined;
 let pullFaces: FacePick[] = [];
 let pullPreviewWanted: { request: number; key: string; feature: PullFeature } | undefined;
 let pullPreviewTimer: number | undefined;
 let pullPreviewInFlight = false;
 let pullPreviewReady: PullFeature | undefined;
-let pullPreviewHold = false;
+let facePreviewHold = false;
 let pullFrame: PullFrame | undefined;
 let pullFrameKey = '';
 let pullFrameRequest = 0;
@@ -397,6 +419,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'fillet') return `Fillet ${index + 1}`;
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
+	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
@@ -720,7 +743,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'combine' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'combine' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -861,6 +884,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'fillet') return filletFeature?.id;
 	if (tool === 'chamfer') return chamferFeature?.id;
 	if (tool === 'pull') return pullFeature?.id;
+	if (tool === 'shell') return shellFeature?.id;
 	if (tool === 'combine') return combineDraft?.feature?.id;
 	return currentUnion?.id;
 }
@@ -883,6 +907,7 @@ function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'sweep') return tool === 'sweep' && sweepFeatureId === feature.id;
 	if (feature.kind === 'chamfer') return tool === 'chamfer' && chamferFeature === feature;
 	if (feature.kind === 'pull') return tool === 'pull' && pullFeature === feature;
+	if (feature.kind === 'shell') return tool === 'shell' && shellFeature === feature;
 	if (feature.kind === 'combine') return tool === 'combine' && combineDraft?.feature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -907,6 +932,8 @@ function editFeature(feature: Feature): void {
 		beginChamfer(feature);
 	} else if (feature.kind === 'pull') {
 		beginPull(feature);
+	} else if (feature.kind === 'shell') {
+		beginShell(feature);
 	} else if (feature.kind === 'combine') {
 		beginCombine(feature);
 	} else {
@@ -1487,6 +1514,13 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 }
 
 function selectTreeTarget(target: TreeTarget): void {
+	if (tool === 'shell' && target.kind === 'body') {
+		if (filletBaseRevision !== revision || rolledBackFeatureId !== shellFeature?.id) return;
+		shellTarget = target.id;
+		shellFaces = [];
+		updateInspector();
+		return;
+	}
 	if (tool === 'combine' && target.kind === 'body') {
 		pickCombineBody(target.id);
 		return;
@@ -1756,9 +1790,9 @@ function updateTree(rebuildFeatures = true): void {
 		bodyTree.replaceChildren(...bodies.map(body => {
 			const name = bodyName(body.id);
 			const toolBody = combineDraft?.tools.includes(body.id) ?? false;
-			const selected = body.id === (combineDraft?.target ?? pick?.body) || toolBody;
+			const selected = body.id === (tool === 'shell' ? shellTarget : combineDraft?.target ?? pick?.body) || toolBody;
 			const { item, main } = treeItem(name, 'body', selected);
-			if (combineDraft) main.setAttribute('aria-pressed', String(selected));
+			if (combineDraft || tool === 'shell') main.setAttribute('aria-pressed', String(selected));
 			if (toolBody) item.dataset.combineTool = combineOperation.value;
 			main.id = `body-item-${body.id}`;
 			main.dataset.body = String(body.id);
@@ -1834,7 +1868,7 @@ function updateFeatureTree(): void {
 		const editing = featureEditing(feature);
 		const blocked = blockedFeatures.get(feature.id)
 			?? (kernelBlockedFillets.includes(feature.id)
-				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : missingFilletEdge)
+				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : missingFilletEdge)
 				: undefined);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 		const editAction: TreeEditAction = {
@@ -1854,6 +1888,11 @@ function updateFeatureTree(): void {
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'chamfer') {
 			entry = treeItem(label, 'chamfer', selected, status ?? chamferDetail(feature.parameters), editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'shell') {
+			const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
+				+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
+			entry = treeItem(label, 'shell', selected, status ?? `${number.format(thickness)} mm`, editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'pull') {
 			entry = treeItem(label, 'pull', selected, status ?? `${number.format(feature.distance)} mm`, editAction);
@@ -1927,7 +1966,7 @@ function updateInspector(rebuildFeatures = true): void {
 	}
 	const sketch = currentSketch();
 	for (const control of [newSketch, newPart, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
 	const lofting = tool === 'loft';
@@ -1935,9 +1974,11 @@ function updateInspector(rebuildFeatures = true): void {
 	const filleting = tool === 'fillet';
 	const chamfering = tool === 'chamfer';
 	const pulling = tool === 'pull';
+	const shelling = tool === 'shell';
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	pullSettings.hidden = !pulling;
+	shellSettings.hidden = !shelling;
 	revolutionSettings.hidden = !revolving;
 	loftSettings.hidden = !lofting;
 	sweepSettings.hidden = !sweeping;
@@ -1961,11 +2002,11 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [combineTool, combining], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [combineTool, combining], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : combining ? 'combine' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -1991,6 +2032,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncFillet();
 	syncChamfer();
 	syncPull();
+	syncShell();
 	refreshConstruction();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
@@ -3724,7 +3766,7 @@ function hasFace(ref: FacePick): boolean {
 	return Boolean(body?.faceKeys.some(candidate => candidate !== null && sameFace(candidate, ref.face)));
 }
 
-function resolvePullFacePicks(faces: readonly FacePick[]): BodyPick[] {
+function resolveFacePicks(faces: readonly FacePick[]): BodyPick[] {
 	const picks: BodyPick[] = [];
 	for (const ref of faces) {
 		const body = bodies.find(entry => entry.id === ref.body);
@@ -3750,7 +3792,7 @@ function beginPull(feature?: PullFeature): void {
 	profileSelection = [];
 	pick = undefined;
 	tool = 'pull';
-	pullPreviewHold = false;
+	facePreviewHold = false;
 	pullFeature = feature;
 	pullFaces = [...(feature?.faces ?? preselected)];
 	pullSettings.reset();
@@ -3786,7 +3828,7 @@ function syncPull(immediatePreview = false): void {
 	const ready = active && filletBaseRevision === revision && rolledBackFeatureId === pullFeature?.id;
 	const usable = ready && count > 0 && pullFaces.every(hasFace);
 
-	view?.setPullSelection(active ? resolvePullFacePicks(pullFaces) : []);
+	view?.setFaceToolSelection('pull', active ? resolveFacePicks(pullFaces) : []);
 
 	const nextFrameKey = usable ? JSON.stringify([revision, pullFeature?.id, pullFaces]) : '';
 	if (nextFrameKey !== pullFrameKey) {
@@ -3808,7 +3850,7 @@ function syncPull(immediatePreview = false): void {
 		pullPreviewTimer = undefined;
 		pullPreviewWanted = pullPreviewReady = undefined;
 		if (key === undefined) {
-			if (!pullPreviewHold) view?.setPullPreview();
+			if (!facePreviewHold) view?.setFaceToolPreview('pull');
 			if (usable) show(distance === 0 ? 'Drag the 3D arrow or enter a pull distance.' : 'Enter a valid pull distance.', distance !== 0);
 			else if (ready) show(pullFaces.length ? missingPullFace : 'Select faces to pull.', Boolean(pullFaces.length));
 		} else {
@@ -3835,7 +3877,7 @@ function syncPull(immediatePreview = false): void {
 	}
 	if (!active) {
 		pullFeature = undefined;
-		if (!pullPreviewHold) view?.setPullPreview();
+		if (!facePreviewHold) view?.setFaceToolPreview('pull');
 		return;
 	}
 	pullButton.disabled = !pullPreviewReady;
@@ -3860,7 +3902,7 @@ function receivePullPreview(data: Extract<ModelResult, { type: 'pull-preview' }>
 		return;
 	}
 	pullPreviewReady = data.bodies ? pullPreviewWanted.feature : undefined;
-	view?.setPullPreview(data.bodies);
+	view?.setFaceToolPreview('pull', data.bodies);
 	syncPull();
 	show(data.failure ?? 'Apply Pull to keep the preview.', Boolean(data.failure));
 }
@@ -3878,12 +3920,196 @@ function applyPull(): void {
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
 	if (changed || wasRolledBack) {
-		pullPreviewHold = true;
-		view?.holdPullPreview();
+		facePreviewHold = true;
+		view?.holdFaceToolPreview();
 	}
 	tool = 'select';
 	pullFaces = [];
 	pullFeature = undefined;
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
+}
+
+function beginShell(feature?: ShellFeature): void {
+	if (!editorReady || opening || (tool === 'shell' && shellFeature === feature)) return;
+	const selectedFace = pick?.face === undefined ? undefined
+		: bodies.find(body => body.id === pick?.body)?.faceKeys[pick.face];
+	shellTarget = feature?.target ?? pick?.body;
+	shellFaces = feature ? [...feature.faces] : selectedFace ? [selectedFace] : [];
+	profileRequestSeq++;
+	currentUnion = undefined;
+	currentId = undefined;
+	selectedFeatureId = feature?.id;
+	profileSelection = [];
+	pick = undefined;
+	tool = 'shell';
+	shellFeature = feature;
+	shellSettings.reset();
+	shellDirection.value = feature?.direction ?? 'inside';
+	shellInside.value = String(feature?.insideThickness ?? defaultShellThickness);
+	shellOutside.value = String(feature?.outsideThickness ?? defaultShellThickness);
+	shellTangentChain.checked = feature?.tangentChain ?? true;
+	updateInspector();
+}
+
+function pickShellFace(target: BodyPick): void {
+	if (opening || tool !== 'shell' || filletBaseRevision !== revision || rolledBackFeatureId !== shellFeature?.id
+		|| target.face === undefined) return;
+	const face = bodies.find(body => body.id === target.body)?.faceKeys[target.face];
+	if (!face) return;
+	if (shellTarget !== target.body) shellFaces = [];
+	shellTarget = target.body;
+	shellFaces = shellFaces.some(other => sameFace(other, face))
+		? shellFaces.filter(other => !sameFace(other, face)) : [...shellFaces, face];
+	if (!shellFaces.length) shellTarget = undefined;
+	updateInspector();
+}
+
+function dispatchShellPreview(): void {
+	if (!shellWanted || shellPreviewInFlight || shellPreviewTimer !== undefined) return;
+	const { request, step } = shellWanted;
+	shellPreviewInFlight = true;
+	workerSend({ type: 'shell-preview', request, steps: builtSteps, step });
+}
+
+function syncShell(immediate = false): void {
+	const active = tool === 'shell' && !opening;
+	const ready = active && filletBaseRevision === revision && rolledBackFeatureId === shellFeature?.id;
+	const direction = shellDirection.value as ShellDirection;
+	const useInside = direction !== 'outside';
+	const useOutside = direction !== 'inside';
+	const thickness = (field: HTMLInputElement, used: boolean) => {
+		const value = field.valueAsNumber;
+		return used || validShellThickness(value) ? value : defaultShellThickness;
+	};
+	const insideThickness = thickness(shellInside, useInside);
+	const outsideThickness = thickness(shellOutside, useOutside);
+	const valid = validShellThickness(insideThickness) && validShellThickness(outsideThickness)
+		&& (direction !== 'both' || insideThickness + outsideThickness <= maxShellThickness);
+	const target = shellTarget;
+	const tangentChain = shellTangentChain.checked;
+	const refs = target === undefined ? [] : shellFaces.map(face => ({ body: target, face }));
+	const available = target !== undefined && bodies.some(body => body.id === target);
+	const usable = ready && available && refs.every(hasFace);
+	const selectionKey = usable ? JSON.stringify([revision, target, shellFaces, direction, tangentChain]) : '';
+	if (selectionKey !== shellSelectionKey) {
+		shellSelectionKey = selectionKey;
+		shellPreview = undefined;
+		if (!facePreviewHold) view?.setFaceToolPreview('shell');
+	}
+	const key = usable && valid ? JSON.stringify([selectionKey, insideThickness, outsideThickness]) : undefined;
+	if (key !== shellWanted?.key) {
+		window.clearTimeout(shellPreviewTimer);
+		shellPreviewTimer = undefined;
+		shellWanted = shellReady = undefined;
+		if (key && target !== undefined) {
+			const step: ShellStep = { kind: 'shell', id: shellFeature?.id ?? newId(), target, faces: shellFaces,
+				direction, insideThickness, outsideThickness, tangentChain };
+			shellWanted = { request: ++requestId, key, step };
+			show('Updating shell preview…');
+			if (immediate) dispatchShellPreview();
+			else shellPreviewTimer = window.setTimeout(() => {
+				shellPreviewTimer = undefined;
+				dispatchShellPreview();
+			}, 70);
+		}
+	} else if (immediate && shellPreviewTimer !== undefined) {
+		window.clearTimeout(shellPreviewTimer);
+		shellPreviewTimer = undefined;
+		dispatchShellPreview();
+	}
+
+	const gizmos: Partial<Record<ShellSide, PullGizmoState>> = {};
+	if (shellPreview && visibility.bodies.group && !visibility.bodies.hidden.has(shellPreview.step.target)) {
+		const { step, preview } = shellPreview;
+		if (useInside && preview.frame.inside) gizmos.inside = {
+			frame: preview.frame.inside, frameDistance: step.insideThickness,
+			distance: validShellThickness(insideThickness) ? insideThickness : step.insideThickness,
+		};
+		if (useOutside && preview.frame.outside) gizmos.outside = {
+			frame: preview.frame.outside, frameDistance: step.outsideThickness,
+			distance: validShellThickness(outsideThickness) ? outsideThickness : step.outsideThickness,
+		};
+	}
+	view?.setShellGizmos(gizmos);
+	const lastPreview = shellPreview;
+	const highlights = lastPreview
+		? lastPreview.preview.openedFaces.map(face => ({ body: lastPreview.step.target, face }))
+		: resolveFacePicks(refs);
+	view?.setFaceToolSelection('shell', active ? highlights : []);
+
+	if (!active) {
+		shellFeature = undefined;
+		shellTarget = undefined;
+		shellFaces = [];
+		return;
+	}
+	if (ready && target === undefined) show('Select faces in 3D or a body in the tree.');
+	else if (ready && target !== undefined && !available) show(`Target ${bodyName(target)} is unavailable.`, true);
+	else if (ready && !usable) show(missingShellFace, true);
+	else if (usable && !valid) show('Enter valid shell thicknesses.', true);
+
+	shellInsideRow.hidden = !useInside;
+	shellOutsideRow.hidden = !useOutside;
+	shellInside.disabled = !useInside;
+	shellOutside.disabled = !useOutside;
+	shellButton.disabled = !shellReady;
+	shellButton.textContent = shellFeature ? 'Update' : 'Shell';
+	const tangentCount = (shellPreview?.preview.openedFaces.length ?? refs.length) - refs.length;
+	shellTargetStatus.textContent = target === undefined ? 'Select in 3D or tree'
+		: !refs.length ? bodyName(target)
+			: `${refs.length} selected${tangentCount > 0 ? ` · ${tangentCount} tangent` : ''}`;
+	shellTargetStatus.classList.toggle('empty', target === undefined);
+	clearShellTarget.hidden = target === undefined;
+}
+
+function handleShellChange(side: ShellSide, thickness: number, commit: boolean): void {
+	if (tool !== 'shell') return;
+	const field = side === 'inside' ? shellInside : shellOutside;
+	field.value = String(thickness);
+	syncShell(commit);
+}
+
+function receiveShellPreview(data: Extract<ModelResult, { type: 'shell-preview' }>): void {
+	shellPreviewInFlight = false;
+	if (shellWanted?.request !== data.request || tool !== 'shell' || opening) {
+		dispatchShellPreview();
+		return;
+	}
+	const preview = data.body;
+	if (preview) {
+		shellReady = shellWanted.step;
+		shellPreview = { step: shellReady, preview };
+		view?.setFaceToolPreview('shell', [preview]);
+	}
+	syncShell();
+	show(data.failure ?? 'Apply Shell to keep the preview.', Boolean(data.failure));
+}
+
+function shellStep(feature: ShellFeature): ShellStep {
+	const { kind, id, target, faces, direction, insideThickness, outsideThickness, tangentChain } = feature;
+	return { kind, id, target, faces, direction, insideThickness, outsideThickness, tangentChain };
+}
+
+function applyShell(): void {
+	if (tool !== 'shell' || opening || !shellReady) return;
+	const step = shellReady;
+	const previous = shellFeature;
+	const updated = { ...step, name: previous?.name, suppressed: previous?.suppressed };
+	const changed = !previous || JSON.stringify(shellStep(previous)) !== JSON.stringify(step);
+	if (changed) {
+		const before = checkpoint();
+		if (previous) project.features[project.features.indexOf(previous)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) {
+		facePreviewHold = true;
+		view?.holdFaceToolPreview();
+	}
+	tool = 'select';
 	selectedFeatureId = updated.id;
 	updateInspector();
 	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
@@ -4186,6 +4412,11 @@ async function rebuild(appended?: Feature): Promise<void> {
 				if (!resolved) break;
 			}
 			chain.add(feature, splitBodies.get(id));
+			continue;
+		}
+		if (feature.kind === 'shell') {
+			steps.push(shellStep(feature));
+			chain.add(feature);
 			continue;
 		}
 		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'pull') {
@@ -4575,9 +4806,9 @@ async function rebuild(appended?: Feature): Promise<void> {
 	preparedSequence = sequence;
 	const next = JSON.stringify([steps, incomplete, drafts]);
 	if (next === lastRequest) {
-		if (pullPreviewHold) {
-			pullPreviewHold = false;
-			view?.setPullPreview();
+		if (facePreviewHold) {
+			facePreviewHold = false;
+			view?.setFaceToolPreview();
 		}
 		if (rollingBack) exportStep.disabled = true;
 		if (resolvingProjection || resolvingSplitBodies) {
@@ -4787,6 +5018,10 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		receiveChamferFrame(data);
 		return;
 	}
+	if (data.type === 'shell-preview') {
+		receiveShellPreview(data);
+		return;
+	}
 	if (data.type === 'pull-preview') {
 		receivePullPreview(data);
 		return;
@@ -4850,7 +5085,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 	if (data.revision !== revision) return;
 	if (data.type === 'error') {
 		if (data.operation === 'rebuild') {
-			pullPreviewHold = false;
+			facePreviewHold = false;
 			lastRequest = '';
 			bodies = [];
 			pick = undefined;
@@ -4881,7 +5116,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			syncExtrudedSketchVisibility(builtSteps);
 		}
 		updateInspector();
-		pullPreviewHold = false;
+		facePreviewHold = false;
 		view?.update(data.bodies, viewportFraming());
 		refreshConstruction();
 		modelFraming = 'adjust';
@@ -4899,6 +5134,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 };
 
 worker.onerror = () => {
+	shellPreviewInFlight = false;
 	combinePreviewInFlight = false;
 	filletPreviewInFlight = false;
 	chamferPreviewInFlight = false;
@@ -5149,6 +5385,7 @@ window.addEventListener('keydown', event => {
 		if (tool === 'fillet') button('cancel-fillet').click();
 		else if (tool === 'chamfer') button('cancel-chamfer').click();
 		else if (tool === 'pull') button('cancel-pull').click();
+		else if (tool === 'shell') button('cancel-shell').click();
 		else chooseSketch(currentId);
 	}
 	if (event.key === 'Enter' && tool === 'construct' && !constructionApply.disabled && !(event.target instanceof HTMLButtonElement)) {
@@ -5166,6 +5403,10 @@ window.addEventListener('keydown', event => {
 	if (event.key === 'Enter' && tool === 'pull' && !pullButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyPull();
+	}
+	if (event.key === 'Enter' && tool === 'shell' && !shellButton.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applyShell();
 	}
 	if (event.key === 'Enter' && tool === 'combine' && !combineButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
@@ -5309,6 +5550,21 @@ chamferTangentChain.onchange = chamferFlip.onchange = () => syncChamfer();
 chamferSettings.onsubmit = event => {
 	event.preventDefault();
 	applyChamfer();
+};
+shellTool.onclick = () => beginShell();
+button('cancel-shell').onclick = () => {
+	tool = 'select';
+	updateInspector();
+};
+clearShellTarget.onclick = () => {
+	shellTarget = undefined;
+	shellFaces = [];
+	updateInspector();
+};
+shellSettings.oninput = () => syncShell();
+shellSettings.onsubmit = event => {
+	event.preventDefault();
+	applyShell();
 };
 pullTool.onclick = () => beginPull();
 button('cancel-pull').onclick = () => {

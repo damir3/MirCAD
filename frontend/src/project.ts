@@ -1,6 +1,6 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
-import { bodyOwner, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, defaultShellThickness, maxShellThickness, validShellThickness, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -135,11 +135,12 @@ export interface UnionFeature {
 
 export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
+export type ShellFeature = ShellStep & { name?: string; suppressed?: boolean };
 export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature;
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -267,7 +268,7 @@ export class FeatureChain {
 			this.bodies.delete(feature.source);
 		} else if (feature.kind === 'combine') {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -283,6 +284,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
+	if (feature.kind === 'shell') return feature.faces;
 	if (feature.kind === 'pull') {
 		return feature.faces.map(({ face }) => face);
 	}
@@ -595,6 +597,35 @@ export function readProject(text: string): Project {
 			const cornerType: ChamferCornerType = rawCorner;
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, cornerType, suppressed };
+		}
+		if (kind === 'shell') {
+			const target = body(feature.target);
+			const rawFaces = feature.faces ?? [];
+			if (!Array.isArray(rawFaces)) throw new Error('Invalid shell faces.');
+			const faces: FaceKey[] = [];
+			for (const value of rawFaces) {
+				const face = readFace(value);
+				if (faces.some(other => other.feature === face.feature && other.role === face.role)) {
+					throw new Error('Duplicate shell face.');
+				}
+				faces.push(face);
+			}
+			const direction = feature.direction ?? 'inside';
+			if (direction !== 'inside' && direction !== 'outside' && direction !== 'both') {
+				throw new Error('Invalid shell direction.');
+			}
+			const insideThickness = feature.insideThickness ?? defaultShellThickness;
+			const outsideThickness = feature.outsideThickness ?? defaultShellThickness;
+			if (typeof insideThickness !== 'number' || !validShellThickness(insideThickness)
+				|| typeof outsideThickness !== 'number' || !validShellThickness(outsideThickness)
+				|| (direction === 'both' && insideThickness + outsideThickness > maxShellThickness)) {
+				throw new Error('Invalid shell thickness.');
+			}
+			const tangentChain = feature.tangentChain ?? true;
+			if (typeof tangentChain !== 'boolean') throw new Error('Invalid shell tangent chain setting.');
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, faces,
+				direction, insideThickness, outsideThickness, tangentChain, suppressed };
 		}
 		if (kind === 'pull') {
 			if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one pull face.');

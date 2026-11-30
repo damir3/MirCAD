@@ -27,6 +27,9 @@ use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
+#[cfg(target_arch = "wasm32")]
+use crate::shell::ShellFrame;
+use crate::shell::{ShellParameters, hollow};
 
 pub type BodyId = u64;
 
@@ -82,6 +85,29 @@ pub(crate) struct PulledBody {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub face_map: Vec<Option<usize>>,
 }
+
+#[derive(Deserialize)]
+pub struct ShellStep {
+    pub id: u32,
+    pub target: BodyId,
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
+    #[serde(flatten)]
+    pub parameters: ShellParameters,
+}
+
+pub(crate) struct ShelledBody {
+    pub body: ModelBody,
+    #[cfg(target_arch = "wasm32")]
+    pub frame: ShellFrame,
+    #[cfg(target_arch = "wasm32")]
+    pub opened_faces: Vec<usize>,
+    #[cfg(target_arch = "wasm32")]
+    pub face_map: Vec<Option<usize>>,
+}
+
+pub(crate) const MISSING_SHELL_FACE: &str =
+    "The shell face is missing or ambiguous. Select a face again.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,6 +390,7 @@ pub enum Step {
     Fillet(FilletStep),
     Chamfer(ChamferStep),
     Pull(PullStep),
+    Shell(ShellStep),
     Combine(CombineStep),
     Union {
         id: u32,
@@ -382,6 +409,7 @@ impl Step {
             Self::Fillet(step) => step.id,
             Self::Chamfer(step) => step.id,
             Self::Pull(step) => step.id,
+            Self::Shell(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
@@ -572,6 +600,51 @@ impl Part {
         Ok(Some(results))
     }
 
+    pub(crate) fn shell(&self, step: &ShellStep, preview: bool) -> Result<ShelledBody, String> {
+        let source = self.body(step.target)?;
+        let base = &source.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read shell target"))?;
+        let keys = source.face_keys();
+        let mut indices = Vec::with_capacity(step.faces.len());
+        for face in &step.faces {
+            let index = keys
+                .iter()
+                .position(|key| key.as_ref() == Some(face))
+                .ok_or(MISSING_SHELL_FACE)?;
+            if indices.contains(&index) {
+                return Err("A face can only be selected once.".into());
+            }
+            indices.push(index);
+        }
+        let result = hollow(base, &record, &order, &indices, &step.parameters, preview)?;
+        #[cfg(target_arch = "wasm32")]
+        let face_map = result
+            .history
+            .faces
+            .iter()
+            .map(|entry| match entry.origins.as_slice() {
+                [FaceOrigin::Face(source) | FaceOrigin::OffsetOf(source)] => Some(*source),
+                _ => None,
+            })
+            .collect();
+        let body = finish_body(
+            step.target,
+            result.body,
+            Some((source, &result.history)),
+            step.id,
+            &[],
+        )?;
+        Ok(ShelledBody {
+            body,
+            #[cfg(target_arch = "wasm32")]
+            frame: result.frame,
+            #[cfg(target_arch = "wasm32")]
+            opened_faces: result.opened,
+            #[cfg(target_arch = "wasm32")]
+            face_map,
+        })
+    }
+
     pub fn pull_frame(&self, faces: &[FacePick]) -> Result<Option<PullFrame>, String> {
         let Some(last) = faces.last() else {
             return Ok(None);
@@ -739,6 +812,14 @@ impl Part {
                 }
                 return Ok(());
             }
+            Step::Shell(step) => match self.shell(&step, false) {
+                Ok(result) => result.body,
+                Err(error) if error == MISSING_SHELL_FACE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
             Step::Combine(step) => {
                 let mut results = self.combine(&step)?.into_iter();
                 if !step.keep_tools {

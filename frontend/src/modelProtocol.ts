@@ -84,6 +84,35 @@ export interface PullPreviewBody {
 	faceMap: (number | null)[];
 }
 
+export type ShellDirection = 'inside' | 'outside' | 'both';
+export type ShellSide = Exclude<ShellDirection, 'both'>;
+
+export const defaultShellThickness = 2;
+export const maxShellThickness = 1e6;
+
+export function validShellThickness(thickness: number): boolean {
+	return Number.isFinite(thickness) && thickness >= 1e-6 && thickness <= maxShellThickness;
+}
+
+export interface ShellStep {
+	kind: 'shell';
+	id: number;
+	target: number;
+	faces: FaceKey[];
+	direction: ShellDirection;
+	insideThickness: number;
+	outsideThickness: number;
+	tangentChain: boolean;
+}
+
+export interface ShellPreviewBody {
+	id: number;
+	mesh: ModelMesh;
+	faceMap: (number | null)[];
+	frame: Record<ShellSide, PullFrame | null>;
+	openedFaces: number[];
+}
+
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -251,6 +280,7 @@ export type ModelStep =
 	| FilletStep
 	| ChamferStep
 	| PullStep
+	| ShellStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
@@ -525,6 +555,7 @@ export type ModelRequest =
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'pull-preview'; request: number; steps: ModelStep[]; step: PullStep }
+	| { type: 'shell-preview'; request: number; steps: ModelStep[]; step: ShellStep }
 	| { type: 'pull-frame'; request: number; steps: ModelStep[]; faces: FacePick[] }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
@@ -549,6 +580,7 @@ export type ModelResult =
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'pull-preview'; request: number; bodies?: PullPreviewBody[]; failure?: string }
+	| { type: 'shell-preview'; request: number; body?: ShellPreviewBody; failure?: string }
 	| { type: 'pull-frame'; request: number; frame?: PullFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }

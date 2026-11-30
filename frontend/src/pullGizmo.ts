@@ -13,6 +13,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export interface PullGizmoState {
 	frame: PullFrame;
 	distance: number;
+	frameDistance?: number;
 }
 
 export interface PullGizmoCallbacks {
@@ -52,6 +53,7 @@ export function createPullGizmo(
 	getCamera: () => ViewportCamera,
 	controls: OrbitControls,
 	callbacks: PullGizmoCallbacks,
+	options?: { min: number; max: number },
 ) {
 	let state: PullGizmoState | undefined;
 	let hoveredArrow = false;
@@ -132,11 +134,11 @@ export function createPullGizmo(
 
 	function currentBasis(): { anchor: Vector3; dir: Vector3; distance: number } | undefined {
 		if (!state) return undefined;
-		tempAnchor.set(...state.frame.origin);
 		tempDir.set(...state.frame.normal);
 		if (tempDir.lengthSq() < 1e-12) return undefined;
 		tempDir.normalize();
 		const distance = Number.isFinite(state.distance) ? state.distance : 0;
+		tempAnchor.set(...state.frame.origin).addScaledVector(tempDir, -(state.frameDistance ?? 0));
 		return { anchor: tempAnchor, dir: tempDir, distance };
 	}
 
@@ -294,7 +296,8 @@ export function createPullGizmo(
 		const raw = arrowDrag.startDist + (t - arrowDrag.startT);
 		const step = event.shiftKey ? 0.1 : 0.5;
 		const rounded = Math.round(Math.round(raw / step) * step * 1000) / 1000;
-		const snapped = rounded === 0 ? 0 : rounded;
+		const distance = rounded === 0 ? 0 : rounded;
+		const snapped = options ? Math.max(options.min, Math.min(options.max, distance)) : distance;
 		if (snapped === state.distance) return true;
 		state.distance = snapped;
 		sync();
@@ -315,7 +318,7 @@ export function createPullGizmo(
 	}
 
 	function setState(next: PullGizmoState | undefined): void {
-		state = next ? { frame: next.frame, distance: next.distance } : undefined;
+		state = next && { ...next };
 		if (state) {
 			applyColors();
 		} else {
