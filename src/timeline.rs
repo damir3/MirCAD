@@ -26,6 +26,7 @@ use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer_edge_frame};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
+use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
 
 pub type BodyId = u64;
 
@@ -58,6 +59,28 @@ pub enum EdgeKey {
 pub struct FilletEdge {
     pub body: BodyId,
     pub edge: EdgeKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FacePick {
+    pub body: BodyId,
+    pub face: FaceKey,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullStep {
+    pub id: u32,
+    pub faces: Vec<FacePick>,
+    pub distance: f64,
+}
+
+pub(crate) struct PulledBody {
+    pub body: ModelBody,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub moved_faces: Vec<usize>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub face_map: Vec<Option<usize>>,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +363,7 @@ pub enum Step {
     Sweep(SweepStep),
     Fillet(FilletStep),
     Chamfer(ChamferStep),
+    Pull(PullStep),
     Combine(CombineStep),
     Union {
         id: u32,
@@ -357,6 +381,7 @@ impl Step {
             Self::Sweep(step) => step.id,
             Self::Fillet(step) => step.id,
             Self::Chamfer(step) => step.id,
+            Self::Pull(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
@@ -392,6 +417,7 @@ pub struct ModelBody {
     pub face_axes: Vec<Option<FaceAxis>>,
     // Fillet references use source names for generated Revolve faces.
     edge_faces: Vec<Option<FaceKey>>,
+    topology_faces: Vec<Option<FaceKey>>,
     topology_edges: Vec<Option<EdgeKey>>,
 }
 
@@ -424,6 +450,9 @@ pub(crate) const MISSING_FILLET_EDGE: &str =
 #[cfg(target_arch = "wasm32")]
 pub(crate) const MISSING_CHAMFER_EDGE: &str =
     "The chamfer edge is missing or ambiguous. Select an edge again.";
+#[cfg(target_arch = "wasm32")]
+pub(crate) const MISSING_PULL_FACE: &str =
+    "The pull face is missing or ambiguous. Select a face again.";
 
 impl Part {
     pub fn build(steps: Vec<Step>) -> Result<Self, String> {
@@ -518,6 +547,36 @@ impl Part {
             .map(|pick| &pick.edge)
             .collect();
         body.chamfer_frame(&same_body, tangent_chain_enabled)
+    }
+
+    pub(crate) fn pull(&self, step: &PullStep) -> Result<Option<Vec<PulledBody>>, String> {
+        if step.faces.is_empty() {
+            return Err("Select faces to pull.".into());
+        }
+        validate_pull_distance(step.distance)?;
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<&FaceKey>>::new();
+        for pick in &step.faces {
+            let faces = groups.entry(pick.body).or_default();
+            if faces.contains(&&pick.face) {
+                return Err("A face can only be selected once.".into());
+            }
+            faces.push(&pick.face);
+        }
+        let mut results = Vec::with_capacity(groups.len());
+        for (id, faces) in groups {
+            let Some(body) = self.body(id)?.pull(step, &faces)? else {
+                return Ok(None);
+            };
+            results.push(body);
+        }
+        Ok(Some(results))
+    }
+
+    pub fn pull_frame(&self, faces: &[FacePick]) -> Result<Option<PullFrame>, String> {
+        let Some(last) = faces.last() else {
+            return Ok(None);
+        };
+        self.body(last.body)?.pull_frame(&last.face)
     }
 
     pub fn edge_tangent_chain(
@@ -659,6 +718,21 @@ impl Part {
                             .find(|body| body.id == bevelled.id)
                             .unwrap();
                         *target = bevelled;
+                    }
+                } else {
+                    self.blocked_fillets.push(step.id);
+                }
+                return Ok(());
+            }
+            Step::Pull(step) => {
+                if let Some(results) = self.pull(&step)? {
+                    for PulledBody { body: pulled, .. } in results {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == pulled.id)
+                            .unwrap();
+                        *target = pulled;
                     }
                 } else {
                     self.blocked_fillets.push(step.id);
@@ -1267,6 +1341,80 @@ struct RevolvedCylinder {
 }
 
 impl ModelBody {
+    pub(crate) fn face_keys(&self) -> Vec<Option<FaceKey>> {
+        let mut keys: Vec<Option<FaceKey>> = (0..self.faces.len())
+            .map(|index| {
+                self.faces[index]
+                    .as_ref()
+                    .map(|face| face.key.clone())
+                    .or_else(|| self.face_axes[index].as_ref().map(|axis| axis.key.clone()))
+                    .or_else(|| self.topology_faces.get(index).and_then(Clone::clone))
+            })
+            .collect();
+        let mut count = HashMap::new();
+        for key in keys.iter().flatten() {
+            *count.entry(key.clone()).or_insert(0) += 1;
+        }
+        for (index, key) in keys.iter_mut().enumerate() {
+            if key.as_ref().is_none_or(|key| count[key] != 1) {
+                *key = self.topology_faces.get(index).and_then(Clone::clone);
+            }
+        }
+        keys
+    }
+
+    fn pull(&self, step: &PullStep, faces: &[&FaceKey]) -> Result<Option<PulledBody>, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read pull target"))?;
+        let keys = self.face_keys();
+        let Some(indices) = faces
+            .iter()
+            .map(|face| keys.iter().position(|key| key.as_ref() == Some(*face)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let (body, history) = pull_faces(base, &order, &indices, step.distance)?;
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let (moved_faces, face_map) = {
+            let picked: HashSet<usize> = indices.iter().copied().collect();
+            let mut moved = Vec::new();
+            let mut map = Vec::with_capacity(history.faces.len());
+            for (result_idx, entry) in history.faces.iter().enumerate() {
+                let source = match entry.origins.as_slice() {
+                    [FaceOrigin::Face(src)] => Some(*src),
+                    _ => None,
+                };
+                if entry.origins.iter().any(|origin| match origin {
+                    FaceOrigin::Face(src) | FaceOrigin::OffsetOf(src) => picked.contains(src),
+                    FaceOrigin::AlongEdge(_) => false,
+                }) {
+                    moved.push(result_idx);
+                }
+                map.push(source);
+            }
+            (moved, map)
+        };
+        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        Ok(Some(PulledBody {
+            body,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            moved_faces,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            face_map,
+        }))
+    }
+
+    fn pull_frame(&self, face: &FaceKey) -> Result<Option<PullFrame>, String> {
+        let base = &self.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read pull target"))?;
+        let keys = self.face_keys();
+        let Some(face_idx) = keys.iter().position(|key| key.as_ref() == Some(face)) else {
+            return Ok(None);
+        };
+        pull_face_frame(base, &record, &order, face_idx).map(Some)
+    }
+
     pub(crate) fn edge_keys(&self, record: &Brep) -> Vec<Option<EdgeKey>> {
         let mut keys: Vec<_> = record
             .edges
@@ -2074,7 +2222,23 @@ fn finish_body(
                 .map(|face| (previous, face.origins.as_slice()))
         });
         let named = match inherited {
-            Some((previous, [FaceOrigin::Face(index)])) => previous.faces[*index].clone(),
+            Some((previous, [FaceOrigin::Face(src)])) => match &previous.faces[*src] {
+                Some(old) => {
+                    if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
+                        let offset = dot(plane_origin - old.frame.origin, plane_normal);
+                        if offset.abs() > 1e-9 {
+                            let mut frame = old.frame;
+                            frame.origin = frame.origin + plane_normal * offset;
+                            oriented_face(&body, &order, index, old.key.clone(), frame)?
+                        } else {
+                            Some(old.clone())
+                        }
+                    } else {
+                        Some(old.clone())
+                    }
+                }
+                None => None,
+            },
             Some((_, [_, ..])) => None,
             _ => {
                 if let Some((role, frame)) = matching_plane(&record, &face.surface, candidates) {
@@ -2098,7 +2262,19 @@ fn finish_body(
         let axis = if let Some(named) = &faces[index] {
             Some(FaceAxis::from(named))
         } else if let Some(old) = inherited {
-            Some(old.clone())
+            let mut next = old.clone();
+            if next.planar {
+                if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
+                    let offset = dot(plane_origin - next.origin, plane_normal);
+                    if offset.abs() > 1e-9 {
+                        next.origin = next.origin + plane_normal * offset;
+                        if let Ok(Some(normal)) = body.face_plane_normal(&order, index) {
+                            next.direction = normal.value.into();
+                        }
+                    }
+                }
+            }
+            Some(next)
         } else if feature != 0 {
             surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
                 key: FaceKey {
@@ -2126,13 +2302,16 @@ fn finish_body(
             previous.edge_faces[*source].clone()
         })
         .collect();
-    let topology_edges = reference_topology_edges(&record, feature, previous);
+    let signature = topology_signature(&record);
+    let topology_faces = reference_topology_faces(&record, &signature, feature, previous);
+    let topology_edges = reference_topology_edges(&record, &signature, feature, previous);
     Ok(ModelBody {
         id,
         solid: Solid { body },
         faces,
         face_axes,
         edge_faces,
+        topology_faces,
         topology_edges,
     })
 }
@@ -2140,11 +2319,7 @@ fn finish_body(
 /// Describe the B-rep connectivity, independent of tessellation and dimensions. A change in
 /// this topology invalidates positional references; operations with kernel history carry
 /// existing unique references across changes to the body.
-fn reference_topology_edges(
-    record: &Brep,
-    feature: u32,
-    previous: Option<(&ModelBody, &History)>,
-) -> Vec<Option<EdgeKey>> {
+fn topology_signature(record: &Brep) -> String {
     // Fixed-width values and explicit curve tags keep file references portable.
     let mut hash = 0xcbf29ce484222325u64;
     let mut write = |value: u32| {
@@ -2176,7 +2351,50 @@ fn reference_topology_edges(
             write(use_.position);
         }
     }
-    let signature = format!("{hash:016x}");
+    format!("{hash:016x}")
+}
+
+fn reference_topology_faces(
+    record: &Brep,
+    signature: &str,
+    feature: u32,
+    previous: Option<(&ModelBody, &History)>,
+) -> Vec<Option<FaceKey>> {
+    let mut counts = HashMap::new();
+    if let Some((_, history)) = previous {
+        for entry in &history.faces {
+            if let [FaceOrigin::Face(i)] = entry.origins.as_slice() {
+                *counts.entry(*i).or_insert(0) += 1;
+            }
+        }
+    }
+    (0..record.faces.len())
+        .map(|index| {
+            if let Some((body, history)) = previous {
+                if let Some([FaceOrigin::Face(source)]) =
+                    history.faces.get(index).map(|entry| entry.origins.as_slice())
+                {
+                    if counts[source] == 1 {
+                        if let Some(key) = body.topology_faces.get(*source).and_then(Clone::clone) {
+                            return Some(key);
+                        }
+                    }
+                }
+            }
+            Some(FaceKey {
+                feature,
+                role: format!("face:{signature}:{index}"),
+            })
+        })
+        .collect()
+}
+
+fn reference_topology_edges(
+    record: &Brep,
+    signature: &str,
+    feature: u32,
+    previous: Option<(&ModelBody, &History)>,
+) -> Vec<Option<EdgeKey>> {
     let mut counts = HashMap::new();
     if let Some((_, history)) = previous {
         for origin in &history.edges {
@@ -2207,7 +2425,7 @@ fn reference_topology_edges(
             }
             Some(EdgeKey::Topology {
                 feature,
-                signature: signature.clone(),
+                signature: signature.to_string(),
                 index,
             })
         })
@@ -6784,5 +7002,359 @@ mod tests {
                 "at ({target_y}, {target_z}): vol={vol}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn pulls_planar_faces_outward_inward_and_updates_support_plane() {
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0)]).unwrap();
+        let top_key = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let frame = base
+            .pull_frame(&[FacePick {
+                body: 1,
+                face: top_key.clone(),
+            }])
+            .unwrap()
+            .expect("pull frame on top face");
+        assert!((frame.origin[0] - 10.0).abs() < 1e-3);
+        assert!((frame.origin[1] - 5.0).abs() < 1e-3);
+        assert!((frame.origin[2] - 10.0).abs() < 1e-3);
+        assert!((frame.normal[2] - 1.0).abs() < 1e-6);
+
+        let preview = base
+            .pull(&PullStep {
+                id: 2,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: top_key.clone(),
+                }],
+                distance: 5.0,
+            })
+            .unwrap()
+            .expect("pull preview");
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].moved_faces.len(), 1);
+        assert!(preview[0].face_map.iter().all(|entry| entry.is_some()));
+
+        let pulled_out = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0),
+            Step::Pull(PullStep {
+                id: 2,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: top_key.clone(),
+                }],
+                distance: 5.0,
+            }),
+        ])
+        .unwrap();
+        let vol_out = pulled_out.body(1).unwrap().solid.volume().unwrap();
+        assert!((vol_out - 3000.0).abs() < 1e-2, "vol_out={vol_out}");
+        let proj = pulled_out.face_projection(&top_key).unwrap();
+        assert!(
+            (proj.frame.origin.z - 15.0).abs() < 1e-5,
+            "moved face projection origin.z={}",
+            proj.frame.origin.z
+        );
+
+        let pulled_in = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0),
+            Step::Pull(PullStep {
+                id: 2,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: top_key,
+                }],
+                distance: -4.0,
+            }),
+        ])
+        .unwrap();
+        let vol_in = pulled_in.body(1).unwrap().solid.volume().unwrap();
+        assert!((vol_in - 1200.0).abs() < 1e-2, "vol_in={vol_in}");
+    }
+
+    #[test]
+    fn pulls_cylindrical_wall_and_computes_surface_frame() {
+        let circle = Region2 {
+            outer: Loop2 {
+                segs: vec![Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 10.0,
+                    start: 0.0,
+                    sweep: std::f64::consts::TAU,
+                }],
+            },
+            holes: vec![],
+        };
+        let base = Part::build(vec![new_solid(1, circle.clone(), 20.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let keys = body.face_keys();
+        let cyl_idx = record
+            .faces
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Cylinder { .. }))
+            .expect("cylinder wall face");
+        let cyl_key = keys[cyl_idx].clone().expect("cylinder face key");
+
+        let frame = base
+            .pull_frame(&[FacePick {
+                body: 1,
+                face: cyl_key.clone(),
+            }])
+            .unwrap()
+            .expect("pull frame on cylinder wall");
+        let radial = frame.origin[0].hypot(frame.origin[1]);
+        assert!((radial - 10.0).abs() < 1e-3, "origin on cylinder r={radial}");
+        assert!(
+            (frame.origin[2] - 10.0).abs() < 1e-2,
+            "origin at mid-height z={}",
+            frame.origin[2]
+        );
+        let radial_dot =
+            (frame.origin[0] * frame.normal[0] + frame.origin[1] * frame.normal[1]) / radial;
+        assert!(
+            radial_dot > 0.999 && frame.normal[2].abs() < 1e-5,
+            "normal should point radially outward: {:?}",
+            frame.normal
+        );
+
+        let pulled = Part::build(vec![
+            new_solid(1, circle, 20.0),
+            Step::Pull(PullStep {
+                id: 2,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: cyl_key,
+                }],
+                distance: 3.0,
+            }),
+        ])
+        .unwrap();
+        let vol = pulled.body(1).unwrap().solid.volume().unwrap();
+        let expected = std::f64::consts::PI * 13.0 * 13.0 * 20.0;
+        assert!((vol - expected).abs() < 1.0, "vol={vol}, expected={expected}");
+    }
+
+    #[test]
+    fn pulls_fillet_face_and_curved_spline_face() {
+        // 1. Fillet face on a box
+        let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 15.0)]).unwrap();
+        let body = base.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let top_front_edge = body
+            .edge_keys(&record)
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, key)| {
+                let matches = record.edges[i].vertices.iter().all(|&j| {
+                    let [_, y, z] = record.vertices[j as usize].point;
+                    y.abs() < 1e-6 && (z - 15.0).abs() < 1e-6
+                });
+                matches.then_some(key).flatten()
+            })
+            .expect("top-front edge");
+        let filleted = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 15.0),
+            Step::Fillet(FilletStep {
+                id: 2,
+                edges: vec![FilletEdge {
+                    body: 1,
+                    edge: top_front_edge.clone(),
+                }],
+                parameters: FilletParameters::Constant { radius: 4.0 },
+                tangent_chain: false,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+        ])
+        .unwrap();
+        let fbody = filleted.body(1).unwrap();
+        let (frecord, _) = fbody.solid.body.to_record().unwrap();
+        let fkeys = fbody.face_keys();
+        let fillet_idx = frecord
+            .faces
+            .iter()
+            .position(|f| !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. }))
+            .expect("fillet face");
+        let fillet_key = fkeys[fillet_idx].clone().expect("fillet face key");
+        let fframe = filleted
+            .pull_frame(&[FacePick {
+                body: 1,
+                face: fillet_key.clone(),
+            }])
+            .unwrap()
+            .expect("fillet pull frame");
+        assert!(
+            fframe.normal[1] < -0.5 && fframe.normal[2] > 0.5,
+            "fillet normal should point outward along (-Y, +Z), got {:?}",
+            fframe.normal
+        );
+        let pulled_fillet = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 15.0),
+            Step::Fillet(FilletStep {
+                id: 2,
+                edges: vec![FilletEdge {
+                    body: 1,
+                    edge: top_front_edge,
+                }],
+                parameters: FilletParameters::Constant { radius: 4.0 },
+                tangent_chain: false,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+            Step::Pull(PullStep {
+                id: 3,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: fillet_key,
+                }],
+                distance: -1.0,
+            }),
+        ])
+        .unwrap();
+        let vol_before = fbody.solid.volume().unwrap();
+        let vol_after = pulled_fillet.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            vol_after < vol_before,
+            "pulling fillet inward should shrink volume: before={vol_before}, after={vol_after}"
+        );
+
+        // 2. Curved spline-extruded face
+        let curved = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 0.0),
+                        b: Vec2::new(20.0, 0.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(20.0, 0.0),
+                        b: Vec2::new(20.0, 12.0),
+                    },
+                    Seg2::Cubic {
+                        p0: Vec2::new(20.0, 12.0),
+                        p1: Vec2::new(14.0, 18.0),
+                        p2: Vec2::new(6.0, 18.0),
+                        p3: Vec2::new(0.0, 12.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 12.0),
+                        b: Vec2::new(0.0, 0.0),
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let sbase = Part::build(vec![new_solid(1, curved.clone(), 10.0)]).unwrap();
+        let sbody = sbase.body(1).unwrap();
+        let (srecord, _) = sbody.solid.body.to_record().unwrap();
+        let skeys = sbody.face_keys();
+        let spline_idx = srecord
+            .faces
+            .iter()
+            .position(|f| matches!(f.surface, Surface::Spline { .. } | Surface::RationalSpline { .. }))
+            .expect("spline curved face");
+        let spline_key = skeys[spline_idx].clone().expect("spline face key");
+        let sframe = sbase
+            .pull_frame(&[FacePick {
+                body: 1,
+                face: spline_key.clone(),
+            }])
+            .unwrap()
+            .expect("spline pull frame");
+        assert!(
+            sframe.normal[1] > 0.9 && (sframe.origin[2] - 5.0).abs() < 1e-2,
+            "spline normal should point +Y at mid-height: origin={:?}, normal={:?}",
+            sframe.origin,
+            sframe.normal
+        );
+
+        // 3. Conical curved face (tapered cylinder)
+        let cone_step = Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: Some(Region2 {
+                outer: Loop2 {
+                    segs: vec![Seg2::Arc {
+                        center: Vec2::new(0.0, 0.0),
+                        radius: 10.0,
+                        start: 0.0,
+                        sweep: std::f64::consts::TAU,
+                    }],
+                },
+                holes: vec![],
+            }),
+            profiles: vec![],
+            faces: vec![],
+            depth: 15.0,
+            taper_angle: -10.0,
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        });
+        let cbase = Part::build(vec![cone_step]).unwrap();
+        let cbody = cbase.body(1).unwrap();
+        let (crecord, _) = cbody.solid.body.to_record().unwrap();
+        let ckeys = cbody.face_keys();
+        let cone_idx = crecord
+            .faces
+            .iter()
+            .position(|f| !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. }))
+            .expect("conical face");
+        let cone_key = ckeys[cone_idx].clone().expect("cone face key");
+        let cframe = cbase
+            .pull_frame(&[FacePick {
+                body: 1,
+                face: cone_key.clone(),
+            }])
+            .unwrap()
+            .expect("cone pull frame");
+        assert!(
+            cframe.normal[2] > 0.1,
+            "tapered cone outward normal should tilt upward (+Z), got {:?}",
+            cframe.normal
+        );
+        let cpulled = Part::build(vec![
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2 {
+                        segs: vec![Seg2::Arc {
+                            center: Vec2::new(0.0, 0.0),
+                            radius: 10.0,
+                            start: 0.0,
+                            sweep: std::f64::consts::TAU,
+                        }],
+                    },
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 15.0,
+                taper_angle: -10.0,
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+            }),
+            Step::Pull(PullStep {
+                id: 2,
+                faces: vec![FacePick {
+                    body: 1,
+                    face: cone_key,
+                }],
+                distance: 2.0,
+            }),
+        ])
+        .unwrap();
+        assert!(
+            cpulled.body(1).unwrap().solid.volume().unwrap() > cbody.solid.volume().unwrap(),
+            "pulling conical face outward should increase volume"
+        );
     }
 }

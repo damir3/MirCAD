@@ -52,6 +52,38 @@ export interface EdgePick {
 	edge: EdgeKey;
 }
 
+export interface FacePick {
+	body: number;
+	face: FaceKey;
+}
+
+export function sameFacePick(a: FacePick, b: FacePick): boolean {
+	return a.body === b.body && a.face.feature === b.face.feature && a.face.role === b.face.role;
+}
+
+export function validPullDistance(distance: number): boolean {
+	return Number.isFinite(distance) && Math.abs(distance) >= 1e-6 && Math.abs(distance) <= 1e6;
+}
+
+export type PullStep = {
+	kind: 'pull';
+	id: number;
+	faces: FacePick[];
+	distance: number;
+};
+
+export interface PullFrame {
+	origin: Point3;
+	normal: Point3;
+}
+
+export interface PullPreviewBody {
+	id: number;
+	mesh: ModelMesh;
+	movedFaces: number[];
+	faceMap: (number | null)[];
+}
+
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -218,6 +250,7 @@ export type ModelStep =
 	| SweepStep
 	| FilletStep
 	| ChamferStep
+	| PullStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
@@ -233,6 +266,7 @@ export interface ModelMesh {
 export interface BodySummary {
 	id: number;
 	faces: ({ key: FaceKey } | null)[];
+	faceKeys: (FaceKey | null)[];
 	faceAxes: (FaceAxis | null)[];
 	faceEdges?: number[][];
 	edges: (EdgeKey | null)[];
@@ -490,6 +524,8 @@ export type ModelRequest =
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
+	| { type: 'pull-preview'; request: number; steps: ModelStep[]; step: PullStep }
+	| { type: 'pull-frame'; request: number; steps: ModelStep[]; faces: FacePick[] }
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
 	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
@@ -512,6 +548,8 @@ export type ModelResult =
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
+	| { type: 'pull-preview'; request: number; bodies?: PullPreviewBody[]; failure?: string }
+	| { type: 'pull-frame'; request: number; frame?: PullFrame | null; failure?: string }
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'sweep-preview'; request: number; mesh?: ModelMesh; failure?: string }

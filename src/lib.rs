@@ -2,18 +2,20 @@ mod chamfer;
 mod fillet;
 mod model;
 mod probe;
+mod pull;
 mod timeline;
 
 pub use timeline::{
     BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, ExtrusionStep,
-    FaceKey, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation, Part, ProfilePlane,
-    RevolutionAxis, RevolutionStep, Step, SweepOrientation, SweepPathItem, SweepStep,
+    FaceKey, FacePick, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation, Part, ProfilePlane,
+    PullStep, RevolutionAxis, RevolutionStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use model::Solid;
 pub use probe::{KernelProbe, run_probe};
+pub use pull::PullFrame;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -79,12 +81,21 @@ mod browser {
         part: Option<Part>,
         failure: Option<String>,
         fillet_chain: Vec<FilletChain>,
+        pull_meta: Vec<PullMeta>,
     }
 
     #[derive(Serialize)]
     struct FilletChain {
         body: BodyId,
         indices: Vec<usize>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PullMeta {
+        body: BodyId,
+        moved_faces: Vec<usize>,
+        face_map: Vec<Option<usize>>,
     }
 
     impl Model {
@@ -150,6 +161,7 @@ mod browser {
                 part: Some(part),
                 failure: None,
                 fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
             })
         }
 
@@ -177,6 +189,7 @@ mod browser {
                 part: Some(part),
                 failure: None,
                 fillet_chain,
+                pull_meta: Vec::new(),
             })
         }
 
@@ -204,7 +217,54 @@ mod browser {
                 part: Some(part),
                 failure: None,
                 fillet_chain,
+                pull_meta: Vec::new(),
             })
+        }
+
+        pub fn preview_pull(&self, step: &str) -> Result<Model, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read pull"))
+                .map_err(js_error)?;
+            let results = self
+                .part()?
+                .pull(&step)
+                .map_err(js_error)?
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_PULL_FACE))?;
+            let mut part = Part::default();
+            let mut pull_meta = Vec::new();
+            for pulled in results {
+                pull_meta.push(PullMeta {
+                    body: pulled.body.id,
+                    moved_faces: pulled.moved_faces,
+                    face_map: pulled.face_map,
+                });
+                part.bodies.push(pulled.body);
+            }
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta,
+            })
+        }
+
+        pub fn pull_meta(&self) -> Result<String, JsError> {
+            serde_json::to_string(&self.pull_meta)
+                .map_err(model::at("Write pull metadata"))
+                .map_err(js_error)
+        }
+
+        pub fn pull_frame(&self, faces: &str) -> Result<Option<String>, JsError> {
+            let faces: Vec<crate::FacePick> = serde_json::from_str(faces)
+                .map_err(model::at("Read pull faces"))
+                .map_err(js_error)?;
+            let Some(frame) = self.part()?.pull_frame(&faces).map_err(js_error)? else {
+                return Ok(None);
+            };
+            serde_json::to_string(&frame)
+                .map(Some)
+                .map_err(model::at("Write pull frame"))
+                .map_err(js_error)
         }
 
         pub fn chamfer_frame(&self, edges: &str, tangent_chain: bool) -> Result<Option<String>, JsError> {
@@ -263,6 +323,8 @@ mod browser {
             struct DisplayBody<'a> {
                 id: BodyId,
                 faces: &'a [Option<NamedFace>],
+                #[serde(rename = "faceKeys")]
+                face_keys: Vec<Option<crate::FaceKey>>,
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],
                 edges: Vec<Option<crate::EdgeKey>>,
@@ -286,6 +348,7 @@ mod browser {
                     Ok(DisplayBody {
                         id: body.id,
                         faces: &body.faces,
+                        face_keys: body.face_keys(),
                         face_axes: &body.face_axes,
                         edges: body.edge_keys(&record),
                         face_edges: record
@@ -324,7 +387,12 @@ mod browser {
             .map_err(model::at("Read operations"))
             .map_err(js_error)?;
         let (part, failure) = Part::replay(steps);
-        Ok(Model { part, failure, fillet_chain: Vec::new() })
+        Ok(Model {
+            part,
+            failure,
+            fillet_chain: Vec::new(),
+            pull_meta: Vec::new(),
+        })
     }
 
     #[wasm_bindgen]

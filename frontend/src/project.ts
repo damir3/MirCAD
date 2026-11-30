@@ -1,6 +1,6 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
-import { bodyOwner, defaultBodyName, readBodyId, sameEdgePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -135,10 +135,11 @@ export interface UnionFeature {
 
 export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean };
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
+export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature;
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -200,10 +201,12 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		const missing = (body: number) => removedFeatures.has(bodyOwner(body));
 		const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
 			? feature.edges.some(edge => missing(edge.body))
-			: (feature.target !== null && missing(feature.target))
-				|| (feature.kind === 'union' && missing(feature.source))
-				|| (feature.kind === 'combine' && feature.tools.some(missing))
-				|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
+			: feature.kind === 'pull'
+				? feature.faces.some(face => missing(face.body))
+				: (feature.target !== null && missing(feature.target))
+					|| (feature.kind === 'union' && missing(feature.source))
+					|| (feature.kind === 'combine' && feature.tools.some(missing))
+					|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
 		const missingSketch = item.kind === 'sketch' && profile && featureSketchIds(profile).has(item.id);
 		const missingSupport = removedFeatures.size > 0
 			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
@@ -237,6 +240,10 @@ export class FeatureChain {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
+		if (feature.kind === 'pull') {
+			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
+			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
+		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
 		if (feature.kind === 'union' && !this.bodies.has(feature.source)) return `${defaultBodyName(feature.source)} is unavailable.`;
@@ -260,7 +267,7 @@ export class FeatureChain {
 			this.bodies.delete(feature.source);
 		} else if (feature.kind === 'combine') {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -275,6 +282,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union' || feature.kind === 'combine') return [];
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
+	}
+	if (feature.kind === 'pull') {
+		return feature.faces.map(({ face }) => face);
 	}
 	const keys: FaceKey[] = [];
 	for (const source of profileSources(feature)) {
@@ -585,6 +595,21 @@ export function readProject(text: string): Project {
 			const cornerType: ChamferCornerType = rawCorner;
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), edges, parameters, tangentChain, cornerType, suppressed };
+		}
+		if (kind === 'pull') {
+			if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one pull face.');
+			const faces: FacePick[] = [];
+			for (const value of feature.faces) {
+				const ref = object(value);
+				const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
+				if (faces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate pull face.');
+				faces.push(pick);
+			}
+			if (typeof feature.distance !== 'number' || !validPullDistance(feature.distance)) {
+				throw new Error('Invalid pull distance.');
+			}
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), faces, distance: feature.distance, suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {

@@ -14,6 +14,7 @@ import plane from './assets/icons/plane.svg?raw';
 import point from './assets/icons/point.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
 import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
+import pull from './assets/icons/pull.svg?raw';
 import rename from './assets/icons/rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
@@ -42,6 +43,7 @@ export const mircadIcons = {
 	extrude,
 	fillet,
 	chamfer,
+	pull,
 	combine,
 	loft,
 	sweep,

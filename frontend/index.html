@@ -70,6 +70,8 @@
                 title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false"></button>
               <button id="chamfer-tool" class="tool-btn" type="button" data-icon="chamfer"
                 title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
+              <button id="pull-tool" class="tool-btn" type="button" data-icon="pull"
+                title="Pull (P)" aria-label="Pull" aria-keyshortcuts="P" aria-pressed="false"></button>
               <button id="combine-tool" class="tool-btn" type="button" data-icon="combine"
                 title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
             </div>
@@ -518,6 +520,28 @@
               <div class="mircad-inspector-actions">
                 <button id="chamfer" class="btn-header primary" type="submit" disabled>Chamfer</button>
                 <button id="cancel-chamfer" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="pull-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="pull"></span>Pull</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Faces</span>
+                <span class="mircad-profile-picker">
+                  <span id="pull-face-status" class="mircad-profile-status empty" aria-live="polite">Select in 3D</span>
+                  <button id="pull-clear-faces" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="pull-distance">
+                <span class="inspector-param-label">Distance</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="pull-distance" class="mircad-field" type="number" step="any" value="0">
+                  <span>mm</span>
+                </span>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="pull" class="btn-header primary" type="submit" disabled>Pull</button>
+                <button id="cancel-pull" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <button id="reattach" class="btn-header" type="button" hidden>Use Face for Current Sketch</button>

@@ -2,7 +2,7 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
-import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -232,6 +232,57 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'pull-preview') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const preview = part.preview_pull(JSON.stringify(data.step));
+				try {
+					const transfer: Transferable[] = [];
+					const meta = JSON.parse(preview.pull_meta()) as { body: number; movedFaces: number[]; faceMap: (number | null)[] }[];
+					const bodies: PullPreviewBody[] = meta.map(({ body: id, movedFaces, faceMap }) => ({
+						id,
+						mesh: readMesh(preview, id, transfer),
+						movedFaces,
+						faceMap,
+					}));
+					send({ type: 'pull-preview', request, bodies }, transfer);
+				} finally {
+					preview.free();
+				}
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'pull-preview', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'pull-frame') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+				? current.part : undefined;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const raw = part.pull_frame(JSON.stringify(data.faces));
+				const frame = raw ? JSON.parse(raw) as PullFrame : null;
+				send({ type: 'pull-frame', request, frame });
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'pull-frame', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'revolve-preview') {
 		const { request, steps, step } = data;
 		try {
@@ -345,7 +396,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer';
+			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);

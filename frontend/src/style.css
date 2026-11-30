@@ -644,6 +644,7 @@
 .mircad-revolve-gizmo,
 .mircad-chamfer-gizmo,
 .mircad-fillet-gizmo,
+.mircad-pull-gizmo,
 .mircad-revolve-axis {
   position: absolute;
   inset: 0;
@@ -656,7 +657,8 @@
 
 .mircad-revolve-gizmo,
 .mircad-chamfer-gizmo,
-.mircad-fillet-gizmo {
+.mircad-fillet-gizmo,
+.mircad-pull-gizmo {
   z-index: 5;
 }
 
