@@ -2,7 +2,7 @@ import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, typ
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { bodySnapPoints, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import {
-	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Group,
+	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
 	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -20,6 +20,7 @@ import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
 import { createDraftGizmo, type DraftGizmoState } from './draftGizmo';
 import { createPullGizmo, type PullGizmoState } from './pullGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
+import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane } from './modelProtocol';
 import type { Coordinates, ViewRect } from './sketchProtocol';
@@ -31,9 +32,11 @@ export type { ExtrudeGizmoState } from './extrudeGizmo';
 export type { FilletGizmoState } from './filletGizmo';
 export type { PullGizmoState } from './pullGizmo';
 export type { RevolveGizmoState } from './revolveGizmo';
-type FaceTool = 'pull' | 'shell' | 'draft';
+export type { TransformGizmoState } from './transformGizmo';
+export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'combine' | 'faceTool' | 'moveBody';
+type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'combine' | 'construction';
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'moveBody' | 'moveFace' | 'movePoint' | 'combine' | 'construction';
 export type ViewportFraming = 'fit' | 'adjust' | 'preserve';
 export type SketchPickTarget =
 	| { kind: 'plane'; axis: DatumAxis }
@@ -118,7 +121,6 @@ export function createViewport(
 	onSketchPick: (target: SketchPickTarget) => void,
 	onProfilePick: (target: ModelPickTarget) => void,
 	onAxisPick: (target: AxisPick) => void,
-	onExtrudeDistance: (signedDistance: number, commit: boolean) => void,
 	onExtrudeTaper: (taperAngle: number, commit: boolean) => void,
 	onRevolveAngle: (angle: number, angle2: number, commit: boolean) => void,
 	onEdgePick: (target: EdgePick, mode: SelectionMode) => void,
@@ -130,11 +132,15 @@ export function createViewport(
 	onShellChange: (side: ShellSide, thickness: number, commit: boolean) => void,
 	onDraftAngle: (angle: number, commit: boolean) => void,
 	onDraftPlane: (target: SketchPickTarget) => void,
+	onTransformChange: (next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean) => void,
+	onMoveBodyPick: (pick: BodyPick) => void,
+	onMovePointPick: (point: Point3) => void,
 ) {
-	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [] };
+	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [] };
 	let revolveProfiles: readonly ProfilePick[] = [];
 	let revolveFaces: readonly BodyPick[] = [];
 	let revolvePlane: SketchPlane | undefined;
+	let revolvePreviewIsCut = false;
 	let loftProfiles: readonly ProfilePick[] = [];
 	let loftFaces: readonly BodyPick[] = [];
 	let loftPreviewIsCut = false;
@@ -156,13 +162,14 @@ export function createViewport(
 	let combineOperation: CombineOperation = 'join';
 	let constructionSelection: ConstructionSelection | undefined;
 	let constructionMode: ConstructionViewportPickMode | undefined;
+	let constructionItems: readonly ConstructionDisplay[] = [];
 	let hasConstruction = false;
 	let excludedConstruction: ReadonlySet<number> = new Set();
 	let onConstructionPick: ((input: ConstructionInput) => void) | undefined;
 	let pickMode: ViewportPickMode = 'select';
 	const activeFaceTool = (): FaceTool | undefined => {
 		if (pickMode === 'draftPlane') return 'draft';
-		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft') return pickMode;
+		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') return pickMode;
 	};
 	let draftNeutralFace: BodyPick | undefined;
 	let draftNeutralPlane: SketchPlane | undefined;
@@ -218,6 +225,8 @@ export function createViewport(
 	});
 	const selectedMaterial = material.clone();
 	const selectedBodyEdges = edgeMaterial.clone();
+	const bodyHoverMaterial = material.clone();
+	const bodyHoverEdges = edgeMaterial.clone();
 	const combineMaterial = material.clone();
 	combineMaterial.polygonOffset = true;
 	combineMaterial.polygonOffsetFactor = -1;
@@ -255,7 +264,18 @@ export function createViewport(
 	axisOverlay.setAttribute('aria-hidden', 'true');
 	const axisLine = document.createElementNS(svgNamespace, 'line');
 	const hoverAxisLine = document.createElementNS(svgNamespace, 'line');
-	axisOverlay.append(axisLine, hoverAxisLine);
+	const moveVectorLine = document.createElementNS(svgNamespace, 'line');
+	moveVectorLine.setAttribute('class', 'mircad-move-vector');
+	moveVectorLine.style.display = 'none';
+	const moveOriginDot = document.createElementNS(svgNamespace, 'circle');
+	moveOriginDot.setAttribute('class', 'mircad-move-point');
+	moveOriginDot.setAttribute('r', '5');
+	moveOriginDot.style.display = 'none';
+	const moveTargetDot = document.createElementNS(svgNamespace, 'circle');
+	moveTargetDot.setAttribute('class', 'mircad-move-point target');
+	moveTargetDot.setAttribute('r', '5');
+	moveTargetDot.style.display = 'none';
+	axisOverlay.append(axisLine, hoverAxisLine, moveVectorLine, moveOriginDot, moveTargetDot);
 	host.append(axisOverlay);
 	const revolvePreview = new Mesh(new BufferGeometry(), new MeshPhysicalMaterial({
 		...VIEWPORT_STYLES.solidMaterial,
@@ -309,13 +329,25 @@ export function createViewport(
 		reverseFaceMap: Map<number, number[]>;
 	}>();
 	let faceToolPreviewVersion = 0;
-	let faceToolPreviewHeld = false;
 	let faceToolPreviewMode: FaceTool | undefined;
+	const heldPreviews = new Set<ToolPreviewKind>();
+	let heldCombineHiddenTools: readonly number[] = [];
 	const edgeToolPreviewEdgeMaterial = highlightOutlineMaterial(
 		VIEWPORT_STYLES.previews.edgeTool.edgeLinewidth,
 		VIEWPORT_STYLES.previews.edgeTool.edgeOpacity,
 	);
 	let combinePreview: { target: number; meshes: ReturnType<typeof makeSolidPreview>[] } | undefined;
+	let moveBodyPreview: {
+		bodies: number[];
+		createCopy: boolean;
+		matrix: Matrix4;
+		clones: { id: number; surface: Mesh; edges: LineSegments }[];
+		clonesById: Map<number, { id: number; surface: Mesh; edges: LineSegments }>;
+	} | undefined;
+	let moveBodyPreviewVersion = 0;
+	let hoveredMovePreview = false;
+	let movePointOverlay: { origin?: Point3; target?: Point3 } = {};
+	let movePointHover: { point?: Point3; markers: readonly Point3[]; marker?: Point3; face?: BodyPick; profile?: ProfilePick; constructionId?: number; movedPreview?: boolean } | undefined;
 	const profileIdleMaterial = new MeshBasicMaterial({
 		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -468,7 +500,6 @@ export function createViewport(
 	let hoverFrame = 0;
 
 	const extrudeGizmo = createExtrudeGizmo(host, scene, getCamera, controls, {
-		onDistanceChange: onExtrudeDistance,
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
 	});
@@ -486,6 +517,10 @@ export function createViewport(
 	});
 	const pullGizmo = createPullGizmo(host, scene, getCamera, controls, {
 		onChange: onPullChange,
+		requestRender: render,
+	});
+	const transformGizmo = createTransformGizmo(host, scene, getCamera, controls, {
+		onChange: onTransformChange,
 		requestRender: render,
 	});
 
@@ -553,16 +588,17 @@ export function createViewport(
 	}
 
 	function syncCursor(): void {
-		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || shellArrowDragging()) {
+		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging()) {
 			renderer.domElement.style.cursor = 'grabbing';
 			return;
 		}
-		if (extrudeGizmo.isArrowActive() || chamferGizmo.isArrowActive() || filletGizmo.isArrowActive() || pullGizmo.isArrowActive() || shellArrows.some(({ gizmo }) => gizmo.isArrowActive())) {
+		if (chamferGizmo.isArrowActive() || filletGizmo.isArrowActive() || pullGizmo.isArrowActive() || transformGizmo.isActive() || shellArrows.some(({ gizmo }) => gizmo.isArrowActive())) {
 			renderer.domElement.style.cursor = 'grab';
 			return;
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'moveBody' || pickMode === 'moveFace') && hovered !== undefined)
+			|| (pickMode === 'movePoint' && Boolean(movePointHover?.point))
 			|| (pickMode === 'construction' && Boolean(constructionHover?.input))
 			|| (pickMode === 'draftPlane' && (hoveredPlane !== undefined || draftPlaneHover?.kind === 'construction'))
 			|| hoveredLine !== undefined || hoveredProfile !== undefined || hoveredEdge !== undefined || hoveredSweepCurve !== undefined;
@@ -975,17 +1011,35 @@ export function createViewport(
 	function pickSurfaceAt(x: number, y: number) {
 		const pointer = pointerNdc(x, y);
 		if (!pointer) return;
-		const surfaces = [...models.values()].map(model => model.surface).filter(surface => surface.visible);
+		const useMovePreview = Boolean(moveBodyPreview && (pickMode === 'moveBody' || pickMode === 'movePoint'));
+		const surfaces: Mesh[] = [];
+		for (const [id, model] of models) {
+			if (!model.surface.visible) continue;
+			const clone = useMovePreview ? moveBodyPreview?.clonesById.get(id) : undefined;
+			if (clone) {
+				clone.surface.updateMatrixWorld(true);
+				surfaces.push(clone.surface);
+				if (moveBodyPreview?.createCopy) surfaces.push(model.surface);
+			} else {
+				surfaces.push(model.surface);
+			}
+		}
 		camera.updateMatrixWorld();
 		raycaster.setFromCamera(pointer, camera);
 		const hit = raycaster.intersectObjects(surfaces, false)[0];
 		if (!hit) return;
 		const body = hit.object.userData.body as number;
+		const movedPreview = Boolean(hit.object.userData.movePreview);
+		const rawNormal = (hit.normal ?? hit.face?.normal ?? new Vector3(0, 0, 1)).clone()
+			.multiplyScalar(hit.normal && hit.face && hit.normal.dot(hit.face.normal) < 0 ? -1 : 1);
+		if (movedPreview && moveBodyPreview) {
+			rawNormal.transformDirection(moveBodyPreview.matrix);
+		}
 		return {
 			pick: { body, face: hit.faceIndex == null ? undefined : models.get(body)?.mesh.faces[hit.faceIndex] },
 			point: hit.point,
-			normal: (hit.normal ?? hit.face?.normal ?? new Vector3(0, 0, 1)).clone()
-				.multiplyScalar(hit.normal && hit.face && hit.normal.dot(hit.face.normal) < 0 ? -1 : 1).normalize(),
+			normal: rawNormal.normalize(),
+			movedPreview,
 		};
 	}
 
@@ -1104,6 +1158,79 @@ export function createViewport(
 		return { ...highlight, markers: samples.map(entry => entry.point), marker: sample?.point,
 			input: sample && surfacePoint(sample.point, sample.normal, ref, frame),
 			repick: (nextX, nextY, nextRadius) => pickSnapPoint(nextX, nextY, nextRadius, samples, ref, frame, highlight) };
+	}
+
+	function pickMovePointAt(x: number, y: number, preferFace: boolean, radius: number): NonNullable<typeof movePointHover> | undefined {
+		const rect = renderer.domElement.getBoundingClientRect();
+		const cursor = new Vector2(x - rect.left, y - rect.top);
+		if (!preferFace) {
+			const id = constructionGizmo.pick(x, y, 'point', excludedConstruction, radius);
+			if (id !== undefined) {
+				const entry = constructionItems.find(item => item.id === id);
+				if (entry?.geometry.kind === 'point') {
+					return { point: entry.geometry.point, markers: [], marker: undefined, constructionId: id };
+				}
+			}
+		}
+		const hit = pickSurfaceAt(x, y);
+		const sketch = preferFace ? undefined : pickConstructionSketch(x, y, radius, hit?.point, 1e-2);
+		if (sketch) {
+			const samples = sketch.view.snapPoints;
+			let nearest = radius * radius;
+			let snapped: Point3 | undefined;
+			for (const candidate of samples) {
+				const screen = constructionGizmo.toScreen(candidate.point);
+				if (!screen) continue;
+				const dist = cursor.distanceToSquared(screen);
+				if (dist < nearest) {
+					nearest = dist;
+					snapped = candidate.point;
+				}
+			}
+			const fallback: Point3 = sketch.point.toArray();
+			const point = snapped ?? fallback;
+			const markers = samples.map(entry => entry.point);
+			if (!snapped) markers.push(fallback);
+			return { point, markers, marker: point, profile: sketch.profile };
+		}
+		if (hit && hit.pick.face !== undefined) {
+			const model = models.get(hit.pick.body);
+			if (model) {
+				let rawSamples = model.snapPoints.get(hit.pick.face);
+				if (!rawSamples) {
+					rawSamples = bodySnapPoints(model.mesh, model.faceTriangles.get(hit.pick.face) ?? [], model.edgeFaces[hit.pick.face] ?? []);
+					model.snapPoints.set(hit.pick.face, rawSamples);
+				}
+				const samples = hit.movedPreview && moveBodyPreview
+					? rawSamples.map(sample => ({
+						point: new Vector3(...sample.point).applyMatrix4(moveBodyPreview!.matrix).toArray() as Point3,
+						normal: sample.normal,
+					}))
+					: rawSamples;
+				let nearest = radius * radius;
+				let snapped: Point3 | undefined;
+				for (const candidate of samples) {
+					const screen = constructionGizmo.toScreen(candidate.point);
+					if (!screen) continue;
+					const dist = cursor.distanceToSquared(screen);
+					if (dist < nearest) {
+						nearest = dist;
+						snapped = candidate.point;
+					}
+				}
+				const fallback: Point3 = hit.point.toArray();
+				const point = snapped ?? fallback;
+				const markers = samples.map(entry => entry.point);
+				if (!snapped) markers.push(fallback);
+				return { point, markers, marker: point, face: hit.pick, movedPreview: hit.movedPreview };
+			}
+		}
+		const originScreen = constructionGizmo.toScreen([0, 0, 0]);
+		if (originScreen && cursor.distanceToSquared(originScreen) <= radius * radius) {
+			const pt: Point3 = [0, 0, 0];
+			return { point: pt, markers: [pt], marker: pt };
+		}
+		return undefined;
 	}
 
 	function pickConstructionSketch(x: number, y: number, radius: number, bodyPoint: Vector3 | undefined, bodyDepthTolerance: number) {
@@ -1226,8 +1353,8 @@ export function createViewport(
 		return Boolean(model?.sketchableFaces.has(pick.face) || model?.faceAxes[pick.face]?.planar);
 	}
 
-	function paintOverlays(overlay: typeof hoverOverlay, picks: readonly BodyPick[]): boolean {
-		const groups: { mesh: ModelMesh; faceBoundaries: Map<number, Float32Array>; face: number; triangles: number[]; key: string }[] = [];
+	function paintOverlays(overlay: typeof hoverOverlay, picks: readonly BodyPick[], transform?: Matrix4): boolean {
+		const groups: { mesh: ModelMesh; faceBoundaries: Map<number, Float32Array>; face: number; triangles: number[]; key: string; matrix?: Matrix4 }[] = [];
 		const useFaceToolPreview = activeFaceTool() === faceToolPreviewMode && faceToolPreviews.size > 0;
 		for (const pick of picks) {
 			const model = models.get(pick.body);
@@ -1251,12 +1378,14 @@ export function createViewport(
 			}
 			const triangles = model.faceTriangles.get(pick.face);
 			if (triangles?.length) {
+				const matrix = transform && moveBodyPreview?.clonesById.has(pick.body) ? transform : undefined;
 				groups.push({
 					mesh: model.mesh,
 					faceBoundaries: model.faceBoundaries,
 					face: pick.face,
 					triangles,
-					key: `${pick.body}:${pick.face}`,
+					key: matrix ? `m${moveBodyPreviewVersion}:${pick.body}:${pick.face}` : `${pick.body}:${pick.face}`,
+					matrix,
 				});
 			}
 		}
@@ -1274,24 +1403,32 @@ export function createViewport(
 			const totalTriangles = groups.reduce((sum, g) => sum + g.triangles.length, 0);
 			const vertices = new Float32Array(totalTriangles * 9);
 			const boundaries: Float32Array[] = [];
+			const transformed = new Vector3();
 			let offset = 0;
-			for (const { mesh, faceBoundaries, face, triangles } of groups) {
+			for (const { mesh, faceBoundaries, face, triangles, matrix } of groups) {
 				const start = offset;
 				const { indices, positions } = mesh;
 				for (const index of triangles) {
 					for (let i = 0; i < 3; i++) {
 						const point = indices[index + i] * 3;
-						vertices[offset++] = positions[point];
-						vertices[offset++] = positions[point + 1];
-						vertices[offset++] = positions[point + 2];
+						if (matrix) {
+							transformed.set(positions[point], positions[point + 1], positions[point + 2]).applyMatrix4(matrix);
+							vertices[offset++] = transformed.x;
+							vertices[offset++] = transformed.y;
+							vertices[offset++] = transformed.z;
+						} else {
+							vertices[offset++] = positions[point];
+							vertices[offset++] = positions[point + 1];
+							vertices[offset++] = positions[point + 2];
+						}
 					}
 				}
-				let boundary = faceBoundaries.get(face);
+				let boundary = matrix ? undefined : faceBoundaries.get(face);
 				if (!boundary) {
 					const geometry = new BufferGeometry();
 					geometry.setAttribute('position', new BufferAttribute(vertices.subarray(start, offset), 3));
 					boundary = boundaryPositions(geometry);
-					faceBoundaries.set(face, boundary);
+					if (!matrix) faceBoundaries.set(face, boundary);
 					geometry.dispose();
 				}
 				boundaries.push(boundary);
@@ -1313,17 +1450,22 @@ export function createViewport(
 
 	function syncFaceHighlights(): boolean {
 		const faceTool = activeFaceTool();
-		const activeSelections: readonly BodyPick[] = pickMode === 'extrude'
-			? (extrudeGizmo.getState()?.selectedFaces ?? [])
-			: pickMode === 'loft' ? loftFaces
-				: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepFaces
-					: faceTool ? faceToolFaces[faceTool]
-						: pickMode === 'construction' ? constructionSelection?.faces ?? []
-							: (pickMode === 'revolve' || pickMode === 'axis') ? revolveFaces : selection;
+		const activeSelections: readonly BodyPick[] = pickMode === 'moveBody' || pickMode === 'movePoint'
+			? []
+			: pickMode === 'extrude'
+				? (extrudeGizmo.getState()?.selectedFaces ?? [])
+				: pickMode === 'loft' ? loftFaces
+					: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepFaces
+						: faceTool ? faceToolFaces[faceTool]
+							: pickMode === 'construction' ? constructionSelection?.faces ?? []
+								: (pickMode === 'revolve' || pickMode === 'axis') ? revolveFaces : selection;
 		const combineSelected = pickMode === 'combine' && hovered
 			&& (hovered.body === selection[0]?.body || combineTools.has(hovered.body));
-		const hoverActive = hovered && !combineSelected && !samePick(hovered, draftNeutralFace) && !activeSelections.some(entry => samePick(hovered, entry)) ? [hovered] : [];
-		const hoverChanged = paintOverlays(hoverOverlay, hoverActive);
+		const hoverActive = pickMode === 'moveBody'
+			? []
+			: hovered && !combineSelected && !samePick(hovered, draftNeutralFace) && !activeSelections.some(entry => samePick(hovered, entry)) ? [hovered] : [];
+		const hoverTransform = pickMode === 'movePoint' && movePointHover?.movedPreview ? moveBodyPreview?.matrix : undefined;
+		const hoverChanged = paintOverlays(hoverOverlay, hoverActive, hoverTransform);
 		const selectionChanged = paintOverlays(selectedOverlay, activeSelections);
 		const neutralChanged = paintOverlays(draftNeutralOverlay, faceTool === 'draft' && draftNeutralFace ? [draftNeutralFace] : []);
 		return hoverChanged || selectionChanged || neutralChanged;
@@ -1332,9 +1474,10 @@ export function createViewport(
 	function clearHover(): void {
 		hoverPosition = undefined;
 		draftPlaneHover = undefined;
-		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined;
+		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined || movePointHover !== undefined;
 		hoveredSketchPlane = undefined;
 		constructionHover = undefined;
+		movePointHover = undefined;
 		constructionGizmo.setMarkers([]);
 		const lineChanged = hoveredLine !== undefined || hoveredEdge !== undefined || hoveredSweepCurve !== undefined;
 		hoveredLine = undefined;
@@ -1343,29 +1486,36 @@ export function createViewport(
 		syncEdgeHighlights();
 		const planeChanged = hoveredPlane !== undefined;
 		const profileChanged = hoveredProfile !== undefined;
-		let arrowChanged = extrudeGizmo.setArrowHovered(false)
-			|| chamferGizmo.setHoveredArrow(undefined)
+		let arrowChanged = chamferGizmo.setHoveredArrow(undefined)
 			|| filletGizmo.setHoveredArrow(undefined)
-			|| pullGizmo.setHoveredArrow(false);
+			|| pullGizmo.setHoveredArrow(false)
+			|| transformGizmo.setHoveredTarget(undefined);
 		for (const { gizmo } of shellArrows) arrowChanged = gizmo.setHoveredArrow(false) || arrowChanged;
+		const previousHoveredBody = hovered?.body;
+		const previousHoveredMovePreview = hoveredMovePreview;
 		hoveredPlane = undefined;
 		hoveredProfile = undefined;
 		hovered = undefined;
+		hoveredMovePreview = false;
+		const bodyHoverChanged = pickMode === 'moveBody' && (previousHoveredBody !== undefined || previousHoveredMovePreview);
+		if (bodyHoverChanged) syncSelection();
 		if (planeChanged) syncOriginPlaneStyles();
 		const profSync = syncProfileHighlights();
 		syncCursor();
-		if (syncFaceHighlights() || planeChanged || profileChanged || profSync || arrowChanged || lineChanged || constructionChanged) render();
+		if (syncFaceHighlights() || planeChanged || profileChanged || profSync || arrowChanged || lineChanged || constructionChanged || bodyHoverChanged) render();
 	}
 
 	function scheduleHover(): void {
-		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
+		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || shellArrowDragging() || !hoverPosition) return;
+			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging() || !hoverPosition) return;
 			const { x, y, altKey } = hoverPosition;
 			const previousPlane = hoveredPlane;
 			const previousSketchPlane = hoveredSketchPlane;
 			const previousProfile = hoveredProfile;
+			const previousHoveredBody = hovered?.body;
+			const previousHoveredMovePreview = hoveredMovePreview;
 			let arrowChanged = false;
 			const previousLine = hoveredLine;
 			const previousEdge = hoveredEdge;
@@ -1373,6 +1523,8 @@ export function createViewport(
 			hoveredLine = undefined;
 			hoveredEdge = undefined;
 			hoveredSweepCurve = undefined;
+			hoveredMovePreview = false;
+			movePointHover = undefined;
 			const edgeNdc = pickMode === 'edge' ? pointerNdc(x, y) : undefined;
 			const chamferArrow = edgeNdc ? chamferGizmo.hitArrow(edgeNdc) : undefined;
 			const filletArrow = !chamferArrow && edgeNdc ? filletGizmo.hitArrow(edgeNdc) : undefined;
@@ -1384,6 +1536,9 @@ export function createViewport(
 			const shellHit = pickMode === 'shell' && faceToolNdc
 				? shellArrows.find(({ gizmo }) => gizmo.isArrowHit(faceToolNdc)) : undefined;
 			for (const arrow of shellArrows) arrowChanged = arrow.gizmo.setHoveredArrow(arrow === shellHit) || arrowChanged;
+			const transformNdc = (pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude') ? pointerNdc(x, y) : undefined;
+			const transformHit = transformNdc ? transformGizmo.hitTarget(transformNdc) : undefined;
+			arrowChanged = transformGizmo.setHoveredTarget(transformHit) || arrowChanged;
 			if (!chamferArrow && !filletArrow && (pickMode === 'select' || pickMode === 'edge')) hoveredEdge = pickEdgeAt(x, y, 9);
 			if (pickMode === 'select' && !hoveredEdge && !altKey) hoveredLine = pickSketchAxisAt(x, y, 6)?.points;
 			if (pickMode === 'sweepPath') {
@@ -1392,7 +1547,7 @@ export function createViewport(
 				if (curve) hoveredSweepCurve = curve.points;
 				else hoveredEdge = pickEdgeAt(x, y, 9);
 			} else if (pickMode === 'construction') {
-				constructionHover = pickConstruction(x, y, altKey, 10);
+				constructionHover = transformHit ? undefined : pickConstruction(x, y, altKey, 10);
 				const hit = constructionHover;
 				hovered = hit?.face;
 				hoveredPlane = hit?.datum;
@@ -1400,6 +1555,18 @@ export function createViewport(
 				hoveredEdge = hit?.edge;
 				hoveredProfile = hit?.profile;
 				constructionGizmo.setMarkers(hit?.markers ?? [], hit?.marker, hit?.input?.kind === 'construction' ? hit.input.id : undefined);
+			} else if (pickMode === 'movePoint') {
+				movePointHover = pickMovePointAt(x, y, altKey, 12);
+				hoveredPlane = undefined;
+				hovered = movePointHover?.face;
+				hoveredProfile = movePointHover?.profile;
+				constructionGizmo.setMarkers(movePointHover?.markers ?? [], movePointHover?.marker, movePointHover?.constructionId);
+			} else if (pickMode === 'moveBody') {
+				hoveredPlane = hoveredProfile = undefined;
+				const surfaceHit = transformHit ? undefined : pickSurfaceAt(x, y);
+				hovered = surfaceHit?.pick;
+				hoveredMovePreview = Boolean(surfaceHit?.movedPreview);
+				constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'edge' || hoveredEdge || hoveredLine) {
 				hoveredPlane = hoveredProfile = hovered = undefined;
 			} else if (pickMode === 'draftPlane') {
@@ -1407,9 +1574,10 @@ export function createViewport(
 				hoveredProfile = undefined;
 				hoveredPlane = draftPlaneHover?.kind === 'plane' ? draftPlaneHover.axis : undefined;
 				hovered = draftPlaneHover?.kind === 'face' ? draftPlaneHover.pick : undefined;
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') {
 				hoveredPlane = hoveredProfile = undefined;
-				hovered = overPullArrow || shellHit ? undefined : pickFaceToolFaceAt(x, y);
+				hovered = overPullArrow || shellHit || transformHit ? undefined : pickFaceToolFaceAt(x, y);
+				if (pickMode === 'moveFace') constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'axis') {
 				hoveredProfile = undefined;
 				hoveredPlane = undefined;
@@ -1419,7 +1587,6 @@ export function createViewport(
 				hoveredPlane = hoveredProfile = undefined;
 				hovered = pickAt(x, y);
 			} else if (pickMode === 'sketch') {
-				arrowChanged = extrudeGizmo.setArrowHovered(false) || arrowChanged;
 				hoveredProfile = undefined;
 				const target = pickSketchSupportAt(x, y, altKey);
 				hoveredPlane = target?.kind === 'plane' ? target.axis : undefined;
@@ -1428,10 +1595,7 @@ export function createViewport(
 				constructionGizmo.setMarkers([], undefined, hoveredSketchPlane);
 			} else {
 				hoveredPlane = undefined;
-				const ndc = pickMode === 'extrude' ? pointerNdc(x, y) : undefined;
-				const overArrow = Boolean(ndc && extrudeGizmo.isArrowHit(ndc));
-				arrowChanged = extrudeGizmo.setArrowHovered(overArrow) || arrowChanged;
-				const target = overArrow ? undefined : pickModelTargetAt(x, y, (pickMode === 'select' || pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && altKey);
+				const target = transformHit ? undefined : pickModelTargetAt(x, y, (pickMode === 'select' || pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && altKey);
 				const hit = target && (
 					pickMode === 'select'
 						? true
@@ -1448,10 +1612,13 @@ export function createViewport(
 			const lineChanged = Boolean(previousLine || hoveredLine || edgeChanged);
 			const planeChanged = hoveredPlane !== previousPlane || hoveredSketchPlane !== previousSketchPlane;
 			const profileChanged = !sameProfilePick(hoveredProfile, previousProfile);
+			const bodyHoverChanged = pickMode === 'moveBody'
+				&& (hovered?.body !== previousHoveredBody || hoveredMovePreview !== previousHoveredMovePreview);
+			if (bodyHoverChanged) syncSelection();
 			if (planeChanged) syncOriginPlaneStyles();
 			const profSync = syncProfileHighlights();
 			syncCursor();
-			if (syncFaceHighlights() || planeChanged || profileChanged || profSync || arrowChanged || lineChanged || pickMode === 'construction') render();
+			if (syncFaceHighlights() || planeChanged || profileChanged || profSync || arrowChanged || lineChanged || bodyHoverChanged || pickMode === 'construction' || pickMode === 'movePoint') render();
 		});
 	}
 
@@ -1460,9 +1627,9 @@ export function createViewport(
 		if (!event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
 		if (!ndc) return;
-		const started = (pickMode === 'extrude' && extrudeGizmo.beginArrowDrag(event, ndc))
-			|| (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
+		const started = (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
 			|| (pickMode === 'pull' && pullGizmo.beginArrowDrag(event, ndc))
+			|| ((pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude') && transformGizmo.beginDrag(event, ndc))
 			|| (pickMode === 'shell' && shellArrows.some(({ gizmo }) => gizmo.beginArrowDrag(event, ndc)));
 		if (started) {
 			event.stopPropagation();
@@ -1470,8 +1637,10 @@ export function createViewport(
 			renderer.domElement.setPointerCapture(event.pointerId);
 			pointerStart = undefined;
 			hovered = undefined;
+			hoveredMovePreview = false;
 			hoveredProfile = undefined;
 			hoveredEdge = undefined;
+			syncSelection();
 			syncProfileHighlights();
 			syncFaceHighlights();
 			syncEdgeHighlights();
@@ -1525,11 +1694,6 @@ export function createViewport(
 	});
 	renderer.domElement.addEventListener('pointermove', event => {
 		if (!event.isPrimary) return;
-		if (extrudeGizmo.isDragging()) {
-			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) extrudeGizmo.moveArrowDrag(event, ndc);
-			return;
-		}
 		if (chamferGizmo.isDragging()) {
 			const ndc = pointerNdc(event.clientX, event.clientY);
 			if (ndc) chamferGizmo.moveArrowDrag(event, ndc);
@@ -1538,6 +1702,11 @@ export function createViewport(
 		if (filletGizmo.isDragging()) {
 			const ndc = pointerNdc(event.clientX, event.clientY);
 			if (ndc) filletGizmo.moveArrowDrag(event, ndc);
+			return;
+		}
+		if (transformGizmo.isDragging()) {
+			const ndc = pointerNdc(event.clientX, event.clientY);
+			if (ndc) transformGizmo.moveDrag(event, ndc);
 			return;
 		}
 		const drag = shellArrowDragging() ?? (pullGizmo.isDragging() ? pullGizmo : undefined);
@@ -1555,10 +1724,10 @@ export function createViewport(
 		scheduleHover();
 	});
 	renderer.domElement.addEventListener('pointerleave', () => {
-		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging() && !chamferGizmo.isDragging() && !filletGizmo.isDragging() && !pullGizmo.isDragging() && !shellArrowDragging()) clearHover();
+		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging() && !chamferGizmo.isDragging() && !filletGizmo.isDragging() && !pullGizmo.isDragging() && !transformGizmo.isDragging() && !shellArrowDragging()) clearHover();
 	});
 	renderer.domElement.addEventListener('pointercancel', event => {
-		if (extrudeGizmo.endArrowDrag(event) || chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformGizmo.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -1569,7 +1738,7 @@ export function createViewport(
 		clearHover();
 	});
 	renderer.domElement.addEventListener('pointerup', event => {
-		if (extrudeGizmo.endArrowDrag(event) || chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformGizmo.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -1590,6 +1759,12 @@ export function createViewport(
 		if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4) {
 			if (pickMode === 'construction') {
 				if (start.construction) onConstructionPick?.(start.construction);
+			} else if (pickMode === 'movePoint') {
+				const hit = pickMovePointAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 12);
+				if (hit?.point) onMovePointPick(hit.point);
+			} else if (pickMode === 'moveBody') {
+				const pick = pickAt(event.clientX, event.clientY);
+				if (pick) onMoveBodyPick(pick);
 			} else if (pickMode === 'sketch') {
 				const target = pickSketchSupportAt(event.clientX, event.clientY, event.altKey);
 				if (target) onSketchPick(target);
@@ -1602,7 +1777,7 @@ export function createViewport(
 			} else if (pickMode === 'draftPlane') {
 				const plane = pickDraftPlaneAt(event.clientX, event.clientY, event.altKey);
 				if (plane) onDraftPlane(plane);
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') {
 				const pick = pickFaceToolFaceAt(event.clientX, event.clientY);
 				if (pick) onFaceToolPick(pick, pickMode);
 			} else if (pickMode === 'sweepPath') {
@@ -1685,45 +1860,56 @@ export function createViewport(
 		filletGizmo.sync();
 		pullGizmo.sync();
 		draftGizmo.sync();
+		transformGizmo.sync();
 		for (const { gizmo } of shellArrows) gizmo.sync();
-		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis')
+		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis' || heldPreviews.has('revolve'))
 			&& !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
 		draftPlaneGroup.visible = activeFaceTool() === 'draft' && draftNeutralPlane !== undefined;
 		if (draftPlaneGroup.visible) draftPlaneGroup.scale.setScalar(sceneExtent() * 0.8);
-		const showLoftPreview = pickMode === 'loft' && loftPreview.geometry.hasAttribute('position');
+		const showLoftPreview = (pickMode === 'loft' || heldPreviews.has('loft')) && loftPreview.geometry.hasAttribute('position');
 		loftPreview.visible = showLoftPreview;
 		loftPreviewEdges.visible = showLoftPreview && loftPreviewEdges.geometry.hasAttribute('position');
-		const showSweepPreview = (pickMode === 'sweep' || pickMode === 'sweepPath') && sweepPreview.geometry.hasAttribute('position');
+		const showSweepPreview = (pickMode === 'sweep' || pickMode === 'sweepPath' || heldPreviews.has('sweep')) && sweepPreview.geometry.hasAttribute('position');
 		sweepPreview.visible = showSweepPreview;
 		sweepPreviewEdges.visible = showSweepPreview && sweepPreviewEdges.geometry.hasAttribute('position');
 		// Render the tentative result in place, retaining the source body for picking.
 		const originals: NonNullable<ReturnType<typeof models.get>>[] = [];
+		const hideOriginal = (model: NonNullable<ReturnType<typeof models.get>> | undefined) => {
+			if (!model || !model.surface.visible) return;
+			originals.push(model);
+			model.surface.visible = model.edges.visible = false;
+		};
 		for (const [id, preview] of filletPreviews) {
 			const model = models.get(id);
-			const visible = pickMode === 'edge' && Boolean(model?.surface.visible);
+			const visible = (pickMode === 'edge' || heldPreviews.has('fillet')) && Boolean(model?.surface.visible);
 			preview.surface.visible = preview.edges.visible = visible;
-			if (preview.featureEdges) preview.featureEdges.visible = visible;
-			if (model && visible) {
-				originals.push(model);
-				model.surface.visible = model.edges.visible = false;
-			}
+			if (preview.featureEdges) preview.featureEdges.visible = visible && pickMode === 'edge';
+			if (visible) hideOriginal(model);
 		}
 		for (const [id, preview] of faceToolPreviews) {
 			const model = models.get(id);
-			const visible = (activeFaceTool() === faceToolPreviewMode || faceToolPreviewHeld) && Boolean(model?.surface.visible);
+			const visible = (activeFaceTool() === faceToolPreviewMode || heldPreviews.has('faceTool')) && Boolean(model?.surface.visible);
 			preview.surface.visible = preview.edges.visible = visible;
-			if (model && visible) {
-				originals.push(model);
-				model.surface.visible = model.edges.visible = false;
-			}
+			if (visible) hideOriginal(model);
 		}
 		if (combinePreview) {
 			const model = models.get(combinePreview.target);
-			const visible = pickMode === 'combine' && Boolean(model?.surface.visible);
+			const visible = (pickMode === 'combine' || heldPreviews.has('combine')) && Boolean(model?.surface.visible);
 			for (const { surface, edges } of combinePreview.meshes) surface.visible = edges.visible = visible;
-			if (model && visible) {
-				originals.push(model);
-				model.surface.visible = model.edges.visible = false;
+			if (visible) {
+				hideOriginal(model);
+				if (heldPreviews.has('combine')) {
+					for (const toolId of heldCombineHiddenTools) hideOriginal(models.get(toolId));
+				}
+			}
+		}
+		if (moveBodyPreview) {
+			const showMove = pickMode === 'moveBody' || pickMode === 'movePoint' || heldPreviews.has('moveBody');
+			for (const clone of moveBodyPreview.clones) {
+				const model = models.get(clone.id);
+				const visible = showMove && Boolean(model?.surface.visible);
+				clone.surface.visible = clone.edges.visible = visible;
+				if (visible && !moveBodyPreview.createCopy) hideOriginal(model);
 			}
 		}
 		try {
@@ -1736,6 +1922,27 @@ export function createViewport(
 			? sketch.axisLines.find(line => line.id === selectedSketchLine)?.points : undefined;
 		paintAxis(axisLine, pickMode === 'select' ? sketchAxis : selectedAxis);
 		paintAxis(hoverAxisLine, hoveredLine);
+		const originScreen = movePointOverlay.origin ? constructionGizmo.toScreen(movePointOverlay.origin) : undefined;
+		const targetScreen = movePointOverlay.target ? constructionGizmo.toScreen(movePointOverlay.target) : undefined;
+		if (originScreen) {
+			moveOriginDot.setAttribute('cx', originScreen.x.toFixed(1));
+			moveOriginDot.setAttribute('cy', originScreen.y.toFixed(1));
+			moveOriginDot.style.display = '';
+		} else {
+			moveOriginDot.style.display = 'none';
+		}
+		if (targetScreen) {
+			moveTargetDot.setAttribute('cx', targetScreen.x.toFixed(1));
+			moveTargetDot.setAttribute('cy', targetScreen.y.toFixed(1));
+			moveTargetDot.style.display = '';
+		} else {
+			moveTargetDot.style.display = 'none';
+		}
+		if (movePointOverlay.origin && movePointOverlay.target) {
+			paintAxis(moveVectorLine, [movePointOverlay.origin, movePointOverlay.target]);
+		} else {
+			moveVectorLine.style.display = 'none';
+		}
 		constructionGizmo.sync(sceneExtent);
 	}
 
@@ -1989,6 +2196,10 @@ export function createViewport(
 	}, undefined, error => console.warn('Could not load the studio environment', error));
 
 	function releaseModels(keep?: ReadonlySet<number>): void {
+		if (moveBodyPreview) {
+			for (const clone of moveBodyPreview.clones) scene.remove(clone.surface, clone.edges);
+			moveBodyPreview = undefined;
+		}
 		for (const [id, { surface, edges }] of models) {
 			if (keep?.has(id)) continue;
 			scene.remove(surface, edges);
@@ -2003,7 +2214,7 @@ export function createViewport(
 	}
 
 	function releaseFaceToolPreviews(): void {
-		faceToolPreviewHeld = false;
+		heldPreviews.delete('faceTool');
 		faceToolPreviewMode = undefined;
 		if (!faceToolPreviews.size) return;
 		for (const preview of faceToolPreviews.values()) releaseSolidPreview(preview);
@@ -2011,8 +2222,53 @@ export function createViewport(
 		faceToolPreviewVersion++;
 	}
 
+	function releaseHeldPreviews(rerender = false): void {
+		const hadHeld = heldPreviews.size > 0;
+		heldPreviews.clear();
+		heldCombineHiddenTools = [];
+		extrudeGizmo.releaseHeldPreview();
+		revolveGizmo.releaseHeldPreview();
+		if (pickMode !== 'revolve' && pickMode !== 'axis' && revolvePreview.geometry.hasAttribute('position')) {
+			revolvePreview.geometry.dispose();
+			revolvePreview.geometry = new BufferGeometry();
+		}
+		if (pickMode !== 'loft' && loftPreview.geometry.hasAttribute('position')) {
+			loftPreview.geometry.dispose();
+			loftPreview.geometry = new BufferGeometry();
+			loftPreviewEdges.geometry.dispose();
+			loftPreviewEdges.geometry = new BufferGeometry();
+		}
+		if (pickMode !== 'sweep' && pickMode !== 'sweepPath' && sweepPreview.geometry.hasAttribute('position')) {
+			sweepPreview.geometry.dispose();
+			sweepPreview.geometry = new BufferGeometry();
+			sweepPreviewEdges.geometry.dispose();
+			sweepPreviewEdges.geometry = new BufferGeometry();
+		}
+		if (pickMode !== 'edge' && (filletPreviews.size || filletAutomatic.length)) {
+			filletAutomatic = [];
+			for (const preview of filletPreviews.values()) releaseFilletPreview(preview);
+			filletPreviews.clear();
+		}
+		if (pickMode !== 'combine' && combinePreview) {
+			combinePreview.meshes.forEach(releaseSolidPreview);
+			combinePreview = undefined;
+		}
+		if (!activeFaceTool() && faceToolPreviews.size) {
+			releaseFaceToolPreviews();
+		}
+		if (pickMode !== 'moveBody' && pickMode !== 'movePoint' && moveBodyPreview) {
+			for (const clone of moveBodyPreview.clones) scene.remove(clone.surface, clone.edges);
+			moveBodyPreview = undefined;
+		}
+		syncRevolvePreviewColor();
+		syncLoftPreviewColor();
+		syncSweepPreviewColor();
+		if (rerender && hadHeld) render();
+	}
+
 	function clear(preserveCamera = false): void {
 		if (!preserveCamera) cancelFitAnimation();
+		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels();
 		render();
@@ -2020,6 +2276,7 @@ export function createViewport(
 
 	function update(bodies: DisplayBody[], framing: ViewportFraming): void {
 		if (framing !== 'preserve') cancelFitAnimation();
+		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
 		for (const { id, mesh, faces, faceAxes, faceEdges, straightEdges, edges: edgeKeys } of bodies) {
@@ -2195,9 +2452,18 @@ export function createViewport(
 	function syncSelection(): void {
 		for (const [id, { surface, edges }] of models) {
 			const bodySelected = pickMode !== 'extrude' && selection.some(pick => pick.body === id && pick.face === undefined);
+			const bodyHovered = pickMode === 'moveBody' && hovered?.body === id && !hoveredMovePreview;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
-			surface.material = bodySelected ? selectedMaterial : toolSelected ? combineMaterial : material;
-			edges.material = bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
+			surface.material = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : material;
+			edges.material = bodyHovered ? bodyHoverEdges : bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
+		}
+		if (moveBodyPreview) {
+			const held = heldPreviews.has('moveBody') && pickMode !== 'moveBody' && pickMode !== 'movePoint';
+			for (const clone of moveBodyPreview.clones) {
+				const cloneHovered = pickMode === 'moveBody' && hovered?.body === clone.id && (hoveredMovePreview || !moveBodyPreview.createCopy);
+				clone.surface.material = held ? material : cloneHovered ? bodyHoverMaterial : selectedMaterial;
+				clone.edges.material = held ? edgeMaterial : cloneHovered ? bodyHoverEdges : selectedBodyEdges;
+			}
 		}
 		syncFaceHighlights();
 		syncProfileHighlights();
@@ -2243,12 +2509,16 @@ export function createViewport(
 			hoveredSketchPlane = undefined;
 			constructionGizmo.setMarkers([]);
 		}
-		if (mode !== 'extrude') extrudeGizmo.setArrowHovered(false);
 		if (mode !== 'edge') {
 			chamferGizmo.setHoveredArrow(undefined);
 			filletGizmo.setHoveredArrow(undefined);
 		}
 		if (mode !== 'pull') pullGizmo.setHoveredArrow(false);
+		if (mode !== 'moveBody' && mode !== 'moveFace' && mode !== 'construction' && mode !== 'extrude') transformGizmo.setHoveredTarget(undefined);
+		if (mode !== 'movePoint' && movePointHover !== undefined) {
+			movePointHover = undefined;
+			constructionGizmo.setMarkers([]);
+		}
 		if (mode !== 'shell') for (const { gizmo } of shellArrows) gizmo.setHoveredArrow(false);
 		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'select') hoveredProfile = undefined;
 		if (mode !== 'axis' && mode !== 'select') hoveredLine = undefined;
@@ -2273,8 +2543,11 @@ export function createViewport(
 	}
 
 	function syncRevolvePreviewColor(): void {
-		const isCut = Boolean(revolveGizmo.getState()?.isCut);
-		const color = isCut ? VIEWPORT_STYLES.previews.revolve.cutColor : VIEWPORT_STYLES.previews.revolve.color;
+		const isCut = revolveGizmo.getState()?.isCut ?? revolvePreviewIsCut;
+		revolvePreviewIsCut = isCut;
+		const color = heldPreviews.has('revolve') && !isCut
+			? VIEWPORT_STYLES.body.surface.color
+			: isCut ? VIEWPORT_STYLES.previews.revolve.cutColor : VIEWPORT_STYLES.previews.revolve.color;
 		revolvePreview.material.color.set(resolveColor(color, theme));
 	}
 
@@ -2300,6 +2573,66 @@ export function createViewport(
 	function setPullGizmo(state: PullGizmoState | undefined): void {
 		pullGizmo.setState(state);
 		syncCursor();
+		render();
+	}
+
+	function setTransformGizmo(state: TransformGizmoState | undefined): void {
+		transformGizmo.setState(state);
+		syncCursor();
+		render();
+	}
+
+	function setMoveBodyPreview(preview?: {
+		bodies: readonly number[];
+		pivot: Point3;
+		translation: Point3;
+		rotation: Point3;
+		createCopy: boolean;
+	}): void {
+		if (moveBodyPreview) {
+			for (const clone of moveBodyPreview.clones) scene.remove(clone.surface, clone.edges);
+			moveBodyPreview = undefined;
+		}
+		if (preview && preview.bodies.length) {
+			const [px, py, pz] = preview.pivot;
+			const [tx, ty, tz] = preview.translation;
+			const [rx, ry, rz] = preview.rotation;
+			const rad = Math.PI / 180;
+			const matrix = new Matrix4()
+				.makeTranslation(px + tx, py + ty, pz + tz)
+				.multiply(new Matrix4().makeRotationFromEuler(new Euler(rx * rad, ry * rad, rz * rad, 'ZYX')))
+				.multiply(new Matrix4().makeTranslation(-px, -py, -pz));
+			const clones: { id: number; surface: Mesh; edges: LineSegments }[] = [];
+			const clonesById = new Map<number, { id: number; surface: Mesh; edges: LineSegments }>();
+			for (const id of preview.bodies) {
+				const model = models.get(id);
+				if (!model) continue;
+				const surface = new Mesh(model.surface.geometry, selectedMaterial);
+				surface.userData.body = id;
+				surface.userData.movePreview = true;
+				const edges = new LineSegments(model.edges.geometry, selectedBodyEdges);
+				edges.renderOrder = VIEWPORT_STYLES.renderOrder.bodyEdges;
+				surface.matrixAutoUpdate = edges.matrixAutoUpdate = false;
+				surface.matrix.copy(matrix);
+				edges.matrix.copy(matrix);
+				surface.updateMatrixWorld(true);
+				edges.updateMatrixWorld(true);
+				scene.add(surface, edges);
+				const entry = { id, surface, edges };
+				clones.push(entry);
+				clonesById.set(id, entry);
+			}
+			if (clones.length) {
+				moveBodyPreviewVersion++;
+				moveBodyPreview = { bodies: [...preview.bodies], createCopy: preview.createCopy, matrix, clones, clonesById };
+			}
+		}
+		syncSelection();
+		render();
+	}
+
+	function setMovePointOverlay(origin?: Point3, target?: Point3): void {
+		movePointOverlay = { origin, target };
 		render();
 	}
 
@@ -2329,9 +2662,37 @@ export function createViewport(
 		render();
 	}
 
-	function holdFaceToolPreview(): void {
-		if (!faceToolPreviews.size) return;
-		faceToolPreviewHeld = true;
+	function holdToolPreview(kind: ToolPreviewKind, options?: { hiddenTools?: readonly number[] }): void {
+		if (kind === 'extrude') {
+			extrudeGizmo.holdPreview();
+			heldPreviews.add('extrude');
+		} else if (kind === 'revolve') {
+			revolveGizmo.holdPreview();
+			heldPreviews.add('revolve');
+			syncRevolvePreviewColor();
+		} else if (kind === 'loft') {
+			if (!loftPreview.geometry.hasAttribute('position')) return;
+			heldPreviews.add('loft');
+			syncLoftPreviewColor();
+		} else if (kind === 'sweep') {
+			if (!sweepPreview.geometry.hasAttribute('position')) return;
+			heldPreviews.add('sweep');
+			syncSweepPreviewColor();
+		} else if (kind === 'fillet') {
+			if (!filletPreviews.size) return;
+			heldPreviews.add('fillet');
+		} else if (kind === 'combine') {
+			if (!combinePreview) return;
+			heldPreviews.add('combine');
+			heldCombineHiddenTools = options?.hiddenTools ?? [];
+		} else if (kind === 'faceTool') {
+			if (!faceToolPreviews.size) return;
+			heldPreviews.add('faceTool');
+		} else if (kind === 'moveBody') {
+			if (!moveBodyPreview) return;
+			heldPreviews.add('moveBody');
+			syncSelection();
+		}
 		render();
 	}
 
@@ -2445,10 +2806,17 @@ export function createViewport(
 	}
 
 	function syncLoftPreviewColor(): void {
+		if (heldPreviews.has('loft') && !loftPreviewIsCut) {
+			loftPreview.material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
+			loftPreviewEdges.material.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
+			loftPreviewEdges.material.opacity = VIEWPORT_STYLES.body.edges.opacity;
+			return;
+		}
 		const color = loftPreviewIsCut ? VIEWPORT_STYLES.previews.loft.cutColor : VIEWPORT_STYLES.previews.loft.color;
 		const resolved = resolveColor(color, theme);
 		loftPreview.material.color.set(resolved);
 		loftPreviewEdges.material.color.set(resolved);
+		loftPreviewEdges.material.opacity = VIEWPORT_STYLES.previews.loft.edgeOpacity;
 	}
 
 	function setLoftSelection(profiles: readonly ProfilePick[], faces: readonly BodyPick[]): void {
@@ -2488,10 +2856,17 @@ export function createViewport(
 	}
 
 	function syncSweepPreviewColor(): void {
+		if (heldPreviews.has('sweep') && !sweepPreviewIsCut) {
+			sweepPreview.material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
+			sweepPreviewEdges.material.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
+			sweepPreviewEdges.material.opacity = VIEWPORT_STYLES.body.edges.opacity;
+			return;
+		}
 		const color = sweepPreviewIsCut ? VIEWPORT_STYLES.previews.sweep.cutColor : VIEWPORT_STYLES.previews.sweep.color;
 		const resolved = resolveColor(color, theme);
 		sweepPreview.material.color.set(resolved);
 		sweepPreviewEdges.material.color.set(resolved);
+		sweepPreviewEdges.material.opacity = VIEWPORT_STYLES.previews.sweep.edgeOpacity;
 	}
 
 	function setSweepSelection(
@@ -2558,6 +2933,8 @@ export function createViewport(
 		edgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		selectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.selected.surfaceColor, theme));
 		selectedBodyEdges.color.set(resolveColor(VIEWPORT_STYLES.body.selected.edgeColor, theme));
+		bodyHoverMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.hover.surfaceColor, theme));
+		bodyHoverEdges.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
 		hoverOverlay.surface.material.color.set(resolveColor(VIEWPORT_STYLES.faces.hover.color, theme));
 		selectedOverlay.surface.material.color.set(resolveColor(VIEWPORT_STYLES.faces.selected.color, theme));
 		faceOutlineMaterial.color.set(resolveColor(VIEWPORT_STYLES.faces.outline.color, theme));
@@ -2589,6 +2966,7 @@ export function createViewport(
 		chamferGizmo.setTheme(theme);
 		filletGizmo.setTheme(theme);
 		pullGizmo.setTheme(theme);
+		transformGizmo.setTheme(theme);
 		for (const { gizmo } of shellArrows) gizmo.setTheme(theme);
 		syncRevolvePreviewColor();
 		syncLoftPreviewColor();
@@ -2615,6 +2993,7 @@ export function createViewport(
 		onConstructionPick = onPick;
 		const updateSelection = Boolean(references || constructionSelection);
 		constructionSelection = references;
+		constructionItems = items;
 		constructionGizmo.setSelectedPoints(references?.points ?? []);
 		constructionGizmo.setItems(items);
 		constructionGizmo.setPreview(preview?.geometry, preview?.handles ?? [], onDrag);
@@ -2665,5 +3044,12 @@ export function createViewport(
 		if (!bounds.isEmpty()) return bounds.getCenter(center).toArray();
 	}
 
-	return { setConstruction, faceCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdFaceToolPreview, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
+	function bodyCenter(id: number): Point3 | undefined {
+		const model = models.get(id);
+		const box = model?.surface.geometry.boundingBox;
+		if (!box || box.isEmpty()) return;
+		return box.getCenter(new Vector3()).toArray();
+	}
+
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
 }

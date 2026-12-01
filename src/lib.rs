@@ -2,6 +2,7 @@ mod chamfer;
 mod draft;
 mod fillet;
 mod model;
+mod move_copy;
 mod probe;
 mod pull;
 mod shell;
@@ -18,6 +19,7 @@ pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use model::Solid;
+pub use move_copy::{MoveObject, MoveStep};
 pub use probe::{KernelProbe, run_probe};
 pub use pull::PullFrame;
 pub use shell::{ShellDirection, ShellFrame, ShellParameters};
@@ -323,6 +325,33 @@ mod browser {
                     face_map: pulled.face_map,
                 });
                 part.bodies.push(pulled.body);
+            }
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta,
+            })
+        }
+
+        pub fn preview_move_faces(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::MoveStep = serde_json::from_str(step)
+                .map_err(model::at("Read move"))
+                .map_err(js_error)?;
+            let results = self
+                .part()?
+                .move_faces(&step)
+                .map_err(js_error)?
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_MOVE_FACE))?;
+            let mut part = Part::default();
+            let mut pull_meta = Vec::new();
+            for moved in results {
+                pull_meta.push(PullMeta {
+                    body: moved.body.id,
+                    moved_faces: moved.moved_faces,
+                    face_map: moved.face_map,
+                });
+                part.bodies.push(moved.body);
             }
             Ok(Model {
                 part: Some(part),

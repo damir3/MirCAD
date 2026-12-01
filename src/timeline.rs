@@ -29,6 +29,10 @@ use crate::draft::DraftFrame;
 use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::model::{Solid, at, write_step};
+use crate::move_copy::{
+    self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, has_motion,
+    move_body_geometry, transform_matrix,
+};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
 #[cfg(target_arch = "wasm32")]
 use crate::shell::ShellFrame;
@@ -395,6 +399,7 @@ pub enum Step {
     Pull(PullStep),
     Shell(ShellStep),
     Draft(DraftStep),
+    Move(MoveStep),
     Combine(CombineStep),
     Union {
         id: u32,
@@ -415,6 +420,7 @@ impl Step {
             Self::Pull(step) => step.id,
             Self::Shell(step) => step.id,
             Self::Draft(step) => step.id,
+            Self::Move(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
@@ -501,6 +507,9 @@ pub(crate) const MISSING_CHAMFER_EDGE: &str =
 #[cfg(target_arch = "wasm32")]
 pub(crate) const MISSING_PULL_FACE: &str =
     "The pull face is missing or ambiguous. Select a face again.";
+#[cfg(target_arch = "wasm32")]
+pub(crate) const MISSING_MOVE_FACE: &str =
+    "The move face is missing or ambiguous. Select a face again.";
 
 impl Part {
     pub fn build(steps: Vec<Step>) -> Result<Self, String> {
@@ -615,6 +624,59 @@ impl Part {
         let mut results = Vec::with_capacity(groups.len());
         for (id, faces) in groups {
             let Some(body) = self.body(id)?.pull(step, &faces)? else {
+                return Ok(None);
+            };
+            results.push(body);
+        }
+        Ok(Some(results))
+    }
+
+    pub(crate) fn move_bodies(&self, step: &MoveStep) -> Result<Vec<ModelBody>, String> {
+        if step.object != MoveObject::Bodies {
+            return Err("Move step does not target bodies.".into());
+        }
+        if step.bodies.is_empty() {
+            return Err("Select at least one body to move.".into());
+        }
+        let mut seen = HashSet::new();
+        if !step.bodies.iter().all(|id| seen.insert(*id)) {
+            return Err("A body can only be selected once.".into());
+        }
+        let moving = has_motion(step.translation, step.rotation);
+        if !moving && !step.create_copy {
+            return Err("Enter a non-zero move distance or rotation angle.".into());
+        }
+        let matrix = transform_matrix(step.pivot, step.translation, step.rotation)?;
+        let mut results = Vec::with_capacity(step.bodies.len());
+        for (index, &body_id) in step.bodies.iter().enumerate() {
+            let source = self.body(body_id)?;
+            let copy_index = step.create_copy.then_some(index);
+            results.push(source.move_body(step.id, copy_index, &matrix, moving)?);
+        }
+        Ok(results)
+    }
+
+    pub(crate) fn move_faces(&self, step: &MoveStep) -> Result<Option<Vec<PulledBody>>, String> {
+        if step.object != MoveObject::Faces {
+            return Err("Move step does not target faces.".into());
+        }
+        if step.create_copy {
+            return Err("Copy is only supported when moving bodies.".into());
+        }
+        if step.faces.is_empty() {
+            return Err("Select faces to move.".into());
+        }
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<&FaceKey>>::new();
+        for pick in &step.faces {
+            let faces = groups.entry(pick.body).or_default();
+            if faces.contains(&&pick.face) {
+                return Err("A face can only be selected once.".into());
+            }
+            faces.push(&pick.face);
+        }
+        let mut results = Vec::with_capacity(groups.len());
+        for (id, faces) in groups {
+            let Some(body) = self.body(id)?.move_faces(step, &faces)? else {
                 return Ok(None);
             };
             results.push(body);
@@ -969,6 +1031,39 @@ impl Part {
                     return Ok(());
                 }
                 Err(error) => return Err(error),
+            },
+            Step::Move(step) => match step.object {
+                MoveObject::Bodies => {
+                    let results = self.move_bodies(&step)?;
+                    if step.create_copy {
+                        self.bodies.extend(results);
+                    } else {
+                        for moved in results {
+                            let target = self
+                                .bodies
+                                .iter_mut()
+                                .find(|body| body.id == moved.id)
+                                .unwrap();
+                            *target = moved;
+                        }
+                    }
+                    return Ok(());
+                }
+                MoveObject::Faces => {
+                    if let Some(results) = self.move_faces(&step)? {
+                        for PulledBody { body: moved, .. } in results {
+                            let target = self
+                                .bodies
+                                .iter_mut()
+                                .find(|body| body.id == moved.id)
+                                .unwrap();
+                            *target = moved;
+                        }
+                    } else {
+                        self.blocked_fillets.push(step.id);
+                    }
+                    return Ok(());
+                }
             },
             Step::Combine(step) => {
                 let mut results = self.combine(&step)?.into_iter();
@@ -1606,6 +1701,202 @@ impl ModelBody {
             return Ok(None);
         };
         let (body, history) = pull_faces(base, &order, &indices, step.distance)?;
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let (moved_faces, face_map) = {
+            let picked: HashSet<usize> = indices.iter().copied().collect();
+            let mut moved = Vec::new();
+            let mut map = Vec::with_capacity(history.faces.len());
+            for (result_idx, entry) in history.faces.iter().enumerate() {
+                let source = match entry.origins.as_slice() {
+                    [FaceOrigin::Face(src)] => Some(*src),
+                    _ => None,
+                };
+                if entry.origins.iter().any(|origin| match origin {
+                    FaceOrigin::Face(src) | FaceOrigin::OffsetOf(src) => picked.contains(src),
+                    FaceOrigin::AlongEdge(_) => false,
+                }) {
+                    moved.push(result_idx);
+                }
+                map.push(source);
+            }
+            (moved, map)
+        };
+        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        Ok(Some(PulledBody {
+            body,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            moved_faces,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            face_map,
+        }))
+    }
+
+    fn move_body(
+        &self,
+        feature: u32,
+        copy_index: Option<usize>,
+        matrix: &solidcore_ops::affine::Matrix,
+        apply_transform: bool,
+    ) -> Result<Self, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read move target"))?;
+        let (body, history) = move_body_geometry(base, &order, matrix, apply_transform)?;
+        let (record, new_order) = body.to_record().map_err(at("Read moved body"))?;
+        let new_id = match copy_index {
+            Some(index) => split_body_id(BodyId::from(feature), feature, index),
+            None => self.id,
+        };
+
+        let transform_plane = |frame: Plane| -> Plane {
+            let origin = apply_point(matrix, [frame.origin.x, frame.origin.y, frame.origin.z]);
+            let x_raw = Vec3::from(apply_vector(matrix, [frame.x.x, frame.x.y, frame.x.z]));
+            let y_raw = Vec3::from(apply_vector(matrix, [frame.y.x, frame.y.y, frame.y.z]));
+            let x = unit(x_raw).unwrap_or(frame.x);
+            let y = unit(y_raw - x * dot(y_raw, x)).unwrap_or(frame.y);
+            Plane {
+                origin: origin.into(),
+                x,
+                y,
+            }
+        };
+
+        let mut faces = Vec::with_capacity(record.faces.len());
+        let mut face_axes = Vec::with_capacity(record.faces.len());
+        let mut edge_faces = Vec::with_capacity(record.faces.len());
+
+        for (index, face) in record.faces.iter().enumerate() {
+            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+                Some([FaceOrigin::Face(src)]) => Some(*src),
+                _ => None,
+            };
+            let named = match (copy_index, src.and_then(|i| self.faces[i].as_ref())) {
+                (None, Some(old)) => {
+                    oriented_face(&body, &new_order, index, old.key.clone(), transform_plane(old.frame))?
+                }
+                (Some(c), Some(old)) => {
+                    let key = FaceKey {
+                        feature,
+                        role: format!("copy:{c}:face:{index}"),
+                    };
+                    oriented_face(&body, &new_order, index, key, transform_plane(old.frame))?
+                }
+                (Some(c), None) => {
+                    if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
+                        let key = FaceKey {
+                            feature,
+                            role: format!("copy:{c}:face:{index}"),
+                        };
+                        let axis = FaceAxis {
+                            key: key.clone(),
+                            origin: plane_origin,
+                            direction: plane_normal,
+                            planar: true,
+                            boundary: Vec::new(),
+                        };
+                        if let Some(plane) = axis.planar_face() {
+                            oriented_face(&body, &new_order, index, plane.key, plane.frame)?
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => None,
+            };
+            let axis = if let Some(named) = &named {
+                Some(FaceAxis::from(named))
+            } else if let (None, Some(old)) = (copy_index, src.and_then(|i| self.face_axes[i].as_ref())) {
+                let origin = apply_point(matrix, [old.origin.x, old.origin.y, old.origin.z]).into();
+                let dir_raw = Vec3::from(apply_vector(
+                    matrix,
+                    [old.direction.x, old.direction.y, old.direction.z],
+                ));
+                let direction = unit(dir_raw).unwrap_or(old.direction);
+                Some(FaceAxis {
+                    key: old.key.clone(),
+                    origin,
+                    direction,
+                    planar: old.planar,
+                    boundary: Vec::new(),
+                })
+            } else if let Some(c) = copy_index {
+                surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
+                    key: FaceKey {
+                        feature,
+                        role: format!("copy:{c}:axis:{role}:{index}"),
+                    },
+                    origin,
+                    direction,
+                    planar: role == "plane",
+                    boundary: Vec::new(),
+                })
+            } else {
+                None
+            };
+            let edge_face = if copy_index.is_none() {
+                src.and_then(|i| self.edge_faces[i].clone())
+            } else {
+                None
+            };
+            faces.push(named);
+            face_axes.push(axis);
+            edge_faces.push(edge_face);
+        }
+
+        clear_ambiguous_faces(&mut faces);
+        clear_ambiguous_axes(&mut face_axes);
+        populate_axis_boundaries(&record, &mut face_axes);
+
+        let signature = topology_signature(&record);
+        let (topology_faces, topology_edges) = match copy_index {
+            None => (
+                reference_topology_faces(&record, &signature, feature, Some((self, &history))),
+                reference_topology_edges(&record, &signature, feature, Some((self, &history))),
+            ),
+            Some(c) => {
+                let copy_sig = if c == 0 {
+                    signature
+                } else {
+                    format!("{signature}:{c}")
+                };
+                (
+                    reference_topology_faces(&record, &copy_sig, feature, None),
+                    reference_topology_edges(&record, &copy_sig, feature, None),
+                )
+            }
+        };
+
+        Ok(ModelBody {
+            id: new_id,
+            solid: Solid { body },
+            faces,
+            face_axes,
+            edge_faces,
+            topology_faces,
+            topology_edges,
+        })
+    }
+
+    fn move_faces(&self, step: &MoveStep, faces: &[&FaceKey]) -> Result<Option<PulledBody>, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read move target"))?;
+        let keys = self.face_keys();
+        let Some(indices) = faces
+            .iter()
+            .map(|face| keys.iter().position(|key| key.as_ref() == Some(*face)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let (body, history) = move_tool::move_faces(
+            base,
+            &order,
+            &indices,
+            step.pivot,
+            step.translation,
+            step.rotation,
+        )?;
         #[cfg(any(test, target_arch = "wasm32"))]
         let (moved_faces, face_map) = {
             let picked: HashSet<usize> = indices.iter().copied().collect();
@@ -7784,5 +8075,174 @@ mod tests {
             cpulled.body(1).unwrap().solid.volume().unwrap() > cbody.solid.volume().unwrap(),
             "pulling conical face outward should increase volume"
         );
+    }
+
+    #[test]
+    fn move_copy_body_translate_rotate_and_copy() {
+        let base_extrude = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2 {
+                        segs: vec![
+                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 20.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
+                            Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                        ],
+                    },
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+            })
+        };
+
+        // Move body: rotate 90° around Z at pivot (0, 0, 0), then translate (100, 0, 5)
+        let moved = Part::build(vec![
+            base_extrude(),
+            Step::Move(MoveStep {
+                id: 2,
+                object: MoveObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                pivot: [0.0, 0.0, 0.0],
+                translation: [100.0, 0.0, 5.0],
+                rotation: [0.0, 0.0, 90.0],
+                create_copy: false,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(moved.bodies.len(), 1);
+        let body = moved.body(1).unwrap();
+        let (min, max) = body.solid.body.bounds().unwrap();
+        // Original [0..10, 0..20, 0..10] rotated +90° Z -> [-20..0, 0..10, 0..10], + (100,0,5) -> [80..100, 0..10, 5..15]
+        assert!((min[0] - 80.0).abs() < 1e-6 && (max[0] - 100.0).abs() < 1e-6);
+        assert!((min[1] - 0.0).abs() < 1e-6 && (max[1] - 10.0).abs() < 1e-6);
+        assert!((min[2] - 5.0).abs() < 1e-6 && (max[2] - 15.0).abs() < 1e-6);
+        assert!((body.solid.volume().unwrap() - 2000.0).abs() < 1e-3);
+
+        // Copy body: creates body 2 with distinct face keys usable for face_projection
+        let copied = Part::build(vec![
+            base_extrude(),
+            Step::Move(MoveStep {
+                id: 2,
+                object: MoveObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                pivot: [5.0, 10.0, 5.0],
+                translation: [30.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                create_copy: true,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(copied.bodies.len(), 2);
+        let orig = copied.body(1).unwrap();
+        let dup = copied.body(2).unwrap();
+        let (dmin, dmax) = dup.solid.body.bounds().unwrap();
+        assert!((dmin[0] - 30.0).abs() < 1e-6 && (dmax[0] - 40.0).abs() < 1e-6);
+        let dup_face_key = dup
+            .faces
+            .iter()
+            .flatten()
+            .next()
+            .expect("copied body has named planar face")
+            .key
+            .clone();
+        assert_eq!(dup_face_key.feature, 2);
+        assert!(copied.face_projection(&dup_face_key).is_ok());
+        let orig_face_key = orig.faces.iter().flatten().next().unwrap().key.clone();
+        assert!(copied.face_projection(&orig_face_key).is_ok());
+    }
+
+    #[test]
+    fn move_copy_face_translate_and_tilt() {
+        let base = Part::build(vec![Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: Some(Region2 {
+                outer: Loop2 {
+                    segs: vec![
+                        Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
+                        Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) },
+                        Seg2::Line { a: Vec2::new(10.0, 10.0), b: Vec2::new(0.0, 10.0) },
+                        Seg2::Line { a: Vec2::new(0.0, 10.0), b: Vec2::new(0.0, 0.0) },
+                    ],
+                },
+                holes: vec![],
+            }),
+            profiles: vec![],
+            faces: vec![],
+            depth: 10.0,
+            taper_angle: 0.0,
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })])
+        .unwrap();
+        let body = base.body(1).unwrap();
+        let top_face = body
+            .faces
+            .iter()
+            .flatten()
+            .find(|face| face.frame.origin.z > 9.0)
+            .expect("top face")
+            .key
+            .clone();
+
+        // Tilt top face 45° around X at pivot (0, 0, 10) + translate +2 in Z -> volume = 10 * 10 * (12 + 5) = 1700
+        let tilted = Part::build(vec![
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2 {
+                        segs: vec![
+                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 10.0), b: Vec2::new(0.0, 10.0) },
+                            Seg2::Line { a: Vec2::new(0.0, 10.0), b: Vec2::new(0.0, 0.0) },
+                        ],
+                    },
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+            }),
+            Step::Move(MoveStep {
+                id: 2,
+                object: MoveObject::Faces,
+                bodies: vec![],
+                faces: vec![FacePick {
+                    body: 1,
+                    face: top_face,
+                }],
+                pivot: [0.0, 0.0, 10.0],
+                translation: [0.0, 0.0, 2.0],
+                rotation: [45.0, 0.0, 0.0],
+                create_copy: false,
+            }),
+        ])
+        .unwrap();
+        let vol = tilted.body(1).unwrap().solid.volume().unwrap();
+        assert!((vol - 1700.0).abs() < 1e-2, "expected ~1700, got {vol}");
     }
 }

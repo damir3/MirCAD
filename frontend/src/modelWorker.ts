@@ -269,7 +269,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'pull-preview') {
+	if (data.type === 'pull-preview' || data.type === 'move-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -278,7 +278,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				? current.part : undefined;
 			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
 			try {
-				const preview = part.preview_pull(JSON.stringify(data.step));
+				const stepJson = JSON.stringify(data.step);
+				const preview = data.type === 'move-preview' ? part.preview_move_faces(stepJson) : part.preview_pull(stepJson);
 				try {
 					const transfer: Transferable[] = [];
 					const meta = JSON.parse(preview.pull_meta()) as { body: number; movedFaces: number[]; faceMap: (number | null)[] }[];
@@ -288,7 +289,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 						movedFaces,
 						faceMap,
 					}));
-					send({ type: 'pull-preview', request, bodies }, transfer);
+					send({ type: data.type, request, bodies }, transfer);
 				} finally {
 					preview.free();
 				}
@@ -296,7 +297,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!cached) part.free();
 			}
 		} catch (error) {
-			send({ type: 'pull-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
@@ -433,7 +434,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull';
+			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);

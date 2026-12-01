@@ -346,6 +346,8 @@ export function createRevolveGizmo(
 	let currentTheme: Theme | undefined;
 	let previewSignature = '';
 	let currentRadius3D = 1;
+	let previewHeld = false;
+	let heldIsCut = false;
 	const hoveredSide: Record<1 | 2, boolean> = { 1: false, 2: false };
 
 	// Instant 60 FPS 3D Revolve Preview mesh (fill + feature edges, matching extrudeGizmo)
@@ -429,10 +431,18 @@ export function createRevolveGizmo(
 	const tempVec = new Vector3();
 
 	function applyPreviewColors(theme: Theme): void {
+		const isCut = previewHeld ? heldIsCut : Boolean(state?.isCut);
+		if (previewHeld && !isCut) {
+			previewFillMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
+			previewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
+			previewEdgeMaterial.opacity = VIEWPORT_STYLES.body.edges.opacity;
+			return;
+		}
 		const style = VIEWPORT_STYLES.previews.revolve;
-		const color = resolveColor(state?.isCut ? style.cutColor : style.color, theme);
+		const color = resolveColor(isCut ? style.cutColor : style.color, theme);
 		previewFillMaterial.color.set(color);
 		previewEdgeMaterial.color.set(color);
+		previewEdgeMaterial.opacity = style.edgeOpacity;
 	}
 
 	function setTheme(theme: Theme): void {
@@ -998,6 +1008,7 @@ export function createRevolveGizmo(
 			|| state.axisPoints[1].some((v, i) => v !== next.axisPoints[1][i]);
 		state = next && next.profiles.length ? { ...next } : undefined;
 		if (state) {
+			previewHeld = false;
 			if (geomChanged) {
 				basis = computeBasis(state.plane, state.profiles, state.axisPoints);
 				previewSignature = '';
@@ -1010,16 +1021,38 @@ export function createRevolveGizmo(
 			hoveredSide[1] = false;
 			hoveredSide[2] = false;
 			cancelDrag();
-			previewGroup.visible = false;
-			previewSignature = '';
+			if (!previewHeld) {
+				previewGroup.visible = false;
+				previewSignature = '';
+			}
 		}
 		sync();
+	}
+
+	function holdPreview(): void {
+		if (!previewGroup.visible) return;
+		previewHeld = true;
+		heldIsCut = Boolean(state?.isCut);
+		if (currentTheme) applyPreviewColors(currentTheme);
+	}
+
+	function releaseHeldPreview(): void {
+		if (!previewHeld) return;
+		previewHeld = false;
+		if (!state) {
+			previewGroup.visible = false;
+			previewSignature = '';
+		} else if (currentTheme) {
+			applyPreviewColors(currentTheme);
+		}
 	}
 
 	return {
 		setState,
 		setTheme,
 		sync,
+		holdPreview,
+		releaseHeldPreview,
 		isDragging: () => Boolean(drag),
 		hasPreview: () => previewGroup.visible,
 		getState: () => state,

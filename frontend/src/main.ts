@@ -1,20 +1,22 @@
 import './style.css';
+import { Euler, Matrix4, Vector3 } from 'three';
 import { setupGridToggle } from '../../vendor/svg-sketcher/src/ui/gridToggle';
-import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, resolveConstruction,
+import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, planeNormal, resolveConstruction,
 	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
 import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
-import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep,
+import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
 	Operation, Point3, ProfilePlane, PullFrame, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
-import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validPullDistance, validShellThickness } from './modelProtocol';
-import { coplanarPlanes, profileCentroid2D, reprojectProfile } from './extrudeGizmo';
+import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
+import { coplanarPlanes, profileCentroid2D, profilesCentroid2D, reprojectProfile } from './extrudeGizmo';
+import { VIEWPORT_STYLES } from './styles';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -100,6 +102,33 @@ const draftClearPlane = button('draft-clear-plane');
 const draftTangentChain = input('draft-tangent-chain');
 const draftAngle = input('draft-angle');
 const draftButton = button('draft');
+const moveTool = button('move-tool');
+const moveSettings = element<HTMLFormElement>('move-settings');
+const moveObjectSelect = select('move-object');
+const movePickSelection = button('move-pick-selection');
+const moveClearSelection = button('move-clear-selection');
+const moveTypeSelect = select('move-type');
+const movePivotRow = element('move-pivot-row');
+const movePickPivot = button('move-pick-pivot');
+const moveResetPivot = button('move-reset-pivot');
+const moveOriginRow = element('move-origin-row');
+const movePickOrigin = button('move-pick-origin');
+const moveClearOrigin = button('move-clear-origin');
+const moveTargetRow = element('move-target-row');
+const movePickTarget = button('move-pick-target');
+const moveClearTarget = button('move-clear-target');
+const moveDx = input('move-dx');
+const moveDy = input('move-dy');
+const moveDz = input('move-dz');
+const movePx = input('move-px');
+const movePy = input('move-py');
+const movePz = input('move-pz');
+const moveRx = input('move-rx');
+const moveRy = input('move-ry');
+const moveRz = input('move-rz');
+const moveCopyRow = element('move-copy-row');
+const moveCopy = input('move-copy');
+const moveButton = button('move');
 const shellTool = button('shell-tool');
 const shellSettings = element<HTMLFormElement>('shell-settings');
 const shellDirection = select('shell-direction');
@@ -210,7 +239,6 @@ try {
 		pickSketchTarget,
 		pickProfileTarget,
 		pickRevolveAxis,
-		handleExtrudeDistance,
 		handleExtrudeTaper,
 		handleRevolveAngle,
 		pickFilletEdge,
@@ -221,11 +249,15 @@ try {
 		(target, mode) => {
 			if (mode === 'pull') pickPullFace(target);
 			else if (mode === 'shell') pickShellFace(target);
+			else if (mode === 'moveFace') pickMoveFace(target);
 			else pickDraftFace(target);
 		},
 		handleShellChange,
 		handleDraftAngle,
 		pickDraftNeutral,
+		handleTransformChange,
+		pickMoveBody,
+		pickMovePoint,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -278,7 +310,8 @@ const missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an 
 const missingDraftFace = 'A draft face or neutral plane is missing or ambiguous. Select it again.';
 const missingShellFace = 'The shell face is missing or ambiguous. Select a face again.';
 const missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'combine' | 'sketch' | 'construct' = 'select';
+const missingMoveFace = 'A move face is missing or ambiguous. Select it again.';
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'combine' | 'sketch' | 'construct' = 'select';
 let sceneSelection: readonly BodyPick[] = [];
 const primaryScenePick = () => sceneSelection.at(-1);
 let selectedRegions: SketchRegionSelection | undefined;
@@ -363,6 +396,23 @@ let draftWanted: { request: number; key: string; step: DraftStep } | undefined;
 let draftReady: DraftStep | undefined;
 let draftPreviewInFlight = false;
 let draftPreviewTimer: number | undefined;
+type MovePickSlot = 'selection' | 'pivot' | 'origin' | 'target';
+let moveEdit: {
+	feature?: MoveFeature;
+	object: MoveObject;
+	bodies: number[];
+	faces: FacePick[];
+	moveType: MoveType;
+	pivot: Point3;
+	customPivot: boolean;
+	originPoint?: Point3;
+	targetPoint?: Point3;
+	pickSlot: MovePickSlot;
+} | undefined;
+let movePreviewWanted: { request: number; key: string; step: MoveStep } | undefined;
+let movePreviewReady: MoveStep | undefined;
+let movePreviewInFlight = false;
+let movePreviewTimer: number | undefined;
 let shellFeature: ShellFeature | undefined;
 let shellTarget: number | undefined;
 let shellFaces: FaceKey[] = [];
@@ -378,7 +428,7 @@ let pullPreviewWanted: { request: number; key: string; feature: PullFeature } | 
 let pullPreviewTimer: number | undefined;
 let pullPreviewInFlight = false;
 let pullPreviewReady: PullFeature | undefined;
-let facePreviewHold = false;
+let previewHold = false;
 let pullFrame: PullFrame | undefined;
 let pullFrameKey = '';
 let pullFrameRequest = 0;
@@ -450,6 +500,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
+	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
@@ -776,7 +827,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'combine' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'combine' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -919,6 +970,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'pull') return pullFeature?.id;
 	if (tool === 'shell') return shellFeature?.id;
 	if (tool === 'draft') return draftEdit?.feature?.id;
+	if (tool === 'move') return moveEdit?.feature?.id;
 	if (tool === 'combine') return combineDraft?.feature?.id;
 	return currentUnion?.id;
 }
@@ -943,6 +995,7 @@ function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'pull') return tool === 'pull' && pullFeature === feature;
 	if (feature.kind === 'shell') return tool === 'shell' && shellFeature === feature;
 	if (feature.kind === 'draft') return tool === 'draft' && draftEdit?.feature === feature;
+	if (feature.kind === 'move') return tool === 'move' && moveEdit?.feature === feature;
 	if (feature.kind === 'combine') return tool === 'combine' && combineDraft?.feature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -971,6 +1024,8 @@ function editFeature(feature: Feature): void {
 		beginShell(feature);
 	} else if (feature.kind === 'draft') {
 		beginDraft(feature);
+	} else if (feature.kind === 'move') {
+		beginMove(feature);
 	} else if (feature.kind === 'combine') {
 		beginCombine(feature);
 	} else {
@@ -1125,6 +1180,53 @@ function refreshConstruction(): void {
 		error.textContent = errors[draft.mode] ?? 'Check the reference and parameter values.';
 	}
 	view?.setConstruction(items, result, draft?.mode === 'midplane' ? 'midplane' : pickMode, references, excluded, acceptConstructionInput, dragConstruction);
+	if (draft?.mode === 'spacePoint' && result?.geometry.kind === 'point') {
+		view?.setTransformGizmo({
+			origin: result.geometry.point,
+			translation: [draft.values[0] ?? 0, draft.values[1] ?? 0, draft.values[2] ?? 0],
+			rotation: [0, 0, 0],
+			translateAxes: ['x', 'y', 'z'],
+			translatePlanes: ['xy', 'yz', 'xz'],
+			rotateAxes: [],
+		});
+	} else if ((draft?.mode === 'offsetPlane' || draft?.mode === 'angledPlane') && result?.geometry.kind === 'plane') {
+		const { plane } = result.geometry;
+		const offsetIndex = draft.mode === 'angledPlane' ? 1 : 0;
+		view?.setTransformGizmo({
+			origin: plane.origin,
+			axes: { x: plane.x_dir, y: plane.y_dir, z: planeNormal(plane).toArray() },
+			translation: [0, 0, draft.values[offsetIndex] ?? 0],
+			rotation: [0, 0, 0],
+			translateAxes: ['z'],
+			translatePlanes: [],
+			rotateAxes: [],
+			axisLabels: ['', '', ''],
+			axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
+			arrowAnchor: 'tail',
+		});
+	} else if (draft?.mode === 'vertexPoint' && result?.geometry.kind === 'point') {
+		const anchor = draft.inputs[0] ? resolver.resolvePoint(draft.inputs[0]) : undefined;
+		if (anchor) {
+			const normal = anchor.normal.toArray();
+			const frame = planeFromNormal(result.geometry.point, normal);
+			view?.setTransformGizmo({
+				origin: result.geometry.point,
+				axes: { x: frame.x_dir, y: frame.y_dir, z: normal },
+				translation: [0, 0, draft.values[0] ?? 0],
+				rotation: [0, 0, 0],
+				translateAxes: ['z'],
+				translatePlanes: [],
+				rotateAxes: [],
+				axisLabels: ['', '', ''],
+				axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
+				arrowAnchor: 'tail',
+			});
+		} else if (tool !== 'move' && tool !== 'extrude') {
+			view?.setTransformGizmo(undefined);
+		}
+	} else if (tool !== 'move' && tool !== 'extrude') {
+		view?.setTransformGizmo(undefined);
+	}
 }
 
 function dragConstruction(index: number, amount: number, start: boolean): void {
@@ -1565,6 +1667,20 @@ function selectTreeTarget(target: TreeTarget): void {
 		pickCombineBody(target.id);
 		return;
 	}
+	if (tool === 'move' && moveEdit) {
+		if (target.kind === 'body' && moveEdit.object === 'bodies' && moveEdit.pickSlot === 'selection') {
+			pickMoveBody({ body: target.id });
+			return;
+		}
+		if (target.kind === 'construction' && moveEdit.pickSlot !== 'selection') {
+			const entry = constructionEntry(target.id);
+			const geom = entry && constructionResolver().item(entry.id)?.geometry;
+			if (geom?.kind === 'point') {
+				pickMovePoint(geom.point);
+				return;
+			}
+		}
+	}
 	if (target.kind === 'construction') {
 		const entry = constructionEntry(target.id);
 		if (tool === 'sketch') {
@@ -1909,7 +2025,7 @@ function updateFeatureTree(): void {
 		const editing = featureEditing(feature);
 		const blocked = blockedFeatures.get(feature.id)
 			?? (kernelBlockedFillets.includes(feature.id)
-				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : feature.kind === 'draft' ? missingDraftFace : missingFilletEdge)
+				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : feature.kind === 'draft' ? missingDraftFace : feature.kind === 'move' ? missingMoveFace : missingFilletEdge)
 				: undefined);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 		const editAction: TreeEditAction = {
@@ -1932,6 +2048,15 @@ function updateFeatureTree(): void {
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'draft') {
 			entry = treeItem(label, 'draft', selected, status ?? `${number.format(feature.angle)}°`, editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'move') {
+			const dist = Math.hypot(...feature.translation);
+			const maxRot = Math.max(...feature.rotation.map(Math.abs));
+			const parts: string[] = [];
+			if (dist >= 1e-6) parts.push(`${number.format(dist)} mm`);
+			if (maxRot >= 1e-6) parts.push(`${number.format(maxRot)}°`);
+			if (feature.createCopy) parts.push('Copy');
+			entry = treeItem(label, 'move', selected, status ?? (parts.join(' · ') || undefined), editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'shell') {
 			const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
@@ -1969,6 +2094,7 @@ function syncExtrudeGizmo(): void {
 	if (!view) return;
 	if (tool !== 'extrude' || !profileSelection.length || opening) {
 		view.setExtrudeGizmo(undefined);
+		if (tool !== 'move' && tool !== 'construct') view.setTransformGizmo(undefined);
 		return;
 	}
 	const basePlane = profileSelection[0].plane;
@@ -1982,18 +2108,52 @@ function syncExtrudeGizmo(): void {
 		const match = findBodyPickForFace(item.face);
 		return match ? [match] : [];
 	});
+	const isCut = operation.value === 'cut';
 	view.setExtrudeGizmo({
 		plane: basePlane,
 		profiles,
 		signedDistance: extrudeSignedDistance,
 		taperAngle: extrudeTaperAngle,
-		isCut: operation.value === 'cut',
+		isCut,
 		selectedProfiles,
 		selectedFaces,
 	});
+	const [cu, cv] = profilesCentroid2D(profiles);
+	const { origin, x_dir: x, y_dir: y } = basePlane;
+	const normal = planeNormal(basePlane);
+	const arrowOrigin: Point3 = [
+		origin[0] + cu * x[0] + cv * y[0] + normal.x * extrudeSignedDistance,
+		origin[1] + cu * x[1] + cv * y[1] + normal.y * extrudeSignedDistance,
+		origin[2] + cu * x[2] + cv * y[2] + normal.z * extrudeSignedDistance,
+	];
+	view.setTransformGizmo({
+		origin: arrowOrigin,
+		axes: { x, y, z: normal.toArray() },
+		translation: [0, 0, extrudeSignedDistance],
+		rotation: [0, 0, 0],
+		translateAxes: ['z'],
+		translatePlanes: [],
+		rotateAxes: [],
+		axisLabels: ['', '', ''],
+		axisColors: { z: isCut ? VIEWPORT_STYLES.gizmos.arrow.cutColor : VIEWPORT_STYLES.gizmos.arrow.color },
+		flipNegativeAxes: true,
+		arrowAnchor: 'tail',
+	});
+}
+
+function holdToolPreview(kind: ToolPreviewKind, options?: { hiddenTools?: readonly number[] }): void {
+	previewHold = true;
+	view?.holdToolPreview(kind, options);
+}
+
+function clearPreviewHold(rerender = false): void {
+	if (!previewHold) return;
+	previewHold = false;
+	view?.releaseHeldPreviews(rerender);
 }
 
 function updateInspector(rebuildFeatures = true): void {
+	if (tool !== 'select' && previewHold) clearPreviewHold(false);
 	if (selectedConstructionId !== undefined && !constructionEntry(selectedConstructionId)) selectedConstructionId = undefined;
 	const constructing = tool === 'construct';
 	if (!constructing) constructionDraft = undefined;
@@ -2010,7 +2170,7 @@ function updateInspector(rebuildFeatures = true): void {
 	}
 	const sketch = currentSketch();
 	for (const control of [newSketch, newDocument, sample, open]) control.disabled = !editorReady || Boolean(opening);
-	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = !editorReady || Boolean(opening);
+	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = moveTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
 	const lofting = tool === 'loft';
@@ -2020,11 +2180,13 @@ function updateInspector(rebuildFeatures = true): void {
 	const pulling = tool === 'pull';
 	const shelling = tool === 'shell';
 	const drafting = tool === 'draft';
+	const moving = tool === 'move';
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	pullSettings.hidden = !pulling;
 	shellSettings.hidden = !shelling;
 	draftSettings.hidden = !drafting;
+	moveSettings.hidden = !moving;
 	revolutionSettings.hidden = !revolving;
 	loftSettings.hidden = !lofting;
 	sweepSettings.hidden = !sweeping;
@@ -2048,11 +2210,14 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [combineTool, combining], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [combineTool, combining], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : combining ? 'combine' : 'select';
+	const movePickMode: ViewportPickMode = moveEdit && moveEdit.pickSlot !== 'selection'
+		? 'movePoint'
+		: moveEdit?.object === 'faces' ? 'moveFace' : 'moveBody';
+	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -2066,7 +2231,11 @@ function updateInspector(rebuildFeatures = true): void {
 			|| !state?.regions[selectedRegions] || !sketch || !sketchPlaneFrame(sketch)) selectedRegions = undefined;
 	}
 	view?.setEdgeSelection(tool === 'fillet' ? filletEdges : tool === 'chamfer' ? chamferEdges : selectedEdges);
-	const picks = combining && combineDraft?.target !== undefined ? [{ body: combineDraft.target }] : sceneSelection;
+	const picks = combining && combineDraft?.target !== undefined
+		? [{ body: combineDraft.target }]
+		: moving && moveEdit?.object === 'bodies'
+			? moveEdit.bodies.map(body => ({ body }))
+			: sceneSelection;
 	view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? selectedRegions : undefined,
 		pickMode === 'select' ? selectedSketchLine : undefined);
 	syncCombine();
@@ -2080,6 +2249,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncPull();
 	syncShell();
 	syncDraft();
+	syncMove();
 	refreshConstruction();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
@@ -2301,9 +2471,9 @@ function handleExtrudeDistance(signedDistance: number, _commit: boolean): void {
 		const autoOp: Operation = signedDistance < 0 ? 'cut' : 'join';
 		if (operation.value !== autoOp) {
 			operation.value = autoOp;
-			syncExtrudeGizmo();
 		}
 	}
+	syncExtrudeGizmo();
 	updateExtrudeButton();
 }
 
@@ -2414,7 +2584,7 @@ function pickCombineBody(id: number): void {
 function syncCombinePreview(step?: CombineStep): void {
 	if (!step) {
 		combinePreview = undefined;
-		view?.setCombinePreview();
+		if (!previewHold) view?.setCombinePreview();
 		return;
 	}
 	const key = JSON.stringify([revision, step]);
@@ -2488,6 +2658,10 @@ function applyCombine(): void {
 		if (existing) Object.assign(existing, feature);
 		else project.features.push(feature);
 		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) {
+		holdToolPreview('combine', { hiddenTools: feature.keepTools ? [] : feature.tools });
 	}
 	selectedFeatureId = feature.id;
 	tool = 'select';
@@ -2673,7 +2847,7 @@ function syncRevolve(immediatePreview = false): void {
 	const active = tool === 'revolve' && !opening;
 	if (!active) {
 		view?.setRevolveGizmo(undefined);
-		if (previewKey) view?.setRevolvePreview(undefined);
+		if (previewKey && !previewHold) view?.setRevolvePreview(undefined);
 		if (previewKey || revolveAxis || revolveFeatureId !== undefined || pickingAxis) view?.setRevolveSelection([], []);
 		if (previewKey) previewRequest++;
 		window.clearTimeout(previewTimer);
@@ -2835,6 +3009,7 @@ function applyRevolve(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('revolve');
 	tool = 'select';
 	revolveFeatureId = undefined;
 	profileSelection = [];
@@ -3015,7 +3190,7 @@ function dispatchLoftPreview(payload: { request: number; steps: ModelStep[]; ste
 function syncLoft(immediatePreview = false): void {
 	const active = tool === 'loft' && !opening;
 	if (!active) {
-		if (loftPreviewKey || loftPreviewMesh) view?.setLoftPreview(undefined, false);
+		if ((loftPreviewKey || loftPreviewMesh) && !previewHold) view?.setLoftPreview(undefined, false);
 		if (loftSelectionActive) {
 			view?.setLoftSelection([], []);
 			loftSelectionActive = false;
@@ -3134,6 +3309,7 @@ function applyLoft(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('loft');
 	tool = 'select';
 	loftFeatureId = undefined;
 	profileSelection = [];
@@ -3272,7 +3448,7 @@ function dispatchSweepPreview(payload: { request: number; steps: ModelStep[]; st
 function syncSweep(immediatePreview = false): void {
 	const active = tool === 'sweep' && !opening;
 	if (!active) {
-		if (sweepPreviewKey || sweepPreviewMesh) view?.setSweepPreview(undefined, false);
+		if ((sweepPreviewKey || sweepPreviewMesh) && !previewHold) view?.setSweepPreview(undefined, false);
 		if (sweepSelectionActive) {
 			view?.setSweepSelection([], [], [], [], []);
 			sweepSelectionActive = false;
@@ -3453,6 +3629,7 @@ function applySweep(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('sweep');
 	tool = 'select';
 	sweepFeatureId = undefined;
 	profileSelection = [];
@@ -3587,7 +3764,7 @@ function syncFillet(immediatePreview = false): void {
 		filletPreviewWanted = filletPreviewReady = undefined;
 		filletTangentCount = 0;
 		if (key === undefined) {
-			if (tool !== 'chamfer') view?.setFilletPreview();
+			if (!previewHold && tool !== 'chamfer') view?.setFilletPreview();
 			if (usable) show('Enter valid fillet dimensions.', true);
 			else if (ready) show(filletEdges.length ? missingFilletEdge : 'Select edges to fillet.', Boolean(filletEdges.length));
 		} else {
@@ -3653,6 +3830,7 @@ function applyFillet(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('fillet');
 	tool = 'select';
 	selectedEdges = filletEdges = [];
 	filletFeature = undefined;
@@ -3757,7 +3935,7 @@ function syncChamfer(immediatePreview = false): void {
 		chamferPreviewWanted = chamferPreviewReady = undefined;
 		chamferTangentCount = 0;
 		if (key === undefined) {
-			if (tool !== 'fillet') view?.setFilletPreview();
+			if (!previewHold && tool !== 'fillet') view?.setFilletPreview();
 			if (usable) show('Enter valid chamfer dimensions.', true);
 			else if (ready) show(chamferEdges.length ? missingChamferEdge : 'Select edges to chamfer.', Boolean(chamferEdges.length));
 		} else {
@@ -3826,6 +4004,7 @@ function applyChamfer(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('fillet');
 	tool = 'select';
 	selectedEdges = chamferEdges = [];
 	chamferFeature = undefined;
@@ -3868,7 +4047,7 @@ function beginPull(feature?: PullFeature): void {
 	profileSelection = [];
 	sceneSelection = [];
 	tool = 'pull';
-	facePreviewHold = false;
+	clearPreviewHold(false);
 	pullFeature = feature;
 	pullFaces = [...(feature?.faces ?? preselected)];
 	pullSettings.reset();
@@ -3926,7 +4105,7 @@ function syncPull(immediatePreview = false): void {
 		pullPreviewTimer = undefined;
 		pullPreviewWanted = pullPreviewReady = undefined;
 		if (key === undefined) {
-			if (!facePreviewHold) view?.setFaceToolPreview('pull');
+			if (!previewHold) view?.setFaceToolPreview('pull');
 			if (usable) show(distance === 0 ? 'Drag the 3D arrow or enter a pull distance.' : 'Enter a valid pull distance.', distance !== 0);
 			else if (ready) show(pullFaces.length ? missingPullFace : 'Select faces to pull.', Boolean(pullFaces.length));
 		} else {
@@ -3953,7 +4132,7 @@ function syncPull(immediatePreview = false): void {
 	}
 	if (!active) {
 		pullFeature = undefined;
-		if (!facePreviewHold) view?.setFaceToolPreview('pull');
+		if (!previewHold) view?.setFaceToolPreview('pull');
 		return;
 	}
 	pullButton.disabled = !pullPreviewReady;
@@ -3995,10 +4174,7 @@ function applyPull(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
-	if (changed || wasRolledBack) {
-		facePreviewHold = true;
-		view?.holdFaceToolPreview();
-	}
+	if (changed || wasRolledBack) holdToolPreview('faceTool');
 	tool = 'select';
 	pullFaces = [];
 	pullFeature = undefined;
@@ -4070,7 +4246,7 @@ function syncShell(immediate = false): void {
 	if (selectionKey !== shellSelectionKey) {
 		shellSelectionKey = selectionKey;
 		shellPreview = undefined;
-		if (!facePreviewHold) view?.setFaceToolPreview('shell');
+		if (!previewHold) view?.setFaceToolPreview('shell');
 	}
 	const key = usable && valid ? JSON.stringify([selectionKey, insideThickness, outsideThickness]) : undefined;
 	if (key !== shellWanted?.key) {
@@ -4179,10 +4355,7 @@ function applyShell(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
-	if (changed || wasRolledBack) {
-		facePreviewHold = true;
-		view?.holdFaceToolPreview();
-	}
+	if (changed || wasRolledBack) holdToolPreview('faceTool');
 	tool = 'select';
 	selectedFeatureId = updated.id;
 	updateInspector();
@@ -4284,7 +4457,7 @@ function syncDraft(immediate = false): void {
 	if (selectionKey !== draftSelectionKey) {
 		draftSelectionKey = selectionKey;
 		draftFrame = draftTangentFaces = undefined;
-		if (!facePreviewHold) view?.setFaceToolPreview('draft');
+		if (!previewHold) view?.setFaceToolPreview('draft');
 	}
 	// Resolve the hinge at zero even when the angle field is empty or invalid.
 	const previewAngle = valid ? angle : 0;
@@ -4387,9 +4560,529 @@ function applyDraft(): void {
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('faceTool');
+	tool = 'select';
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
+}
+
+function roundCoord(value: number): number {
+	const rounded = Math.round(value * 1000) / 1000;
+	return Object.is(rounded, -0) || Math.abs(rounded) < 1e-9 ? 0 : rounded;
+}
+
+function formatPoint3(p: Point3): string {
+	return `${number.format(p[0])}, ${number.format(p[1])}, ${number.format(p[2])}`;
+}
+
+function setMoveVectorInputs(inputs: readonly [HTMLInputElement, HTMLInputElement, HTMLInputElement], values: Point3): void {
+	inputs[0].value = String(roundCoord(values[0]));
+	inputs[1].value = String(roundCoord(values[1]));
+	inputs[2].value = String(roundCoord(values[2]));
+}
+
+function beginMove(feature?: MoveFeature): void {
+	if (!editorReady || opening || (tool === 'move' && moveEdit?.feature === feature)) return;
+	let object: MoveObject = feature?.object ?? 'bodies';
+	let selectedBodies: number[] = [];
+	let selectedFaces: FacePick[] = [];
+	let pivot: Point3 = [0, 0, 0];
+	let customPivot = Boolean(feature);
+	if (feature) {
+		selectedBodies = [...feature.bodies];
+		selectedFaces = feature.faces.map(pick => ({ body: pick.body, face: { ...pick.face } }));
+		pivot = [...feature.pivot];
+	} else {
+		const bodySet = new Set<number>();
+		for (const pick of sceneSelection) bodySet.add(pick.body);
+		selectedBodies = [...bodySet];
+		const lastPick = sceneSelection.at(-1);
+		if (lastPick) {
+			pivot = (lastPick.face !== undefined ? view?.faceCenter(lastPick) : undefined)
+				?? view?.bodyCenter(lastPick.body) ?? [0, 0, 0];
+		}
+	}
+	const moveType: MoveType = feature?.moveType ?? 'free';
+	const originPoint: Point3 | undefined = feature?.originPoint ? [...feature.originPoint] : undefined;
+	const targetPoint: Point3 | undefined = feature?.targetPoint ? [...feature.targetPoint] : undefined;
+	moveEdit = {
+		feature,
+		object,
+		bodies: selectedBodies,
+		faces: selectedFaces,
+		moveType,
+		pivot,
+		customPivot,
+		originPoint,
+		targetPoint,
+		pickSlot: 'selection',
+	};
+	profileRequestSeq++;
+	currentUnion = undefined;
+	currentId = undefined;
+	selectedFeatureId = feature?.id;
+	profileSelection = [];
+	sceneSelection = [];
+	tool = 'move';
+	moveSettings.reset();
+	moveObjectSelect.value = object;
+	moveTypeSelect.value = moveType;
+	moveCopy.checked = feature?.createCopy ?? false;
+	const tr: Point3 = feature ? feature.translation : [0, 0, 0];
+	const rot: Point3 = feature ? feature.rotation : [0, 0, 0];
+	setMoveVectorInputs([moveDx, moveDy, moveDz], tr);
+	setMoveVectorInputs([moveRx, moveRy, moveRz], rot);
+	const posBase = originPoint ?? pivot;
+	setMoveVectorInputs([movePx, movePy, movePz], [posBase[0] + tr[0], posBase[1] + tr[1], posBase[2] + tr[2]]);
+	updateInspector();
+}
+
+function moveBaseReady(): boolean {
+	return tool === 'move' && !opening && filletBaseRevision === revision
+		&& rolledBackFeatureId === moveEdit?.feature?.id;
+}
+
+function defaultMovePivot(edit: NonNullable<typeof moveEdit>): Point3 {
+	if (edit.object === 'faces') {
+		const lastFace = edit.faces.at(-1);
+		const resolved = lastFace ? resolveFacePicks([lastFace])[0] : undefined;
+		return (resolved ? view?.faceCenter(resolved) : undefined) ?? [0, 0, 0];
+	}
+	const lastBody = edit.bodies.at(-1);
+	return (lastBody !== undefined ? view?.bodyCenter(lastBody) : undefined) ?? [0, 0, 0];
+}
+
+function pickMoveBody(pick: BodyPick): void {
+	const edit = moveEdit;
+	if (!edit || !moveBaseReady() || edit.object !== 'bodies' || edit.pickSlot !== 'selection') return;
+	const exists = edit.bodies.includes(pick.body);
+	edit.bodies = exists ? edit.bodies.filter(id => id !== pick.body) : [...edit.bodies, pick.body];
+	if (!edit.customPivot) {
+		if (!exists) {
+			edit.pivot = (pick.face !== undefined ? view?.faceCenter(pick) : undefined)
+				?? view?.bodyCenter(pick.body) ?? [0, 0, 0];
+		} else {
+			edit.pivot = defaultMovePivot(edit);
+		}
+	}
+	updateInspector();
+}
+
+function pickMoveFace(target: BodyPick): void {
+	const edit = moveEdit;
+	if (!edit || !moveBaseReady() || edit.object !== 'faces' || edit.pickSlot !== 'selection' || target.face === undefined) return;
+	const face = bodies.find(body => body.id === target.body)?.faceKeys[target.face];
+	if (!face) return;
+	const pick: FacePick = { body: target.body, face };
+	const exists = edit.faces.some(other => sameFacePick(other, pick));
+	edit.faces = exists ? edit.faces.filter(other => !sameFacePick(other, pick)) : [...edit.faces, pick];
+	if (!edit.customPivot) {
+		if (!exists) {
+			edit.pivot = view?.faceCenter(target) ?? [0, 0, 0];
+		} else {
+			edit.pivot = defaultMovePivot(edit);
+		}
+	}
+	updateInspector();
+}
+
+function pickMovePoint(point: Point3): void {
+	const edit = moveEdit;
+	if (!edit || !moveBaseReady() || edit.pickSlot === 'selection') return;
+	const clean: Point3 = [roundCoord(point[0]), roundCoord(point[1]), roundCoord(point[2])];
+	if (edit.pickSlot === 'pivot') {
+		const { pivot: curPivot, translation, rotation, valid } = readMoveTransform(edit);
+		if (valid && edit.object === 'bodies' && hasMoveMotion(translation, rotation)) {
+			// Map the clicked point back to the body's source frame and update translation so the moved body stays in place
+			// while the gizmo lands exactly on the picked point.
+			const rad = Math.PI / 180;
+			const rotMat = new Matrix4().makeRotationFromEuler(new Euler(rotation[0] * rad, rotation[1] * rad, rotation[2] * rad, 'ZYX'));
+			const invRot = rotMat.clone().transpose();
+			const rel = new Vector3(
+				clean[0] - curPivot[0] - translation[0],
+				clean[1] - curPivot[1] - translation[1],
+				clean[2] - curPivot[2] - translation[2],
+			).applyMatrix4(invRot);
+			const nextPivot: Point3 = [
+				roundCoord(curPivot[0] + rel.x),
+				roundCoord(curPivot[1] + rel.y),
+				roundCoord(curPivot[2] + rel.z),
+			];
+			edit.pivot = nextPivot;
+			if (edit.moveType !== 'rotate') {
+				setMoveVectorInputs([moveDx, moveDy, moveDz], [
+					clean[0] - nextPivot[0],
+					clean[1] - nextPivot[1],
+					clean[2] - nextPivot[2],
+				]);
+			}
+		} else {
+			edit.pivot = clean;
+		}
+		edit.customPivot = true;
+		edit.pickSlot = 'selection';
+	} else if (edit.pickSlot === 'origin') {
+		edit.originPoint = clean;
+		edit.pivot = clean;
+		edit.customPivot = true;
+		if (edit.moveType === 'point_to_point') {
+			if (edit.targetPoint) {
+				setMoveVectorInputs([moveDx, moveDy, moveDz], [
+					edit.targetPoint[0] - clean[0],
+					edit.targetPoint[1] - clean[1],
+					edit.targetPoint[2] - clean[2],
+				]);
+				edit.pickSlot = 'selection';
+			} else {
+				edit.pickSlot = 'target';
+			}
+		} else if (edit.moveType === 'point_to_position') {
+			setMoveVectorInputs([movePx, movePy, movePz], clean);
+			edit.pickSlot = 'selection';
+		} else {
+			edit.pickSlot = 'selection';
+		}
+	} else if (edit.pickSlot === 'target') {
+		edit.targetPoint = clean;
+		if (edit.originPoint) {
+			setMoveVectorInputs([moveDx, moveDy, moveDz], [
+				clean[0] - edit.originPoint[0],
+				clean[1] - edit.originPoint[1],
+				clean[2] - edit.originPoint[2],
+			]);
+		}
+		edit.pickSlot = 'selection';
+	}
+	updateInspector();
+}
+
+function handleTransformChange(
+	next: { translation: [number, number, number]; rotation: [number, number, number] },
+	commit: boolean,
+): void {
+	if (tool === 'extrude') {
+		handleExtrudeDistance(next.translation[2], commit);
+		return;
+	}
+	if (tool === 'construct' && constructionDraft) {
+		if (constructionDraft.mode === 'spacePoint') {
+			for (let i = 0; i < 3; i++) {
+				const value = roundCoord(next.translation[i]);
+				constructionDraft.values[i] = value;
+				input(`construction-value-${i}`).value = String(value);
+			}
+			refreshConstruction();
+			return;
+		}
+		if (constructionDraft.mode === 'offsetPlane' || constructionDraft.mode === 'angledPlane' || constructionDraft.mode === 'vertexPoint') {
+			const idx = constructionDraft.mode === 'angledPlane' ? 1 : 0;
+			const value = roundCoord(next.translation[2]);
+			constructionDraft.values[idx] = value;
+			input(`construction-value-${idx}`).value = String(value);
+			refreshConstruction();
+			return;
+		}
+	}
+	if (tool !== 'move' || !moveEdit) return;
+	const edit = moveEdit;
+	if (edit.moveType === 'point_to_position' && edit.originPoint) {
+		setMoveVectorInputs([movePx, movePy, movePz], [
+			edit.originPoint[0] + next.translation[0],
+			edit.originPoint[1] + next.translation[1],
+			edit.originPoint[2] + next.translation[2],
+		]);
+	} else {
+		if (edit.moveType !== 'rotate') {
+			setMoveVectorInputs([moveDx, moveDy, moveDz], next.translation);
+		}
+		if (edit.moveType === 'free' || edit.moveType === 'rotate') {
+			setMoveVectorInputs([moveRx, moveRy, moveRz], next.rotation);
+		}
+	}
+	syncMove(commit);
+}
+
+function dispatchMovePreview(): void {
+	if (!movePreviewWanted || movePreviewInFlight || movePreviewTimer !== undefined) return;
+	const { request, step } = movePreviewWanted;
+	movePreviewInFlight = true;
+	workerSend({ type: 'move-preview', request, steps: builtSteps, step });
+}
+
+function readMoveTransform(edit: NonNullable<typeof moveEdit>): {
+	pivot: Point3;
+	translation: [number, number, number];
+	rotation: [number, number, number];
+	valid: boolean;
+} {
+	const type = edit.moveType;
+	const pivot: Point3 = (type === 'point_to_point' || type === 'point_to_position') && edit.originPoint
+		? edit.originPoint
+		: edit.pivot;
+	let translation: [number, number, number] = [0, 0, 0];
+	let rotation: [number, number, number] = [0, 0, 0];
+	let valid = true;
+	if (type === 'point_to_position') {
+		const px = movePx.valueAsNumber, py = movePy.valueAsNumber, pz = movePz.valueAsNumber;
+		if (!edit.originPoint || !Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) {
+			valid = false;
+		} else {
+			translation = [roundCoord(px - edit.originPoint[0]), roundCoord(py - edit.originPoint[1]), roundCoord(pz - edit.originPoint[2])];
+		}
+	} else if (type !== 'rotate') {
+		const dx = moveDx.valueAsNumber, dy = moveDy.valueAsNumber, dz = moveDz.valueAsNumber;
+		if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) valid = false;
+		else translation = [dx, dy, dz];
+	}
+	if (type === 'free' || type === 'rotate') {
+		const rx = moveRx.valueAsNumber, ry = moveRy.valueAsNumber, rz = moveRz.valueAsNumber;
+		if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) valid = false;
+		else rotation = [rx, ry, rz];
+	}
+	if (valid && (!validMoveVector(translation, 1e6) || !validMoveVector(rotation, 36_000))) valid = false;
+	return { pivot, translation, rotation, valid };
+}
+
+function syncMove(immediate = false): void {
+	const edit = tool === 'move' && !opening ? moveEdit : undefined;
+	if (!edit && !moveEdit) return;
+	if (!edit) {
+		moveEdit = undefined;
+		window.clearTimeout(movePreviewTimer);
+		movePreviewTimer = undefined;
+		movePreviewWanted = movePreviewReady = undefined;
+		if (tool !== 'extrude' && tool !== 'construct') view?.setTransformGizmo(undefined);
+		if (!previewHold) view?.setMoveBodyPreview(undefined);
+		view?.setMovePointOverlay();
+		view?.setFaceToolSelection('moveFace', []);
+		if (!previewHold) view?.setFaceToolPreview('moveFace');
+		return;
+	}
+
+	const ready = moveBaseReady();
+	const { object, moveType } = edit;
+	const createCopy = object === 'bodies' && moveCopy.checked;
+	const bodyIds = new Set(bodies.map(b => b.id));
+	const missingBodies = ready && object === 'bodies' && edit.bodies.some(id => !bodyIds.has(id));
+	const missingFaces = ready && object === 'faces' && edit.faces.some(ref => !hasFace(ref));
+	const hasSelection = object === 'bodies' ? edit.bodies.length > 0 : edit.faces.length > 0;
+	const { pivot, translation, rotation, valid } = readMoveTransform(edit);
+	const moving = hasMoveMotion(translation, rotation);
+	const pointsReady = moveType === 'point_to_point'
+		? Boolean(edit.originPoint && edit.targetPoint)
+		: moveType === 'point_to_position'
+			? Boolean(edit.originPoint)
+			: true;
+
+	// Update inspector row visibility
+	movePivotRow.hidden = moveType === 'point_to_point' || moveType === 'point_to_position';
+	moveOriginRow.hidden = moveType !== 'point_to_point' && moveType !== 'point_to_position';
+	moveTargetRow.hidden = moveType !== 'point_to_point';
+	moveCopyRow.hidden = object !== 'bodies';
+	const showDistance = moveType === 'free' || moveType === 'translate' || moveType === 'point_to_point';
+	const showPosition = moveType === 'point_to_position';
+	const showAngle = moveType === 'free' || moveType === 'rotate';
+	for (const row of Array.from(moveSettings.querySelectorAll<HTMLElement>('[data-move-field="distance"]'))) row.hidden = !showDistance;
+	for (const row of Array.from(moveSettings.querySelectorAll<HTMLElement>('[data-move-field="position"]'))) row.hidden = !showPosition;
+	for (const row of Array.from(moveSettings.querySelectorAll<HTMLElement>('[data-move-field="angle"]'))) row.hidden = !showAngle;
+
+	// Selection & point button labels
+	const selCount = object === 'bodies' ? edit.bodies.length : edit.faces.length;
+	movePickSelection.textContent = selCount
+		? `${selCount} ${object === 'bodies' ? (selCount === 1 ? 'body' : 'bodies') : (selCount === 1 ? 'face' : 'faces')}`
+		: (object === 'bodies' ? 'Select bodies' : 'Select faces');
+	movePickSelection.classList.toggle('empty', selCount === 0);
+	movePickSelection.setAttribute('aria-pressed', String(edit.pickSlot === 'selection'));
+	moveClearSelection.hidden = selCount === 0;
+
+	movePickPivot.textContent = edit.customPivot ? formatPoint3(edit.pivot) : (hasSelection ? `Auto (${formatPoint3(edit.pivot)})` : 'Auto');
+	movePickPivot.classList.toggle('empty', !edit.customPivot && !hasSelection);
+	movePickPivot.setAttribute('aria-pressed', String(edit.pickSlot === 'pivot'));
+	moveResetPivot.hidden = !edit.customPivot;
+
+	movePickOrigin.textContent = edit.originPoint ? formatPoint3(edit.originPoint) : 'Select point';
+	movePickOrigin.classList.toggle('empty', !edit.originPoint);
+	movePickOrigin.setAttribute('aria-pressed', String(edit.pickSlot === 'origin'));
+	moveClearOrigin.hidden = !edit.originPoint;
+
+	movePickTarget.textContent = edit.targetPoint ? formatPoint3(edit.targetPoint) : 'Select point';
+	movePickTarget.classList.toggle('empty', !edit.targetPoint);
+	movePickTarget.setAttribute('aria-pressed', String(edit.pickSlot === 'target'));
+	moveClearTarget.hidden = !edit.targetPoint;
+
+	// Viewport face highlights & previews
+	if (object === 'faces') {
+		view?.setMoveBodyPreview(undefined);
+		view?.setFaceToolSelection('moveFace', resolveFacePicks(edit.faces));
+		const canPreviewFace = ready && !missingFaces && hasSelection && valid && moving && pointsReady;
+		const key = canPreviewFace ? JSON.stringify([revision, edit.faces, pivot, translation, rotation]) : undefined;
+		if (key !== movePreviewWanted?.key) {
+			window.clearTimeout(movePreviewTimer);
+			movePreviewTimer = undefined;
+			movePreviewWanted = movePreviewReady = undefined;
+			if (!key) {
+				if (!previewHold) view?.setFaceToolPreview('moveFace');
+			} else {
+				const step: MoveStep = {
+					kind: 'move',
+					id: edit.feature?.id ?? newId(),
+					object: 'faces',
+					bodies: [],
+					faces: edit.faces.map(pick => ({ body: pick.body, face: { ...pick.face } })),
+					pivot: [...pivot],
+					translation: [...translation],
+					rotation: [...rotation],
+					createCopy: false,
+				};
+				movePreviewWanted = { request: ++requestId, key, step };
+				if (immediate) dispatchMovePreview();
+				else movePreviewTimer = window.setTimeout(() => {
+					movePreviewTimer = undefined;
+					dispatchMovePreview();
+				}, 70);
+				show('Updating move preview…');
+			}
+		} else if (immediate && movePreviewTimer !== undefined) {
+			window.clearTimeout(movePreviewTimer);
+			movePreviewTimer = undefined;
+			dispatchMovePreview();
+		}
+	} else {
+		window.clearTimeout(movePreviewTimer);
+		movePreviewTimer = undefined;
+		movePreviewWanted = movePreviewReady = undefined;
+		view?.setFaceToolSelection('moveFace', []);
+		if (!previewHold) view?.setFaceToolPreview('moveFace');
+		if (ready && !missingBodies && hasSelection && valid && (moving || createCopy)) {
+			view?.setMoveBodyPreview({
+				bodies: edit.bodies,
+				pivot,
+				translation,
+				rotation,
+				createCopy,
+			});
+		} else {
+			view?.setMoveBodyPreview(undefined);
+		}
+	}
+
+	// Point-to-point / point-to-position overlay
+	if (moveType === 'point_to_point') {
+		view?.setMovePointOverlay(edit.originPoint, edit.targetPoint);
+	} else if (moveType === 'point_to_position' && edit.originPoint) {
+		const targetPos: Point3 = [
+			edit.originPoint[0] + translation[0],
+			edit.originPoint[1] + translation[1],
+			edit.originPoint[2] + translation[2],
+		];
+		view?.setMovePointOverlay(edit.originPoint, moving ? targetPos : undefined);
+	} else {
+		view?.setMovePointOverlay();
+	}
+
+	// Universal Translate + Rotate Gizmo
+	const showGizmo = ready && hasSelection && !missingBodies && !missingFaces
+		&& edit.pickSlot === 'selection'
+		&& moveType !== 'point_to_point'
+		&& (moveType !== 'point_to_position' || Boolean(edit.originPoint));
+	if (showGizmo) {
+		const gizmoOrigin: Point3 = [
+			pivot[0] + translation[0],
+			pivot[1] + translation[1],
+			pivot[2] + translation[2],
+		];
+		const gizmoState: TransformGizmoState = {
+			origin: gizmoOrigin,
+			translation,
+			rotation,
+			translateAxes: moveType === 'rotate' ? [] : ['x', 'y', 'z'],
+			translatePlanes: moveType === 'rotate' ? [] : ['xy', 'yz', 'xz'],
+			rotateAxes: moveType === 'free' || moveType === 'rotate' ? ['x', 'y', 'z'] : [],
+		};
+		view?.setTransformGizmo(gizmoState);
+	} else {
+		view?.setTransformGizmo(undefined);
+	}
+
+	// Status hint & primary action button
+	const canSubmit = object === 'bodies'
+		? ready && !missingBodies && hasSelection && valid && pointsReady && (moving || createCopy)
+		: Boolean(movePreviewReady);
+	moveButton.disabled = !canSubmit;
+	moveButton.textContent = edit.feature ? 'Update' : (createCopy ? 'Copy' : 'Move');
+
+	if (missingFaces) show(missingMoveFace, true);
+	else if (missingBodies) show('A selected body is unavailable.', true);
+	else if (ready && edit.pickSlot === 'pivot') show('Click any vertex, midpoint, face center, sketch or construction point to set the pivot.');
+	else if (ready && edit.pickSlot === 'origin') show('Select the origin point.');
+	else if (ready && edit.pickSlot === 'target') show('Select the target point.');
+	else if (ready && !hasSelection) show(object === 'bodies' ? 'Select bodies in 3D or the tree to move.' : 'Select faces in 3D to move.');
+	else if (ready && moveType === 'point_to_point' && !edit.originPoint) show('Select an origin point.');
+	else if (ready && moveType === 'point_to_point' && !edit.targetPoint) show('Select a target point.');
+	else if (ready && moveType === 'point_to_position' && !edit.originPoint) show('Select an origin point.');
+	else if (ready && !valid) show('Enter finite move distances and angles.', true);
+	else if (ready && object === 'bodies' && canSubmit) show(`Apply ${createCopy ? 'Copy' : 'Move'} to keep the preview.`);
+}
+
+function receiveMovePreview(data: Extract<ModelResult, { type: 'move-preview' }>): void {
+	movePreviewInFlight = false;
+	if (movePreviewWanted?.request !== data.request || tool !== 'move' || opening) {
+		dispatchMovePreview();
+		return;
+	}
+	const { step } = movePreviewWanted;
+	movePreviewReady = data.bodies?.length ? step : undefined;
+	view?.setFaceToolPreview('moveFace', data.bodies ?? []);
+	syncMove();
+	if (data.failure) show(data.failure, true);
+	else if (movePreviewReady) show('Apply Move to keep the preview.');
+}
+
+function moveStep(feature: MoveFeature): MoveStep {
+	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
+	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+}
+
+function applyMove(): void {
+	const edit = moveEdit;
+	if (tool !== 'move' || opening || !edit || moveButton.disabled) return;
+	const { pivot, translation, rotation, valid } = readMoveTransform(edit);
+	if (!valid) return;
+	const previous = edit.feature;
+	const createCopy = edit.object === 'bodies' && moveCopy.checked;
+	const step: MoveStep = edit.object === 'faces' && movePreviewReady
+		? movePreviewReady
+		: {
+			kind: 'move',
+			id: previous?.id ?? newId(),
+			object: edit.object,
+			bodies: edit.object === 'bodies' ? [...edit.bodies] : [],
+			faces: edit.object === 'faces' ? edit.faces.map(pick => ({ body: pick.body, face: { ...pick.face } })) : [],
+			pivot: [...pivot],
+			translation: [...translation],
+			rotation: [...rotation],
+			createCopy,
+		};
+	const updated: MoveFeature = {
+		...step,
+		moveType: edit.moveType,
+		...(edit.originPoint ? { originPoint: [...edit.originPoint] as Point3 } : {}),
+		...(edit.targetPoint ? { targetPoint: [...edit.targetPoint] as Point3 } : {}),
+		name: previous?.name,
+		suppressed: previous?.suppressed,
+	};
+	const changed = !previous || JSON.stringify(moveStep(previous)) !== JSON.stringify(step)
+		|| previous.moveType !== updated.moveType;
+	if (changed) {
+		const before = checkpoint();
+		if (previous) project.features[project.features.indexOf(previous)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
 	if (changed || wasRolledBack) {
-		facePreviewHold = true;
-		view?.holdFaceToolPreview();
+		holdToolPreview(edit.object === 'faces' ? 'faceTool' : 'moveBody');
 	}
 	tool = 'select';
 	selectedFeatureId = updated.id;
@@ -4592,6 +5285,7 @@ function invalidate(): void {
 }
 
 function clearModel(nextFraming?: ViewportFraming): void {
+	previewHold = false;
 	modelFraming = nextFraming ?? modelFraming;
 	buildSequence++;
 	builtSteps = [];
@@ -4697,6 +5391,16 @@ async function rebuild(appended?: Feature): Promise<void> {
 		if (feature.kind === 'draft') {
 			steps.push(draftStep(feature));
 			chain.add(feature);
+			continue;
+		}
+		if (feature.kind === 'move') {
+			steps.push(moveStep(feature));
+			if (feature.object === 'bodies' && feature.createCopy && feature.bodies.length > 1) {
+				const resolved = await resolveSplitBodies(feature.id);
+				if (sequence !== buildSequence) return;
+				if (!resolved) break;
+			}
+			chain.add(feature, splitBodies.get(feature.id));
 			continue;
 		}
 		if (feature.kind === 'shell') {
@@ -5091,10 +5795,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 	preparedSequence = sequence;
 	const next = JSON.stringify([steps, incomplete, drafts]);
 	if (next === lastRequest) {
-		if (facePreviewHold) {
-			facePreviewHold = false;
-			view?.setFaceToolPreview();
-		}
+		clearPreviewHold(true);
 		if (rollingBack) exportStep.disabled = true;
 		if (resolvingProjection || resolvingSplitBodies) {
 			exportStep.disabled = solidRevision === undefined || rollingBack;
@@ -5342,6 +6043,10 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		receivePullPreview(data);
 		return;
 	}
+	if (data.type === 'move-preview') {
+		receiveMovePreview(data);
+		return;
+	}
 	if (data.type === 'pull-frame') {
 		receivePullFrame(data);
 		return;
@@ -5401,7 +6106,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 	if (data.revision !== revision) return;
 	if (data.type === 'error') {
 		if (data.operation === 'rebuild') {
-			facePreviewHold = false;
+			previewHold = false;
 			lastRequest = '';
 			bodies = [];
 			sceneSelection = [];
@@ -5432,7 +6137,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			syncExtrudedSketchVisibility(builtSteps);
 		}
 		updateInspector();
-		facePreviewHold = false;
+		previewHold = false;
 		view?.update(data.bodies, viewportFraming());
 		refreshConstruction();
 		modelFraming = 'adjust';
@@ -5613,7 +6318,9 @@ function fitToView(): void {
 		? feature.edges.map(edge => edge.body)
 		: feature.kind === 'pull'
 			? feature.faces.map(face => face.body)
-			: [feature.target ?? feature.id]);
+			: feature.kind === 'move'
+				? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
+				: [feature.target ?? feature.id]);
 	for (const id of splitBodiesByFeature.get(feature.id) ?? []) results.add(id);
 	const stepIndex = builtSteps.findIndex(step => step.id === feature.id);
 	if (stepIndex >= 0) {
@@ -5649,6 +6356,7 @@ const modelToolShortcuts = new Map([
 	['KeyC', chamferTool],
 	['KeyF', filletTool],
 	['KeyP', pullTool],
+	['KeyM', moveTool],
 ]);
 
 window.addEventListener('keydown', event => {
@@ -5704,6 +6412,14 @@ window.addEventListener('keydown', event => {
 		else if (tool === 'pull') button('cancel-pull').click();
 		else if (tool === 'shell') button('cancel-shell').click();
 		else if (tool === 'draft') button('cancel-draft').click();
+		else if (tool === 'move') {
+			if (moveEdit && moveEdit.pickSlot !== 'selection') {
+				moveEdit.pickSlot = 'selection';
+				updateInspector();
+			} else {
+				button('cancel-move').click();
+			}
+		}
 		else chooseSketch(currentId);
 	}
 	if (event.key === 'Enter' && tool === 'construct' && !constructionApply.disabled && !(event.target instanceof HTMLButtonElement)) {
@@ -5725,6 +6441,10 @@ window.addEventListener('keydown', event => {
 	if (event.key === 'Enter' && tool === 'draft' && !draftButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyDraft();
+	}
+	if (event.key === 'Enter' && tool === 'move' && !moveButton.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		applyMove();
 	}
 	if (event.key === 'Enter' && tool === 'shell' && !shellButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
@@ -5906,6 +6626,96 @@ draftSettings.onsubmit = event => {
 	event.preventDefault();
 	applyDraft();
 };
+moveTool.onclick = () => beginMove();
+button('cancel-move').onclick = () => {
+	tool = 'select';
+	updateInspector();
+};
+moveObjectSelect.onchange = () => {
+	if (!moveEdit) return;
+	const next = moveObjectSelect.value as MoveObject;
+	if (next === moveEdit.object) return;
+	moveEdit.object = next;
+	moveEdit.bodies = [];
+	moveEdit.faces = [];
+	if (!moveEdit.customPivot) moveEdit.pivot = [0, 0, 0];
+	moveEdit.pickSlot = 'selection';
+	if (next !== 'bodies') moveCopy.checked = false;
+	updateInspector();
+};
+moveTypeSelect.onchange = () => {
+	if (!moveEdit) return;
+	const next = moveTypeSelect.value as MoveType;
+	moveEdit.moveType = next;
+	if (next === 'point_to_point') {
+		moveEdit.pickSlot = moveEdit.originPoint ? (moveEdit.targetPoint ? 'selection' : 'target') : 'origin';
+	} else if (next === 'point_to_position') {
+		if (!moveEdit.originPoint && (moveEdit.bodies.length || moveEdit.faces.length)) {
+			moveEdit.originPoint = [...moveEdit.pivot];
+			setMoveVectorInputs([movePx, movePy, movePz], moveEdit.originPoint);
+		}
+		moveEdit.pickSlot = moveEdit.originPoint ? 'selection' : 'origin';
+	} else {
+		moveEdit.pickSlot = 'selection';
+	}
+	updateInspector();
+};
+movePickSelection.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.pickSlot = 'selection';
+	updateInspector();
+};
+moveClearSelection.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.bodies = [];
+	moveEdit.faces = [];
+	if (!moveEdit.customPivot) moveEdit.pivot = [0, 0, 0];
+	moveEdit.pickSlot = 'selection';
+	updateInspector();
+};
+movePickPivot.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.pickSlot = moveEdit.pickSlot === 'pivot' ? 'selection' : 'pivot';
+	updateInspector();
+};
+moveResetPivot.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.customPivot = false;
+	moveEdit.pivot = defaultMovePivot(moveEdit);
+	if (moveEdit.pickSlot === 'pivot') moveEdit.pickSlot = 'selection';
+	updateInspector();
+};
+movePickOrigin.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.pickSlot = moveEdit.pickSlot === 'origin' ? 'selection' : 'origin';
+	updateInspector();
+};
+moveClearOrigin.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.originPoint = undefined;
+	moveEdit.pickSlot = 'origin';
+	updateInspector();
+};
+movePickTarget.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.pickSlot = moveEdit.pickSlot === 'target' ? 'selection' : 'target';
+	updateInspector();
+};
+moveClearTarget.onclick = () => {
+	if (!moveEdit) return;
+	moveEdit.targetPoint = undefined;
+	moveEdit.pickSlot = 'target';
+	updateInspector();
+};
+moveCopy.onchange = () => syncMove();
+moveSettings.oninput = event => {
+	if (event.target === moveObjectSelect || event.target === moveTypeSelect) return;
+	syncMove();
+};
+moveSettings.onsubmit = event => {
+	event.preventDefault();
+	applyMove();
+};
 shellTool.onclick = () => beginShell();
 button('cancel-shell').onclick = () => {
 	tool = 'select';
@@ -6068,6 +6878,7 @@ function applyExtrusion(): void {
 		selectedFeatureId = id;
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
+	if (changed || wasRolledBack) holdToolPreview('extrude');
 	tool = 'select';
 	extrudeFeatureId = undefined;
 	profileSelection = [];

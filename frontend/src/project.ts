@@ -1,6 +1,6 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
-import { bodyOwner, defaultShellThickness, maxShellThickness, validShellThickness, validDraftAngle, type DraftNeutralPlane, type DraftStep, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 
 export interface RegionRef {
@@ -138,10 +138,17 @@ export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean
 export type DraftFeature = DraftStep & { name?: string; suppressed?: boolean };
 export type ShellFeature = ShellStep & { name?: string; suppressed?: boolean };
 export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
+export type MoveFeature = MoveStep & {
+	moveType?: MoveType;
+	originPoint?: Point3;
+	targetPoint?: Point3;
+	name?: string;
+	suppressed?: boolean;
+};
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature;
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -196,7 +203,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	// included in featureSupports, so dependents can be collected in one pass.
 	for (const feature of project.features) {
 		const profile = isProfileFeature(feature) ? feature : undefined;
-		const createsBody = profile?.operation === 'new';
+		const createsBody = profile?.operation === 'new' || (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy);
 		const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
 		const selected = (item.kind === 'feature' && feature.id === item.id)
 			|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
@@ -205,11 +212,13 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			? feature.edges.some(edge => missing(edge.body))
 			: feature.kind === 'pull'
 				? feature.faces.some(face => missing(face.body))
-				: (feature.target !== null && missing(feature.target))
-					|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
-					|| (feature.kind === 'union' && missing(feature.source))
-					|| (feature.kind === 'combine' && feature.tools.some(missing))
-					|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
+				: feature.kind === 'move'
+					? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
+					: (feature.target !== null && missing(feature.target))
+						|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
+						|| (feature.kind === 'union' && missing(feature.source))
+						|| (feature.kind === 'combine' && feature.tools.some(missing))
+						|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
 		const missingSketch = item.kind === 'sketch' && profile && featureSketchIds(profile).has(item.id);
 		const missingSupport = removedFeatures.size > 0
 			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
@@ -247,6 +256,14 @@ export class FeatureChain {
 			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
+		if (feature.kind === 'move') {
+			if (feature.object === 'bodies') {
+				const missing = feature.bodies.find(id => !this.bodies.has(id));
+				return missing !== undefined ? `Target ${defaultBodyName(missing)} is unavailable.` : undefined;
+			}
+			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
+			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
+		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
 		if (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && !this.bodies.has(feature.neutralPlane.body)) {
@@ -273,6 +290,8 @@ export class FeatureChain {
 			this.bodies.delete(feature.source);
 		} else if (feature.kind === 'combine') {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
+		} else if (feature.kind === 'move') {
+			if (feature.object === 'bodies' && feature.createCopy) this.bodies.add(feature.id);
 		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
@@ -295,6 +314,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	}
 	if (feature.kind === 'pull') {
 		return feature.faces.map(({ face }) => face);
+	}
+	if (feature.kind === 'move') {
+		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
 	const keys: FaceKey[] = [];
 	for (const source of profileSources(feature)) {
@@ -677,6 +699,67 @@ export function readProject(text: string): Project {
 			}
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), faces, distance: feature.distance, suppressed };
+		}
+		if (kind === 'move') {
+			const moveObject = feature.object;
+			if (moveObject !== 'bodies' && moveObject !== 'faces') throw new Error('Invalid move object.');
+			const readPoint3 = (value: unknown, label: string): Point3 => {
+				if (!Array.isArray(value) || value.length !== 3
+					|| !value.every(entry => typeof entry === 'number' && Number.isFinite(entry))) {
+					throw new Error(`Invalid move ${label}.`);
+				}
+				return [value[0], value[1], value[2]];
+			};
+			const pivot = readPoint3(feature.pivot, 'pivot');
+			const translation = readPoint3(feature.translation, 'translation');
+			const rotation = feature.rotation === undefined ? [0, 0, 0] as Point3 : readPoint3(feature.rotation, 'rotation');
+			if (!validMoveVector(translation, 1e6) || !validMoveVector(rotation, 36_000)) {
+				throw new Error('Invalid move transform.');
+			}
+			const createCopy = feature.createCopy ?? false;
+			if (typeof createCopy !== 'boolean') throw new Error('Invalid create copy setting.');
+			let moveBodies: number[] = [];
+			let moveFaces: FacePick[] = [];
+			if (moveObject === 'bodies') {
+				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to move.');
+				moveBodies = feature.bodies.map(body);
+				if (new Set(moveBodies).size !== moveBodies.length) throw new Error('Duplicate move body.');
+				if (!createCopy && !hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
+			} else {
+				if (createCopy) throw new Error('Copy is only supported when moving bodies.');
+				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to move.');
+				for (const value of feature.faces) {
+					const ref = object(value);
+					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
+					if (moveFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate move face.');
+					moveFaces.push(pick);
+				}
+				if (!hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
+			}
+			let moveType: MoveType | undefined;
+			if (feature.moveType !== undefined) {
+				if (feature.moveType !== 'free' && feature.moveType !== 'translate' && feature.moveType !== 'rotate'
+					&& feature.moveType !== 'point_to_point' && feature.moveType !== 'point_to_position') {
+					throw new Error('Invalid move type.');
+				}
+				moveType = feature.moveType;
+			}
+			const originPoint = feature.originPoint === undefined ? undefined : readPoint3(feature.originPoint, 'origin point');
+			const targetPoint = feature.targetPoint === undefined ? undefined : readPoint3(feature.targetPoint, 'target point');
+			priorFeatures.add(featureId);
+			if (moveObject === 'bodies' && createCopy) {
+				priorBodies.add(featureId);
+				priorSplitFeatures.add(featureId);
+			}
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				object: moveObject as MoveObject, bodies: moveBodies, faces: moveFaces,
+				pivot, translation, rotation, createCopy,
+				...(moveType ? { moveType } : {}),
+				...(originPoint ? { originPoint } : {}),
+				...(targetPoint ? { targetPoint } : {}),
+				suppressed,
+			};
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {

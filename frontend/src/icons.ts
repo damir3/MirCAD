@@ -21,6 +21,7 @@ import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
+import move from './assets/icons/move.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 
@@ -52,6 +53,7 @@ export const mircadIcons = {
 	sweep,
 	hole,
 	draft,
+	move,
 	shell,
 	save,
 	open,

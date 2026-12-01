@@ -1,11 +1,11 @@
 import {
-	BufferAttribute, BufferGeometry, ConeGeometry, CylinderGeometry, DoubleSide, EdgesGeometry, Group,
-	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Path,
-	Quaternion, Raycaster, Scene, Shape, ShapeGeometry, SphereGeometry, Vector2, Vector3,
+	BufferAttribute, BufferGeometry, DoubleSide, EdgesGeometry, Group,
+	LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshPhysicalMaterial, Path,
+	Scene, Shape, ShapeGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { arrowDragAxis, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import type { ViewportCamera } from './camera';
 import type { BodyPick, SketchPlane } from './modelProtocol';
 import type { Coordinates, Loop, Profile } from './sketchProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
@@ -98,7 +98,6 @@ export function reprojectProfile(profile: Profile, from: SketchPlane, to: Sketch
 }
 
 export interface ExtrudeGizmoCallbacks {
-	onDistanceChange: (signedDistance: number, commit: boolean) => void;
 	onTaperChange: (taperAngle: number, commit: boolean) => void;
 	requestRender: () => void;
 }
@@ -370,11 +369,6 @@ function formatAngle(angle: number): string {
 	return '0°';
 }
 
-function formatDistance(distance: number): string {
-	const rounded = Math.round(distance * 10) / 10;
-	return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)} mm`;
-}
-
 function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string>): SVGElementTagNameMap[K] {
 	const el = document.createElementNS(SVG_NS, tag);
 	if (attrs) {
@@ -393,11 +387,11 @@ export function createExtrudeGizmo(
 	let state: ExtrudeGizmoState | undefined;
 	let anchor3D = new Vector3();
 	let normal3D = new Vector3(0, 0, 1);
-	let arrowHovered = false;
-	let arrowDrag: { pointerId: number; startDist: number; startT: number } | undefined;
 	let taperDrag: { pointerId: number } | undefined;
 	let taperHovered = false;
 	let snappedAngle = true;
+	let previewHeld = false;
+	let heldIsCut = false;
 
 	// 3D Preview mesh
 	const previewFillMaterial = new MeshPhysicalMaterial({
@@ -416,39 +410,6 @@ export function createExtrudeGizmo(
 	previewGroup.visible = false;
 	previewGroup.add(previewMesh, previewEdges);
 	scene.add(previewGroup);
-
-	// 3D Distance Arrow gizmo
-	const arrowMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
-	});
-	const arrowOutlineMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
-	});
-	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
-	const dotGeo = new SphereGeometry(1, 14, 10);
-	const anchorDotOutline = new Mesh(dotGeo, arrowOutlineMaterial);
-	const anchorDot = new Mesh(dotGeo, arrowMaterial);
-	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
-	shaftGeo.translate(0, 0.5, 0);
-	const shaftOutlineMesh = new Mesh(shaftGeo, arrowOutlineMaterial);
-	const shaftMesh = new Mesh(shaftGeo, arrowMaterial);
-	const shaftHitMesh = new Mesh(shaftGeo, arrowHitMaterial);
-	const coneGeo = new ConeGeometry(1, 1, 16);
-	coneGeo.translate(0, 0.5, 0);
-	const coneOutlineMesh = new Mesh(coneGeo, arrowOutlineMaterial);
-	const coneMesh = new Mesh(coneGeo, arrowMaterial);
-	const coneHitMesh = new Mesh(coneGeo, arrowHitMaterial);
-	anchorDotOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-	shaftOutlineMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-	coneOutlineMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
-	shaftMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
-	coneMesh.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoCone;
-	const arrowGroup = new Group();
-	arrowGroup.visible = false;
-	arrowGroup.add(anchorDotOutline, shaftOutlineMesh, coneOutlineMesh, anchorDot, shaftMesh, shaftHitMesh, coneMesh, coneHitMesh);
-	scene.add(arrowGroup);
-	const arrowHitMeshes = [coneHitMesh, shaftHitMesh];
 
 	// 2D Taper Angle Semicircle SVG Overlay
 	const svg = svgEl('svg', { class: 'mircad-extrude-gizmo', 'aria-hidden': 'true' });
@@ -471,24 +432,12 @@ export function createExtrudeGizmo(
 	const anglePillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
 	anglePillGroup.append(anglePillBg, anglePillText);
 
-	const distPillGroup = svgEl('g', { class: 'mircad-gizmo-pill' });
-	const distPillBg = svgEl('rect', { rx: '4', ry: '4' });
-	const distPillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
-	distPillGroup.append(distPillBg, distPillText);
-
-	gizmoRoot.append(trackArc, sweepArc, radialLine, ticksGroup, trackHit, handleHit, handleDot, anglePillGroup, distPillGroup);
+	gizmoRoot.append(trackArc, sweepArc, radialLine, ticksGroup, trackHit, handleHit, handleDot, anglePillGroup);
 	svg.append(gizmoRoot);
 	svg.style.display = 'none';
 	host.append(svg);
 
-	const raycaster = new Raycaster();
-	const upAxis = new Vector3(0, 1, 0);
-	const tempQuat = new Quaternion();
-	const tempDir = new Vector3();
-	const tempTip = new Vector3();
-	const tempConeOutlineBase = new Vector3();
 	const projectedAnchor = new Vector3();
-	const projectedTip = new Vector3();
 	let lastCenter = { x: 0, y: 0 };
 	let previewSignature = '';
 
@@ -516,15 +465,18 @@ export function createExtrudeGizmo(
 	}
 
 	function applyPreviewColors(theme: Theme): void {
+		const isCut = previewHeld ? heldIsCut : Boolean(state?.isCut);
+		if (previewHeld && !isCut) {
+			previewFillMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
+			previewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
+			previewEdgeMaterial.opacity = VIEWPORT_STYLES.body.edges.opacity;
+			return;
+		}
 		const previewStyle = VIEWPORT_STYLES.previews.extrude;
-		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
-		const previewColor = resolveColor(state?.isCut ? previewStyle.cutColor : previewStyle.color, theme);
-		const arrowColor = resolveColor(state?.isCut ? arrowStyle.cutColor : arrowStyle.color, theme);
-		const activeArrowColor = resolveColor(arrowStyle.activeColor, theme);
+		const previewColor = resolveColor(isCut ? previewStyle.cutColor : previewStyle.color, theme);
 		previewFillMaterial.color.set(previewColor);
 		previewEdgeMaterial.color.set(previewColor);
-		arrowMaterial.color.set(arrowHovered || arrowDrag ? activeArrowColor : arrowColor);
-		arrowOutlineMaterial.color.set(resolveColor(arrowStyle.outlineColor, theme));
+		previewEdgeMaterial.opacity = previewStyle.edgeOpacity;
 	}
 
 	let currentTheme: Theme | undefined;
@@ -549,8 +501,7 @@ export function createExtrudeGizmo(
 
 	function sync(): void {
 		if (!state) {
-			arrowGroup.visible = false;
-			previewGroup.visible = false;
+			if (!previewHeld) previewGroup.visible = false;
 			svg.style.display = 'none';
 			return;
 		}
@@ -559,58 +510,9 @@ export function createExtrudeGizmo(
 
 		const camera = getCamera();
 		camera.updateMatrixWorld();
-		const wpp = worldPerPixelAt(camera, anchor3D, height);
-		const sign = state.signedDistance < 0 ? -1 : 1;
-		tempDir.copy(cameraFacingAxis(camera, anchor3D, normal3D)).multiplyScalar(sign);
-		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
-		const outline = arrowStyle.outlineWidthPx * wpp;
-		const shaftLen = (arrowStyle.lengthPx - arrowStyle.coneLengthPx) * wpp;
-		const coneLen = arrowStyle.coneLengthPx * wpp;
-		const coneRad = arrowStyle.coneRadiusPx * wpp;
-		const shaftRad = (arrowHovered || arrowDrag ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
-		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
-		const coneSlant = Math.hypot(coneRad, coneLen);
-		const coneOutlineRad = outline > 0 && coneLen > 1e-9 ? coneRad + outline * (coneSlant + coneRad) / coneLen : coneRad;
-		const coneOutlineLen = coneLen + outline + (outline > 0 && coneRad > 1e-9 ? outline * coneSlant / coneRad : 0);
 
-		tempQuat.setFromUnitVectors(upAxis, tempDir);
-		anchorDotOutline.position.copy(anchor3D);
-		anchorDotOutline.scale.setScalar(anchorRad + outline);
-
-		anchorDot.position.copy(anchor3D);
-		anchorDot.scale.setScalar(anchorRad);
-
-		shaftOutlineMesh.position.copy(anchor3D);
-		shaftOutlineMesh.quaternion.copy(tempQuat);
-		shaftOutlineMesh.scale.set(shaftRad + outline, shaftLen, shaftRad + outline);
-
-		shaftMesh.position.copy(anchor3D);
-		shaftMesh.quaternion.copy(tempQuat);
-		shaftMesh.scale.set(shaftRad, shaftLen, shaftRad);
-
-		shaftHitMesh.position.copy(anchor3D);
-		shaftHitMesh.quaternion.copy(tempQuat);
-		shaftHitMesh.scale.set(11 * wpp, shaftLen, 11 * wpp);
-
-		tempTip.copy(anchor3D).addScaledVector(tempDir, shaftLen);
-		tempConeOutlineBase.copy(tempTip).addScaledVector(tempDir, -outline);
-		coneOutlineMesh.position.copy(tempConeOutlineBase);
-		coneOutlineMesh.quaternion.copy(tempQuat);
-		coneOutlineMesh.scale.set(coneOutlineRad, coneOutlineLen, coneOutlineRad);
-
-		coneMesh.position.copy(tempTip);
-		coneMesh.quaternion.copy(tempQuat);
-		coneMesh.scale.set(coneRad, coneLen, coneRad);
-
-		coneHitMesh.position.copy(tempTip);
-		coneHitMesh.quaternion.copy(tempQuat);
-		coneHitMesh.scale.set(15 * wpp, coneLen * 1.4, 15 * wpp);
-
-		arrowGroup.visible = true;
-		arrowGroup.updateMatrixWorld(true);
-
-		// Project anchor3D to 2D screen for the 100px upward semicircle
-		projectedAnchor.copy(anchor3D).project(camera);
+		// Project extruded face center to 2D screen for the 100px upward semicircle
+		projectedAnchor.copy(anchor3D).addScaledVector(normal3D, state.signedDistance).project(camera);
 		if (projectedAnchor.z > 1 || projectedAnchor.z < -1) {
 			svg.style.display = 'none';
 			return;
@@ -669,16 +571,6 @@ export function createExtrudeGizmo(
 		const py = cy - pillR * Math.cos(rad);
 		updatePill(anglePillGroup, anglePillBg, anglePillText, formatAngle(state.taperAngle), px, py);
 
-		// Distance pill near the 3D arrow tip
-		projectedTip.copy(tempTip).addScaledVector(tempDir, coneLen * 0.5).project(camera);
-		if (projectedTip.z >= -1 && projectedTip.z <= 1) {
-			const tx = (projectedTip.x * 0.5 + 0.5) * width;
-			const ty = (-projectedTip.y * 0.5 + 0.5) * height;
-			updatePill(distPillGroup, distPillBg, distPillText, formatDistance(state.signedDistance), tx + 42, ty);
-		} else {
-			distPillGroup.style.display = 'none';
-		}
-
 		svg.classList.toggle('is-cut', state.isCut);
 		svg.style.display = '';
 	}
@@ -690,6 +582,7 @@ export function createExtrudeGizmo(
 			|| state.profiles.some((p, i) => p !== next.profiles[i]);
 		state = next && next.profiles.length ? { ...next } : undefined;
 		if (state) {
+			previewHeld = false;
 			if (profilesChanged) {
 				const [cu, cv] = profilesCentroid2D(state.profiles);
 				const { origin, x_dir: x, y_dir: y } = state.plane;
@@ -705,86 +598,35 @@ export function createExtrudeGizmo(
 			rebuildPreview();
 			if (currentTheme) applyPreviewColors(currentTheme);
 		} else {
-			arrowHovered = false;
 			taperHovered = false;
-			if (arrowDrag || taperDrag) {
-				arrowDrag = undefined;
+			if (taperDrag) {
 				taperDrag = undefined;
 				controls.enabled = true;
 			}
-			previewGroup.visible = false;
-			previewSignature = '';
+			if (!previewHeld) {
+				previewGroup.visible = false;
+				previewSignature = '';
+			}
 		}
 		sync();
 	}
 
-	function projectRayToAxis(ndc: Vector2): number | undefined {
-		const camera = getCamera();
-		camera.updateMatrixWorld();
-		raycaster.setFromCamera(ndc, camera);
-		const ro = raycaster.ray.origin;
-		const rd = raycaster.ray.direction;
-		const w = anchor3D.clone().sub(ro);
-		const dir = arrowDragAxis(camera, anchor3D, normal3D);
-		const b = dir.dot(rd);
-		const denom = 1 - b * b;
-		if (denom < 1e-4) return undefined;
-		const d = dir.dot(w);
-		const e = rd.dot(w);
-		return (b * e - d) / denom;
-	}
-
-	function isArrowHit(ndc: Vector2): boolean {
-		if (!state || !arrowGroup.visible) return false;
-		sync();
-		raycaster.setFromCamera(ndc, getCamera());
-		return raycaster.intersectObjects(arrowHitMeshes, false).length > 0;
-	}
-
-	function setArrowHovered(hovered: boolean): boolean {
-		if (arrowHovered === hovered) return false;
-		arrowHovered = hovered;
+	function holdPreview(): void {
+		if (!previewGroup.visible) return;
+		previewHeld = true;
+		heldIsCut = Boolean(state?.isCut);
 		if (currentTheme) applyPreviewColors(currentTheme);
-		sync();
-		return true;
 	}
 
-	function beginArrowDrag(event: PointerEvent, ndc: Vector2): boolean {
-		if (!state || !isArrowHit(ndc)) return false;
-		const startT = projectRayToAxis(ndc);
-		if (startT === undefined) return false;
-		arrowDrag = { pointerId: event.pointerId, startDist: state.signedDistance, startT };
-		controls.enabled = false;
-		if (currentTheme) applyPreviewColors(currentTheme);
-		sync();
-		return true;
-	}
-
-	function moveArrowDrag(event: PointerEvent, ndc: Vector2): boolean {
-		if (!arrowDrag || !state || event.pointerId !== arrowDrag.pointerId) return false;
-		const t = projectRayToAxis(ndc);
-		if (t === undefined) return true;
-		const raw = arrowDrag.startDist + (t - arrowDrag.startT);
-		const step = event.shiftKey ? 0.1 : 0.5;
-		const snapped = Math.round(raw / step) * step;
-		if (Math.abs(snapped - state.signedDistance) < 1e-6) return true;
-		state.signedDistance = snapped;
-		rebuildPreview();
-		sync();
-		callbacks.onDistanceChange(snapped, false);
-		callbacks.requestRender();
-		return true;
-	}
-
-	function endArrowDrag(event: PointerEvent): boolean {
-		if (!arrowDrag || event.pointerId !== arrowDrag.pointerId) return false;
-		arrowDrag = undefined;
-		controls.enabled = true;
-		if (currentTheme) applyPreviewColors(currentTheme);
-		sync();
-		if (state) callbacks.onDistanceChange(state.signedDistance, true);
-		callbacks.requestRender();
-		return true;
+	function releaseHeldPreview(): void {
+		if (!previewHeld) return;
+		previewHeld = false;
+		if (!state) {
+			previewGroup.visible = false;
+			previewSignature = '';
+		} else if (currentTheme) {
+			applyPreviewColors(currentTheme);
+		}
 	}
 
 	// 2D Taper semicircle pointer events
@@ -854,13 +696,9 @@ export function createExtrudeGizmo(
 		setState,
 		setTheme,
 		sync,
-		isArrowHit,
-		setArrowHovered,
-		beginArrowDrag,
-		moveArrowDrag,
-		endArrowDrag,
-		isDragging: () => Boolean(arrowDrag || taperDrag),
-		isArrowActive: () => Boolean(arrowHovered || arrowDrag),
+		holdPreview,
+		releaseHeldPreview,
+		isDragging: () => Boolean(taperDrag),
 		getState: () => state,
 	};
 }

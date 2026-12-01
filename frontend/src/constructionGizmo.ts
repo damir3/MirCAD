@@ -1,6 +1,6 @@
 import { Plane, Raycaster, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { projectedAxisInView, worldPerPixelAt, type ViewportCamera } from './camera';
+import { worldPerPixelAt, type ViewportCamera } from './camera';
 import { planeNormal, type ConstructionGeometry, type ConstructionHandle, type Segment } from './construction';
 import { VIEWPORT_STYLES } from './styles';
 import { sketchPoint, type Point3, type SketchPlane } from './modelProtocol';
@@ -100,7 +100,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		geometryLayer.append(group);
 	}
 
-	function startDrag(event: PointerEvent, handle: ConstructionHandle, screenAxis: Vector2, scale: number): void {
+	function startDrag(event: PointerEvent, handle: ConstructionHandle, screenAxis: Vector2): void {
 		if (event.button !== 0 || !event.isPrimary || drag || !onDrag) return;
 		event.preventDefault();
 		event.stopPropagation();
@@ -108,25 +108,23 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		const start = new Vector2(event.clientX, event.clientY);
 		const origin = new Vector3(...handle.origin);
 		const direction = new Vector3(...handle.direction);
-		const angularPlane = handle.radial ? new Plane().setFromNormalAndCoplanarPoint(direction, origin) : undefined;
-		const rotateVector = (event: PointerEvent) => angularPlane && pointerRay(event).intersectPlane(angularPlane, new Vector3())?.sub(origin).normalize();
-		const exactAngle = angularPlane && Math.abs(pointerRay(event).direction.dot(direction)) > 0.15;
+		const angularPlane = new Plane().setFromNormalAndCoplanarPoint(direction, origin);
+		const rotateVector = (event: PointerEvent) => pointerRay(event).intersectPlane(angularPlane, new Vector3())?.sub(origin).normalize();
+		const exactAngle = Math.abs(pointerRay(event).direction.dot(direction)) > 0.15;
 		let previous = exactAngle ? rotateVector(event) : undefined;
 		let angle = 0;
 		drag = {
 			id: event.pointerId,
 			move: next => {
 				const delta = new Vector2(next.clientX, next.clientY).sub(start);
-				let amount = delta.dot(screenAxis) * scale;
-				if (handle.radial) {
-					const current = exactAngle ? rotateVector(next) : undefined;
-					if (current && previous) {
-						angle += Math.atan2(direction.dot(previous.clone().cross(current)), previous.dot(current)) * 180 / Math.PI;
-						previous = current;
-						amount = angle;
-					} else {
-						amount = delta.dot(screenAxis) * 0.8;
-					}
+				let amount: number;
+				const current = exactAngle ? rotateVector(next) : undefined;
+				if (current && previous) {
+					angle += Math.atan2(direction.dot(previous.clone().cross(current)), previous.dot(current)) * 180 / Math.PI;
+					previous = current;
+					amount = angle;
+				} else {
+					amount = delta.dot(screenAxis) * 0.8;
 				}
 				callback(handle.index, amount, false);
 			},
@@ -153,76 +151,33 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		});
 	}
 
-	function addHandle(handle: ConstructionHandle, axisLabels: Vector2[]): void {
-		const center = toScreen(handle.origin);
-		if (!center) return;
+	function addHandle(handle: ConstructionHandle): void {
+		if (!toScreen(handle.origin)) return;
 		const scale = scaleAt(handle.origin);
 		const origin = new Vector3(...handle.origin);
 		const direction = new Vector3(...handle.direction);
+		const radial = new Vector3(...handle.radial);
+		const radius = VIEWPORT_STYLES.gizmos.arc.constructionRadiusPx * scale;
+		const circlePoint = (angle: number) => toScreen(radial.clone().applyAxisAngle(direction, angle).multiplyScalar(radius).add(origin).toArray());
+		const ring = Array.from({ length: 49 }, (_, index) => circlePoint(index * Math.PI / 24));
+		if (!ring.every(point => point !== undefined)) return;
+		const tip = ring[0];
+		const screenAxis = ring[1].clone().sub(tip).normalize();
+		if (!screenAxis.lengthSq()) screenAxis.set(0, -1);
 		const group = svgElement('g', { class: 'construction-handle' });
-		if (handle.color) group.style.color = handle.color;
-		let tip: Vector2;
-		let screenAxis: Vector2;
-		let movementScale = scale;
-		let shaftHit: SVGPolylineElement | undefined;
-		if (handle.radial) {
-			const radial = new Vector3(...handle.radial);
-			const radius = VIEWPORT_STYLES.gizmos.arc.constructionRadiusPx * scale;
-			const circlePoint = (angle: number) => toScreen(radial.clone().applyAxisAngle(direction, angle).multiplyScalar(radius).add(origin).toArray());
-			const ring = Array.from({ length: 49 }, (_, index) => circlePoint(index * Math.PI / 24));
-			if (!ring.every(point => point !== undefined)) return;
-			group.append(svgElement('polyline', { class: 'construction-angle-ring', points: ring.map(pointText).join(' ') }));
-			tip = ring[0];
-			screenAxis = ring[1].clone().sub(tip).normalize();
-			if (!screenAxis.lengthSq()) screenAxis.set(0, -1);
-		} else {
-			const style = VIEWPORT_STYLES.gizmos.arrow;
-			const projected = projectedAxisInView(getCamera(), origin, direction);
-			const delta = new Vector2(projected.x, -projected.y);
-			const length = delta.length();
-			if (handle.worldAxis && length < 1e-8) return;
-			const fallback = !handle.worldAxis && length < 0.05;
-			screenAxis = fallback ? new Vector2(0, -1) : delta.normalize();
-			movementScale = fallback ? scale : scale / Math.max(length, 0.05);
-			tip = center.clone().addScaledVector(screenAxis, style.lengthPx);
-			const base = tip.clone().addScaledVector(screenAxis, -style.coneLengthPx);
-			const shaft = [center, base].map(pointText).join(' ');
-			const fullShaft = [center, tip].map(pointText).join(' ');
-			const cross = new Vector2(-screenAxis.y, screenAxis.x).multiplyScalar(style.coneRadiusPx);
-			const arrow = [tip, base.clone().add(cross), base.sub(cross)].map(pointText).join(' ');
-			group.append(
-				svgElement('polyline', { class: 'construction-shaft-outline', points: shaft }),
-				svgElement('polygon', { class: 'construction-arrow-outline', points: arrow }),
-				svgElement('polyline', { points: shaft }),
-				svgElement('polygon', { points: arrow }),
-			);
-			shaftHit = svgElement('polyline', { class: 'construction-shaft-hit', points: fullShaft });
-			group.append(shaftHit);
-		}
 		const x = String(tip.x), y = String(tip.y);
-		if (handle.radial) group.append(svgElement('circle', { cx: x, cy: y, r: '5' }));
+		group.append(
+			svgElement('polyline', { class: 'construction-angle-ring', points: ring.map(pointText).join(' ') }),
+			svgElement('circle', { cx: x, cy: y, r: '5' }),
+		);
 		const hit = svgElement('circle', { class: 'construction-handle-hit', cx: x, cy: y, r: '12' });
-		const onPointerDown = (event: PointerEvent) => startDrag(event, handle, screenAxis, movementScale);
-		hit.addEventListener('pointerdown', onPointerDown);
-		shaftHit?.addEventListener('pointerdown', onPointerDown);
-		group.append(hit);
-		if (handle.showLabel !== false) {
-			const title = svgElement('title');
-			title.textContent = handle.label;
-			hit.append(title);
-			const label = new Vector2(tip.x + 8, tip.y - 8);
-			if (handle.worldAxis) {
-				while (axisLabels.some(other => other.distanceToSquared(label) < 16 * 16)) label.y += 17;
-				axisLabels.push(label);
-			}
-			const text = svgElement('text', { x: String(label.x), y: String(label.y) });
-			text.textContent = handle.label;
-			if (handle.worldAxis) {
-				text.classList.add('construction-axis-label');
-				text.addEventListener('pointerdown', onPointerDown);
-			}
-			group.append(text);
-		}
+		hit.addEventListener('pointerdown', event => startDrag(event, handle, screenAxis));
+		const title = svgElement('title');
+		title.textContent = handle.label;
+		hit.append(title);
+		const text = svgElement('text', { x: String(tip.x + 8), y: String(tip.y - 8) });
+		text.textContent = handle.label;
+		group.append(hit, text);
 		handleLayer.append(group);
 	}
 
@@ -251,8 +206,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		}
 
 		handleLayer.replaceChildren();
-		const axisLabels: Vector2[] = [];
-		for (const handle of handles) addHandle(handle, axisLabels);
+		for (const handle of handles) addHandle(handle);
 	}
 
 	function pick(x: number, y: number, kind: ConstructionGeometry['kind'], exclude: ReadonlySet<number>, radius: number): number | undefined {

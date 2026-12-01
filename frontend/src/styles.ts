@@ -68,6 +68,10 @@ export const VIEWPORT_STYLES = {
 			surfaceColor: (t: Theme) => t.canvas.selected,
 			edgeColor: (t: Theme) => t.canvas.primary,
 		},
+		hover: {
+			surfaceColor: (t: Theme) => t.canvas.selectedHover,
+			edgeColor: (t: Theme) => t.canvas.primary,
+		},
 	},
 
 	faces: {
@@ -197,6 +201,7 @@ export const VIEWPORT_STYLES = {
 		sketchPrimitivesSelected: 10,
 		selectedEdges: 12,
 		hoverEdges: 13,
+		gizmoPlane: 78,
 		gizmoOutline: 79,
 		gizmoAnchor: 80,
 		gizmoShaft: 81,
@@ -242,7 +247,6 @@ export const VIEWPORT_STYLES = {
 			outlineColor: { light: '#000000', dark: '#ffffff' },
 			outlineWidthPx: 1,
 			opacity: 0.95,
-			lengthPx: 100,
 			/** Arrow length in pixels for Fillet and Chamfer gizmos. */
 			edgeToolLengthPx: 32,
 			anchorRadiusPx: 3.5,
@@ -260,6 +264,22 @@ export const VIEWPORT_STYLES = {
 			handleRadiusPx: 7,
 			activeHandleRadiusPx: 8.5,
 			centerDotRadiusPx: 3,
+		},
+		transform: {
+			arrowTipDistancePx: 80,
+			planeSquareSizePx: 32,
+			planeSquareOffsetPx: 8,
+			rotateRadiusPx: 100,
+			stemOpacity: 0.55,
+			planeIdleOpacity: 0.24,
+			planeActiveOpacity: 0.52,
+			planeOutlineIdleOpacity: 0.78,
+			planeOutlineActiveOpacity: 1,
+			axes: {
+				x: (t: Theme) => t.ui['cad-red'],
+				y: (t: Theme) => t.ui['cad-green'],
+				z: (t: Theme) => t.ui['cad-blue'],
+			},
 		},
 		axisOverlay: {
 			stroke: '#f4a428',
@@ -309,10 +329,8 @@ export const VIEWPORT_STYLES = {
 } as const;
 
 export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
-	const { arrow, axisOverlay, svg } = VIEWPORT_STYLES.gizmos;
+	const { axisOverlay, svg } = VIEWPORT_STYLES.gizmos;
 	const vars: Record<string, string> = {
-		'--gizmo-arrow-outline': resolveColor(arrow.outlineColor, theme),
-		'--gizmo-arrow-outline-width': `${arrow.outlineWidthPx}px`,
 		'--gizmo-axis-stroke': resolveColor(axisOverlay.stroke, theme),
 		'--gizmo-axis-width': String(axisOverlay.strokeWidth),
 		'--gizmo-axis-dash': axisOverlay.dashArray,

@@ -77,10 +77,7 @@ export interface ConstructionHandle {
 	origin: Point3;
 	direction: Point3;
 	label: string;
-	showLabel?: boolean;
-	worldAxis?: boolean;
-	color?: string;
-	radial?: Point3;
+	radial: Point3;
 }
 
 export interface ConstructionPreview {
@@ -219,8 +216,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				const normal = planeNormal(base);
 				const origin = new Vector3(...base.origin).addScaledVector(normal, values[offsetIndex]).toArray();
 				const plane = { ...base, origin };
-				const offsetHandle = { index: offsetIndex, origin, direction: normal.toArray(), label: 'Offset', showLabel: false };
-				return { geometry: { kind: 'plane', plane }, handles: angleHandle ? [angleHandle, offsetHandle] : [offsetHandle] };
+				return { geometry: { kind: 'plane', plane }, handles: angleHandle ? [angleHandle] : [] };
 			}
 			case 'midplane': {
 				const planeA = resolvePlane(a), planeB = resolvePlane(b);
@@ -333,14 +329,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				const point = mode === 'spacePoint'
 					? anchor.point.add(new Vector3(first, second, values[2])).toArray()
 					: anchor.point.addScaledVector(anchor.normal, first).toArray();
-				const xyz = [
-					{ direction: [1, 0, 0], label: 'X', color: 'var(--axis-x)' },
-					{ direction: [0, 1, 0], label: 'Y', color: 'var(--axis-y)' },
-					{ direction: [0, 0, 1], label: 'Z', color: 'var(--axis-z)' },
-				] satisfies Pick<ConstructionHandle, 'direction' | 'label' | 'color'>[];
-				const handles = mode === 'spacePoint' ? xyz.map((axis, index) => ({ ...axis, index, origin: point, worldAxis: true }))
-					: [{ index: 0, origin: point, direction: anchor.normal.toArray(), label: 'Offset' }];
-				return { geometry: { kind: 'point', point }, handles };
+				return { geometry: { kind: 'point', point }, handles: [] };
 			}
 		}
 	}

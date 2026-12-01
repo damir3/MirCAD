@@ -148,6 +148,29 @@ export interface DraftPreview {
 	mesh?: ModelMesh;
 }
 
+export type MoveObject = 'bodies' | 'faces';
+export type MoveType = 'free' | 'translate' | 'rotate' | 'point_to_point' | 'point_to_position';
+
+export interface MoveStep {
+	kind: 'move';
+	id: number;
+	object: MoveObject;
+	bodies: number[];
+	faces: FacePick[];
+	pivot: Point3;
+	translation: Point3;
+	rotation: Point3;
+	createCopy: boolean;
+}
+
+export function validMoveVector(values: Point3, maxAbs: number): boolean {
+	return values.length === 3 && values.every(v => Number.isFinite(v) && Math.abs(v) <= maxAbs);
+}
+
+export function hasMoveMotion(translation: Point3, rotation: Point3): boolean {
+	return translation.some(v => Math.abs(v) >= 1e-9) || rotation.some(v => Math.abs(v) >= 1e-9);
+}
+
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -317,6 +340,7 @@ export type ModelStep =
 	| PullStep
 	| ShellStep
 	| DraftStep
+	| MoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
@@ -591,6 +615,7 @@ export type ModelRequest =
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
 	| { type: 'pull-preview'; request: number; steps: ModelStep[]; step: PullStep }
+	| { type: 'move-preview'; request: number; steps: ModelStep[]; step: MoveStep }
 	| { type: 'shell-preview'; request: number; steps: ModelStep[]; step: ShellStep }
 	| { type: 'draft-preview'; request: number; steps: ModelStep[]; step: DraftStep }
 	| { type: 'pull-frame'; request: number; steps: ModelStep[]; faces: FacePick[] }
@@ -617,6 +642,7 @@ export type ModelResult =
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }
 	| { type: 'pull-preview'; request: number; bodies?: PullPreviewBody[]; failure?: string }
+	| { type: 'move-preview'; request: number; bodies?: PullPreviewBody[]; failure?: string }
 	| { type: 'shell-preview'; request: number; body?: ShellPreviewBody; failure?: string }
 	| { type: 'draft-preview'; request: number; preview?: DraftPreview; failure?: string }
 	| { type: 'pull-frame'; request: number; frame?: PullFrame | null; failure?: string }
