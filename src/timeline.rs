@@ -516,6 +516,7 @@ impl Part {
     }
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
+        crate::model::enable_kernel_fixes();
         let mut part = Self::default();
         let failure = steps
             .into_iter()
@@ -524,6 +525,7 @@ impl Part {
     }
 
     pub(crate) fn apply_step(&mut self, step: Step) -> Result<(), String> {
+        crate::model::enable_kernel_fixes();
         let id = step.id();
         if self.used_ids.contains(&id) {
             return Err(format!("Duplicate operation {id}"));

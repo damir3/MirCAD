@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use solidcore::Kernel;
 use solidcore::surface::face_surface::analytic_label;
 use solidcore_ops::history::{History, Made, recorded};
 use solidcore_ops::offset::draft;
@@ -7,7 +6,7 @@ use solidcore_ops::{Body, Order};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep, Surface};
 
-use crate::model::at;
+use crate::model::{at, new_kernel};
 use crate::timeline::{BodyId, DatumAxis, FaceKey, ProfilePlane, cross, dot, surface_plane, unit};
 
 #[derive(Deserialize)]
@@ -119,15 +118,7 @@ fn copy_for_draft(
         }
         // Extrusions of arcs can carry their exact cylindrical shape as a NURBS.
         // Keep the same net and trim parameters, and let the kernel prove the analytic support.
-        let kernel = kernel.get_or_insert_with(|| {
-            let mut kernel = Kernel::default();
-            for name in solidcore_ops::session::fixes() {
-                if let Some(enabled) = kernel.fixes.flag_mut(name) {
-                    *enabled = true;
-                }
-            }
-            kernel
-        });
+        let kernel = kernel.get_or_insert_with(new_kernel);
         let net = solidcore_convert::surface(&face.surface).map_err(at("Read draft surface"))?;
         let label = analytic_label(kernel, &net, face.domain)
             .map_err(at("Read draft surface"))?

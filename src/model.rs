@@ -1,9 +1,25 @@
+use solidcore::kernel::{Kernel, UpstreamFixes};
 use solidcore_ops::Body;
 use solidcore_ops::prism::extrude_planar_regions;
 use solidcore_record::{Plane, Region2};
 use solidcore_step::write::product::{Header, solidcore_bodies};
 use solidcore_tess::{Mesh, MeshTolerance, plan};
 use std::fmt::Display;
+use std::sync::Once;
+
+pub(crate) fn enable_kernel_fixes() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = solidcore_ops::session::set_fixes(UpstreamFixes::NAMES.iter().copied());
+    });
+}
+
+pub(crate) fn new_kernel() -> Kernel {
+    enable_kernel_fixes();
+    let mut kernel = Kernel::default();
+    kernel.fixes = UpstreamFixes::all();
+    kernel
+}
 
 pub struct Solid {
     pub(crate) body: Body,
@@ -11,6 +27,7 @@ pub struct Solid {
 
 impl Solid {
     pub fn extrude(region: Region2, depth: f64) -> Result<Self, String> {
+        enable_kernel_fixes();
         if !depth.is_finite() || depth <= 0.0 {
             return Err("Depth must be positive".into());
         }

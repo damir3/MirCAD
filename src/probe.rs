@@ -6,7 +6,7 @@ use solidcore_ops::{BooleanOp, CheckLevel, PointClass, make_box, make_cylinder};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2};
 use solidcore_tess::Mesh;
 
-use crate::model::{at, mesh_body, write_step};
+use crate::model::{at, enable_kernel_fixes, mesh_body, write_step};
 
 pub struct KernelProbe {
     /// Volumes in cubic millimetres after extrude, union and cut, in that order.
@@ -16,6 +16,7 @@ pub struct KernelProbe {
 }
 
 pub fn run_probe() -> Result<KernelProbe, String> {
+    enable_kernel_fixes();
     let profile = Region2 {
         outer: Loop2::polygon(&[
             Vec2::new(0.0, 0.0),

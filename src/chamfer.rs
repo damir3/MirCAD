@@ -2,16 +2,20 @@ use std::collections::{HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use solidcore::blend::blend_corner::BlendChamferCorner;
+use solidcore::blend::blend_corner::setback::builds_setback;
+use solidcore::blend::chamfer_side::wedge_at_middle;
+use solidcore::blend::fillet_executive::FilletLaw;
 use solidcore::blend::fillet_executive::session::FilletSession;
 use solidcore::blend::fillet_geom::p1::FilletCornerType;
 use solidcore::geom::attribute::{Attribute, Behavior, ids};
-use solidcore::surface::procedural_blend::chamfer::ChamferSize;
+use solidcore::geom::extent1d::Extent1d;
+use solidcore::surface::procedural_blend::chamfer::{ChamferDefinition, ChamferSize};
 use solidcore::topology::brep::p2::is_manifold_solid;
 use solidcore::topology::brep::{StitchAndOrientOptions, stitch_and_orient};
 use solidcore::topology::edge as topo_edge;
 use solidcore::topology::edgeuse::p1 as edgeuse;
 use solidcore::topology::edgeuse::p3::{BinormalOptions, evaluate_binormal};
-use solidcore::{Brep, EntityRef, Kernel};
+use solidcore::{Brep, EntityRef};
 use solidcore_convert::brep::{to_kernel, to_record};
 use solidcore_ops::blend::{Blend, ChamferSecond, Corners, blend_ordered, chamfer_sides_ordered};
 use solidcore_ops::boolean::boolean;
@@ -21,7 +25,7 @@ use solidcore_ops::{Body, BooleanOp, Error, Order};
 use solidcore_record::brep::{Brep as Record, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
-use crate::model::at;
+use crate::model::{at, new_kernel};
 use crate::timeline::{cross, dot, surface_plane};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -259,10 +263,7 @@ fn bevel_with_session(
     size: ChamferSize,
     mode: SessionCornerMode,
 ) -> Result<(Body, History), String> {
-    let mut kernel = Kernel::default();
-    if matches!(mode, SessionCornerMode::Facet) {
-        kernel.fixes.fillet_chamfer_corner = true;
-    }
+    let mut kernel = new_kernel();
     let (mut body, order) =
         to_kernel(&mut kernel, record, true).map_err(at("Read chamfer target"))?;
     let prior = body.face_list().to_vec();
@@ -279,13 +280,48 @@ fn bevel_with_session(
         .map(|&index| order.faces[index])
         .collect();
 
+    // SolidCore's chamfer-corner event (Mitre/Facet) always claims constant-width
+    // planar chamfer corners and refuses setbacks on them. For equal-distance
+    // SmoothBlend with at least one 3+-edge corner, prepare constant-value linear
+    // variable-radius solvers so classify_chamfer declines to the pinned NxN
+    // setback corner while preserving exact planar chamfer faces.
+    let smooth_equal_radii = if matches!(mode, SessionCornerMode::SmoothSetback(_))
+        && matches!(size, ChamferSize::Distances([a, b]) if (a - b).abs() <= 1e-12)
+        && has_chamfer_corner(record, indices)
+    {
+        picked
+            .iter()
+            .map(|&edge| {
+                let wedge = wedge_at_middle(&kernel, &mut body, edge).ok()?;
+                let [r1, r2] = ChamferDefinition::new(size, wedge)
+                    .and_then(|definition| definition.offsets())
+                    .ok()?;
+                (r1.is_finite() && r1 > 0.0 && (r1 - r2).abs() <= 1e-12).then_some(r1)
+            })
+            .collect::<Option<Vec<f64>>>()
+    } else {
+        None
+    };
+
     let mut session = FilletSession::new(&mut kernel, &mut body).map_err(at("Start chamfer"))?;
     if matches!(mode, SessionCornerMode::Facet) {
         session.set_chamfer_corner(BlendChamferCorner::Facet);
     }
-    session
-        .prepare_chamfers_along(&kernel, &picked, &[size], &along)
-        .map_err(at("Prepare chamfer"))?;
+    if let Some(radii) = smooth_equal_radii {
+        let base_radius = radii[0];
+        let interior_map = Extent1d::from_raw(0.1, 0.9);
+        let laws = radii
+            .into_iter()
+            .map(|r| FilletLaw::linear(r, r, Some(&interior_map)))
+            .collect();
+        session
+            .prepare_variable_radius_edge_laws(&mut kernel, &picked, base_radius, laws, 0, 1)
+            .map_err(at("Prepare chamfer"))?;
+    } else {
+        session
+            .prepare_chamfers_along(&kernel, &picked, &[size], &along)
+            .map_err(at("Prepare chamfer"))?;
+    }
     session
         .create_corners(&kernel, None)
         .map_err(at("Build chamfer corners"))?;
@@ -298,14 +334,15 @@ fn bevel_with_session(
                     .map_err(at("Configure chamfer corner"))?;
             }
             SessionCornerMode::SmoothSetback(setback) => {
-                let kind = session
+                let corner = session
                     .corner(id)
-                    .map_err(at("Inspect chamfer corner"))?
-                    .corner_type();
+                    .map_err(at("Inspect chamfer corner"))?;
+                let kind = corner.corner_type();
                 if matches!(
                     kind,
                     FilletCornerType::NByNConvex | FilletCornerType::NByNConcave
-                ) {
+                ) && builds_setback(corner)
+                {
                     session
                         .set_corner_bevel(id, false)
                         .map_err(at("Configure smooth blend corner"))?;
@@ -367,6 +404,22 @@ fn bevel_with_session(
         })
         .collect();
     Ok((bevelled, History { faces, edges }))
+}
+
+fn has_chamfer_corner(record: &Record, indices: &[usize]) -> bool {
+    let picked: HashSet<usize> = indices.iter().copied().collect();
+    let mut total = vec![0usize; record.vertices.len()];
+    let mut selected = vec![0usize; record.vertices.len()];
+    for (i, edge) in record.edges.iter().enumerate() {
+        for &v in &edge.vertices {
+            let vi = v as usize;
+            total[vi] += 1;
+            if picked.contains(&i) {
+                selected[vi] += 1;
+            }
+        }
+    }
+    (0..record.vertices.len()).any(|v| total[v] >= 3 && selected[v] == total[v])
 }
 
 fn apply_blend_corners(
@@ -681,7 +734,7 @@ pub(crate) fn chamfer_edge_frame(
     let [first_face_idx, _] = sides[focus_pos];
     let edge_idx = indices[focus_pos];
 
-    let mut kernel = Kernel::default();
+    let mut kernel = new_kernel();
     let (mut brep, mapped) =
         to_kernel(&mut kernel, record, true).map_err(at("Read chamfer edge frame"))?;
     let edge_id = mapped.edges[edge_idx];

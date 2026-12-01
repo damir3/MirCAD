@@ -11,7 +11,7 @@ use solidcore::surface::procedural_blend::chamfer::{ChamferDefinition, ChamferSi
 use solidcore::topology::brep::p2::is_manifold_solid;
 use solidcore::topology::brep::{StitchAndOrientOptions, stitch_and_orient};
 use solidcore::topology::edgeuse::p1 as edgeuse;
-use solidcore::{Brep, EntityRef, Kernel};
+use solidcore::{Brep, EntityRef};
 use solidcore_convert::brep::{to_kernel, to_record};
 use solidcore_ops::blend::{Blend, Corners, SetBack, blend_ordered, fillet_variable_ordered};
 use solidcore_ops::history::{Change, FaceHistory, FaceOrigin, History, Made, recorded_into};
@@ -19,7 +19,7 @@ use solidcore_ops::{Body, Order};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep as Record, Curve, Surface};
 
-use crate::model::at;
+use crate::model::{at, new_kernel};
 use crate::timeline::{cross, dot, surface_plane};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -457,7 +457,7 @@ fn round_asymmetric(
     flip: bool,
     corner_setback: Option<f64>,
 ) -> Result<(Body, History), String> {
-    let mut kernel = Kernel::default();
+    let mut kernel = new_kernel();
     let (mut body, order) =
         to_kernel(&mut kernel, record, true).map_err(at("Read asymmetric fillet target"))?;
     let prior = body.face_list().to_vec();
