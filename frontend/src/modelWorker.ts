@@ -434,13 +434,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isEdgeOp = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move';
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'remove';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);
-			const canReuseMeshes = !isEdgeOp && !maySplit;
+			const canReuseMeshes = !isMultiBodyEdit && !maySplit;
 			const baseBodies = previous && previous.revision === data.baseRevision && canReuseMeshes ? previous.bodies : undefined;
-			const changedId = changed && !isEdgeOp ? changed.target ?? changed.id : undefined;
+			const changedId = changed && !isMultiBodyEdit ? changed.target ?? changed.id : undefined;
 			const removed = changed?.kind === 'union' ? [changed.source]
 				: changed?.kind === 'combine' && !changed.keepTools ? changed.tools : [];
 			const summaries = new Map(baseBodies?.filter(body => !removed.includes(body.id)).map(body => [body.id, body]));

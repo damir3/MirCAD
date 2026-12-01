@@ -34,6 +34,7 @@ import redo from '../../vendor/svg-sketcher/src/assets/icons/redo.svg?raw';
 import select from '../../vendor/svg-sketcher/src/assets/icons/select.svg?raw';
 import themeDark from '../../vendor/svg-sketcher/src/assets/icons/theme-dark.svg?raw';
 import themeLight from '../../vendor/svg-sketcher/src/assets/icons/theme-light.svg?raw';
+import remove from '../../vendor/svg-sketcher/src/assets/icons/delete.svg?raw';
 import undo from '../../vendor/svg-sketcher/src/assets/icons/undo.svg?raw';
 
 export const mircadIcons = {
@@ -54,6 +55,7 @@ export const mircadIcons = {
 	hole,
 	draft,
 	move,
+	remove,
 	shell,
 	save,
 	open,

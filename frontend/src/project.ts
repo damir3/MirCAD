@@ -2,6 +2,7 @@ import { constructionDependents, readConstruction, type ConstructionItem } from 
 import { profileCentroid2D } from './extrudeGizmo';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
+import { sameRemovePick, type RemovePick, type RemoveStep } from './modelProtocol';
 
 export interface RegionRef {
 	signature: string;
@@ -148,7 +149,8 @@ export type MoveFeature = MoveStep & {
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature;
+export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
+export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature;
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -210,8 +212,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		const missing = (body: number) => removedFeatures.has(bodyOwner(body));
 		const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
 			? feature.edges.some(edge => missing(edge.body))
-			: feature.kind === 'pull'
-				? feature.faces.some(face => missing(face.body))
+			: feature.kind === 'pull' || feature.kind === 'remove'
+				? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
 					: (feature.target !== null && missing(feature.target))
@@ -252,8 +254,8 @@ export class FeatureChain {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
-		if (feature.kind === 'pull') {
-			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
+		if (feature.kind === 'pull' || feature.kind === 'remove') {
+			const missing = (feature.kind === 'pull' ? feature.faces : feature.selection).find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
 		if (feature.kind === 'move') {
@@ -292,6 +294,8 @@ export class FeatureChain {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
 		} else if (feature.kind === 'move') {
 			if (feature.object === 'bodies' && feature.createCopy) this.bodies.add(feature.id);
+		} else if (feature.kind === 'remove') {
+			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
 		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
@@ -314,6 +318,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	}
 	if (feature.kind === 'pull') {
 		return feature.faces.map(({ face }) => face);
+	}
+	if (feature.kind === 'remove') {
+		return feature.selection.flatMap(pick => pick.kind === 'face' ? [pick.face] : []);
 	}
 	if (feature.kind === 'move') {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
@@ -699,6 +706,24 @@ export function readProject(text: string): Project {
 			}
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), faces, distance: feature.distance, suppressed };
+		}
+		if (kind === 'remove') {
+			if (!Array.isArray(feature.selection) || !feature.selection.length) throw new Error('Select faces or bodies to remove.');
+			const selection: RemovePick[] = [];
+			for (const value of feature.selection) {
+				const ref = object(value);
+				let pick: RemovePick;
+				if (ref.kind === 'body') pick = { kind: 'body', body: body(ref.body) };
+				else if (ref.kind === 'face') pick = { kind: 'face', body: body(ref.body), face: readFace(ref.face) };
+				else throw new Error('Invalid Remove selection.');
+				if (selection.some(other => sameRemovePick(other, pick)
+					|| (other.body === pick.body && other.kind !== pick.kind))) {
+					throw new Error('Overlapping Remove selection.');
+				}
+				selection.push(pick);
+			}
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), selection, suppressed };
 		}
 		if (kind === 'move') {
 			const moveObject = feature.object;

@@ -61,6 +61,19 @@ export function sameFacePick(a: FacePick, b: FacePick): boolean {
 	return a.body === b.body && a.face.feature === b.face.feature && a.face.role === b.face.role;
 }
 
+export type RemovePick = { kind: 'body'; body: number } | ({ kind: 'face' } & FacePick);
+
+export interface RemoveStep {
+	kind: 'remove';
+	id: number;
+	selection: RemovePick[];
+}
+
+export function sameRemovePick(a: RemovePick, b: RemovePick): boolean {
+	if (a.kind === 'body') return b.kind === 'body' && a.body === b.body;
+	return b.kind === 'face' && sameFacePick(a, b);
+}
+
 export function validPullDistance(distance: number): boolean {
 	return Number.isFinite(distance) && Math.abs(distance) >= 1e-6 && Math.abs(distance) <= 1e6;
 }
@@ -341,6 +354,7 @@ export type ModelStep =
 	| ShellStep
 	| DraftStep
 	| MoveStep
+	| RemoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
 

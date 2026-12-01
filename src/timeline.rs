@@ -34,6 +34,7 @@ use crate::move_copy::{
     move_body_geometry, transform_matrix,
 };
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
+use crate::remove::{RemovePick, RemoveStep, remove_faces};
 #[cfg(target_arch = "wasm32")]
 use crate::shell::ShellFrame;
 use crate::shell::{ShellParameters, hollow};
@@ -400,6 +401,7 @@ pub enum Step {
     Shell(ShellStep),
     Draft(DraftStep),
     Move(MoveStep),
+    Remove(RemoveStep),
     Combine(CombineStep),
     Union {
         id: u32,
@@ -421,6 +423,7 @@ impl Step {
             Self::Shell(step) => step.id,
             Self::Draft(step) => step.id,
             Self::Move(step) => step.id,
+            Self::Remove(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
         }
@@ -530,7 +533,7 @@ impl Part {
         let failure = steps
             .into_iter()
             .find_map(|step| part.apply_step(step).err());
-        ((!part.bodies.is_empty()).then_some(part), failure)
+        ((!part.used_ids.is_empty()).then_some(part), failure)
     }
 
     pub(crate) fn apply_step(&mut self, step: Step) -> Result<(), String> {
@@ -629,6 +632,70 @@ impl Part {
             results.push(body);
         }
         Ok(Some(results))
+    }
+
+    fn remove(&mut self, step: RemoveStep) -> Result<(), String> {
+        if step.selection.is_empty() {
+            return Err("Select faces or bodies to remove.".into());
+        }
+        let mut groups = std::collections::BTreeMap::<BodyId, Vec<FaceKey>>::new();
+        let mut removed_bodies = HashSet::new();
+        for pick in step.selection {
+            match pick {
+                RemovePick::Body { body } => {
+                    self.body(body)?;
+                    if !removed_bodies.insert(body) {
+                        return Err("A body can only be selected once.".into());
+                    }
+                }
+                RemovePick::Face { body, face } => {
+                    let faces = groups.entry(body).or_default();
+                    if faces.contains(&face) {
+                        return Err("A face can only be selected once.".into());
+                    }
+                    faces.push(face);
+                }
+            }
+        }
+        let mut replacements = HashMap::new();
+        for (id, faces) in groups {
+            if removed_bodies.contains(&id) {
+                return Err("Select either a whole body or individual faces of that body.".into());
+            }
+            let body = self.body(id)?;
+            let keys = body.face_keys();
+            let indices = faces
+                .iter()
+                .map(|face| {
+                    let mut matches = keys
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, key)| key.as_ref() == Some(face));
+                    let (index, _) = matches.next()?;
+                    matches.next().is_none().then_some(index)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or("A remove face is missing or ambiguous. Select it again.")?;
+            let (record, _) = body
+                .solid
+                .body
+                .to_record()
+                .map_err(at("Read remove target"))?;
+            let (healed, history) = remove_faces(&record, &indices)?;
+            replacements.insert(
+                id,
+                finish_body(id, healed, Some((body, &history)), step.id, &[])?,
+            );
+        }
+        // Publish the entire selection only after every target has been checked.
+        self.bodies
+            .retain(|body| !removed_bodies.contains(&body.id));
+        for body in &mut self.bodies {
+            if let Some(replacement) = replacements.remove(&body.id) {
+                *body = replacement;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn move_bodies(&self, step: &MoveStep) -> Result<Vec<ModelBody>, String> {
@@ -1065,6 +1132,7 @@ impl Part {
                     return Ok(());
                 }
             },
+            Step::Remove(step) => return self.remove(step),
             Step::Combine(step) => {
                 let mut results = self.combine(&step)?.into_iter();
                 if !step.keep_tools {
@@ -4728,6 +4796,155 @@ mod tests {
             operation: Operation::New,
             target: None,
         }
+    }
+
+    fn remove_feature_faces(part: &Part, body: BodyId, feature: u32) -> Vec<RemovePick> {
+        let selection: Vec<_> = part
+            .body(body)
+            .unwrap()
+            .face_keys()
+            .into_iter()
+            .flatten()
+            .filter(|face| face.feature == feature)
+            .map(|face| RemovePick::Face { body, face })
+            .collect();
+        assert!(
+            !selection.is_empty(),
+            "feature {feature} made no selectable faces"
+        );
+        selection
+    }
+
+    #[test]
+    fn remove_heals_fillets_and_chamfers() {
+        for chamfer in [false, true] {
+            let mut part = Part::build(vec![
+                new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0),
+                new_solid(4, rectangle(40.0, 0.0, 10.0, 10.0), 10.0),
+            ])
+            .unwrap();
+            let body = part.body(1).unwrap();
+            let (record, _) = body.solid.body.to_record().unwrap();
+            let edge = body
+                .edge_keys(&record)
+                .into_iter()
+                .flatten()
+                .next()
+                .unwrap();
+            let edges = vec![FilletEdge { body: 1, edge }];
+            let blend = if chamfer {
+                Step::Chamfer(ChamferStep {
+                    id: 2,
+                    edges,
+                    tangent_chain: false,
+                    corner_type: ChamferCornerType::Miter,
+                    parameters: ChamferParameters::EqualDistance { distance: 1.0 },
+                })
+            } else {
+                Step::Fillet(FilletStep {
+                    id: 2,
+                    edges,
+                    tangent_chain: false,
+                    corner_type: FilletCornerType::RollingBall,
+                    parameters: FilletParameters::Constant { radius: 1.0 },
+                })
+            };
+            part.apply_step(blend).unwrap();
+            let mut selection = remove_feature_faces(&part, 1, 2);
+            selection.push(RemovePick::Body { body: 4 });
+            part.apply_step(Step::Remove(RemoveStep { id: 3, selection }))
+                .unwrap();
+            assert!(part.body(4).is_err());
+            let base = part.body(1).unwrap();
+            assert!((base.solid.volume().unwrap() - 7200.0).abs() < 1e-5);
+            assert_eq!(base.face_keys().len(), 6);
+            assert!(!base.solid.mesh().unwrap().triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn remove_heals_extruded_bosses_pockets_and_through_holes() {
+        for (operation, depth) in [
+            (Operation::Join, 4.0),
+            (Operation::Cut, 4.0),
+            (Operation::Cut, 20.0),
+        ] {
+            let mut part =
+                Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 30.0, 20.0), 12.0)]).unwrap();
+            let profile = Region2 {
+                outer: Loop2::circle(Vec2::new(10.0, 10.0), 3.0),
+                holes: vec![],
+            };
+            let Step::Extrusion(mut extrude) = cut(
+                2,
+                FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                },
+                1,
+                profile,
+            ) else {
+                unreachable!()
+            };
+            extrude.operation = operation;
+            extrude.depth = depth;
+            part.apply_step(Step::Extrusion(extrude)).unwrap();
+            let selection = remove_feature_faces(&part, 1, 2);
+            part.apply_step(Step::Remove(RemoveStep { id: 3, selection }))
+                .unwrap();
+            let base = part.body(1).unwrap();
+            assert!((base.solid.volume().unwrap() - 7200.0).abs() < 1e-5);
+            assert_eq!(base.face_keys().len(), 6);
+            assert!(
+                part.support(&FaceKey {
+                    feature: 1,
+                    role: "end".into()
+                })
+                .is_ok()
+            );
+            assert!(!base.solid.mesh().unwrap().triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn remove_applies_mixed_selection_atomically_and_can_replay_an_empty_part() {
+        let mut part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            new_solid(2, rectangle(20.0, 0.0, 10.0, 10.0), 10.0),
+        ])
+        .unwrap();
+        let invalid = vec![
+            RemovePick::Body { body: 1 },
+            RemovePick::Face {
+                body: 2,
+                face: FaceKey {
+                    feature: 2,
+                    role: "missing".into(),
+                },
+            },
+        ];
+        assert!(
+            part.apply_step(Step::Remove(RemoveStep {
+                id: 3,
+                selection: invalid
+            }))
+            .is_err()
+        );
+        assert_eq!(part.bodies.len(), 2);
+        let (empty, failure) = Part::replay(vec![
+            new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0),
+            Step::Remove(RemoveStep {
+                id: 2,
+                selection: vec![RemovePick::Body { body: 1 }],
+            }),
+        ]);
+        assert!(failure.is_none());
+        let mut empty = empty.unwrap();
+        assert!(empty.bodies.is_empty());
+        empty
+            .apply_step(new_solid(3, rectangle(0.0, 0.0, 10.0, 10.0), 10.0))
+            .unwrap();
+        assert_eq!(empty.bodies[0].id, 3);
     }
 
     #[test]

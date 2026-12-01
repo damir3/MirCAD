@@ -8,12 +8,12 @@ import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
-	Operation, Point3, ProfilePlane, PullFrame, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
-import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
+	Operation, Point3, ProfilePlane, PullFrame, RemovePick, RemoveStep, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
+import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D, profilesCentroid2D, reprojectProfile } from './extrudeGizmo';
 import { VIEWPORT_STYLES } from './styles';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
+import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
@@ -103,6 +103,12 @@ const draftTangentChain = input('draft-tangent-chain');
 const draftAngle = input('draft-angle');
 const draftButton = button('draft');
 const moveTool = button('move-tool');
+const removeTool = button('remove-tool');
+const removeSettings = element<HTMLFormElement>('remove-settings');
+const removeSelection = element('remove-selection');
+const removeClearSelection = button('remove-clear-selection');
+const removeApply = button('remove-apply');
+const removeCancel = button('remove-cancel');
 const moveSettings = element<HTMLFormElement>('move-settings');
 const moveObjectSelect = select('move-object');
 const movePickSelection = button('move-pick-selection');
@@ -311,7 +317,7 @@ const missingDraftFace = 'A draft face or neutral plane is missing or ambiguous.
 const missingShellFace = 'The shell face is missing or ambiguous. Select a face again.';
 const missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
 const missingMoveFace = 'A move face is missing or ambiguous. Select it again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'combine' | 'sketch' | 'construct' = 'select';
+let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
 let sceneSelection: readonly BodyPick[] = [];
 const primaryScenePick = () => sceneSelection.at(-1);
 let selectedRegions: SketchRegionSelection | undefined;
@@ -413,6 +419,7 @@ let movePreviewWanted: { request: number; key: string; step: MoveStep } | undefi
 let movePreviewReady: MoveStep | undefined;
 let movePreviewInFlight = false;
 let movePreviewTimer: number | undefined;
+let removeEdit: { feature?: RemoveFeature; selection: RemovePick[]; applying: boolean } | undefined;
 let shellFeature: ShellFeature | undefined;
 let shellTarget: number | undefined;
 let shellFaces: FaceKey[] = [];
@@ -501,6 +508,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
+	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
@@ -827,7 +835,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'combine' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | ConstructionKind,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -971,6 +979,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'shell') return shellFeature?.id;
 	if (tool === 'draft') return draftEdit?.feature?.id;
 	if (tool === 'move') return moveEdit?.feature?.id;
+	if (tool === 'remove') return removeEdit?.feature?.id;
 	if (tool === 'combine') return combineDraft?.feature?.id;
 	return currentUnion?.id;
 }
@@ -996,6 +1005,7 @@ function featureEditing(feature: Feature): boolean {
 	if (feature.kind === 'shell') return tool === 'shell' && shellFeature === feature;
 	if (feature.kind === 'draft') return tool === 'draft' && draftEdit?.feature === feature;
 	if (feature.kind === 'move') return tool === 'move' && moveEdit?.feature === feature;
+	if (feature.kind === 'remove') return tool === 'remove' && removeEdit?.feature === feature;
 	if (feature.kind === 'combine') return tool === 'combine' && combineDraft?.feature === feature;
 	return feature.kind === 'fillet' && tool === 'fillet' && filletFeature === feature;
 }
@@ -1026,6 +1036,8 @@ function editFeature(feature: Feature): void {
 		beginDraft(feature);
 	} else if (feature.kind === 'move') {
 		beginMove(feature);
+	} else if (feature.kind === 'remove') {
+		beginRemove(feature);
 	} else if (feature.kind === 'combine') {
 		beginCombine(feature);
 	} else {
@@ -1667,6 +1679,10 @@ function selectTreeTarget(target: TreeTarget): void {
 		pickCombineBody(target.id);
 		return;
 	}
+	if (tool === 'remove' && target.kind === 'body') {
+		pickRemove({ body: target.id });
+		return;
+	}
 	if (tool === 'move' && moveEdit) {
 		if (target.kind === 'body' && moveEdit.object === 'bodies' && moveEdit.pickSlot === 'selection') {
 			pickMoveBody({ body: target.id });
@@ -1947,7 +1963,8 @@ function updateTree(rebuildFeatures = true): void {
 			const name = bodyName(body.id);
 			const toolBody = combineDraft?.tools.includes(body.id) ?? false;
 			const target = tool === 'shell' ? shellTarget : combineDraft?.target;
-			const selected = body.id === target || toolBody || sceneSelection.some(pick => pick.body === body.id);
+			const selected = body.id === target || toolBody
+				|| (removeEdit?.selection ?? sceneSelection).some(pick => pick.body === body.id);
 			const { item, main } = treeItem(name, 'body', selected);
 			main.setAttribute('aria-pressed', String(selected));
 			if (toolBody) item.dataset.combineTool = combineOperation.value;
@@ -2057,6 +2074,9 @@ function updateFeatureTree(): void {
 			if (maxRot >= 1e-6) parts.push(`${number.format(maxRot)}°`);
 			if (feature.createCopy) parts.push('Copy');
 			entry = treeItem(label, 'move', selected, status ?? (parts.join(' · ') || undefined), editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'remove') {
+			entry = treeItem(label, 'remove', selected, status ?? removeSelectionLabel(feature.selection), editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'shell') {
 			const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
@@ -2181,6 +2201,10 @@ function updateInspector(rebuildFeatures = true): void {
 	const shelling = tool === 'shell';
 	const drafting = tool === 'draft';
 	const moving = tool === 'move';
+	const removing = tool === 'remove';
+	if (!removing) removeEdit = undefined;
+	removeTool.disabled = !editorReady || Boolean(opening) || (!removing && !bodies.length);
+	removeSettings.hidden = !removing;
 	filletSettings.hidden = !filleting;
 	chamferSettings.hidden = !chamfering;
 	pullSettings.hidden = !pulling;
@@ -2210,14 +2234,14 @@ function updateInspector(rebuildFeatures = true): void {
 	updateUnionButton();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [combineTool, combining], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [removeTool, removing], [combineTool, combining], [newSketch, creating]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
 	const movePickMode: ViewportPickMode = moveEdit && moveEdit.pickSlot !== 'selection'
 		? 'movePoint'
 		: moveEdit?.object === 'faces' ? 'moveFace' : 'moveBody';
-	const pickMode: ViewportPickMode = opening ? 'none' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : removing ? 'remove' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -2231,7 +2255,7 @@ function updateInspector(rebuildFeatures = true): void {
 			|| !state?.regions[selectedRegions] || !sketch || !sketchPlaneFrame(sketch)) selectedRegions = undefined;
 	}
 	view?.setEdgeSelection(tool === 'fillet' ? filletEdges : tool === 'chamfer' ? chamferEdges : selectedEdges);
-	const picks = combining && combineDraft?.target !== undefined
+	const picks = removeEdit ? syncRemove(removeEdit) : combining && combineDraft?.target !== undefined
 		? [{ body: combineDraft.target }]
 		: moving && moveEdit?.object === 'bodies'
 			? moveEdit.bodies.map(body => ({ body }))
@@ -2280,6 +2304,10 @@ function selectModelTarget(
 ): void {
 	if (tool === 'combine') {
 		if (target?.kind === 'face') pickCombineBody(target.pick.body);
+		return;
+	}
+	if (tool === 'remove') {
+		if (target?.kind === 'face') pickRemove(target.pick);
 		return;
 	}
 	if (target?.kind === 'profile') {
@@ -4037,6 +4065,106 @@ function resolveFacePicks(faces: readonly FacePick[]): BodyPick[] {
 	return picks;
 }
 
+function beginRemove(feature?: RemoveFeature): void {
+	if (!editorReady || opening || (!feature && !bodies.length) || (removeEdit && removeEdit.feature === feature)) return;
+	const wholeBodies = new Set(sceneSelection.filter(pick => pick.face === undefined).map(pick => pick.body));
+	const selection: RemovePick[] = feature ? [...feature.selection] : [
+		...[...wholeBodies].map((body): RemovePick => ({ kind: 'body', body })),
+		...selectedFaceRefs().filter(pick => !wholeBodies.has(pick.body)).map((pick): RemovePick => ({ kind: 'face', ...pick })),
+	];
+	removeEdit = { feature, selection, applying: false };
+	profileRequestSeq++;
+	currentUnion = undefined;
+	currentId = undefined;
+	selectedFeatureId = feature?.id;
+	selectedEdges = [];
+	profileSelection = [];
+	sceneSelection = [];
+	tool = 'remove';
+	updateInspector();
+}
+
+function removeBaseReady(edit: NonNullable<typeof removeEdit>): boolean {
+	return !opening && filletBaseRevision === revision && preparedSequence === buildSequence
+		&& rolledBackFeatureId === edit.feature?.id;
+}
+
+function pickRemove(pick: BodyPick): void {
+	const edit = removeEdit;
+	if (!edit || edit.applying || !removeBaseReady(edit)) return;
+	const body = bodies.find(body => body.id === pick.body);
+	if (!body) return;
+	const face = pick.face === undefined ? undefined : body.faceKeys[pick.face];
+	if (pick.face !== undefined && !face) return;
+	const target: RemovePick = face ? { kind: 'face', body: body.id, face } : { kind: 'body', body: body.id };
+	const alreadySelected = edit.selection.some(other => sameRemovePick(other, target));
+	edit.selection = alreadySelected ? edit.selection.filter(other => !sameRemovePick(other, target))
+		: [...edit.selection.filter(other => other.body !== target.body || other.kind === target.kind), target];
+	updateInspector();
+}
+
+function removeSelectionLabel(selection: readonly RemovePick[]): string {
+	const bodyCount = selection.filter(pick => pick.kind === 'body').length;
+	const faceCount = selection.length - bodyCount;
+	return [bodyCount ? `${bodyCount} ${bodyCount === 1 ? 'body' : 'bodies'}` : '',
+		faceCount ? `${faceCount} ${faceCount === 1 ? 'face' : 'faces'}` : ''].filter(Boolean).join(', ');
+}
+
+function syncRemove(edit: NonNullable<typeof removeEdit>): BodyPick[] {
+	const ready = removeBaseReady(edit);
+	const picks: BodyPick[] = ready ? edit.selection.flatMap((pick): BodyPick[] => pick.kind === 'face'
+		? resolveFacePicks([pick]) : bodies.some(body => body.id === pick.body) ? [{ body: pick.body }] : []) : [];
+	const missing = ready && picks.length !== edit.selection.length;
+	removeSelection.textContent = missing ? 'Selection unavailable' : removeSelectionLabel(edit.selection) || 'Select faces or bodies';
+	removeSelection.classList.toggle('empty', !edit.selection.length);
+	removeClearSelection.hidden = !edit.selection.length;
+	removeClearSelection.disabled = edit.applying;
+	removeApply.disabled = !ready || missing || !picks.length || edit.applying;
+	removeApply.textContent = edit.applying ? 'Checking…' : edit.feature ? 'Update' : 'Remove';
+	return picks;
+}
+
+function removeStep(feature: RemoveFeature): RemoveStep {
+	const { kind, id, selection } = feature;
+	return { kind, id, selection };
+}
+
+async function applyRemove(): Promise<void> {
+	const edit = removeEdit;
+	if (tool !== 'remove' || !edit || removeApply.disabled || !removeBaseReady(edit)) return;
+	const previous = edit.feature;
+	const updated: RemoveFeature = {
+		kind: 'remove', id: previous?.id ?? newId(), selection: edit.selection,
+		name: previous?.name, suppressed: previous?.suppressed,
+	};
+	const step = removeStep(updated);
+	const changed = !previous || JSON.stringify(previous.selection) !== JSON.stringify(updated.selection);
+	if (changed) {
+		const sequence = buildSequence;
+		edit.applying = true;
+		updateInspector();
+		try {
+			await askBodyIds([...builtSteps, step]);
+		} catch (error) {
+			if (edit === removeEdit && sequence === buildSequence) show(error instanceof Error ? error.message : String(error), true);
+			return;
+		} finally {
+			edit.applying = false;
+			if (edit === removeEdit) updateInspector();
+		}
+		if (edit !== removeEdit || sequence !== buildSequence || !removeBaseReady(edit)) return;
+		const before = checkpoint();
+		if (previous) project.features[project.features.indexOf(previous)] = updated;
+		else project.features.push(updated);
+		history.record(before);
+	}
+	const wasRolledBack = rolledBackFeatureId !== undefined;
+	tool = 'select';
+	selectedFeatureId = updated.id;
+	updateInspector();
+	if (changed && !wasRolledBack) void rebuild(updated);
+}
+
 function beginPull(feature?: PullFeature): void {
 	if (!editorReady || opening || (tool === 'pull' && pullFeature === feature)) return;
 	const preselected = feature ? [] : selectedFaceRefs();
@@ -5403,6 +5531,11 @@ async function rebuild(appended?: Feature): Promise<void> {
 			chain.add(feature, splitBodies.get(feature.id));
 			continue;
 		}
+		if (feature.kind === 'remove') {
+			steps.push(removeStep(feature));
+			chain.add(feature);
+			continue;
+		}
 		if (feature.kind === 'shell') {
 			steps.push(shellStep(feature));
 			chain.add(feature);
@@ -5798,7 +5931,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 		clearPreviewHold(true);
 		if (rollingBack) exportStep.disabled = true;
 		if (resolvingProjection || resolvingSplitBodies) {
-			exportStep.disabled = solidRevision === undefined || rollingBack;
+			exportStep.disabled = solidRevision === undefined || rollingBack || !bodies.length;
 			show(priorStatus, priorError);
 		}
 		updateInspector();
@@ -6132,7 +6265,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			if (placed.projection) placements.set(placed.id, { support: placed.support, projection: placed.projection });
 			else placements.delete(placed.id);
 		}
-		exportStep.disabled = Boolean(data.failure) || rolledBack;
+		exportStep.disabled = Boolean(data.failure) || rolledBack || !bodies.length;
 		if (!data.failure && !rolledBack && !opening && preparedSequence === buildSequence) {
 			syncExtrudedSketchVisibility(builtSteps);
 		}
@@ -6143,7 +6276,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		modelFraming = 'adjust';
 		if (!rolledBack) {
 			showBuildTime();
-			show(data.failure ?? 'Part built.', Boolean(data.failure));
+			show(data.failure ?? (bodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
 		} else if (data.failure) {
 			show(data.failure, true);
 		}
@@ -6320,6 +6453,7 @@ function fitToView(): void {
 			? feature.faces.map(face => face.body)
 			: feature.kind === 'move'
 				? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
+				: feature.kind === 'remove' ? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
 				: [feature.target ?? feature.id]);
 	for (const id of splitBodiesByFeature.get(feature.id) ?? []) results.add(id);
 	const stepIndex = builtSteps.findIndex(step => step.id === feature.id);
@@ -6332,6 +6466,7 @@ function fitToView(): void {
 			if (step.kind === 'combine' && results.has(step.target)) {
 				for (const id of splitBodiesByFeature.get(step.id) ?? []) results.add(id);
 			}
+			if (step.kind === 'remove') for (const pick of step.selection) if (pick.kind === 'body') results.delete(pick.body);
 		}
 	}
 	view?.fit([...results]);
@@ -6412,6 +6547,7 @@ window.addEventListener('keydown', event => {
 		else if (tool === 'pull') button('cancel-pull').click();
 		else if (tool === 'shell') button('cancel-shell').click();
 		else if (tool === 'draft') button('cancel-draft').click();
+		else if (tool === 'remove') removeCancel.click();
 		else if (tool === 'move') {
 			if (moveEdit && moveEdit.pickSlot !== 'selection') {
 				moveEdit.pickSlot = 'selection';
@@ -6445,6 +6581,10 @@ window.addEventListener('keydown', event => {
 	if (event.key === 'Enter' && tool === 'move' && !moveButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
 		applyMove();
+	}
+	if (event.key === 'Enter' && tool === 'remove' && !removeApply.disabled && !(event.target instanceof HTMLButtonElement)) {
+		event.preventDefault();
+		void applyRemove();
 	}
 	if (event.key === 'Enter' && tool === 'shell' && !shellButton.disabled && !(event.target instanceof HTMLButtonElement)) {
 		event.preventDefault();
@@ -6625,6 +6765,20 @@ draftSettings.oninput = () => syncDraft();
 draftSettings.onsubmit = event => {
 	event.preventDefault();
 	applyDraft();
+};
+removeTool.onclick = () => beginRemove();
+removeCancel.onclick = () => {
+	tool = 'select';
+	updateInspector();
+};
+removeClearSelection.onclick = () => {
+	if (!removeEdit) return;
+	removeEdit.selection = [];
+	updateInspector();
+};
+removeSettings.onsubmit = event => {
+	event.preventDefault();
+	void applyRemove();
 };
 moveTool.onclick = () => beginMove();
 button('cancel-move').onclick = () => {
@@ -6984,7 +7138,7 @@ save.onclick = () => {
 	saveProject();
 };
 exportStep.onclick = () => {
-	if (solidRevision === undefined) return;
+	if (solidRevision === undefined || !bodies.length) return;
 	exportStep.disabled = true;
 	workerSend({ type: 'export', revision: solidRevision });
 };

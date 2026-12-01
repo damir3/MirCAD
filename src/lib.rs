@@ -5,6 +5,7 @@ mod model;
 mod move_copy;
 mod probe;
 mod pull;
+mod remove;
 mod shell;
 mod timeline;
 
@@ -22,6 +23,7 @@ pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
 pub use probe::{KernelProbe, run_probe};
 pub use pull::PullFrame;
+pub use remove::{RemovePick, RemoveStep};
 pub use shell::{ShellDirection, ShellFrame, ShellParameters};
 
 #[cfg(target_arch = "wasm32")]
