@@ -5,6 +5,11 @@ import { constructionDependents, constructionModes, constructionPickMode, planeF
 	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
 import { cycleTheme, getNextTheme, getTheme, initTheme, onThemeChange, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { controlExpression, featureInputIds, resolveFeature } from './featureParameters';
+import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type Expressions, type ProjectParameter } from './parameters';
+import { ParametersDialog } from './parametersDialog';
+import { createFeatureValueControls } from './featureValueControls';
+import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
@@ -14,7 +19,7 @@ import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, ty
 import { coplanarPlanes, profileCentroid2D, reprojectProfile, type ExtrudeSide } from './extrudeGizmo';
 import { VIEWPORT_STYLES } from './styles';
 import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
-import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis, type RegionRef } from './project';
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
@@ -27,6 +32,8 @@ const button = (id: string) => element<HTMLButtonElement>(id);
 const input = (id: string) => element<HTMLInputElement>(id);
 const select = (id: string) => element<HTMLSelectElement>(id);
 
+const parametersButton = button('project-parameters');
+parametersButton.innerHTML = ICONS.parameters;
 const frame = element<HTMLIFrameElement>('sketch-frame');
 const modelShell = element('model-shell');
 const viewportHost = element('viewport');
@@ -309,10 +316,42 @@ const gridToggle = setupGridToggle(button('grid-toggle'), visible => {
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 
 let project = emptyProject();
+let parameterValues = parameterGraph(project.parameters).values;
+const parametersDialog = new ParametersDialog(applyProjectParameters);
+const featureValueControls = createFeatureValueControls(
+	Array.from(document.querySelectorAll<HTMLInputElement>('form input[type="number"]')), () => parameterValues,
+);
+
+function fieldNumber(field: HTMLInputElement): number {
+	return featureValueControls.number(field);
+}
+
+function featureExpressions(feature: Feature): Expressions | undefined {
+	const expressions = Object.fromEntries(featureInputIds(feature).flatMap(id => {
+		const expression = controlExpression(input(id));
+		return expression ? [[id, expression]] : [];
+	}));
+	return Object.keys(expressions).length ? expressions : undefined;
+}
+
+function saveFeatureExpressions(feature: Feature): void {
+	const expressions = featureExpressions(feature);
+	if (expressions) feature.expressions = expressions;
+	else delete feature.expressions;
+}
+
+function restoreFeatureExpressions(feature: Feature | undefined): void {
+	for (const [id, expression] of Object.entries(feature?.expressions ?? {})) input(id).value = expression;
+}
 const states = new Map<number, SketchState>();
 let currentId: number | undefined;
 let loadedId: number | undefined;
 let loadedSnapshot: unknown;
+let loadedParameterValues: ReadonlyMap<string, number> | undefined;
+function loadEditorDocument(request: Extract<EditorRequest, { type: 'mircad:reset' | 'mircad:restore' | 'mircad:parameters' }>): void {
+	loadedParameterValues = request.parameters;
+	editorSend(request);
+}
 let editorSession = 0;
 let editorReady = false;
 let requestId = 0;
@@ -321,6 +360,13 @@ let opening: {
 	project: Project;
 	restore?: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
 } | undefined;
+interface ParameterEdit {
+	parameters: ProjectParameter[];
+	values: Map<string, number>;
+	renames: Map<string, string>;
+}
+type SolvedSketch = { id: number; state: SketchState };
+let parameterSolve: { request: number; resolve: (sketches: SolvedSketch[]) => void; reject: (error: Error) => void } | undefined;
 let revision = 0;
 let solidRevision: number | undefined;
 let buildStartedAt: number | undefined;
@@ -835,7 +881,85 @@ function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore
 	opening = { request: ++requestId, project: next, restore };
 	updateInspector();
 	show(restore ? (restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
-	editorSend({ type: 'mircad:resolve', request: opening.request, sketches: next.sketches });
+	editorSend({ type: 'mircad:resolve', request: opening.request, sketches: next.sketches,
+		parameters: parameterGraph(next.parameters).values });
+}
+
+function showParameters(): void {
+	if (editorReady && !opening && !confirmDialog.open) parametersDialog.show(project.parameters);
+}
+
+async function applyProjectParameters(parameters: ProjectParameter[], renames: Map<string, string>): Promise<void> {
+	if (opening || (JSON.stringify(project.parameters) === JSON.stringify(parameters) && !renames.size)) return;
+	const values = parameterGraph(parameters).values;
+	const sketches = project.sketches.flatMap(({ id, snapshot }) => {
+		if (snapshot === undefined) return [];
+		const renamed = mapSketchExpressions(snapshot, expression => renameExpression(expression, renames));
+		if (renamed === snapshot
+			&& JSON.stringify(sketchParameterResults(snapshot, parameterValues)) === JSON.stringify(sketchParameterResults(renamed, values))) return [];
+		return [{ id, snapshot: renamed }];
+	});
+	const solved = sketches.length ? await new Promise<SolvedSketch[]>((resolve, reject) => {
+		const request = ++requestId;
+		parameterSolve = { request, resolve, reject };
+		editorSend({ type: 'mircad:resolve', request, sketches, parameters: values });
+	}) : [];
+	commitProjectParameters({ parameters, values, renames }, solved);
+}
+
+function commitProjectParameters({ parameters, values, renames }: ParameterEdit, solved: SolvedSketch[]): void {
+	const activeSketch = !frame.hidden ? currentSketch() : undefined;
+	if (activeSketch) finishSketchEdit();
+	const before = checkpoint();
+	let needsRebuild = solved.some(({ id }) => sketchFeatureIndex(id) >= 0);
+	for (const feature of project.features) {
+		if (!feature.expressions) continue;
+		const previous = resolveFeature(feature, parameterValues);
+		feature.expressions = Object.fromEntries(Object.entries(feature.expressions)
+			.map(([field, expression]) => [field, renameExpression(expression, renames)]));
+		const next = resolveFeature(feature, values);
+		const key = (result: typeof next) => JSON.stringify([result.error, { ...result.feature, expressions: undefined }]);
+		if (!feature.suppressed && key(previous) !== key(next)) needsRebuild = true;
+	}
+	if (renames.size) {
+		for (const field of Array.from(document.querySelectorAll<HTMLInputElement>('form input[data-numeric-step]'))) {
+			const expression = controlExpression(field);
+			if (expression) field.value = renameExpression(expression, renames);
+		}
+	}
+	for (const { id, state } of solved) {
+		const sketch = project.sketches.find(entry => entry.id === id);
+		if (!sketch) continue;
+		sketch.snapshot = sketch.support ? mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames)) : state.snapshot;
+		states.set(id, state);
+		if (!sketch.support) {
+			profileSelection = profileSelection.flatMap(item => {
+				if (item.kind !== 'profile' || item.sketchId !== id) return [item];
+				const region = resolvedRegion(state, regionReference(item));
+				return region ? [{ ...item, region, regionIndex: state.regions.indexOf(region) }] : [];
+			});
+		}
+	}
+	const valuesChanged = parameterValues.size !== values.size
+		|| [...parameterValues].some(([name, value]) => values.get(name) !== value);
+	project.parameters = parameters;
+	if (valuesChanged) parameterValues = values;
+	history.record(before);
+	if (activeSketch) {
+		sketchEdit = { id: activeSketch.id, before: checkpoint(), changed: false };
+		if (valuesChanged || solved.some(({ id }) => id === activeSketch.id)) {
+			loadEditorDocument({ type: 'mircad:parameters', session: editorSession, snapshot: activeSketch.snapshot, parameters: parameterValues });
+		}
+	}
+	show('Parameters updated.');
+	updateInspector();
+	if (needsRebuild) {
+		activeRebuild = rebuild();
+		if (activeSketch?.support) void activeRebuild.then(() => showProjection(activeSketch));
+	} else {
+		void updateDraftProjection();
+	}
+
 }
 
 function restoreHistory(direction: HistoryDirection): void {
@@ -937,11 +1061,11 @@ function askProjection(support: FaceKey, steps: ModelStep[]): Promise<FaceProjec
 	});
 }
 
-function askBodyIds(steps: ModelStep[]): Promise<number[]> {
+function askBodyIds(steps: ModelStep[], validate?: number): Promise<number[]> {
 	return new Promise((resolve, reject) => {
 		const request = ++requestId;
 		bodyIdRequests.set(request, { resolve, reject });
-		workerSend({ type: 'body-ids', request, steps });
+		workerSend({ type: 'body-ids', request, steps, validate });
 	});
 }
 
@@ -949,7 +1073,7 @@ function askProjectedState(snapshot: unknown, links: PointLink[], edges: Project
 	return new Promise((resolve, reject) => {
 		const request = ++requestId;
 		projectedStateRequests.set(request, { resolve, reject });
-		editorSend({ type: 'mircad:resolve-projection', request, snapshot, links, edges, constructionEdges });
+		editorSend({ type: 'mircad:resolve-projection', request, snapshot, links, edges, constructionEdges, parameters: parameterValues });
 	});
 }
 
@@ -980,7 +1104,7 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
 			if (JSON.stringify(sketch.snapshot) !== JSON.stringify(state.snapshot)) {
 				sketch.snapshot = state.snapshot;
 				states.set(sketch.id, state);
-				editorSend({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot });
+				loadEditorDocument({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot, parameters: parameterValues });
 				return;
 			}
 		}
@@ -999,9 +1123,13 @@ function editSketch(): void {
 	sketchEdit = { id: sketch.id, before: checkpoint(), changed: false };
 	updateHistoryButtons();
 	const restore = loadedId !== sketch.id || loadedSnapshot !== sketch.snapshot;
+	const refreshParameters = loadedParameterValues !== parameterValues;
+	if (!restore && refreshParameters) {
+		loadEditorDocument({ type: 'mircad:parameters', session: editorSession, snapshot: sketch.snapshot, parameters: parameterValues });
+	}
 	if (restore) {
 		loadedId = sketch.id;
-		editorSend({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot });
+		loadEditorDocument({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot, parameters: parameterValues });
 	}
 	editorSend({ type: 'mircad:name', name: sketch.name });
 	mode('sketch');
@@ -2239,10 +2367,11 @@ function updateTree(rebuildFeatures = true): void {
 function updateFeatureTree(): void {
 	const rows: HTMLElement[] = [];
 	const rollbackIndex = editingFeatureIndex();
-	project.features.forEach((feature, index) => {
-		const label = featureName(feature, index);
-		const selected = featureSelected(feature);
-		const editing = featureEditing(feature);
+	project.features.forEach((saved, index) => {
+		const feature = resolveFeature(saved, parameterValues).feature;
+		const label = featureName(saved, index);
+		const selected = featureSelected(saved);
+		const editing = featureEditing(saved);
 		const blocked = blockedFeatures.get(feature.id)
 			?? (kernelBlockedFillets.includes(feature.id)
 				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : feature.kind === 'draft' ? missingDraftFace : feature.kind === 'move' ? missingMoveFace : missingFilletEdge)
@@ -2254,7 +2383,7 @@ function updateFeatureTree(): void {
 			ariaLabel: `Edit ${label}`,
 			disabled: !editorReady || Boolean(opening),
 			active: editing,
-			onClick: () => editFeature(feature),
+			onClick: () => editFeature(saved),
 		};
 		let entry: { item: HTMLDivElement; main: HTMLButtonElement };
 		if (feature.kind === 'union' || feature.kind === 'combine') {
@@ -2308,7 +2437,7 @@ function updateFeatureTree(): void {
 		entry.main.id = `feature-item-${feature.id}`;
 		entry.main.dataset.feature = String(feature.id);
 		if (blocked) entry.main.title = blocked;
-		rows.push(featureTreeRow(entry.item, feature, label, rollbackIndex >= 0 && index > rollbackIndex));
+		rows.push(featureTreeRow(entry.item, saved, label, rollbackIndex >= 0 && index > rollbackIndex));
 	});
 	tree.replaceChildren(...rows);
 }
@@ -2335,11 +2464,11 @@ function syncExtrudeGizmo(): void {
 		plane: basePlane,
 		profiles,
 		direction: extrudeDirection.value as ExtrudeDirection,
-		signedDistance: depth.valueAsNumber || 0,
-		distance2: Math.max(0, extrudeDistance2.valueAsNumber || 0),
-		taperAngle: Math.max(-89, Math.min(89, taperAngle.valueAsNumber || 0)),
-		taperAngle2: Math.max(-89, Math.min(89, extrudeTaper2.valueAsNumber || 0)),
-		offset: extrudeOffset.valueAsNumber || 0,
+		signedDistance: fieldNumber(depth) || 0,
+		distance2: Math.max(0, fieldNumber(extrudeDistance2) || 0),
+		taperAngle: Math.max(-89, Math.min(89, fieldNumber(taperAngle) || 0)),
+		taperAngle2: Math.max(-89, Math.min(89, fieldNumber(extrudeTaper2) || 0)),
+		offset: fieldNumber(extrudeOffset) || 0,
 		isCut: operation.value === 'cut',
 		selectedProfiles,
 		selectedFaces,
@@ -2374,7 +2503,7 @@ function updateInspector(rebuildFeatures = true): void {
 		control.setAttribute('aria-pressed', String(pressed));
 	}
 	const sketch = currentSketch();
-	for (const control of [newSketch, newDocument, sample, open]) control.disabled = !editorReady || Boolean(opening);
+	for (const control of [newSketch, newDocument, sample, open, parametersButton]) control.disabled = !editorReady || Boolean(opening);
 	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = moveTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
@@ -2410,6 +2539,7 @@ function updateInspector(rebuildFeatures = true): void {
 	extrude.textContent = currentExtrusion() ? 'Update' : 'Extrude';
 	unionSettings.hidden = tool !== 'select' || !currentUnion;
 	combineSettings.hidden = !combining;
+	parametersButton.disabled = !editorReady || Boolean(opening);
 	save.disabled = !editorReady || Boolean(opening) || project.sketches.some(sketch => sketch.snapshot === undefined);
 	const key = pickedFace();
 	reattach.disabled = Boolean(opening);
@@ -2460,6 +2590,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncShell();
 	syncDraft();
 	syncMove();
+	featureValueControls.refresh();
 	syncBodyMaterialPanel();
 	refreshConstruction();
 	updateTree(rebuildFeatures);
@@ -2766,6 +2897,7 @@ function beginCombine(feature?: CombineFeature): void {
 	combineSettings.reset();
 	combineOperation.value = feature?.operation ?? 'join';
 	combineOffset.value = String(feature?.offset ?? 0);
+	restoreFeatureExpressions(feature);
 	combineKeepTools.checked = feature?.keepTools ?? false;
 	show('Select bodies in the viewport or in the model tree.');
 	updateInspector();
@@ -2838,7 +2970,7 @@ function syncCombine(): void {
 	clearCombineTools.hidden = !draft.tools.length;
 	combineButton.textContent = draft.feature ? 'Update' : 'Combine';
 	const available = new Set(bodies.map(body => body.id));
-	const offset = isCut ? combineOffset.valueAsNumber : 0;
+	const offset = isCut ? fieldNumber(combineOffset) : 0;
 	const ready = !opening && combineBaseReady() && draft.target !== undefined && available.has(draft.target)
 		&& draft.picking === 'tools' && draft.tools.length > 0 && draft.tools.every(id => available.has(id)) && Number.isFinite(offset);
 	const needsPreview = operation !== 'join';
@@ -2860,14 +2992,16 @@ function applyCombine(): void {
 	const operation = combineOperation.value as CombineOperation;
 	const feature: CombineFeature = {
 		...existing, kind: 'combine', id: existing?.id ?? newId(), target: draft.target, tools: draft.tools,
-		operation, offset: operation === 'cut' ? combineOffset.valueAsNumber : 0, keepTools: combineKeepTools.checked,
+		operation, offset: operation === 'cut' ? fieldNumber(combineOffset) : 0, keepTools: combineKeepTools.checked,
 	};
+	saveFeatureExpressions(feature);
 	const changed = !existing || existing.target !== feature.target || existing.operation !== feature.operation
+		|| JSON.stringify((existing as Feature).expressions) !== JSON.stringify((feature as Feature).expressions)
 		|| existing.offset !== feature.offset || existing.keepTools !== feature.keepTools
 		|| existing.tools.length !== feature.tools.length || existing.tools.some((id, index) => id !== feature.tools[index]);
 	if (changed) {
 		const before = checkpoint();
-		if (existing) Object.assign(existing, feature);
+		if (existing) project.features[project.features.indexOf(existing)] = feature;
 		else project.features.push(feature);
 		history.record(before);
 	}
@@ -2881,12 +3015,13 @@ function applyCombine(): void {
 	if (!existing) void rebuild(feature);
 }
 
+function regionReference({ region, regionIndex }: Extract<ProfileSelectionItem, { kind: 'profile' }>): RegionRef {
+	return { signature: region.signature, area: region.area, center: profileCentroid2D(region.profile), index: regionIndex };
+}
+
 function selectedProfileSources(): ProfileSourceRef[] {
 	return profileSelection.map(item => item.kind === 'profile'
-		? { kind: 'sketch', sketch: item.sketchId, region: {
-			signature: item.region.signature, area: item.region.area,
-			center: profileCentroid2D(item.region.profile), index: item.regionIndex,
-		} }
+		? { kind: 'sketch', sketch: item.sketchId, region: regionReference(item) }
 		: { kind: 'face', face: item.face });
 }
 
@@ -2894,8 +3029,8 @@ function revolveParameters() {
 	return {
 		extent: revolveExtent.value as ExtentType,
 		direction: revolveDirection.value as RevolveDirection,
-		angle: revolveAngle.valueAsNumber,
-		angle2: revolveAngle2.valueAsNumber,
+		angle: fieldNumber(revolveAngle),
+		angle2: fieldNumber(revolveAngle2),
 	};
 }
 
@@ -2969,6 +3104,7 @@ function beginRevolve(feature?: RevolutionFeature): void {
 	revolveDirection.value = previousRevolveDirection;
 	revolveAngle.value = String(feature?.angle ?? 360);
 	revolveAngle2.value = String(feature?.angle2 ?? 0);
+	restoreFeatureExpressions(feature);
 	revolveOperation.value = feature?.operation ?? 'new';
 	setRevolveTargets(feature?.target ?? preselected[0]?.body);
 	const addedProfiles = sketchId !== undefined && regions !== undefined && addSketchProfiles(sketchId, regions);
@@ -3083,16 +3219,16 @@ function syncRevolve(immediatePreview = false): void {
 	revolveClearProfiles.hidden = !counts[0];
 	revolveClearAxis.hidden = !counts[1];
 	revolveAxisSourceRow.hidden = !pickingAxis;
-	const parameters = revolveParameters();
-	const partial = parameters.extent === 'partial';
-	const twoSides = parameters.direction === 'two';
-	const symmetric = parameters.direction === 'symmetric';
+	const partial = revolveExtent.value === 'partial';
+	const twoSides = revolveDirection.value === 'two';
+	const symmetric = revolveDirection.value === 'symmetric';
 	element('revolve-angle-row').hidden = revolveAngle.disabled = !partial;
 	element('revolve-angle-2-row').hidden = revolveAngle2.disabled = !partial || !twoSides;
 	revolveAngle.min = symmetric ? '0' : '-360';
 	revolveAngle.max = symmetric ? '' : '360';
 	revolveAngle2.min = '-360';
 	revolveAngle2.max = '360';
+	const parameters = revolveParameters();
 	element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
 	revolveDirection.disabled = !partial;
 	revolve.textContent = revolveFeatureId === undefined ? 'Revolve' : 'Update';
@@ -3213,6 +3349,7 @@ function applyRevolve(): void {
 		angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
 		operation, target: operation === 'new' ? null : Number(revolveTarget.value),
 	};
+	saveFeatureExpressions(updated);
 	const changed = JSON.stringify(updated) !== JSON.stringify(feature);
 	if (changed) {
 		const before = checkpoint();
@@ -3598,6 +3735,7 @@ function beginSweep(feature?: SweepFeature): void {
 	sweepOrientation.value = feature?.orientation ?? 'parallel';
 	sweepTwist.value = String(feature?.twist ?? 0);
 	sweepEndScale.value = String(feature?.endScale ?? 1);
+	restoreFeatureExpressions(feature);
 	sweepOperationManual = Boolean(feature);
 	sweepOperation.value = feature?.operation ?? 'new';
 	setSweepTargets(feature?.target ?? preselected[0]?.body);
@@ -3643,8 +3781,8 @@ function pickSweepPath(target: SweepPathPick): void {
 function updateSweepButton(): void {
 	const targetRequired = sweepOperation.value !== 'new';
 	sweepTargetRow.hidden = !targetRequired;
-	const twist = sweepTwist.valueAsNumber;
-	const endScale = sweepEndScale.valueAsNumber;
+	const twist = fieldNumber(sweepTwist);
+	const endScale = fieldNumber(sweepEndScale);
 	const paramsOk = Number.isFinite(twist) && Math.abs(twist) <= 1440
 		&& Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
 	sweepButton.disabled = Boolean(opening) || !sweepPreviewReady || !paramsOk || (targetRequired && !sweepTarget.value);
@@ -3682,8 +3820,8 @@ function syncSweep(immediatePreview = false): void {
 	}
 	const chainEnabled = sweepChain.checked;
 	const orientation = sweepOrientation.value as SweepOrientation;
-	const twist = sweepTwist.valueAsNumber;
-	const endScale = sweepEndScale.valueAsNumber;
+	const twist = fieldNumber(sweepTwist);
+	const endScale = fieldNumber(sweepEndScale);
 	const twistValid = Number.isFinite(twist) && Math.abs(twist) <= 1440;
 	const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
 
@@ -3828,11 +3966,12 @@ function applySweep(): void {
 		path: structuredClone(sweepPath),
 		chainSelection: sweepChain.checked,
 		orientation: sweepOrientation.value as SweepOrientation,
-		twist: sweepTwist.valueAsNumber,
-		endScale: sweepEndScale.valueAsNumber,
+		twist: fieldNumber(sweepTwist),
+		endScale: fieldNumber(sweepEndScale),
 		operation: op,
 		target: op === 'new' ? null : Number(sweepTarget.value),
 	};
+	saveFeatureExpressions(updated);
 	const changed = JSON.stringify(updated) !== JSON.stringify(feature);
 	if (changed) {
 		const before = checkpoint();
@@ -3862,11 +4001,11 @@ function filletDetail(parameters: FilletParameters): string {
 
 function readFilletParameters(): FilletParameters {
 	switch (filletRadiusType.value) {
-		case 'chord': return { type: 'chord', length: filletChord.valueAsNumber };
-		case 'variable': return { type: 'variable', startRadius: filletStartRadius.valueAsNumber, endRadius: filletEndRadius.valueAsNumber };
+		case 'chord': return { type: 'chord', length: fieldNumber(filletChord) };
+		case 'variable': return { type: 'variable', startRadius: fieldNumber(filletStartRadius), endRadius: fieldNumber(filletEndRadius) };
 		case 'asymmetric':
-			return { type: 'asymmetric', offset1: filletOffset1.valueAsNumber, offset2: filletOffset2.valueAsNumber, flip: filletFlip.checked };
-		default: return { type: 'constant', radius: filletRadius.valueAsNumber };
+			return { type: 'asymmetric', offset1: fieldNumber(filletOffset1), offset2: fieldNumber(filletOffset2), flip: filletFlip.checked };
+		default: return { type: 'constant', radius: fieldNumber(filletRadius) };
 	}
 }
 
@@ -3906,6 +4045,7 @@ function beginFillet(feature?: FilletFeature): void {
 	filletTangentChain.checked = feature?.tangentChain ?? true;
 	filletCornerType.value = feature?.cornerType ?? 'rolling_ball';
 	if (feature?.parameters) writeFilletParameters(feature.parameters);
+	restoreFeatureExpressions(feature);
 	show(filletEdges.length ? 'Set the fillet dimensions, drag the 3D gizmo, or select more edges.' : 'Select edges to fillet.');
 	updateInspector();
 }
@@ -4031,9 +4171,11 @@ function receiveFilletPreview(data: Extract<ModelResult, { type: 'fillet-preview
 }
 
 function applyFillet(): void {
-	const updated = filletPreviewReady;
-	if (tool !== 'fillet' || opening || fillet.disabled || !updated) return;
+	const preview = filletPreviewReady;
+	if (tool !== 'fillet' || opening || fillet.disabled || !preview) return;
+	const updated = { ...preview };
 	const previous = filletFeature;
+	saveFeatureExpressions(updated);
 	const changed = JSON.stringify(previous) !== JSON.stringify(updated);
 	if (changed) {
 		const before = checkpoint();
@@ -4062,11 +4204,11 @@ function chamferDetail(parameters: ChamferParameters): string {
 function readChamferParameters(): ChamferParameters {
 	switch (chamferType.value) {
 		case 'two_distances':
-			return { type: 'two_distances', distance1: chamferDistance1.valueAsNumber, distance2: chamferDistance2.valueAsNumber };
+			return { type: 'two_distances', distance1: fieldNumber(chamferDistance1), distance2: fieldNumber(chamferDistance2) };
 		case 'distance_angle':
-			return { type: 'distance_angle', distance: chamferAngleDistance.valueAsNumber, angle: chamferAngle.valueAsNumber, flip: chamferFlip.checked };
+			return { type: 'distance_angle', distance: fieldNumber(chamferAngleDistance), angle: fieldNumber(chamferAngle), flip: chamferFlip.checked };
 		default:
-			return { type: 'equal_distance', distance: chamferDistance.valueAsNumber };
+			return { type: 'equal_distance', distance: fieldNumber(chamferDistance) };
 	}
 }
 
@@ -4103,6 +4245,7 @@ function beginChamfer(feature?: ChamferFeature): void {
 	chamferTangentChain.checked = feature?.tangentChain ?? true;
 	chamferCornerType.value = feature?.cornerType ?? 'miter';
 	if (feature?.parameters) writeChamferParameters(feature.parameters);
+	restoreFeatureExpressions(feature);
 	show(chamferEdges.length ? 'Set the chamfer dimensions, drag the 3D gizmo, or select more edges.' : 'Select edges to chamfer.');
 	updateInspector();
 }
@@ -4205,9 +4348,11 @@ function receiveChamferPreview(data: Extract<ModelResult, { type: 'chamfer-previ
 }
 
 function applyChamfer(): void {
-	const updated = chamferPreviewReady;
-	if (tool !== 'chamfer' || opening || chamfer.disabled || !updated) return;
+	const preview = chamferPreviewReady;
+	if (tool !== 'chamfer' || opening || chamfer.disabled || !preview) return;
+	const updated = { ...preview };
 	const previous = chamferFeature;
+	saveFeatureExpressions(updated);
 	const changed = JSON.stringify(previous) !== JSON.stringify(updated);
 	if (changed) {
 		const before = checkpoint();
@@ -4364,6 +4509,7 @@ function beginPull(feature?: PullFeature): void {
 	pullFaces = [...(feature?.faces ?? preselected)];
 	pullSettings.reset();
 	pullDistance.value = String(feature?.distance ?? 0);
+	restoreFeatureExpressions(feature);
 	show(pullFaces.length ? 'Set the pull distance, drag the 3D arrow, or select more faces.' : 'Select faces to pull.');
 	updateInspector();
 }
@@ -4391,7 +4537,7 @@ function dispatchPullPreview(): void {
 function syncPull(immediatePreview = false): void {
 	const active = tool === 'pull' && !opening;
 	const count = pullFaces.length;
-	const distance = pullDistance.valueAsNumber;
+	const distance = fieldNumber(pullDistance);
 	const ready = active && filletBaseRevision === revision && rolledBackFeatureId === pullFeature?.id;
 	const usable = ready && count > 0 && pullFaces.every(hasFace);
 
@@ -4475,9 +4621,11 @@ function receivePullPreview(data: Extract<ModelResult, { type: 'pull-preview' }>
 }
 
 function applyPull(): void {
-	const updated = pullPreviewReady;
-	if (tool !== 'pull' || opening || pullButton.disabled || !updated) return;
+	const preview = pullPreviewReady;
+	if (tool !== 'pull' || opening || pullButton.disabled || !preview) return;
+	const updated = { ...preview };
 	const previous = pullFeature;
+	saveFeatureExpressions(updated);
 	const changed = JSON.stringify(previous) !== JSON.stringify(updated);
 	if (changed) {
 		const before = checkpoint();
@@ -4511,6 +4659,7 @@ function beginShell(feature?: ShellFeature): void {
 	shellDirection.value = feature?.direction ?? 'inside';
 	shellInside.value = String(feature?.insideThickness ?? defaultShellThickness);
 	shellOutside.value = String(feature?.outsideThickness ?? defaultShellThickness);
+	restoreFeatureExpressions(feature);
 	shellTangentChain.checked = feature?.tangentChain ?? true;
 	updateInspector();
 }
@@ -4542,7 +4691,7 @@ function syncShell(immediate = false): void {
 	const useInside = direction !== 'outside';
 	const useOutside = direction !== 'inside';
 	const thickness = (field: HTMLInputElement, used: boolean) => {
-		const value = field.valueAsNumber;
+		const value = fieldNumber(field);
 		return used || validShellThickness(value) ? value : defaultShellThickness;
 	};
 	const insideThickness = thickness(shellInside, useInside);
@@ -4658,8 +4807,10 @@ function applyShell(): void {
 	if (tool !== 'shell' || opening || !shellReady) return;
 	const step = shellReady;
 	const previous = shellFeature;
-	const updated = { ...step, name: previous?.name, suppressed: previous?.suppressed };
-	const changed = !previous || JSON.stringify(shellStep(previous)) !== JSON.stringify(step);
+	const updated: Feature = { ...step, name: previous?.name, suppressed: previous?.suppressed };
+	saveFeatureExpressions(updated);
+	const changed = !previous || JSON.stringify((previous as Feature).expressions) !== JSON.stringify(updated.expressions)
+		|| JSON.stringify(shellStep(previous)) !== JSON.stringify(step);
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
@@ -4693,6 +4844,7 @@ function beginDraft(feature?: DraftFeature): void {
 	tool = 'draft';
 	draftSettings.reset();
 	draftAngle.value = String(feature?.angle ?? 0);
+	restoreFeatureExpressions(feature);
 	draftTangentChain.checked = feature?.tangentChain ?? true;
 	updateInspector();
 }
@@ -4762,7 +4914,7 @@ function syncDraft(immediate = false): void {
 	const ready = Boolean(edit && draftBaseReady());
 	const missing = ready && (refs.some(ref => !hasFace(ref)) || (neutral?.kind === 'face' && !hasFace(neutral)));
 	const tangentChain = draftTangentChain.checked;
-	const angle = draftAngle.valueAsNumber;
+	const angle = fieldNumber(draftAngle);
 	const valid = validDraftAngle(angle);
 	const available = ready && !missing && refs.length > 0 && neutral !== undefined;
 	const selectionKey = available ? JSON.stringify([revision, target, edit?.faces, neutral, tangentChain]) : '';
@@ -4849,7 +5001,7 @@ function receiveDraftPreview(data: Extract<ModelResult, { type: 'draft-preview' 
 	syncDraft();
 	const failure = data.failure ?? preview?.failure;
 	if (failure) show(failure, true);
-	else if (validDraftAngle(draftAngle.valueAsNumber) && !draftEdit?.pickingPlane) {
+	else if (validDraftAngle(fieldNumber(draftAngle)) && !draftEdit?.pickingPlane) {
 		show(draftReady ? 'Apply Draft to keep the preview.' : 'Drag the angle gizmo or enter an angle.');
 	}
 }
@@ -4863,8 +5015,10 @@ function applyDraft(): void {
 	if (tool !== 'draft' || opening || !draftReady) return;
 	const step = draftReady;
 	const previous = draftEdit?.feature;
-	const updated = { ...step, name: previous?.name, suppressed: previous?.suppressed };
-	const changed = !previous || JSON.stringify(draftStep(previous)) !== JSON.stringify(step);
+	const updated: Feature = { ...step, name: previous?.name, suppressed: previous?.suppressed };
+	saveFeatureExpressions(updated);
+	const changed = !previous || JSON.stringify((previous as Feature).expressions) !== JSON.stringify(updated.expressions)
+		|| JSON.stringify(draftStep(previous)) !== JSON.stringify(step);
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
@@ -4888,10 +5042,14 @@ function formatPoint3(p: Point3): string {
 	return `${number.format(p[0])}, ${number.format(p[1])}, ${number.format(p[2])}`;
 }
 
-function setMoveVectorInputs(inputs: readonly [HTMLInputElement, HTMLInputElement, HTMLInputElement], values: Point3): void {
-	inputs[0].value = String(roundCoord(values[0]));
-	inputs[1].value = String(roundCoord(values[1]));
-	inputs[2].value = String(roundCoord(values[2]));
+function setMoveVectorInputs(
+	inputs: readonly [HTMLInputElement, HTMLInputElement, HTMLInputElement], values: Point3, keepUnchangedExpressions = false,
+): void {
+	for (const [index, field] of inputs.entries()) {
+		const value = roundCoord(values[index]);
+		if (keepUnchangedExpressions && controlExpression(field) && roundCoord(fieldNumber(field)) === value) continue;
+		field.value = String(value);
+	}
 }
 
 function beginMove(feature?: MoveFeature): void {
@@ -4947,6 +5105,7 @@ function beginMove(feature?: MoveFeature): void {
 	setMoveVectorInputs([moveRx, moveRy, moveRz], rot);
 	const posBase = originPoint ?? pivot;
 	setMoveVectorInputs([movePx, movePy, movePz], [posBase[0] + tr[0], posBase[1] + tr[1], posBase[2] + tr[2]]);
+	restoreFeatureExpressions(feature);
 	updateInspector();
 }
 
@@ -5103,13 +5262,13 @@ function handleTransformChange(
 			edit.originPoint[0] + next.translation[0],
 			edit.originPoint[1] + next.translation[1],
 			edit.originPoint[2] + next.translation[2],
-		]);
+		], true);
 	} else {
 		if (edit.moveType !== 'rotate') {
-			setMoveVectorInputs([moveDx, moveDy, moveDz], next.translation);
+			setMoveVectorInputs([moveDx, moveDy, moveDz], next.translation, true);
 		}
 		if (edit.moveType === 'free' || edit.moveType === 'rotate') {
-			setMoveVectorInputs([moveRx, moveRy, moveRz], next.rotation);
+			setMoveVectorInputs([moveRx, moveRy, moveRz], next.rotation, true);
 		}
 	}
 	syncMove(commit);
@@ -5136,19 +5295,19 @@ function readMoveTransform(edit: NonNullable<typeof moveEdit>): {
 	let rotation: [number, number, number] = [0, 0, 0];
 	let valid = true;
 	if (type === 'point_to_position') {
-		const px = movePx.valueAsNumber, py = movePy.valueAsNumber, pz = movePz.valueAsNumber;
+		const px = fieldNumber(movePx), py = fieldNumber(movePy), pz = fieldNumber(movePz);
 		if (!edit.originPoint || !Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) {
 			valid = false;
 		} else {
 			translation = [roundCoord(px - edit.originPoint[0]), roundCoord(py - edit.originPoint[1]), roundCoord(pz - edit.originPoint[2])];
 		}
 	} else if (type !== 'rotate') {
-		const dx = moveDx.valueAsNumber, dy = moveDy.valueAsNumber, dz = moveDz.valueAsNumber;
+		const dx = fieldNumber(moveDx), dy = fieldNumber(moveDy), dz = fieldNumber(moveDz);
 		if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) valid = false;
 		else translation = [dx, dy, dz];
 	}
 	if (type === 'free' || type === 'rotate') {
-		const rx = moveRx.valueAsNumber, ry = moveRy.valueAsNumber, rz = moveRz.valueAsNumber;
+		const rx = fieldNumber(moveRx), ry = fieldNumber(moveRy), rz = fieldNumber(moveRz);
 		if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) valid = false;
 		else rotation = [rx, ry, rz];
 	}
@@ -5376,7 +5535,7 @@ function applyMove(): void {
 			rotation: [...rotation],
 			createCopy,
 		};
-	const updated: MoveFeature = {
+	const updated: MoveFeature & { expressions?: Expressions } = {
 		...step,
 		moveType: edit.moveType,
 		...(edit.originPoint ? { originPoint: [...edit.originPoint] as Point3 } : {}),
@@ -5384,7 +5543,9 @@ function applyMove(): void {
 		name: previous?.name,
 		suppressed: previous?.suppressed,
 	};
-	const changed = !previous || JSON.stringify(moveStep(previous)) !== JSON.stringify(step)
+	saveFeatureExpressions(updated);
+	const changed = !previous || JSON.stringify((previous as Feature).expressions) !== JSON.stringify(updated.expressions)
+		|| JSON.stringify(moveStep(previous)) !== JSON.stringify(step)
 		|| previous.moveType !== updated.moveType;
 	if (changed) {
 		const before = checkpoint();
@@ -5404,10 +5565,10 @@ function applyMove(): void {
 
 function extrudeInputsValid(): boolean {
 	const twoSides = extrudeDirection.value === 'two';
-	return validExtrudeDistances(depth.valueAsNumber, twoSides ? extrudeDistance2.valueAsNumber : 0)
-		&& Number.isFinite(taperAngle.valueAsNumber) && taperAngle.validity.valid
-		&& (!twoSides || (Number.isFinite(extrudeTaper2.valueAsNumber) && extrudeTaper2.validity.valid))
-		&& Number.isFinite(extrudeOffset.valueAsNumber);
+	return validExtrudeDistances(fieldNumber(depth), twoSides ? fieldNumber(extrudeDistance2) : 0)
+		&& Number.isFinite(fieldNumber(taperAngle))
+		&& (!twoSides || (Number.isFinite(fieldNumber(extrudeTaper2)) ))
+		&& Number.isFinite(fieldNumber(extrudeOffset));
 }
 
 function autoExtrudeOperation(): boolean {
@@ -5429,7 +5590,7 @@ function syncExtrudeOperation(): void {
 			? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
 		faces: profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
 		...readExtrusionExtents(),
-		operation: depth.valueAsNumber < 0 ? 'cut' : 'join',
+		operation: fieldNumber(depth) < 0 ? 'cut' : 'join',
 		reverse: false,
 	};
 	const key = JSON.stringify([buildSequence, step]);
@@ -5557,6 +5718,7 @@ async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	extrudeDistance2.value = String(feature.depth2 ?? 0);
 	extrudeTaper2.value = String(feature.taperAngle2 ?? 0);
 	extrudeOffset.value = String(feature.offset ?? 0);
+	restoreFeatureExpressions(feature);
 	const candidates = extrusionTargets();
 	operation.value = feature.operation;
 	setExtrusionTargets(candidates, feature.target);
@@ -5697,7 +5859,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 	const rollingBack = editIndex >= 0;
 	rolledBackFeatureId = rollingBack ? editId : undefined;
 	// An in-flight edit can still be preparing steps while the last mesh is visible.
-	const append = !rollingBack && solidRevision === revision && preparedSequence === buildSequence ? appended : undefined;
+	const append = !rollingBack && solidRevision === revision && preparedSequence === buildSequence && !blockedFeatures.size ? appended : undefined;
 	const sequence = ++buildSequence;
 	if (!project.features.length) {
 		syncExtrudedSketchVisibility([]);
@@ -5717,23 +5879,44 @@ async function rebuild(appended?: Feature): Promise<void> {
 	const priorStatus = status.textContent ?? '';
 	const priorError = status.hasAttribute('data-error');
 	const targetFeatures = append ? [append] : rollingBack ? project.features.slice(0, editIndex) : project.features;
-	async function resolveSplitBodies(id: number): Promise<boolean> {
-		if (!resolvingSplitBodies) {
-			resolvingSplitBodies = true;
-			exportStep.disabled = true;
-			if (!rollingBack) show('Rebuilding part…');
+	const sketchResults = new Map(project.sketches.map(sketch => [sketch.id, sketchParameterResults(sketch.snapshot, parameterValues)]));
+	const validateGeometry = project.features.some(feature => feature.expressions)
+		|| [...sketchResults.values()].some(results => results.length > 0);
+	const reusableSteps = solidRevision === revision ? builtSteps : [];
+	let validatedPrefix = steps.length;
+	const block = (feature: Feature, message: string) => {
+		blocked.set(feature.id, message);
+		if (validateGeometry) chain.block(feature);
+	};
+	async function acceptFeature(feature: Feature, split = false): Promise<void> {
+		const index = steps.length - 1;
+		const reusable = validateGeometry && !split && index === validatedPrefix
+			&& JSON.stringify(steps[index]) === JSON.stringify(reusableSteps[index]);
+		if (reusable) validatedPrefix++;
+		if (split || (validateGeometry && !reusable)) {
+			if (!resolvingSplitBodies) {
+				resolvingSplitBodies = true;
+				exportStep.disabled = true;
+				if (!rollingBack) show('Rebuilding part…');
+			}
+			try {
+				const ids = await askBodyIds(steps, validateGeometry ? feature.id : undefined);
+				if (sequence !== buildSequence) return;
+				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id));
+			} catch (error) {
+				if (sequence !== buildSequence) return;
+				const message = error instanceof Error ? error.message : String(error);
+				steps.pop();
+				if (validateGeometry) block(feature, message);
+				else incomplete = message;
+				return;
+			}
 		}
-		try {
-			const ids = await askBodyIds(steps);
-			if (sequence !== buildSequence) return false;
-			splitBodies.set(id, ids.filter(body => splitBodyOwner(body) === id));
-			return true;
-		} catch (error) {
-			incomplete = error instanceof Error ? error.message : String(error);
-			return false;
-		}
+		chain.add(feature, splitBodies.get(feature.id));
 	}
-	for (const feature of targetFeatures) {
+	features: for (const saved of targetFeatures) {
+		const resolved = resolveFeature(saved, parameterValues);
+		const feature = resolved.feature;
 		const supports = featureSupports(project, feature);
 		const missing = chain.missingInput(feature, supports);
 		if (feature.suppressed) {
@@ -5755,50 +5938,59 @@ async function rebuild(appended?: Feature): Promise<void> {
 			}
 			continue;
 		}
-		if (missing) {
-			blocked.set(feature.id, missing);
+		if (missing || resolved.error) {
+			block(feature, resolved.error ?? missing!);
 			continue;
+		}
+		if (isProfileFeature(feature)) {
+			const sketchIds = featureSketchIds(feature);
+			const badSketch = project.sketches.find(sketch => sketchIds.has(sketch.id)
+				&& (sketchResults.get(sketch.id)?.some(result => typeof result === 'string') || states.get(sketch.id)?.parameterSolveError));
+			if (badSketch) {
+				const error = sketchResults.get(badSketch.id)?.find(result => typeof result === 'string')
+					?? states.get(badSketch.id)?.parameterSolveError;
+				block(feature, `${badSketch.name}: ${error}`);
+				continue;
+			}
 		}
 		if (feature.kind === 'union') {
 			const { kind, id, target, source } = feature;
 			steps.push({ kind, id, target, source });
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		if (feature.kind === 'combine') {
 			const { kind, id, target, tools, operation, offset, keepTools } = feature;
 			steps.push({ kind, id, target, tools, operation, offset, keepTools });
-			if (operation === 'intersect') {
-				const resolved = await resolveSplitBodies(id);
-				if (sequence !== buildSequence) return;
-				if (!resolved) break;
-			}
-			chain.add(feature, splitBodies.get(id));
+			await acceptFeature(feature, operation === 'intersect');
+			if (sequence !== buildSequence) return;
+			if (incomplete) break;
 			continue;
 		}
 		if (feature.kind === 'draft') {
 			steps.push(draftStep(feature));
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		if (feature.kind === 'move') {
 			steps.push(moveStep(feature));
-			if (feature.object === 'bodies' && feature.createCopy && feature.bodies.length > 1) {
-				const resolved = await resolveSplitBodies(feature.id);
-				if (sequence !== buildSequence) return;
-				if (!resolved) break;
-			}
-			chain.add(feature, splitBodies.get(feature.id));
+			await acceptFeature(feature, feature.object === 'bodies' && feature.createCopy && feature.bodies.length > 1);
+			if (sequence !== buildSequence) return;
+			if (incomplete) break;
 			continue;
 		}
 		if (feature.kind === 'remove') {
 			steps.push(removeStep(feature));
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		if (feature.kind === 'shell') {
 			steps.push(shellStep(feature));
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'pull') {
@@ -5812,16 +6004,25 @@ async function rebuild(appended?: Feature): Promise<void> {
 				const { kind, id, faces, distance } = feature;
 				steps.push({ kind, id, faces, distance });
 			}
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		const sources = profileSources(feature);
 		if (!sources.length) {
+			if (validateGeometry) {
+				block(feature, `Operation ${feature.id}: Choose at least one profile or face.`);
+				continue features;
+			}
 			incomplete = `Operation ${feature.id}: Choose at least one profile or face.`;
 			break;
 		}
 		if (feature.kind === 'loft') {
 			if (sources.length < 2) {
+				if (validateGeometry) {
+					block(feature, `Operation ${feature.id}: Choose at least two profiles to loft.`);
+					continue features;
+				}
 				incomplete = `Operation ${feature.id}: Choose at least two profiles to loft.`;
 				break;
 			}
@@ -5838,7 +6039,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 						if (sequence !== buildSequence) return;
 						const message = error instanceof Error ? error.message : String(error);
 						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
-							blocked.set(feature.id, message);
+							block(feature, message);
 							blockedHere = true;
 							break;
 						}
@@ -5873,7 +6074,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 						if (sequence !== buildSequence) return;
 						const message = error instanceof Error ? error.message : String(error);
 						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
-							blocked.set(feature.id, message);
+							block(feature, message);
 							blockedHere = true;
 							break;
 						}
@@ -5916,7 +6117,12 @@ async function rebuild(appended?: Feature): Promise<void> {
 				});
 			}
 			if (blockedHere) continue;
-			if (failed) break;
+			if (failed) {
+				if (!validateGeometry) break;
+				block(feature, incomplete ?? 'The feature inputs are unavailable.');
+				incomplete = undefined;
+				continue;
+			}
 			steps.push({
 				kind: 'loft',
 				id: feature.id,
@@ -5924,7 +6130,8 @@ async function rebuild(appended?: Feature): Promise<void> {
 				operation: feature.operation,
 				target: feature.target,
 			});
-			chain.add(feature);
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
 			continue;
 		}
 		let anchorSupport: FaceKey | null = null;
@@ -5959,7 +6166,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 						if (sequence !== buildSequence) return;
 						const message = error instanceof Error ? error.message : String(error);
 						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
-							blocked.set(feature.id, message);
+							block(feature, message);
 							blockedHere = true;
 							break;
 						}
@@ -6000,7 +6207,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 					if (sequence !== buildSequence) return;
 					const message = error instanceof Error ? error.message : String(error);
 					if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
-						blocked.set(feature.id, message);
+						block(feature, message);
 						blockedHere = true;
 						break;
 					}
@@ -6073,13 +6280,22 @@ async function rebuild(appended?: Feature): Promise<void> {
 			}
 		}
 		if (blockedHere) continue;
-		if (failed) break;
+		if (failed) {
+			if (!validateGeometry) break;
+			block(feature, incomplete ?? 'The feature inputs are unavailable.');
+			incomplete = undefined;
+			continue;
+		}
 		const inputsForStep = {
 			id: feature.id, support: anchorSupport, plane: anchorPlane, target: feature.target, profiles, faces,
 		};
 		if (feature.kind === 'revolution') {
 			const angles = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2);
 			if (!axis || !angles) {
+				if (validateGeometry) {
+					block(feature, `Operation ${feature.id}: Choose an axis and valid angles.`);
+					continue features;
+				}
 				incomplete = `Operation ${feature.id}: Choose an axis and valid angles.`;
 				break;
 			}
@@ -6120,6 +6336,10 @@ async function rebuild(appended?: Feature): Promise<void> {
 				...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
 			];
 			if (!pathSteps.length) {
+				if (validateGeometry) {
+					block(feature, `Operation ${feature.id}: The Sweep path is unavailable.`);
+					continue features;
+				}
 				incomplete = `Operation ${feature.id}: The Sweep path is unavailable.`;
 				break;
 			}
@@ -6139,13 +6359,11 @@ async function rebuild(appended?: Feature): Promise<void> {
 				taperAngle: feature.taperAngle ?? 0, reverse: feature.reverse, profile: null, sides: [...sidesMap.values()],
 				direction: feature.direction, depth2: feature.depth2, taperAngle2: feature.taperAngle2, offset: feature.offset,
 			});
-			if (feature.operation === 'new' && sources.length > 1) {
-				const resolved = await resolveSplitBodies(feature.id);
-				if (sequence !== buildSequence) return;
-				if (!resolved) break;
-			}
+
 		}
-		chain.add(feature, splitBodies.get(feature.id));
+		await acceptFeature(feature, feature.kind === 'extrusion' && feature.operation === 'new' && sources.length > 1);
+		if (sequence !== buildSequence) return;
+		if (incomplete) break;
 	}
 	if (!rollingBack) {
 		blockedFeatures = blocked;
@@ -6221,7 +6439,7 @@ function addSketch(support: FaceKey | null, plane?: ProfilePlane, example = fals
 	});
 	chooseSketch(sketch.id);
 	loadedId = sketch.id;
-	editorSend({ type: 'mircad:reset', session: ++editorSession, example });
+	loadEditorDocument({ type: 'mircad:reset', session: ++editorSession, example, parameters: parameterValues });
 	editorSend({ type: 'mircad:name', name: sketch.name });
 	if (!example) mode('sketch');
 }
@@ -6274,6 +6492,7 @@ async function replacePart(example: boolean, ask = true): Promise<void> {
 	finishInlineRename(false, false);
 	materialEditBefore = undefined;
 	project = emptyProject();
+	parameterValues = parameterGraph(project.parameters).values;
 	history.reset();
 	sketchEdit = undefined;
 	blockedFeatures.clear();
@@ -6307,6 +6526,9 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			editorSend({ type: 'mircad:theme', themeId: getTheme().id });
 			editorSend({ type: 'mircad:grid', visible: gridToggle.isVisible() });
 			void replacePart(true, false);
+			break;
+		case 'sketcher:show-parameters':
+			if (!frame.hidden && data.session === editorSession) showParameters();
 			break;
 		case 'sketcher:show-model':
 			finishSketchEdit();
@@ -6347,6 +6569,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			}
 			if (replaced && !frame.hidden) void showProjection(sketch);
 			if (sketch.id === currentId) updateInspector();
+			if (data.parametersApplied) break;
 			if (sketchFeatureIndex(sketch.id) >= 0) rebuild();
 			else if (data.state.projectionError) show(data.state.projectionError, true);
 			else show(data.state.regions.length ? 'Choose a profile to extrude, revolve, loft or sweep.'
@@ -6355,10 +6578,16 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			break;
 		}
 		case 'sketcher:resolved': {
+			if (parameterSolve?.request === data.request) {
+				parameterSolve.resolve(data.sketches);
+				parameterSolve = undefined;
+				break;
+			}
 			if (opening?.request !== data.request) break;
 			const restore = opening.restore;
 			materialEditBefore = undefined;
 			project = opening.project;
+			parameterValues = parameterGraph(project.parameters).values;
 			opening = undefined;
 			sketchEdit = undefined;
 			blockedFeatures.clear();
@@ -6371,7 +6600,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			loadedId = undefined;
 			editorSession++;
 			states.clear();
-			for (const sketch of data.sketches) states.set(sketch.id, sketch.state);
+			for (const { id, state } of data.sketches) {
+				states.set(id, state);
+				const sketch = project.sketches.find(entry => entry.id === id);
+				if (sketch && !sketch.support) sketch.snapshot = state.snapshot;
+			}
 			if (!project.features.length) syncExtrudedSketchVisibility([]);
 			clearModel(restore ? 'preserve' : 'fit');
 			if (!restore) view?.resetCamera();
@@ -6388,6 +6621,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			break;
 		}
 		case 'sketcher:resolve-error':
+			if (parameterSolve?.request === data.request) {
+				parameterSolve.reject(new Error(data.message));
+				parameterSolve = undefined;
+				break;
+			}
 			if (opening?.request !== data.request) break;
 			opening = undefined;
 			updateInspector();
@@ -6766,7 +7004,12 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || confirmDialog.open || event.defaultPrevented) return;
+	if (modelShell.hidden || confirmDialog.open || parametersDialog.open || event.defaultPrevented) return;
+	if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
+		event.preventDefault();
+		showParameters();
+		return;
+	}
 	if (event.altKey) {
 		if (tool === 'construct' && constructionDraft && !opening && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
 			const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
@@ -7200,8 +7443,10 @@ revolveClearAxis.onclick = () => {
 for (const field of [revolveAngle, revolveAngle2, revolveExtent, revolveTarget]) field.oninput = () => syncRevolve();
 revolveDirection.oninput = () => {
 	const direction = revolveDirection.value as RevolveDirection;
-	if (direction === 'symmetric' && Number.isFinite(revolveAngle.valueAsNumber) && revolveAngle.valueAsNumber < 0) {
-		revolveAngle.value = String(Math.abs(revolveAngle.valueAsNumber));
+	const angle = fieldNumber(revolveAngle);
+	if (direction === 'symmetric' && angle < 0) {
+		const expression = controlExpression(revolveAngle);
+		revolveAngle.value = expression ? `-(${expression})` : String(-angle);
 	}
 	if (direction === 'two' && previousRevolveDirection !== 'two') {
 		revolveAngle2.value = previousRevolveDirection === 'symmetric' ? revolveAngle.value : '0';
@@ -7279,16 +7524,16 @@ bodyMaterialIor.onchange = () => commitMaterialHistory();
 bodyMaterialReset.onclick = () => resetSelectedBodyMaterials();
 
 function readExtrusionExtents(): ExtrusionExtents {
-	const taper = taperAngle.valueAsNumber;
+	const taper = fieldNumber(taperAngle);
 	const direction = extrudeDirection.value as ExtrudeDirection;
-	const taper2 = extrudeTaper2.valueAsNumber;
+	const taper2 = fieldNumber(extrudeTaper2);
 	return {
-		depth: Math.abs(depth.valueAsNumber),
+		depth: Math.abs(fieldNumber(depth)),
 		taperAngle: Math.abs(taper) >= 1e-6 ? taper : undefined,
 		direction: direction === 'one' ? undefined : direction,
-		depth2: direction === 'two' ? extrudeDistance2.valueAsNumber || undefined : undefined,
+		depth2: direction === 'two' ? fieldNumber(extrudeDistance2) || undefined : undefined,
 		taperAngle2: direction === 'two' && Math.abs(taper2) >= 1e-6 ? taper2 : undefined,
-		offset: extrudeOffset.valueAsNumber || undefined,
+		offset: fieldNumber(extrudeOffset) || undefined,
 	};
 }
 
@@ -7296,7 +7541,7 @@ function applyExtrusion(): void {
 	if (!profileSelection.length || extrude.disabled) return;
 	const op = operation.value as Operation;
 	const extents = readExtrusionExtents();
-	const reverseDir = (depth.valueAsNumber < 0) !== (op === 'cut');
+	const reverseDir = (fieldNumber(depth) < 0) !== (op === 'cut');
 	const target = op === 'new' ? null : Number(extrusionTarget.value);
 	const sources = selectedProfileSources();
 	const first = sources[0];
@@ -7306,10 +7551,13 @@ function applyExtrusion(): void {
 	const extraSources = sources.length > 1 ? sources : undefined;
 	const feature = currentExtrusion();
 
+	const expressions = featureExpressions({ ...(feature ?? { kind: 'extrusion', id: 0, region: null }),
+		...primaryFields, ...extents, operation: op, target, reverse: reverseDir });
 	let changed = true;
 	if (feature) {
 		const prevSources = profileSources(feature);
-		changed = feature.operation !== op
+		changed = JSON.stringify((feature as Feature).expressions) !== JSON.stringify(expressions)
+			|| feature.operation !== op
 			|| feature.target !== target
 			|| feature.depth !== extents.depth
 			|| feature.reverse !== reverseDir
@@ -7328,6 +7576,7 @@ function applyExtrusion(): void {
 				target,
 				...extents,
 				reverse: reverseDir,
+				expressions,
 			});
 			history.record(before);
 		}
@@ -7344,6 +7593,7 @@ function applyExtrusion(): void {
 			target,
 			...extents,
 			reverse: reverseDir,
+			expressions,
 		});
 		history.record(before);
 		selectedFeatureId = id;
@@ -7428,13 +7678,14 @@ unionSettings.onsubmit = event => {
 	updateInspector();
 	if (changed && !wasRolledBack) void rebuild();
 };
+parametersButton.onclick = showParameters;
 open.onclick = () => fileInput.click();
 fileInput.onchange = async () => {
 	const file = fileInput.files?.[0];
 	fileInput.value = '';
 	if (!editorReady || !file) return;
 	try {
-		const next = readProject(await file.text());
+		const next = readProject(await file.text(), project.parameters);
 		if (opening || !(await confirmUnsavedChanges('opening another document'))) return;
 		if (!editorReady || opening) return;
 		beginOpen(next);

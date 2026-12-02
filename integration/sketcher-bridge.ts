@@ -10,7 +10,7 @@ import { isQueryableCurve } from './math/queries';
 import type { GeoArc, GeoCircle, GeoCurve, GeoSegment } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import type { Coordinates, EditorEvent, EditorRequest, Loop, NamedSide, Point2, ProjectedEdge, Segment, SketchDrawing, SketchState, SketchViewport } from './mircad-protocol';
+import { SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -282,6 +282,12 @@ function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawin
 	return { paths, points };
 }
 
+function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {
+	return { ...snapshot, parameters: [...values].map(([name, value]) => ({
+		id: name, name, value, expression: String(value),
+	})) };
+}
+
 function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): SketchState {
 	const authored = getAllGeoCurves(sketch);
 	const local = authored.filter(curve => !curve.isConstruction);
@@ -307,8 +313,15 @@ function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): Sketch
 	regions.sort((a, b) => priority(b.area) - priority(a.area) || b.area - a.area);
 	const hasProjectionConstraints = [...sketch.constraints.values()].some(c =>
 		c.entityIds.some(isFixedReferenceId));
-	return { snapshot: sketch.takeSnapshot(), drawing: sketchDrawing(sketch, authored), regions, skippedRegions,
-		hasProjectionConstraints, projectionError: projectionConstraintError(sketch) };
+	const snapshot = sketch.takeSnapshot();
+	delete snapshot.parameters;
+	const hasExpressions = snapshot.constraints.some(constraint =>
+		SKETCH_EXPRESSION_FIELDS.some(key => typeof (constraint as unknown as Record<string, unknown>)[key] === 'string'));
+	const status = sketch.lastSolverResult?.status;
+	const parameterSolveError = hasExpressions && !hasProjectionConstraints && (status === 'OVER_CONSTRAINED' || status === 'MAX_ITERATIONS')
+		? 'The sketch constraints conflict after evaluating the parameter expressions.' : undefined;
+	return { snapshot, drawing: sketchDrawing(sketch, authored), regions, skippedRegions,
+		hasProjectionConstraints, parameterSolveError, projectionError: projectionConstraintError(sketch) };
 }
 
 function projectionConstraintError(sketch: SketchDocument): string | undefined {
@@ -386,6 +399,21 @@ export function connectMirCAD({
 	let timer = 0;
 	let restoring = false;
 	let session: number | undefined;
+	function showParameters(event: Event): void {
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		if (session === undefined) return;
+		if (timer) {
+			clearTimeout(timer);
+			timer = 0;
+			publish(false, true);
+		}
+		send({ type: 'sketcher:show-parameters', session });
+	}
+	document.getElementById('btn-parameters')!.addEventListener('click', showParameters, { capture: true });
+	window.addEventListener('keydown', event => {
+		if (event.code === 'KeyP' && (event.metaKey || event.ctrlKey)) showParameters(event);
+	}, { capture: true });
 	let lastView: SketchViewport | undefined;
 	function publishView(): void {
 		const { x, y, width, height } = svg.getBoundingClientRect();
@@ -426,11 +454,11 @@ export function connectMirCAD({
 	}
 	const projection = createProjectionControls(sketch, svg, viewport, getHoveredId);
 
-	function publish(replaced: boolean, edited = false): void {
+	function publish(replaced: boolean, edited = false, parametersApplied = false): void {
 		if (session === undefined) return;
 		try {
 			const state = sketchState(sketch, geometry.curves);
-			send({ type: 'sketcher:state', session, state, replaced, edited });
+			send({ type: 'sketcher:state', session, state, replaced, edited, parametersApplied });
 		} catch (error) {
 			send({ type: 'sketcher:error', message: String(error) });
 		}
@@ -460,7 +488,7 @@ export function connectMirCAD({
 		if (request?.type === 'mircad:resolve-projection') {
 			try {
 				const projected = projectionGeometry(request.edges, request.constructionEdges);
-				const solved = solveLinkedSketch(request.snapshot as SketchSnapshot, request.links, request.edges, projected);
+				const solved = solveLinkedSketch(withParameters(request.snapshot as SketchSnapshot, request.parameters), request.links, request.edges, projected);
 				const state = sketchState(solved, projected.curves);
 				if (state.projectionError) throw new Error(state.projectionError);
 				send({ type: 'sketcher:projection-solved', request: request.request, state });
@@ -474,7 +502,7 @@ export function connectMirCAD({
 			try {
 				const sketches = request.sketches.map(({ id, snapshot }) => {
 					const document = new SketchDocument();
-					document.restoreSnapshot(snapshot as SketchSnapshot);
+					document.restoreSnapshot(withParameters(snapshot as SketchSnapshot, request.parameters));
 					return { id, state: sketchState(document) };
 				});
 				send({ type: 'sketcher:resolved', request: request.request, sketches });
@@ -504,6 +532,23 @@ export function connectMirCAD({
 			});
 			return;
 		}
+		if (request?.type === 'mircad:parameters') {
+			if (session !== request.session) return;
+			clearTimeout(timer);
+			timer = 0;
+			restoring = true;
+			try {
+				sketch.restoreSnapshot(withParameters(request.snapshot as SketchSnapshot, request.parameters));
+				sketch.clearHistory();
+				redraw();
+				publish(false, false, true);
+			} catch (error) {
+				send({ type: 'sketcher:error', message: String(error) });
+			} finally {
+				restoring = false;
+			}
+			return;
+		}
 		if (request?.type !== 'mircad:restore' && request?.type !== 'mircad:reset') return;
 		const previous = sketch.takeSnapshot();
 		const previousSession = session;
@@ -513,10 +558,10 @@ export function connectMirCAD({
 		try {
 			sketch.setFixedReferences([]);
 			if (request.type === 'mircad:restore') {
-				sketch.restoreSnapshot(request.snapshot as SketchSnapshot);
+				sketch.restoreSnapshot(withParameters(request.snapshot as SketchSnapshot, request.parameters));
 			} else {
-				sketch.restoreSnapshot({ points: [], lines: [], circles: [], arcs: [],
-					ellipses: [], ellipticalArcs: [], splines: [], constraints: [], idCounter: 0 });
+				sketch.restoreSnapshot(withParameters({ points: [], lines: [], circles: [], arcs: [],
+					ellipses: [], ellipticalArcs: [], splines: [], constraints: [], idCounter: 0 }, request.parameters));
 				if (request.example) addExample(sketch);
 			}
 			sketch.clearHistory();

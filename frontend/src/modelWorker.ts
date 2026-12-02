@@ -111,6 +111,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const { part, failure } = cached ? { part: cached, failure: undefined } : replayFromProjection(steps);
 			try {
 				if (!part.has_part()) throw new Error(failure ?? 'No supporting solid.');
+				if (data.type === 'body-ids' && data.validate !== undefined && Array.from(part.blocked_fillets()).includes(data.validate)) {
+					throw new Error('The operation could not resolve a unique edge or face.');
+				}
 				// Consecutive face projections often need successively longer prefixes of the timeline.
 				if (!cached && !failure && requested === generation) projectionBase = { part, steps };
 				if (data.type === 'projection') {

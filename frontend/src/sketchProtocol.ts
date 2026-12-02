@@ -82,6 +82,7 @@ export interface SketchState {
 	skippedRegions: number;
 	hasProjectionConstraints: boolean;
 	projectionError?: string;
+	parameterSolveError?: string;
 }
 
 export interface ViewRect {
@@ -97,11 +98,14 @@ export interface SketchViewport {
 	viewBox: ViewRect;
 }
 
+export const SKETCH_EXPRESSION_FIELDS = ['expression', 'distance1Expression', 'distance2Expression', 'totalAngleExpression'] as const;
+
 export type EditorRequest =
-	| { type: 'mircad:reset'; session: number; example: boolean }
-	| { type: 'mircad:restore'; session: number; snapshot: unknown }
-	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[] }
-	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[] }
+	| { type: 'mircad:reset'; session: number; example: boolean; parameters: Map<string, number> }
+	| { type: 'mircad:restore'; session: number; snapshot: unknown; parameters: Map<string, number> }
+	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
+	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }
+	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number> }
 	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string }
 	| { type: 'mircad:fit' }
 	| { type: 'mircad:name'; name: string }
@@ -113,9 +117,10 @@ export type EditorEvent =
 	| { type: 'sketcher:projection-error'; request: number; message: string }
 	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }
+	| { type: 'sketcher:show-parameters'; session: number }
 	| { type: 'sketcher:grid'; visible: boolean }
 	| { type: 'sketcher:theme'; themeId: string }
-	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean }
+	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean; parametersApplied?: boolean }
 	| { type: 'sketcher:resolved'; request: number; sketches: { id: number; state: SketchState }[] }
 	| { type: 'sketcher:resolve-error'; request: number; message: string }
 	| { type: 'sketcher:error'; message: string };

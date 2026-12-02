@@ -1283,3 +1283,64 @@
 .mircad-move-point.target {
   fill: var(--cad-blue);
 }
+
+.mircad-parameters:not([open]) {
+  display: none;
+}
+
+.mircad-parameters {
+  margin: auto;
+  padding: 0;
+  color: var(--text-primary);
+}
+
+.mircad-parameters::backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.mircad-parameters form {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.mircad-parameters .param-table th:nth-child(2) {
+  width: 32%;
+}
+
+.mircad-parameters .param-table th:nth-child(3) {
+  width: 18%;
+}
+
+.mircad-parameters .param-table th:last-child {
+  width: 3rem;
+}
+
+.inspector-param-row > select.mircad-field,
+.mircad-value-control > .inspector-value-display {
+  height: 28px;
+}
+
+.mircad-value-control > .inspector-value-display {
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.mircad-value-control .inspector-inline-editor,
+.mircad-value-control .inspector-dim-input-wrap {
+  width: 100%;
+}
+
+.mircad-value-control .inspector-dim-input {
+  padding: 2px 6px;
+  font-family: monospace;
+  background: var(--bg-surface-elevated);
+}
+
+.mircad-value-control .inspector-dim-preview {
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--text-primary) 15%, transparent);
+}
+
+.mircad-value-control .mircad-value-error strong {
+  color: var(--cad-red);
+}

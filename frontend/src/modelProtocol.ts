@@ -646,7 +646,7 @@ export interface DisplaySketch {
 
 export type ModelRequest =
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
-	| { type: 'body-ids'; request: number; steps: ModelStep[] }
+	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }

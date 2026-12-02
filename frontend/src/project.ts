@@ -3,6 +3,8 @@ import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
+import { featureInputIds } from './featureParameters';
+import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
 import { sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep } from './modelProtocol';
 
 export interface RegionRef {
@@ -149,7 +151,7 @@ export type MoveFeature = MoveStep & {
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature;
+export type Feature = (ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature) & { expressions?: Expressions };
 
 export function isProfileFeature(feature: Feature): feature is ProfileFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
@@ -169,6 +171,7 @@ export function featureSketchIds(feature: ProfileFeature): Set<number> {
 export interface Project {
 	format: 'mircad';
 	version: 5;
+	parameters: ProjectParameter[];
 	sketches: SketchFeature[];
 	features: Feature[];
 	construction: ConstructionItem[];
@@ -176,7 +179,7 @@ export interface Project {
 	bodyMaterials?: Record<number, BodyMaterial>;
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [], construction: [] });
+export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [] });
 
 export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction'; id: number };
 
@@ -242,8 +245,48 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 export class FeatureChain {
 	readonly bodies = new Set<number>();
 	readonly solids = new Set<number>();
+	private readonly blockedBodies = new Map<number, number>();
+
+	private inputBodies(feature: Feature): number[] {
+		switch (feature.kind) {
+			case 'fillet':
+			case 'chamfer': return feature.edges.map(pick => pick.body);
+			case 'pull': return feature.faces.map(pick => pick.body);
+			case 'remove': return feature.selection.map(pick => pick.body);
+			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
+			case 'union': return [feature.target, feature.source];
+			case 'combine': return [feature.target, ...feature.tools];
+			case 'draft': return feature.neutralPlane.kind === 'face' ? [feature.target, feature.neutralPlane.body] : [feature.target];
+			case 'revolution': return [...(feature.target === null ? [] : [feature.target]),
+				...(feature.axis.kind === 'edge' ? [feature.axis.body] : [])];
+			case 'sweep': return [...(feature.target === null ? [] : [feature.target]),
+				...feature.path.flatMap(path => path.kind === 'edge' ? [path.body] : [])];
+			default: return feature.target === null ? [] : [feature.target];
+		}
+	}
+
+	block(feature: Feature): void {
+		let outputs: number[];
+		switch (feature.kind) {
+			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
+			case 'fillet':
+			case 'chamfer':
+			case 'pull':
+			case 'remove': outputs = this.inputBodies(feature); break;
+			case 'combine': outputs = feature.keepTools ? [feature.target] : this.inputBodies(feature); break;
+			case 'union': outputs = this.inputBodies(feature); break;
+			default: outputs = feature.target === null ? [] : [feature.target];
+		}
+		for (const body of outputs) {
+			if (!this.blockedBodies.has(body)) this.blockedBodies.set(body, feature.id);
+		}
+	}
 
 	missingInput(feature: Feature, supports?: (FaceKey | null | undefined)[] | FaceKey | null): string | undefined {
+		for (const body of this.inputBodies(feature)) {
+			const blocked = this.blockedBodies.get(body);
+			if (blocked !== undefined) return `Operation #${blocked} on ${defaultBodyName(body)} is blocked.`;
+		}
 		const list = Array.isArray(supports) ? supports : supports ? [supports] : [];
 		for (const support of list) {
 			if (support && !this.solids.has(support.feature)) {
@@ -485,17 +528,27 @@ function readLinks(value: unknown): PointLink[] {
 	});
 }
 
-export function readProject(text: string): Project {
+function migrateParameters(project: Project, existing: ProjectParameter[]): Project {
+	const local = project.sketches.map(sketch => {
+		const { parameters, ...snapshotWithoutParameters } = object(sketch.snapshot);
+		sketch.snapshot = snapshotWithoutParameters;
+		return readParameters(parameters);
+	});
+	project.parameters = mergeParameters(existing, project.parameters, ...local);
+	return project;
+}
+
+export function readProject(text: string, existingParameters: ProjectParameter[] = []): Project {
 	const data = object(JSON.parse(text));
 	if (data.format !== 'mircad') throw new Error('This is not a MirCAD file.');
 	if (data.version === 1) {
 		const legacy = data.extrusion === null ? null : object(data.extrusion);
-		return {
+		return migrateParameters({
 			...emptyProject(),
 			sketches: [{ id: 1, name: name(data.sketchName), support: null, snapshot: snapshot(data.sketch), links: [], constructionEdges: [] }],
 			features: legacy ? [{ kind: 'extrusion', id: 2, sketch: 1, operation: 'new', target: null, depth: depth(legacy.depth), reverse: false,
 				region: region(legacy.region) }] : [],
-		};
+		}, existingParameters);
 	}
 	const legacy = data.version === 2;
 	const entries = legacy ? data.extrusions : data.features;
@@ -974,15 +1027,20 @@ export function readProject(text: string): Project {
 			(bodyMaterials ??= {})[bodyId] = readBodyMaterial(value);
 		}
 	}
+	for (const [index, feature] of features.entries()) {
+		const expressions = readExpressions(object(entries[index]).expressions, featureInputIds(feature));
+		if (expressions) feature.expressions = expressions;
+	}
 	const construction = readConstruction(data.construction, unique);
-	return {
+	return migrateParameters({
 		...emptyProject(),
 		sketches,
 		features,
 		construction,
+		parameters: readParameters(data.parameters),
 		...(bodyNames ? { bodyNames } : {}),
 		...(bodyMaterials ? { bodyMaterials } : {}),
-	};
+	}, data.parameters === undefined ? existingParameters : []);
 }
 
 function canonicalRegionSignature(signature: string): string {

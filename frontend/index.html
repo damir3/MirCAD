@@ -35,6 +35,7 @@
             title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled></button>
         </div>
         <div class="header-actions">
+          <button id="project-parameters" class="btn-header btn-icon" type="button" title="Parameters" aria-label="Parameters" disabled></button>
           <button id="grid-toggle" class="btn-header btn-icon" type="button"></button>
           <div class="header-divider"></div>
           <button id="projection" class="btn-header btn-icon" type="button"></button>
@@ -285,41 +286,41 @@
                   <option value="symmetric">Symmetric</option>
                 </select>
               </label>
-              <label class="inspector-param-row" for="depth">
-                <span id="extrude-distance-label" class="inspector-param-label">Distance</span>
+              <div class="inspector-param-row">
+                <label id="extrude-distance-label" class="inspector-param-label" for="depth">Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="depth" class="mircad-field" type="number" step="any" value="0" required>
                   <span>mm</span>
                 </span>
-              </label>
-              <label id="extrude-distance-2-row" class="inspector-param-row" for="extrude-distance-2" hidden>
-                <span class="inspector-param-label">Distance 2</span>
+              </div>
+              <div id="extrude-distance-2-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="extrude-distance-2">Distance 2</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="extrude-distance-2" class="mircad-field" type="number" min="0" step="any" value="0" disabled>
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" for="taper-angle">
-                <span id="extrude-taper-label" class="inspector-param-label">Taper Angle</span>
+              </div>
+              <div class="inspector-param-row">
+                <label id="extrude-taper-label" class="inspector-param-label" for="taper-angle">Taper Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="taper-angle" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" required>
                   <span>°</span>
                 </span>
-              </label>
-              <label id="extrude-taper-2-row" class="inspector-param-row" for="extrude-taper-2" hidden>
-                <span class="inspector-param-label">Taper Angle 2</span>
+              </div>
+              <div id="extrude-taper-2-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="extrude-taper-2">Taper Angle 2</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="extrude-taper-2" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" disabled>
                   <span>°</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" for="extrude-offset">
-                <span class="inspector-param-label">Offset</span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="extrude-offset">Offset</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="extrude-offset" class="mircad-field" type="number" step="any" value="0" required>
                   <span>mm</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="operation">
                 <span class="inspector-param-label">Operation</span>
                 <select id="operation" class="mircad-field">
@@ -380,20 +381,20 @@
                   <option value="symmetric">Symmetric</option>
                 </select>
               </label>
-              <label id="revolve-angle-row" class="inspector-param-row" for="revolve-angle">
-                <span id="revolve-angle-label" class="inspector-param-label">Angle</span>
+              <div id="revolve-angle-row" class="inspector-param-row">
+                <label id="revolve-angle-label" class="inspector-param-label" for="revolve-angle">Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="revolve-angle" class="mircad-field" type="number" min="-360" max="360" step="any" value="360">
                   <span>°</span>
                 </span>
-              </label>
-              <label id="revolve-angle-2-row" class="inspector-param-row" for="revolve-angle-2">
-                <span class="inspector-param-label">Angle 2</span>
+              </div>
+              <div id="revolve-angle-2-row" class="inspector-param-row">
+                <label class="inspector-param-label" for="revolve-angle-2">Angle 2</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="revolve-angle-2" class="mircad-field" type="number" min="-360" max="360" step="any" value="0">
                   <span>°</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="revolve-operation">
                 <span class="inspector-param-label">Operation</span>
                 <select id="revolve-operation" class="mircad-field">
@@ -474,17 +475,19 @@
                   <option value="perpendicular">Perpendicular</option>
                 </select>
               </label>
-              <label class="inspector-param-row" for="sweep-twist">
-                <span class="inspector-param-label">Twist</span>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="sweep-twist">Twist</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="sweep-twist" class="mircad-field" type="number" min="-1440" max="1440" step="any" value="0" required>
                   <span>°</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" for="sweep-end-scale">
-                <span class="inspector-param-label">End Scale</span>
-                <input id="sweep-end-scale" class="mircad-field" type="number" min="0.01" max="100" step="any" value="1" required>
-              </label>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="sweep-end-scale">End Scale</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="sweep-end-scale" class="mircad-field" type="number" min="0.01" max="100" step="any" value="1" required>
+                </span>
+              </div>
               <label class="inspector-param-row" for="sweep-operation">
                 <span class="inspector-param-label">Operation</span>
                 <select id="sweep-operation" class="mircad-field">
@@ -522,48 +525,48 @@
                   <option value="asymmetric">Asymmetric</option>
                 </select>
               </label>
-              <label class="inspector-param-row" data-fillet-radius-type="constant" for="fillet-radius">
-                <span class="inspector-param-label">Radius</span>
+              <div class="inspector-param-row" data-fillet-radius-type="constant">
+                <label class="inspector-param-label" for="fillet-radius">Radius</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-radius" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-fillet-radius-type="chord" for="fillet-chord" hidden>
-                <span class="inspector-param-label">Length</span>
+              </div>
+              <div class="inspector-param-row" data-fillet-radius-type="chord" hidden>
+                <label class="inspector-param-label" for="fillet-chord">Length</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-chord" class="mircad-field" type="number" min="0" step="any" value="1.5">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-fillet-radius-type="variable" for="fillet-start-radius" hidden>
-                <span class="inspector-param-label">Start Radius</span>
+              </div>
+              <div class="inspector-param-row" data-fillet-radius-type="variable" hidden>
+                <label class="inspector-param-label" for="fillet-start-radius">Start Radius</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-start-radius" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-fillet-radius-type="variable" for="fillet-end-radius" hidden>
-                <span class="inspector-param-label">End Radius</span>
+              </div>
+              <div class="inspector-param-row" data-fillet-radius-type="variable" hidden>
+                <label class="inspector-param-label" for="fillet-end-radius">End Radius</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-end-radius" class="mircad-field" type="number" min="0" step="any" value="2">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-fillet-radius-type="asymmetric" for="fillet-offset-1" hidden>
-                <span class="inspector-param-label">Edge Offset 1</span>
+              </div>
+              <div class="inspector-param-row" data-fillet-radius-type="asymmetric" hidden>
+                <label class="inspector-param-label" for="fillet-offset-1">Edge Offset 1</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-offset-1" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-fillet-radius-type="asymmetric" for="fillet-offset-2" hidden>
-                <span class="inspector-param-label">Edge Offset 2</span>
+              </div>
+              <div class="inspector-param-row" data-fillet-radius-type="asymmetric" hidden>
+                <label class="inspector-param-label" for="fillet-offset-2">Edge Offset 2</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="fillet-offset-2" class="mircad-field" type="number" min="0" step="any" value="2">
                   <span>mm</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="fillet-corner-type">
                 <span class="inspector-param-label">Corner Type</span>
                 <select id="fillet-corner-type" class="mircad-field">
@@ -602,41 +605,41 @@
                   <option value="distance_angle">Distance and Angle</option>
                 </select>
               </label>
-              <label class="inspector-param-row" data-chamfer-type="equal_distance" for="chamfer-distance">
-                <span class="inspector-param-label">Distance</span>
+              <div class="inspector-param-row" data-chamfer-type="equal_distance">
+                <label class="inspector-param-label" for="chamfer-distance">Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="chamfer-distance" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-chamfer-type="two_distances" for="chamfer-distance-1" hidden>
-                <span class="inspector-param-label">Distance 1</span>
+              </div>
+              <div class="inspector-param-row" data-chamfer-type="two_distances" hidden>
+                <label class="inspector-param-label" for="chamfer-distance-1">Distance 1</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="chamfer-distance-1" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-chamfer-type="two_distances" for="chamfer-distance-2" hidden>
-                <span class="inspector-param-label">Distance 2</span>
+              </div>
+              <div class="inspector-param-row" data-chamfer-type="two_distances" hidden>
+                <label class="inspector-param-label" for="chamfer-distance-2">Distance 2</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="chamfer-distance-2" class="mircad-field" type="number" min="0" step="any" value="2">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-angle-distance" hidden>
-                <span class="inspector-param-label">Distance</span>
+              </div>
+              <div class="inspector-param-row" data-chamfer-type="distance_angle" hidden>
+                <label class="inspector-param-label" for="chamfer-angle-distance">Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="chamfer-angle-distance" class="mircad-field" type="number" min="0" step="any" value="1">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-angle" hidden>
-                <span class="inspector-param-label">Angle</span>
+              </div>
+              <div class="inspector-param-row" data-chamfer-type="distance_angle" hidden>
+                <label class="inspector-param-label" for="chamfer-angle">Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="chamfer-angle" class="mircad-field" type="number" min="0" max="180" step="any" value="45">
                   <span>°</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" data-chamfer-type="distance_angle" for="chamfer-flip" hidden>
                 <span class="inspector-param-label">Flip</span>
                 <input id="chamfer-flip" type="checkbox">
@@ -669,13 +672,13 @@
                     title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="pull-distance">
-                <span class="inspector-param-label">Distance</span>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="pull-distance">Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="pull-distance" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
+              </div>
               <div class="mircad-inspector-actions">
                 <button id="pull" class="btn-header primary" type="submit" disabled>Pull</button>
                 <button id="cancel-pull" class="btn-header" type="button">Cancel</button>
@@ -701,13 +704,13 @@
                     title="Clear neutral plane" aria-label="Clear neutral plane" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="draft-angle">
-                <span class="inspector-param-label">Angle</span>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="draft-angle">Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="draft-angle" class="mircad-field" type="number" min="-89.9" max="89.9" step="any" value="0">
                   <span>°</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="draft-tangent-chain">
                 <span class="inspector-param-label">Tangent Chain</span>
                 <input id="draft-tangent-chain" type="checkbox" checked>
@@ -787,69 +790,69 @@
                     title="Clear target point" aria-label="Clear target point" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" data-move-field="distance" for="move-dx">
-                <span class="inspector-param-label">X Distance</span>
+              <div class="inspector-param-row" data-move-field="distance">
+                <label class="inspector-param-label" for="move-dx">X Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-dx" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="distance" for="move-dy">
-                <span class="inspector-param-label">Y Distance</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="distance">
+                <label class="inspector-param-label" for="move-dy">Y Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-dy" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="distance" for="move-dz">
-                <span class="inspector-param-label">Z Distance</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="distance">
+                <label class="inspector-param-label" for="move-dz">Z Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-dz" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="position" for="move-px" hidden>
-                <span class="inspector-param-label">X Position</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="position" hidden>
+                <label class="inspector-param-label" for="move-px">X Position</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-px" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="position" for="move-py" hidden>
-                <span class="inspector-param-label">Y Position</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="position" hidden>
+                <label class="inspector-param-label" for="move-py">Y Position</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-py" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="position" for="move-pz" hidden>
-                <span class="inspector-param-label">Z Position</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="position" hidden>
+                <label class="inspector-param-label" for="move-pz">Z Position</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-pz" class="mircad-field" type="number" step="any" value="0">
                   <span>mm</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="angle" for="move-rx">
-                <span class="inspector-param-label">X Angle</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="angle">
+                <label class="inspector-param-label" for="move-rx">X Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-rx" class="mircad-field" type="number" step="any" value="0">
                   <span>°</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="angle" for="move-ry">
-                <span class="inspector-param-label">Y Angle</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="angle">
+                <label class="inspector-param-label" for="move-ry">Y Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-ry" class="mircad-field" type="number" step="any" value="0">
                   <span>°</span>
                 </span>
-              </label>
-              <label class="inspector-param-row" data-move-field="angle" for="move-rz">
-                <span class="inspector-param-label">Z Angle</span>
+              </div>
+              <div class="inspector-param-row" data-move-field="angle">
+                <label class="inspector-param-label" for="move-rz">Z Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="move-rz" class="mircad-field" type="number" step="any" value="0">
                   <span>°</span>
                 </span>
-              </label>
+              </div>
               <label id="move-copy-row" class="inspector-param-row" for="move-copy">
                 <span class="inspector-param-label">Create Copy</span>
                 <input id="move-copy" type="checkbox">
@@ -877,20 +880,20 @@
                   <option value="both">Both</option>
                 </select>
               </label>
-              <label id="shell-inside-row" class="inspector-param-row" for="shell-inside-thickness">
-                <span class="inspector-param-label">Inside Thickness</span>
+              <div id="shell-inside-row" class="inspector-param-row">
+                <label class="inspector-param-label" for="shell-inside-thickness">Inside Thickness</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="shell-inside-thickness" class="mircad-field" type="number" min="0.000001" max="1000000" step="any" value="2">
                   <span>mm</span>
                 </span>
-              </label>
-              <label id="shell-outside-row" class="inspector-param-row" for="shell-outside-thickness" hidden>
-                <span class="inspector-param-label">Outside Thickness</span>
+              </div>
+              <div id="shell-outside-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="shell-outside-thickness">Outside Thickness</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="shell-outside-thickness" class="mircad-field" type="number" min="0.000001" max="1000000" step="any" value="2">
                   <span>mm</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="shell-tangent-chain">
                 <span class="inspector-param-label">Tangent Chain</span>
                 <input id="shell-tangent-chain" type="checkbox" checked>
@@ -929,13 +932,13 @@
                   <option value="intersect">Intersection</option>
                 </select>
               </label>
-              <label id="combine-offset-row" class="inspector-param-row" for="combine-offset" hidden>
-                <span class="inspector-param-label">Offset</span>
+              <div id="combine-offset-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="combine-offset">Offset</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="combine-offset" class="mircad-field" type="number" step="any" value="0" required disabled>
                   <span>mm</span>
                 </span>
-              </label>
+              </div>
               <label class="inspector-param-row" for="combine-keep-tools">
                 <span class="inspector-param-label">Keep Tools</span>
                 <input id="combine-keep-tools" type="checkbox">
