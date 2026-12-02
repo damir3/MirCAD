@@ -335,16 +335,40 @@ export type SweepStep = ProfileInputs & {
 	operation: Operation;
 };
 
+export type ExtrudeDirection = 'one' | 'two' | 'symmetric';
+
+export interface ExtrusionExtents {
+	depth: number;
+	taperAngle?: number;
+	direction?: ExtrudeDirection;
+	depth2?: number;
+	taperAngle2?: number;
+	offset?: number;
+}
+
+export function validExtrudeDistances(distance: number, distance2: number): boolean {
+	const primary = Math.abs(distance);
+	return Number.isFinite(primary) && Number.isFinite(distance2)
+		&& (primary === 0 || primary >= 0.001)
+		&& (distance2 === 0 || distance2 >= 0.001)
+		&& (primary > 0 || distance2 > 0);
+}
+
+export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
+	kind: 'extrusion';
+	profile: Profile | null;
+	operation: Operation;
+	reverse: boolean;
+	sides: NamedSide[];
+};
+
+export interface ExtrusionTargets {
+	operation: 'new' | 'join' | 'cut';
+	targets: number[];
+}
+
 export type ModelStep =
-	| (ProfileInputs & {
-			kind: 'extrusion';
-			profile: Profile | null;
-			depth: number;
-			taperAngle?: number;
-			operation: Operation;
-			reverse: boolean;
-			sides: NamedSide[];
-		})
+	| ExtrusionStep
 	| RevolutionStep
 	| LoftStep
 	| SweepStep
@@ -623,6 +647,7 @@ export interface DisplaySketch {
 export type ModelRequest =
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[] }
+	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
@@ -651,6 +676,7 @@ export type ModelResult =
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'body-ids'; request: number; bodies: number[] }
 	| { type: 'body-ids-error'; request: number; message: string }
+	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }

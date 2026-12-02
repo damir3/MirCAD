@@ -277,18 +277,47 @@
                     title="Clear selection" aria-label="Clear selection" hidden>&times;</button>
                 </span>
               </div>
+              <label class="inspector-param-row" for="extrude-direction">
+                <span class="inspector-param-label">Direction</span>
+                <select id="extrude-direction" class="mircad-field">
+                  <option value="one">One Side</option>
+                  <option value="two">Two Sides</option>
+                  <option value="symmetric">Symmetric</option>
+                </select>
+              </label>
               <label class="inspector-param-row" for="depth">
-                <span class="inspector-param-label">Distance</span>
+                <span id="extrude-distance-label" class="inspector-param-label">Distance</span>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="depth" class="mircad-field" type="number" step="any" value="0" required>
                   <span>mm</span>
                 </span>
               </label>
+              <label id="extrude-distance-2-row" class="inspector-param-row" for="extrude-distance-2" hidden>
+                <span class="inspector-param-label">Distance 2</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="extrude-distance-2" class="mircad-field" type="number" min="0" step="any" value="0" disabled>
+                  <span>mm</span>
+                </span>
+              </label>
               <label class="inspector-param-row" for="taper-angle">
-                <span class="inspector-param-label">Taper Angle</span>
+                <span id="extrude-taper-label" class="inspector-param-label">Taper Angle</span>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="taper-angle" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" required>
                   <span>°</span>
+                </span>
+              </label>
+              <label id="extrude-taper-2-row" class="inspector-param-row" for="extrude-taper-2" hidden>
+                <span class="inspector-param-label">Taper Angle 2</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="extrude-taper-2" class="mircad-field" type="number" min="-89" max="89" step="any" value="0" disabled>
+                  <span>°</span>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="extrude-offset">
+                <span class="inspector-param-label">Offset</span>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="extrude-offset" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
                 </span>
               </label>
               <label class="inspector-param-row" for="operation">
@@ -304,6 +333,7 @@
                 <span class="inspector-param-label">Target Body</span>
                 <select id="extrusion-target" class="mircad-field"></select>
               </label>
+              <p id="extrude-operation-status" class="mircad-hint" role="status" hidden></p>
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>
             </form>

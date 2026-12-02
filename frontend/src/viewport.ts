@@ -14,7 +14,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
 import { cameraDirectionFrom, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type FitPositions, type ViewportCamera } from './camera';
-import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
+import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
 import { createDraftGizmo, type DraftGizmoState } from './draftGizmo';
@@ -127,7 +127,8 @@ export function createViewport(
 	onSketchPick: (target: SketchPickTarget) => void,
 	onProfilePick: (target: ModelPickTarget) => void,
 	onAxisPick: (target: AxisPick) => void,
-	onExtrudeTaper: (taperAngle: number, commit: boolean) => void,
+	onExtrudeTaper: (side: ExtrudeSide, taperAngle: number) => void,
+	onExtrudeDistance2: (distance: number) => void,
 	onRevolveAngle: (angle: number, angle2: number, commit: boolean) => void,
 	onEdgePick: (target: EdgePick, mode: SelectionMode) => void,
 	onChamferChange: (parameters: ChamferParameters, commit: boolean) => void,
@@ -594,6 +595,12 @@ export function createViewport(
 		onChange: onTransformChange,
 		requestRender: render,
 	});
+	const extrudeDistance2Gizmo = createTransformGizmo(host, scene, getCamera, controls, {
+		onChange: ({ translation }) => onExtrudeDistance2(translation[2]),
+		requestRender: render,
+	});
+	const transformGizmos = [transformGizmo, extrudeDistance2Gizmo];
+	const transformDragging = () => transformGizmos.find(gizmo => gizmo.isDragging());
 
 	const shellArrows = (['inside', 'outside'] as const).map(side => ({
 		side,
@@ -659,11 +666,11 @@ export function createViewport(
 	}
 
 	function syncCursor(): void {
-		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging()) {
+		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging()) {
 			renderer.domElement.style.cursor = 'grabbing';
 			return;
 		}
-		if (chamferGizmo.isArrowActive() || filletGizmo.isArrowActive() || pullGizmo.isArrowActive() || transformGizmo.isActive() || shellArrows.some(({ gizmo }) => gizmo.isArrowActive())) {
+		if (chamferGizmo.isArrowActive() || filletGizmo.isArrowActive() || pullGizmo.isArrowActive() || transformGizmos.some(gizmo => gizmo.isActive()) || shellArrows.some(({ gizmo }) => gizmo.isArrowActive())) {
 			renderer.domElement.style.cursor = 'grab';
 			return;
 		}
@@ -1567,8 +1574,8 @@ export function createViewport(
 		const profileChanged = hoveredProfile !== undefined;
 		let arrowChanged = chamferGizmo.setHoveredArrow(undefined)
 			|| filletGizmo.setHoveredArrow(undefined)
-			|| pullGizmo.setHoveredArrow(false)
-			|| transformGizmo.setHoveredTarget(undefined);
+			|| pullGizmo.setHoveredArrow(false);
+		for (const gizmo of transformGizmos) arrowChanged = gizmo.setHoveredTarget(undefined) || arrowChanged;
 		for (const { gizmo } of shellArrows) arrowChanged = gizmo.setHoveredArrow(false) || arrowChanged;
 		const previousHoveredBody = hoveredBody();
 		const previousHoveredMovePreview = hoveredMovePreview;
@@ -1585,10 +1592,10 @@ export function createViewport(
 	}
 
 	function scheduleHover(): void {
-		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
+		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformGizmo.isDragging() || shellArrowDragging() || !hoverPosition) return;
+			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition) return;
 			const { x, y, altKey } = hoverPosition;
 			const previousPlane = hoveredPlane;
 			const previousSketchPlane = hoveredSketchPlane;
@@ -1616,8 +1623,12 @@ export function createViewport(
 				? shellArrows.find(({ gizmo }) => gizmo.isArrowHit(faceToolNdc)) : undefined;
 			for (const arrow of shellArrows) arrowChanged = arrow.gizmo.setHoveredArrow(arrow === shellHit) || arrowChanged;
 			const transformNdc = (pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude') ? pointerNdc(x, y) : undefined;
-			const transformHit = transformNdc ? transformGizmo.hitTarget(transformNdc) : undefined;
-			arrowChanged = transformGizmo.setHoveredTarget(transformHit) || arrowChanged;
+			const primaryTransformHit = transformNdc ? transformGizmo.hitTarget(transformNdc) : undefined;
+			const secondTransformHit = !primaryTransformHit && pickMode === 'extrude' && transformNdc
+				? extrudeDistance2Gizmo.hitTarget(transformNdc) : undefined;
+			const transformHit = primaryTransformHit ?? secondTransformHit;
+			arrowChanged = transformGizmo.setHoveredTarget(primaryTransformHit) || arrowChanged;
+			arrowChanged = extrudeDistance2Gizmo.setHoveredTarget(secondTransformHit) || arrowChanged;
 			if (!chamferArrow && !filletArrow && ((pickMode === 'select' && !altKey) || pickMode === 'edge')) hoveredEdge = pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX);
 			if (pickMode === 'select' && !hoveredEdge && !altKey) hoveredLine = pickSketchAxisAt(x, y, 6)?.points;
 			if (pickMode === 'sweepPath') {
@@ -1711,6 +1722,7 @@ export function createViewport(
 		const started = (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
 			|| (pickMode === 'pull' && pullGizmo.beginArrowDrag(event, ndc))
 			|| ((pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude') && transformGizmo.beginDrag(event, ndc))
+			|| (pickMode === 'extrude' && extrudeDistance2Gizmo.beginDrag(event, ndc))
 			|| (pickMode === 'shell' && shellArrows.some(({ gizmo }) => gizmo.beginArrowDrag(event, ndc)));
 		if (started) {
 			event.stopPropagation();
@@ -1799,9 +1811,10 @@ export function createViewport(
 			if (ndc) filletGizmo.moveArrowDrag(event, ndc);
 			return;
 		}
-		if (transformGizmo.isDragging()) {
+		const transformDrag = transformDragging();
+		if (transformDrag) {
 			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) transformGizmo.moveDrag(event, ndc);
+			if (ndc) transformDrag.moveDrag(event, ndc);
 			return;
 		}
 		const drag = shellArrowDragging() ?? (pullGizmo.isDragging() ? pullGizmo : undefined);
@@ -1819,10 +1832,10 @@ export function createViewport(
 		scheduleHover();
 	});
 	renderer.domElement.addEventListener('pointerleave', () => {
-		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging() && !chamferGizmo.isDragging() && !filletGizmo.isDragging() && !pullGizmo.isDragging() && !transformGizmo.isDragging() && !shellArrowDragging()) clearHover();
+		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging() && !chamferGizmo.isDragging() && !filletGizmo.isDragging() && !pullGizmo.isDragging() && !transformDragging() && !shellArrowDragging()) clearHover();
 	});
 	renderer.domElement.addEventListener('pointercancel', event => {
-		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformGizmo.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformDragging()?.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -1833,7 +1846,7 @@ export function createViewport(
 		clearHover();
 	});
 	renderer.domElement.addEventListener('pointerup', event => {
-		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformGizmo.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || transformDragging()?.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -1960,7 +1973,7 @@ export function createViewport(
 		filletGizmo.sync();
 		pullGizmo.sync();
 		draftGizmo.sync();
-		transformGizmo.sync();
+		for (const gizmo of transformGizmos) gizmo.sync();
 		for (const { gizmo } of shellArrows) gizmo.sync();
 		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis' || heldPreviews.has('revolve'))
 			&& !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
@@ -2669,6 +2682,8 @@ export function createViewport(
 
 	function setExtrudeGizmo(state: ExtrudeGizmoState | undefined): void {
 		extrudeGizmo.setState(state);
+		if (state) transformGizmo.setState(extrudeGizmo.distanceHandle(1));
+		extrudeDistance2Gizmo.setState(extrudeGizmo.distanceHandle(2));
 		syncSelection();
 		syncCursor();
 		render();
@@ -3098,7 +3113,7 @@ export function createViewport(
 		chamferGizmo.setTheme(theme);
 		filletGizmo.setTheme(theme);
 		pullGizmo.setTheme(theme);
-		transformGizmo.setTheme(theme);
+	for (const gizmo of transformGizmos) gizmo.setTheme(theme);
 		for (const { gizmo } of shellArrows) gizmo.setTheme(theme);
 		syncRevolvePreviewColor();
 		syncLoftPreviewColor();

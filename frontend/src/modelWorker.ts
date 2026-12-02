@@ -2,7 +2,7 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
-import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -128,7 +128,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'combine-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -139,6 +139,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure);
+				if (data.type === 'extrusion-targets') {
+					const result: ExtrusionTargets = part.has_part()
+						? JSON.parse(part.extrusion_targets(JSON.stringify(data.step)))
+						: { operation: 'new', targets: [] };
+					send({ type: 'extrusion-targets', request, result });
+					return;
+				}
 				const preview = part.preview_combine(JSON.stringify(data.step));
 				try {
 					const transfer: Transferable[] = [];
@@ -151,7 +158,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!cached) part.free();
 			}
 		} catch (error) {
-			send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
+			else send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

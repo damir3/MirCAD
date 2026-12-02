@@ -10,7 +10,8 @@ import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, Project
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
 	Operation, Point3, ProfilePlane, PullFrame, RemovePick, RemoveStep, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
 import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
-import { coplanarPlanes, profileCentroid2D, profilesCentroid2D, reprojectProfile } from './extrudeGizmo';
+import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, type ExtrusionStep } from './modelProtocol';
+import { coplanarPlanes, profileCentroid2D, reprojectProfile, type ExtrudeSide } from './extrudeGizmo';
 import { VIEWPORT_STYLES } from './styles';
 import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
@@ -32,11 +33,16 @@ const viewportHost = element('viewport');
 const modelCanvas = viewportHost.parentElement!;
 const depth = input('depth');
 const taperAngle = input('taper-angle');
+const extrudeDirection = select('extrude-direction');
+const extrudeDistance2 = input('extrude-distance-2');
+const extrudeTaper2 = input('extrude-taper-2');
+const extrudeOffset = input('extrude-offset');
 const extrudeProfilesStatus = element('extrude-profiles-status');
 const extrudeClearProfiles = button('extrude-clear-profiles');
 const operation = select('operation');
 const extrusionTarget = select('extrusion-target');
 const extrusionTargetRow = element('extrusion-target-row');
+const extrudeOperationStatus = element('extrude-operation-status');
 const extrude = button('extrude');
 const revolveTool = button('revolve-tool');
 const loftTool = button('loft-tool');
@@ -266,6 +272,7 @@ try {
 		pickProfileTarget,
 		pickRevolveAxis,
 		handleExtrudeTaper,
+		distance => handleExtrudeDistance(2, distance),
 		handleRevolveAngle,
 		pickFilletEdge,
 		handleChamferChange,
@@ -497,11 +504,12 @@ let sweepEdgeChainRequest = 0;
 let sweepEdgeChainKey = '';
 let sweepEdgeChain: { body: number; indices: number[] }[] = [];
 let profileSelection: ProfileSelectionItem[] = [];
-let extrudeSignedDistance = depth.valueAsNumber;
-let extrudeTaperAngle = 0;
 let extrudeOperationManual = false;
+let extrusionCheck: { key: string; request: number; step: ExtrusionStep; done: boolean; failed?: boolean } | undefined;
+let extrusionCheckInFlight = false;
+let extrusionCheckTimer: number | undefined;
 let profileRequestSeq = 0;
-const extrudeDragHint = 'Drag the 3D arrow for distance or the semicircle handle for taper angle.';
+const extrudeDragHint = 'Drag an arrow for distance or a semicircle handle for taper angle.';
 const regionCache = new WeakMap<SketchState, DisplayRegion[]>();
 
 const currentSketch = () => project.sketches.find(sketch => sketch.id === currentId);
@@ -2323,36 +2331,18 @@ function syncExtrudeGizmo(): void {
 		const match = findBodyPickForFace(item.face);
 		return match ? [match] : [];
 	});
-	const isCut = operation.value === 'cut';
 	view.setExtrudeGizmo({
 		plane: basePlane,
 		profiles,
-		signedDistance: extrudeSignedDistance,
-		taperAngle: extrudeTaperAngle,
-		isCut,
+		direction: extrudeDirection.value as ExtrudeDirection,
+		signedDistance: depth.valueAsNumber || 0,
+		distance2: Math.max(0, extrudeDistance2.valueAsNumber || 0),
+		taperAngle: Math.max(-89, Math.min(89, taperAngle.valueAsNumber || 0)),
+		taperAngle2: Math.max(-89, Math.min(89, extrudeTaper2.valueAsNumber || 0)),
+		offset: extrudeOffset.valueAsNumber || 0,
+		isCut: operation.value === 'cut',
 		selectedProfiles,
 		selectedFaces,
-	});
-	const [cu, cv] = profilesCentroid2D(profiles);
-	const { origin, x_dir: x, y_dir: y } = basePlane;
-	const normal = planeNormal(basePlane);
-	const arrowOrigin: Point3 = [
-		origin[0] + cu * x[0] + cv * y[0] + normal.x * extrudeSignedDistance,
-		origin[1] + cu * x[1] + cv * y[1] + normal.y * extrudeSignedDistance,
-		origin[2] + cu * x[2] + cv * y[2] + normal.z * extrudeSignedDistance,
-	];
-	view.setTransformGizmo({
-		origin: arrowOrigin,
-		axes: { x, y, z: normal.toArray() },
-		translation: [0, 0, extrudeSignedDistance],
-		rotation: [0, 0, 0],
-		translateAxes: ['z'],
-		translatePlanes: [],
-		rotateAxes: [],
-		axisLabels: ['', '', ''],
-		axisColors: { z: isCut ? VIEWPORT_STYLES.gizmos.arrow.cutColor : VIEWPORT_STYLES.gizmos.arrow.color },
-		flipNegativeAxes: true,
-		arrowAnchor: 'tail',
 	});
 }
 
@@ -2427,6 +2417,7 @@ function updateInspector(rebuildFeatures = true): void {
 	const owner = key ? project.features.findIndex(feature => feature.id === key.feature) : -1;
 	reattach.hidden = !key || !sketch?.support || owner < 0 || (index >= 0 && owner >= index);
 	updateUnionButton();
+	syncExtrudeOperation();
 	updateExtrudeButton();
 	updateHistoryButtons();
 	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [removeTool, removing], [combineTool, combining], [newSketch, creating]] as const) {
@@ -2688,24 +2679,20 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 	}
 }
 
-function handleExtrudeDistance(signedDistance: number, _commit: boolean): void {
+function handleExtrudeDistance(side: ExtrudeSide, distance: number): void {
 	if (tool !== 'extrude' || !profileSelection.length) return;
-	extrudeSignedDistance = signedDistance;
-	depth.value = String(Math.round(signedDistance * 1000) / 1000);
-	if (extrudeFeatureId === undefined && !extrudeOperationManual && extrusionTarget.value !== '') {
-		const autoOp: Operation = signedDistance < 0 ? 'cut' : 'join';
-		if (operation.value !== autoOp) {
-			operation.value = autoOp;
-		}
-	}
-	syncExtrudeGizmo();
-	updateExtrudeButton();
+	if (side === 2 && extrudeDirection.value !== 'two') return;
+	const field = side === 1 ? depth : extrudeDistance2;
+	const value = side === 1 ? distance : Math.max(0, distance);
+	field.value = String(Math.round(value * 1000) / 1000);
+	syncExtrusionInputs();
 }
 
-function handleExtrudeTaper(angle: number, _commit: boolean): void {
+function handleExtrudeTaper(side: ExtrudeSide, angle: number): void {
 	if (tool !== 'extrude' || !profileSelection.length) return;
-	extrudeTaperAngle = angle;
-	taperAngle.value = String(angle);
+	const field = side === 1 ? taperAngle : extrudeTaper2;
+	field.value = String(angle);
+	syncExtrudeOperation();
 	updateExtrudeButton();
 }
 
@@ -5087,7 +5074,7 @@ function handleTransformChange(
 	commit: boolean,
 ): void {
 	if (tool === 'extrude') {
-		handleExtrudeDistance(next.translation[2], commit);
+		handleExtrudeDistance(1, next.translation[2]);
 		return;
 	}
 	if (tool === 'construct' && constructionDraft) {
@@ -5415,14 +5402,86 @@ function applyMove(): void {
 	if (changed && !wasRolledBack) void rebuild(previous ? undefined : updated);
 }
 
+function extrudeInputsValid(): boolean {
+	const twoSides = extrudeDirection.value === 'two';
+	return validExtrudeDistances(depth.valueAsNumber, twoSides ? extrudeDistance2.valueAsNumber : 0)
+		&& Number.isFinite(taperAngle.valueAsNumber) && taperAngle.validity.valid
+		&& (!twoSides || (Number.isFinite(extrudeTaper2.valueAsNumber) && extrudeTaper2.validity.valid))
+		&& Number.isFinite(extrudeOffset.valueAsNumber);
+}
+
+function autoExtrudeOperation(): boolean {
+	return tool === 'extrude' && !opening && !extrudeOperationManual && extrudeFeatureId === undefined
+		&& profileSelection.length > 0 && extrusionTarget.options.length > 1;
+}
+
+function syncExtrudeOperation(): void {
+	const first = profileSelection[0];
+	if (!first || !autoExtrudeOperation() || !extrudeInputsValid() || preparedSequence !== buildSequence) {
+		extrusionCheck = undefined;
+		window.clearTimeout(extrusionCheckTimer);
+		extrusionCheckTimer = undefined;
+		return;
+	}
+	const step: ExtrusionStep = {
+		kind: 'extrusion', id: newId(), support: null, plane: first.plane, profile: null, sides: [], target: null,
+		profiles: profileSelection.flatMap(item => item.kind === 'profile'
+			? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
+		faces: profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
+		...readExtrusionExtents(),
+		operation: depth.valueAsNumber < 0 ? 'cut' : 'join',
+		reverse: false,
+	};
+	const key = JSON.stringify([buildSequence, step]);
+	if (extrusionCheck?.key === key) return;
+	extrusionCheck = { key, request: ++requestId, step, done: false };
+	window.clearTimeout(extrusionCheckTimer);
+	extrusionCheckTimer = window.setTimeout(() => {
+		extrusionCheckTimer = undefined;
+		dispatchExtrusionCheck();
+	}, 80);
+}
+
+function dispatchExtrusionCheck(): void {
+	if (extrusionCheckInFlight || !extrusionCheck || extrusionCheck.done) return;
+	extrusionCheckInFlight = true;
+	workerSend({ type: 'extrusion-targets', request: extrusionCheck.request, steps: builtSteps, step: extrusionCheck.step });
+}
+
+function receiveExtrusionTargets(data: Extract<ModelResult, { type: 'extrusion-targets' }>): void {
+	extrusionCheckInFlight = false;
+	if (extrusionCheck?.request !== data.request) {
+		if (extrusionCheckTimer === undefined) dispatchExtrusionCheck();
+		return;
+	}
+	extrusionCheck.done = true;
+	extrusionCheck.failed = !data.result;
+	if (data.result) {
+		const { operation: next, targets } = data.result;
+		operation.value = next;
+		if (targets.length && !targets.includes(Number(extrusionTarget.value))) {
+			extrusionTarget.value = targets.length === 1 ? String(targets[0]) : '';
+		}
+		syncExtrudeGizmo();
+	}
+	updateExtrudeButton();
+}
+
 function updateExtrudeButton(): void {
 	const needsTarget = operation.value !== 'new';
 	extrusionTargetRow.hidden = !needsTarget;
-	const dist = depth.valueAsNumber;
-	const taper = taperAngle.valueAsNumber;
+	const twoSides = extrudeDirection.value === 'two';
+	element('extrude-distance-label').textContent = twoSides ? 'Distance 1' : 'Distance';
+	element('extrude-taper-label').textContent = twoSides ? 'Taper Angle 1' : 'Taper Angle';
+	element('extrude-distance-2-row').hidden = extrudeDistance2.disabled = !twoSides;
+	element('extrude-taper-2-row').hidden = extrudeTaper2.disabled = !twoSides;
+	const checking = autoExtrudeOperation() && extrudeInputsValid()
+		&& (preparedSequence !== buildSequence || extrusionCheck?.done === false);
+	extrudeOperationStatus.textContent = checking ? 'Checking for intersecting bodies…'
+		: extrusionCheck?.failed ? 'Could not choose an operation automatically. Choose an operation.' : '';
+	extrudeOperationStatus.hidden = !extrudeOperationStatus.textContent;
 	extrude.disabled = Boolean(opening) || !profileSelection.length
-		|| !Number.isFinite(dist) || Math.abs(dist) < 0.001
-		|| !Number.isFinite(taper) || Math.abs(taper) >= 89.9
+		|| !extrudeInputsValid() || checking
 		|| (needsTarget && extrusionTarget.value === '');
 }
 
@@ -5450,10 +5509,12 @@ function beginNewExtrude(): void {
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	depth.value = depth.defaultValue;
-	extrudeSignedDistance = depth.valueAsNumber;
-	extrudeTaperAngle = 0;
+	extrudeDirection.value = 'one';
+	extrudeDistance2.value = extrudeDistance2.defaultValue;
+	extrudeTaper2.value = extrudeTaper2.defaultValue;
+	extrudeOffset.value = extrudeOffset.defaultValue;
 	extrudeOperationManual = false;
-	taperAngle.value = '0';
+	taperAngle.value = taperAngle.defaultValue;
 	const candidates = extrusionTargets();
 	operation.value = candidates.length ? 'join' : 'new';
 	setExtrusionTargets(candidates, candidates.length === 1 ? candidates[0] : undefined);
@@ -5490,10 +5551,12 @@ async function editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 	profileSelection = [];
 	extrudeOperationManual = true;
 	const isNegative = (feature.operation === 'cut') !== feature.reverse;
-	extrudeSignedDistance = isNegative ? -feature.depth : feature.depth;
-	extrudeTaperAngle = feature.taperAngle ?? 0;
-	depth.value = String(extrudeSignedDistance);
-	taperAngle.value = String(extrudeTaperAngle);
+	depth.value = String(isNegative ? -feature.depth : feature.depth);
+	taperAngle.value = String(feature.taperAngle ?? 0);
+	extrudeDirection.value = feature.direction ?? 'one';
+	extrudeDistance2.value = String(feature.depth2 ?? 0);
+	extrudeTaper2.value = String(feature.taperAngle2 ?? 0);
+	extrudeOffset.value = String(feature.offset ?? 0);
 	const candidates = extrusionTargets();
 	operation.value = feature.operation;
 	setExtrusionTargets(candidates, feature.target);
@@ -6074,6 +6137,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			steps.push({
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
 				taperAngle: feature.taperAngle ?? 0, reverse: feature.reverse, profile: null, sides: [...sidesMap.values()],
+				direction: feature.direction, depth2: feature.depth2, taperAngle2: feature.taperAngle2, offset: feature.offset,
 			});
 			if (feature.operation === 'new' && sources.length > 1) {
 				const resolved = await resolveSplitBodies(feature.id);
@@ -6336,6 +6400,10 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 });
 
 worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
+	if (data.type === 'extrusion-targets') {
+		receiveExtrusionTargets(data);
+		return;
+	}
 	if (data.type === 'projection' || data.type === 'projection-error') {
 		const pending = projectionRequests.get(data.request);
 		projectionRequests.delete(data.request);
@@ -6491,6 +6559,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 };
 
 worker.onerror = () => {
+	extrusionCheckInFlight = false;
 	draftPreviewInFlight = false;
 	shellPreviewInFlight = false;
 	combinePreviewInFlight = false;
@@ -7209,15 +7278,25 @@ bodyMaterialIor.oninput = () => applyBodyMaterialPatch({ ior: bodyMaterialIor.va
 bodyMaterialIor.onchange = () => commitMaterialHistory();
 bodyMaterialReset.onclick = () => resetSelectedBodyMaterials();
 
+function readExtrusionExtents(): ExtrusionExtents {
+	const taper = taperAngle.valueAsNumber;
+	const direction = extrudeDirection.value as ExtrudeDirection;
+	const taper2 = extrudeTaper2.valueAsNumber;
+	return {
+		depth: Math.abs(depth.valueAsNumber),
+		taperAngle: Math.abs(taper) >= 1e-6 ? taper : undefined,
+		direction: direction === 'one' ? undefined : direction,
+		depth2: direction === 'two' ? extrudeDistance2.valueAsNumber || undefined : undefined,
+		taperAngle2: direction === 'two' && Math.abs(taper2) >= 1e-6 ? taper2 : undefined,
+		offset: extrudeOffset.valueAsNumber || undefined,
+	};
+}
+
 function applyExtrusion(): void {
 	if (!profileSelection.length || extrude.disabled) return;
 	const op = operation.value as Operation;
-	const dist = depth.valueAsNumber;
-	const taper = taperAngle.valueAsNumber;
-	if (!Number.isFinite(dist) || Math.abs(dist) < 0.001 || !Number.isFinite(taper) || Math.abs(taper) >= 89.9) return;
-	const absDepth = Math.abs(dist);
-	const reverseDir = (dist < 0) !== (op === 'cut');
-	const cleanTaper = Math.abs(taper) < 1e-6 ? undefined : taper;
+	const extents = readExtrusionExtents();
+	const reverseDir = (depth.valueAsNumber < 0) !== (op === 'cut');
 	const target = op === 'new' ? null : Number(extrusionTarget.value);
 	const sources = selectedProfileSources();
 	const first = sources[0];
@@ -7232,9 +7311,13 @@ function applyExtrusion(): void {
 		const prevSources = profileSources(feature);
 		changed = feature.operation !== op
 			|| feature.target !== target
-			|| feature.depth !== absDepth
+			|| feature.depth !== extents.depth
 			|| feature.reverse !== reverseDir
-			|| (feature.taperAngle ?? 0) !== (cleanTaper ?? 0)
+			|| (feature.taperAngle ?? 0) !== (extents.taperAngle ?? 0)
+			|| feature.direction !== extents.direction
+			|| feature.depth2 !== extents.depth2
+			|| feature.taperAngle2 !== extents.taperAngle2
+			|| feature.offset !== extents.offset
 			|| JSON.stringify(prevSources) !== JSON.stringify(sources);
 		if (changed) {
 			const before = checkpoint();
@@ -7243,8 +7326,7 @@ function applyExtrusion(): void {
 				sources: extraSources,
 				operation: op,
 				target,
-				depth: absDepth,
-				taperAngle: cleanTaper,
+				...extents,
 				reverse: reverseDir,
 			});
 			history.record(before);
@@ -7260,8 +7342,7 @@ function applyExtrusion(): void {
 			...(extraSources ? { sources: extraSources } : {}),
 			operation: op,
 			target,
-			depth: absDepth,
-			...(cleanTaper !== undefined ? { taperAngle: cleanTaper } : {}),
+			...extents,
 			reverse: reverseDir,
 		});
 		history.record(before);
@@ -7276,28 +7357,19 @@ function applyExtrusion(): void {
 	if (changed && !wasRolledBack) void rebuild(feature ? undefined : project.features.at(-1));
 }
 
-depth.oninput = () => {
-	if (Number.isFinite(depth.valueAsNumber)) {
-		extrudeSignedDistance = depth.valueAsNumber;
-		syncExtrudeGizmo();
-	}
+function syncExtrusionInputs(): void {
+	syncExtrudeOperation();
 	updateExtrudeButton();
-};
-taperAngle.oninput = () => {
-	if (Number.isFinite(taperAngle.valueAsNumber)) {
-		extrudeTaperAngle = Math.max(-89, Math.min(89, taperAngle.valueAsNumber));
-		syncExtrudeGizmo();
-	}
-	updateExtrudeButton();
-};
+	syncExtrudeGizmo();
+}
+for (const control of [depth, taperAngle, extrudeDistance2, extrudeTaper2, extrudeOffset]) {
+	control.oninput = syncExtrusionInputs;
+	control.onchange = syncExtrusionInputs;
+}
+extrudeDirection.onchange = extrusionTarget.onchange = syncExtrusionInputs;
 operation.onchange = () => {
 	extrudeOperationManual = true;
-	updateExtrudeButton();
-	syncExtrudeGizmo();
-};
-for (const control of [depth, taperAngle, extrusionTarget]) control.onchange = () => {
-	updateExtrudeButton();
-	syncExtrudeGizmo();
+	syncExtrusionInputs();
 };
 extrusionSettings.onsubmit = event => { event.preventDefault(); applyExtrusion(); };
 

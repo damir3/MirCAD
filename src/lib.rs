@@ -11,9 +11,9 @@ mod timeline;
 
 pub use timeline::{
     BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey,
-    ExtrusionStep, FaceKey, FacePick, FilletEdge, FilletStep, LoftProfile, LoftStep, Operation,
-    Part, ProfilePlane, PullStep, RevolutionAxis, RevolutionStep, ShellStep, Step,
-    SweepOrientation, SweepPathItem, SweepStep,
+    ExtrudeDirection, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FilletEdge, FilletStep,
+    LoftProfile, LoftStep, Operation, Part, ProfilePlane, PullStep, RevolutionAxis, RevolutionStep,
+    ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
@@ -189,6 +189,14 @@ mod browser {
                 fillet_chain: Vec::new(),
                 pull_meta: Vec::new(),
             })
+        }
+
+        pub fn extrusion_targets(&self, step: &str) -> Result<String, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read Extrude"))
+                .map_err(js_error)?;
+            let (operation, targets) = self.part()?.extrusion_targets(step).map_err(js_error)?;
+            Ok(serde_json::json!({ "operation": operation, "targets": targets }).to_string())
         }
 
         pub fn preview_fillet(&self, step: &str) -> Result<Model, JsError> {

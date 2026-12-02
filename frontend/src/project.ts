@@ -3,7 +3,7 @@ import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
-import { sameRemovePick, type RemovePick, type RemoveStep } from './modelProtocol';
+import { sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep } from './modelProtocol';
 
 export interface RegionRef {
 	signature: string;
@@ -26,7 +26,7 @@ export type ProfileSourceRef =
 	| { kind: 'sketch'; sketch: number; region: RegionRef | null }
 	| { kind: 'face'; face: FaceKey };
 
-export interface ExtrusionFeature {
+export interface ExtrusionFeature extends ExtrusionExtents {
 	kind: 'extrusion';
 	id: number;
 	name?: string;
@@ -36,8 +36,6 @@ export interface ExtrusionFeature {
 	sources?: ProfileSourceRef[];
 	operation: Operation;
 	target: number | null;
-	depth: number;
-	taperAngle?: number;
 	reverse: boolean;
 	region: RegionRef | null;
 }
@@ -923,6 +921,19 @@ export function readProject(text: string): Project {
 		priorBodies.add(featureId);
 		priorSplitFeatures.add(featureId);
 		const taperAngle = readTaperAngle(feature.taperAngle);
+		const direction = feature.direction;
+		if (direction !== undefined && direction !== 'one' && direction !== 'two' && direction !== 'symmetric') {
+			throw new Error('Invalid extrusion direction.');
+		}
+		const distance = feature.depth;
+		const distance2 = feature.depth2 === undefined ? 0 : feature.depth2;
+		if (typeof distance !== 'number' || distance < 0 || typeof distance2 !== 'number'
+			|| !validExtrudeDistances(distance, direction === 'two' ? distance2 : 0)) {
+			throw new Error('Invalid extrusion depth.');
+		}
+		const taperAngle2 = readTaperAngle(feature.taperAngle2);
+		const offset = feature.offset === undefined ? 0 : feature.offset;
+		if (typeof offset !== 'number' || !Number.isFinite(offset)) throw new Error('Invalid extrusion offset.');
 		const firstRegion = sources?.[0]?.kind === 'sketch'
 			? sources[0].region
 			: sketchId === null ? null : region(feature.region);
@@ -933,8 +944,12 @@ export function readProject(text: string): Project {
 			...(face ? { face } : {}),
 			...(sources ? { sources } : {}),
 			operation, target, suppressed,
-			depth: depth(feature.depth),
+			depth: distance,
 			...(taperAngle !== undefined ? { taperAngle } : {}),
+			...(direction && direction !== 'one' ? { direction } : {}),
+			...(direction === 'two' && distance2 !== 0 ? { depth2: distance2 } : {}),
+			...(direction === 'two' && taperAngle2 !== undefined ? { taperAngle2 } : {}),
+			...(offset !== 0 ? { offset } : {}),
 			reverse: feature.reverse,
 			region: firstRegion,
 		};

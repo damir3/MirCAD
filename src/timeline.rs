@@ -216,6 +216,24 @@ impl ProfilePlane {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtrudeDirection {
+    #[default]
+    One,
+    Two,
+    Symmetric,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtrusionExtents {
+    pub direction: ExtrudeDirection,
+    pub depth2: f64,
+    pub taper_angle2: f64,
+    pub offset: f64,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtrusionStep {
@@ -231,6 +249,8 @@ pub struct ExtrusionStep {
     pub depth: f64,
     #[serde(default)]
     pub taper_angle: f64,
+    #[serde(flatten)]
+    pub extents: ExtrusionExtents,
     pub operation: Operation,
     pub target: Option<BodyId>,
     pub reverse: bool,
@@ -1206,11 +1226,89 @@ impl Part {
     }
 
     fn extrude(&self, step: ExtrusionStep) -> Result<Vec<ModelBody>, String> {
-        if !step.depth.is_finite() || step.depth <= 0.0 {
-            return Err("Depth must be positive".into());
+        let (id, operation, target) = (step.id, step.operation, step.target);
+        let (tool, candidates) = self.extrusion_tool(step)?;
+        if matches!(operation, Operation::New)
+            && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
+        {
+            return separate_solids(&tool, None)?
+                .into_iter()
+                .enumerate()
+                .map(|(index, (solid, _))| {
+                    let body_id = split_body_id(id.into(), id, index);
+                    let named = candidates
+                        .iter()
+                        .map(|(role, frame)| (format!("{role}:body:{index}"), *frame))
+                        .collect::<Vec<_>>();
+                    let mut body = finish_body(body_id, solid, None, id, &named)?;
+                    body.name_generated_faces(id, true)?;
+                    Ok(body)
+                })
+                .collect();
         }
-        if !step.taper_angle.is_finite() || step.taper_angle.abs() >= 89.9 {
+        self.finish_feature(id, operation, target, tool, &candidates)
+            .map(|body| vec![body])
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn extrusion_targets(&self, step: ExtrusionStep) -> Result<(&'static str, Vec<BodyId>), String> {
+        let prefer_cut = matches!(step.operation, Operation::Cut);
+        let (tool, _) = self.extrusion_tool(step)?;
+        let mut joins = Vec::new();
+        let mut cuts = Vec::new();
+        for body in &self.bodies {
+            let base = &body.solid.body;
+            if !tool
+                .meets(base, EXTRUDE_TOLERANCE)
+                .map_err(at("Check extrusion contact"))?
+            {
+                continue;
+            }
+            if prefer_cut
+                && boolean(
+                    base.copy().map_err(at("Copy target body"))?,
+                    tool.copy().map_err(at("Copy extrusion"))?,
+                    BooleanOp::Intersect,
+                )
+                .map_err(at("Check extrusion intersection"))?
+                .is_some()
+            {
+                cuts.push(body.id);
+            } else {
+                joins.push(body.id);
+            }
+        }
+        Ok(if !cuts.is_empty() {
+            ("cut", cuts)
+        } else if !joins.is_empty() {
+            ("join", joins)
+        } else {
+            ("new", joins)
+        })
+    }
+
+    fn extrusion_tool(&self, step: ExtrusionStep) -> Result<(Body, Vec<(String, Plane)>), String> {
+        let (depth2, taper_angle2) = match step.extents.direction {
+            ExtrudeDirection::One => (0.0, 0.0),
+            ExtrudeDirection::Two => (step.extents.depth2, step.extents.taper_angle2),
+            ExtrudeDirection::Symmetric => (step.depth, step.taper_angle),
+        };
+        if !step.depth.is_finite()
+            || !depth2.is_finite()
+            || step.depth < 0.0
+            || depth2 < 0.0
+            || (step.depth == 0.0 && depth2 == 0.0)
+        {
+            return Err("At least one extrusion distance must be positive.".into());
+        }
+        if [step.taper_angle, taper_angle2]
+            .into_iter()
+            .any(|angle| !angle.is_finite() || angle.abs() >= 89.9)
+        {
             return Err("Taper angle must be between -89° and +89°.".into());
+        }
+        if !step.extents.offset.is_finite() {
+            return Err("Extrusion offset must be finite.".into());
         }
         if step.support.is_some() && step.plane.is_some() {
             return Err("A face sketch cannot also use a separate plane.".into());
@@ -1250,35 +1348,19 @@ impl Part {
         }
         let profiles: Vec<Region2> = profiles.into_iter().map(normalize_region).collect();
         let negative = matches!(step.operation, Operation::Cut) ^ step.reverse;
-        let end = if negative { -step.depth } else { step.depth };
         let normal = cross(plane.x, plane.y);
-        let pull = if negative { -normal } else { normal };
-        let tool = build_extrusion_tool(plane, &profiles, end, step.depth, pull, step.taper_angle)?;
-        let candidates = if step.taper_angle.abs() < 1e-6 {
-            face_candidates(plane, end, &sides)
-        } else {
-            drafted_face_candidates(&tool, plane, end, &sides)?
+        let plane = Plane {
+            origin: plane.origin + normal * step.extents.offset,
+            ..plane
         };
-        if matches!(step.operation, Operation::New)
-            && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
-        {
-            return separate_solids(&tool, None)?
-                .into_iter()
-                .enumerate()
-                .map(|(index, (solid, _))| {
-                    let id = split_body_id(step.id.into(), step.id, index);
-                    let named = candidates
-                        .iter()
-                        .map(|(role, frame)| (format!("{role}:body:{index}"), *frame))
-                        .collect::<Vec<_>>();
-                    let mut body = finish_body(id, solid, None, step.id, &named)?;
-                    body.name_generated_faces(step.id, true)?;
-                    Ok(body)
-                })
-                .collect();
-        }
-        self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
-            .map(|body| vec![body])
+        let sign = if negative { -1.0 } else { 1.0 };
+        build_extrusion(
+            plane,
+            &profiles,
+            &sides,
+            [sign * step.depth, -sign * depth2],
+            [step.taper_angle, taper_angle2],
+        )
     }
 
     fn profile_plane(
@@ -3551,6 +3633,62 @@ fn build_single_tapered_tool(
     }
 }
 
+fn build_extrusion(
+    plane: Plane,
+    profiles: &[Region2],
+    sides: &[Side],
+    ends: [f64; 2],
+    angles: [f64; 2],
+) -> Result<(Body, Vec<(String, Plane)>), String> {
+    let [end, start] = ends;
+    let normal = cross(plane.x, plane.y);
+    let straight = ends
+        .iter()
+        .zip(angles)
+        .all(|(&distance, angle)| distance == 0.0 || angle.abs() < 1e-6);
+    let mut candidates = face_candidates(plane, end, if straight { sides } else { &[] });
+    candidates[0].1.origin = plane.origin + normal * start;
+    if straight {
+        let tool = extrude_straight_regions(&plane, profiles, start.min(end), start.max(end))?;
+        return Ok((tool, candidates));
+    }
+
+    let mut solids = Vec::with_capacity(2);
+    for (i, (distance, angle)) in ends.into_iter().zip(angles).enumerate() {
+        if distance == 0.0 {
+            continue;
+        }
+        let pull = normal * distance.signum();
+        let solid = build_extrusion_tool(plane, profiles, distance, distance.abs(), pull, angle)?;
+        let frames = if angle.abs() < 1e-6 {
+            face_candidates(plane, distance, sides)
+        } else {
+            drafted_face_candidates(&solid, plane, distance, sides)?
+        };
+        for (mut role, frame) in frames.into_iter().skip(2) {
+            if i == 1 {
+                // Opposite tapers can form a single coplanar wall across the profile plane.
+                let normal = cross(frame.x, frame.y);
+                if candidates.iter().skip(2).any(|(_, existing)| {
+                    magnitude(cross(cross(existing.x, existing.y), normal)) < 1e-8
+                        && dot(existing.origin - frame.origin, normal).abs() < 1e-7
+                }) {
+                    continue;
+                }
+                role.push_str(":2");
+            }
+            candidates.push((role, frame));
+        }
+        solids.push(solid);
+    }
+    let tool = if solids.len() == 1 {
+        solids.pop().unwrap()
+    } else {
+        union_all(solids).map_err(at("Combine extrusion sides"))?
+    };
+    Ok((tool, candidates))
+}
+
 fn build_extrusion_tool(
     plane: Plane,
     profiles: &[Region2],
@@ -5736,6 +5874,7 @@ mod tests {
                     profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -5750,6 +5889,7 @@ mod tests {
                     profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -5790,6 +5930,7 @@ mod tests {
                     profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -5808,6 +5949,7 @@ mod tests {
                     profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -5822,6 +5964,7 @@ mod tests {
                     profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                     operation: Operation::Cut,
                     target: Some(1),
                     reverse: false,
@@ -5875,6 +6018,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -5892,6 +6036,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::Cut,
             target: Some(1),
             reverse: false,
@@ -5915,6 +6060,7 @@ mod tests {
                 profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -5983,6 +6129,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -6026,6 +6173,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -6043,6 +6191,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::Cut,
             target: Some(target),
             reverse: false,
@@ -6382,6 +6531,7 @@ mod tests {
                 profiles: vec![],
             faces: vec![],
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
                 operation: Operation::Join,
                 target: Some(2),
                 reverse: false,
@@ -6414,6 +6564,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: 45.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -6433,6 +6584,7 @@ mod tests {
             profiles: vec![],
             faces: vec![],
             taper_angle: -45.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -6441,6 +6593,76 @@ mod tests {
         .unwrap();
         let expected_inward = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
         assert!((inward.body(1).unwrap().solid.volume().unwrap() - expected_inward).abs() < 1e-2);
+    }
+
+    #[test]
+    fn suggests_extrusion_operation_from_exact_contacts() {
+        let mut frame = rectangle(0.0, 0.0, 20.0, 20.0);
+        frame.holes.push(rectangle(7.0, 7.0, 6.0, 6.0).outer);
+        let part = Part::build(vec![
+            new_solid(1, frame, 10.0),
+            new_solid(2, rectangle(40.0, 0.0, 10.0, 10.0), 10.0),
+        ])
+        .unwrap();
+        let check = |profile, offset, depth2, operation| {
+            let Step::Extrusion(mut step) = new_solid(3, profile, 5.0) else {
+                unreachable!()
+            };
+            step.extents = ExtrusionExtents {
+                direction: ExtrudeDirection::Two,
+                depth2,
+                offset,
+                ..Default::default()
+            };
+            step.operation = operation;
+            part.extrusion_targets(step).unwrap()
+        };
+        let pad = || rectangle(1.0, 1.0, 2.0, 2.0);
+        assert_eq!(check(pad(), 15.0, 0.0, Operation::Join), ("new", vec![]));
+        assert_eq!(check(pad(), 10.0, 0.0, Operation::Join), ("join", vec![1]));
+        assert_eq!(check(pad(), 2.0, 0.0, Operation::Join), ("join", vec![1]));
+        assert_eq!(check(pad(), 12.0, 0.0, Operation::Cut), ("cut", vec![1]));
+        assert_eq!(check(pad(), 15.0, 0.0, Operation::Cut), ("join", vec![1]));
+        assert_eq!(check(pad(), 12.0, 3.0, Operation::Join), ("join", vec![1]));
+        assert_eq!(check(rectangle(8.0, 8.0, 2.0, 2.0), 1.0, 0.0, Operation::Join), ("new", vec![]));
+        assert_eq!(check(rectangle(41.0, 1.0, 2.0, 2.0), 10.0, 0.0, Operation::Join), ("join", vec![2]));
+    }
+
+    #[test]
+    fn extrudes_both_sides_of_the_offset_profile_plane() {
+        let cases = [
+            ("one", 5.0, 0.0, 0.0, 0.0, true, [3.0, -2.0], 2000.0),
+            ("two", 5.0, 3.0, 0.0, 0.0, true, [6.0, -2.0], 3200.0),
+            ("two", 0.0, 3.0, 0.0, 45.0, false, [0.0, 3.0], 1596.0),
+            ("two", 5.0, 3.0, 45.0, -45.0, false, [0.0, 8.0], 876.0 + 9500.0 / 3.0),
+            ("symmetric", 5.0, 0.0, 45.0, 0.0, false, [-2.0, 8.0], 19000.0 / 3.0),
+        ];
+        for (direction, depth, depth2, taper, taper2, reverse, [start, end], volume) in cases {
+            let mut step: ExtrusionStep = serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "direction": direction,
+                "depth": depth,
+                "depth2": depth2,
+                "taperAngle": taper,
+                "taperAngle2": taper2,
+                "offset": 3.0,
+                "operation": "new",
+                "reverse": reverse,
+            }))
+            .unwrap();
+            let profile = rectangle(0.0, 0.0, 20.0, 20.0);
+            step.sides = profile_line_sides(&profile);
+            step.profile = Some(profile);
+            let part = Part::build(vec![Step::Extrusion(step)]).unwrap_or_else(|err| panic!("{direction}: {err}"));
+            let body = part.body(1).unwrap();
+            assert_eq!(body.solid.body.solid_count().unwrap(), 1);
+            let measured = body.solid.volume().unwrap();
+            assert!((measured - volume).abs() < 1e-2, "{direction}: got volume {measured}, expected {volume}");
+            for (role, z) in [("start", start), ("end", end)] {
+                let key = FaceKey { feature: 1, role: role.into() };
+                assert!((part.face_projection(&key).unwrap().frame.origin.z - z).abs() < 1e-7);
+            }
+        }
     }
 
     #[test]
@@ -6465,6 +6687,7 @@ mod tests {
                 profiles: vec![],
                 faces: vec![],
                 taper_angle,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse,
@@ -6512,6 +6735,7 @@ mod tests {
                 profiles: vec![],
             faces: vec![],
             taper_angle: -15.0,
+            extents: ExtrusionExtents::default(),
                 operation: Operation::Join,
                 target: Some(1),
                 reverse: false,
@@ -6560,6 +6784,7 @@ mod tests {
                 faces: vec![],
                 depth: 5.0,
                 taper_angle: -15.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::Join,
                 target: Some(1),
                 reverse: false,
@@ -7391,6 +7616,7 @@ mod tests {
                 faces: vec![],
                 depth: 10.0,
                 taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::Intersect,
                 target: Some(1),
                 reverse: false,
@@ -7416,6 +7642,7 @@ mod tests {
                 faces: vec![],
                 depth: 4.0,
                 taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::Intersect,
                 target: Some(1),
                 reverse: true,
@@ -7743,6 +7970,7 @@ mod tests {
                     profiles: vec![],
                     faces: vec![bevel_axis.key.clone()],
                     taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -8226,6 +8454,7 @@ mod tests {
             faces: vec![],
             depth: 15.0,
             taper_angle: -10.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -8273,6 +8502,7 @@ mod tests {
                 faces: vec![],
                 depth: 15.0,
                 taper_angle: -10.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -8316,6 +8546,7 @@ mod tests {
                 faces: vec![],
                 depth: 10.0,
                 taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -8402,6 +8633,7 @@ mod tests {
             faces: vec![],
             depth: 10.0,
             taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
             operation: Operation::New,
             target: None,
             reverse: false,
@@ -8439,6 +8671,7 @@ mod tests {
                 faces: vec![],
                 depth: 10.0,
                 taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse: false,
