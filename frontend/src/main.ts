@@ -12,6 +12,7 @@ import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferPar
 import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D, profilesCentroid2D, reprojectProfile } from './extrudeGizmo';
 import { VIEWPORT_STYLES } from './styles';
+import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
@@ -212,6 +213,26 @@ const combinePreviewStatus = element('combine-preview-status');
 const modelSidebar = element('model-sidebar');
 const sidebarTreePane = element('sidebar-tree-pane');
 const sidebarSplitter = element('sidebar-splitter');
+const bodyMaterialSettings = element('body-material-settings');
+const bodyMaterialTitle = element('body-material-title');
+const bodyMaterialPreset = select('body-material-preset');
+const bodyMaterialTexture = select('body-material-texture');
+const bodyMaterialScaleRow = element('body-material-scale-row');
+const bodyMaterialScale = input('body-material-scale');
+const bodyMaterialScaleValue = element<HTMLOutputElement>('body-material-scale-value');
+const bodyMaterialColor = input('body-material-color');
+const bodyMaterialColorValue = element<HTMLOutputElement>('body-material-color-value');
+const bodyMaterialOpacity = input('body-material-opacity');
+const bodyMaterialOpacityValue = element<HTMLOutputElement>('body-material-opacity-value');
+const bodyMaterialMetalness = input('body-material-metalness');
+const bodyMaterialMetalnessValue = element<HTMLOutputElement>('body-material-metalness-value');
+const bodyMaterialRoughness = input('body-material-roughness');
+const bodyMaterialRoughnessValue = element<HTMLOutputElement>('body-material-roughness-value');
+const bodyMaterialSpecular = input('body-material-specular');
+const bodyMaterialSpecularValue = element<HTMLOutputElement>('body-material-specular-value');
+const bodyMaterialIor = input('body-material-ior');
+const bodyMaterialIorValue = element<HTMLOutputElement>('body-material-ior-value');
+const bodyMaterialReset = button('body-material-reset');
 const confirmDialog = new ConfirmDialog(modelShell);
 
 const constructionKinds = { plane: 'Plane', axis: 'Axis', point: 'Point' } as const;
@@ -575,6 +596,174 @@ function syncViewportVisibility(): void {
 	view?.setVisibility(visibility.bodies.group, visibility.sketches.group, visibility.bodies.hidden, visibility.sketches.hidden);
 }
 
+function syncViewportBodyMaterials(): void {
+	view?.setBodyMaterials(project.bodyMaterials);
+}
+
+let materialEditBefore: HistoryEntry | undefined;
+
+function selectedBodyIds(): number[] {
+	const seen = new Set<number>();
+	const ids: number[] = [];
+	for (const pick of sceneSelection) {
+		if (seen.has(pick.body) || !bodies.some(body => body.id === pick.body)) continue;
+		seen.add(pick.body);
+		ids.push(pick.body);
+	}
+	return ids;
+}
+
+function commitMaterialHistory(): void {
+	if (!materialEditBefore) return;
+	const before = materialEditBefore;
+	materialEditBefore = undefined;
+	if (JSON.stringify(before.project.bodyMaterials ?? null) !== JSON.stringify(project.bodyMaterials ?? null)) {
+		history.record(before);
+		updateHistoryButtons();
+	}
+}
+
+function formatMaterialPercent(value: number): string {
+	return `${Math.round(value * 100)}%`;
+}
+
+function formatMaterialScale(value: number): string {
+	return `${value.toFixed(2).replace(/0$/, '')}×`;
+}
+
+function syncBodyMaterialPanel(): void {
+	const ids = selectedBodyIds();
+	const visible = tool === 'select' && !opening && !currentUnion && selectedConstructionId === undefined && ids.length > 0;
+	bodyMaterialSettings.hidden = !visible;
+	if (!visible) {
+		commitMaterialHistory();
+		return;
+	}
+	bodyMaterialTitle.textContent = ids.length === 1 ? `${bodyName(ids[0])} Material` : `Material (${ids.length} bodies)`;
+	const fallback = defaultBodyMaterial(getTheme());
+	const firstRaw = project.bodyMaterials?.[ids[0]];
+	const allSameRaw = ids.every(id => sameBodyMaterial(project.bodyMaterials?.[id], firstRaw));
+	const hasCustom = ids.some(id => Boolean(project.bodyMaterials?.[id]));
+	bodyMaterialPreset.value = allSameRaw ? matchingMaterialPreset(firstRaw) : 'mixed';
+	const firstTexture = firstRaw?.texture;
+	const allSameTexture = ids.every(id => project.bodyMaterials?.[id]?.texture === firstTexture);
+	const hasAnyTexture = ids.some(id => Boolean(project.bodyMaterials?.[id]?.texture));
+	bodyMaterialTexture.value = allSameTexture ? (firstTexture ?? '') : 'mixed';
+	const primaryId = ids[ids.length - 1];
+	const active = project.bodyMaterials?.[primaryId] ?? fallback;
+	const scale = active.textureScale ?? DEFAULT_TEXTURE_SCALE;
+	bodyMaterialScaleRow.hidden = !hasAnyTexture;
+	bodyMaterialScale.value = String(scale);
+	bodyMaterialScaleValue.textContent = formatMaterialScale(scale);
+	bodyMaterialColor.value = active.color;
+	bodyMaterialColorValue.textContent = active.color;
+	bodyMaterialOpacity.value = String(active.opacity);
+	bodyMaterialOpacityValue.textContent = formatMaterialPercent(active.opacity);
+	bodyMaterialMetalness.value = String(active.metalness);
+	bodyMaterialMetalnessValue.textContent = formatMaterialPercent(active.metalness);
+	bodyMaterialRoughness.value = String(active.roughness);
+	bodyMaterialRoughnessValue.textContent = formatMaterialPercent(active.roughness);
+	const specular = active.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY;
+	bodyMaterialSpecular.value = String(specular);
+	bodyMaterialSpecularValue.textContent = formatMaterialPercent(specular);
+	const ior = active.ior ?? DEFAULT_IOR;
+	bodyMaterialIor.value = String(ior);
+	bodyMaterialIorValue.textContent = ior.toFixed(2);
+	bodyMaterialReset.disabled = !hasCustom;
+}
+
+function applyBodyMaterialPreset(preset: BodyMaterial): void {
+	const ids = selectedBodyIds();
+	if (!ids.length || opening) return;
+	commitMaterialHistory();
+	const before = checkpoint();
+	for (const id of ids) {
+		(project.bodyMaterials ??= {})[id] = { ...preset };
+	}
+	history.record(before);
+	updateHistoryButtons();
+	syncViewportBodyMaterials();
+	syncBodyMaterialPanel();
+}
+
+function applyBodyMaterialTexture(texture: BodyTextureId | undefined): void {
+	const ids = selectedBodyIds();
+	if (!ids.length || opening) return;
+	commitMaterialHistory();
+	const before = checkpoint();
+	const fallback = defaultBodyMaterial(getTheme());
+	for (const id of ids) {
+		const existing = project.bodyMaterials?.[id];
+		if (texture) {
+			if (!existing) {
+				(project.bodyMaterials ??= {})[id] = { ...bodyTextureInfo(texture).defaultMaterial };
+			} else {
+				project.bodyMaterials![id] = {
+					...existing,
+					texture,
+					textureScale: clampTextureScale(existing.textureScale ?? DEFAULT_TEXTURE_SCALE),
+				};
+			}
+		} else if (existing) {
+			const next: BodyMaterial = {
+				color: existing.color,
+				opacity: existing.opacity,
+				metalness: existing.metalness,
+				roughness: existing.roughness,
+				...(existing.specularIntensity !== undefined ? { specularIntensity: existing.specularIntensity } : {}),
+				...(existing.ior !== undefined ? { ior: existing.ior } : {}),
+			};
+			project.bodyMaterials![id] = next;
+		} else {
+			(project.bodyMaterials ??= {})[id] = { ...fallback };
+		}
+	}
+	if (JSON.stringify(before.project.bodyMaterials ?? null) !== JSON.stringify(project.bodyMaterials ?? null)) {
+		history.record(before);
+		updateHistoryButtons();
+	}
+	syncViewportBodyMaterials();
+	syncBodyMaterialPanel();
+}
+
+function applyBodyMaterialPatch(patch: Partial<BodyMaterial>, commitImmediately: boolean): void {
+	const ids = selectedBodyIds();
+	if (!ids.length || opening) return;
+	if (!materialEditBefore) materialEditBefore = checkpoint();
+	const fallback = defaultBodyMaterial(getTheme());
+	for (const id of ids) {
+		const base = project.bodyMaterials?.[id] ?? fallback;
+		const texture = base.texture;
+		const next: BodyMaterial = {
+			color: normalizeHexColor(patch.color ?? base.color) ?? base.color,
+			opacity: clampOpacity(patch.opacity ?? base.opacity),
+			metalness: clampUnit(patch.metalness ?? base.metalness),
+			roughness: clampUnit(patch.roughness ?? base.roughness),
+			specularIntensity: clampUnit(patch.specularIntensity ?? base.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY),
+			ior: clampIor(patch.ior ?? base.ior ?? DEFAULT_IOR),
+			...(texture ? { texture, textureScale: clampTextureScale(patch.textureScale ?? base.textureScale ?? DEFAULT_TEXTURE_SCALE) } : {}),
+		};
+		(project.bodyMaterials ??= {})[id] = next;
+	}
+	syncViewportBodyMaterials();
+	syncBodyMaterialPanel();
+	if (commitImmediately) commitMaterialHistory();
+}
+
+function resetSelectedBodyMaterials(): void {
+	const ids = selectedBodyIds();
+	if (!ids.length || opening || !project.bodyMaterials) return;
+	if (!ids.some(id => Boolean(project.bodyMaterials?.[id]))) return;
+	commitMaterialHistory();
+	const before = checkpoint();
+	for (const id of ids) delete project.bodyMaterials[id];
+	if (!Object.keys(project.bodyMaterials).length) delete project.bodyMaterials;
+	history.record(before);
+	updateHistoryButtons();
+	syncViewportBodyMaterials();
+	syncBodyMaterialPanel();
+}
+
 function updateVisibility(): void {
 	const picks: BodyPick[] = [];
 	for (const pick of sceneSelection) {
@@ -634,6 +823,7 @@ function updateHistoryButtons(): void {
 
 function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore']): void {
 	finishInlineRename(false, false);
+	materialEditBefore = undefined;
 	opening = { request: ++requestId, project: next, restore };
 	updateInspector();
 	show(restore ? (restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
@@ -641,6 +831,7 @@ function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore
 }
 
 function restoreHistory(direction: HistoryDirection): void {
+	commitMaterialHistory();
 	if (!frame.hidden || (direction === 'undo' ? undo.disabled : redo.disabled)) return;
 	const entry = history.peek(direction);
 	if (entry) beginOpen(structuredClone(entry.project), { direction, entry, current: checkpoint() });
@@ -683,6 +874,7 @@ function updateTheme(): void {
 	themeButton.title = label;
 	themeButton.setAttribute('aria-label', label);
 	view?.setTheme(theme);
+	syncBodyMaterialPanel();
 	document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.ui['bg-surface']);
 }
 
@@ -1439,6 +1631,7 @@ function refreshBodyLabels(bodyId: number): void {
 	}
 	updateUnion();
 	syncCombine();
+	syncBodyMaterialPanel();
 	project.features.forEach((feature, index) => {
 		if ((feature.kind !== 'union' && feature.kind !== 'combine') || feature.target !== bodyId) return;
 		if (feature.suppressed || blockedFeatures.has(feature.id)) return;
@@ -1644,8 +1837,11 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 	for (const id of deletion.bodies) {
 		visibility.bodies.hidden.delete(id);
 		if (project.bodyNames) delete project.bodyNames[id];
+		if (project.bodyMaterials) delete project.bodyMaterials[id];
 	}
 	if (project.bodyNames && !Object.keys(project.bodyNames).length) delete project.bodyNames;
+	if (project.bodyMaterials && !Object.keys(project.bodyMaterials).length) delete project.bodyMaterials;
+	syncViewportBodyMaterials();
 	if (bodies.some(body => deletion.bodies.has(body.id))) {
 		bodies = bodies.filter(body => !deletion.bodies.has(body.id));
 		view?.update(bodies, 'adjust');
@@ -2273,6 +2469,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncShell();
 	syncDraft();
 	syncMove();
+	syncBodyMaterialPanel();
 	refreshConstruction();
 	updateTree(rebuildFeatures);
 	syncFeatureRollback();
@@ -2284,6 +2481,7 @@ function sameScenePick(a: BodyPick, b: BodyPick): boolean {
 
 function selectScenePicks(next: readonly BodyPick[], keepEdges = false): void {
 	if (tool !== 'select') return;
+	commitMaterialHistory();
 	selectedConstructionId = undefined;
 	if (!keepEdges) selectedEdges = [];
 	sceneSelection = next;
@@ -5978,6 +6176,7 @@ function beginNewSketch(): void {
 }
 
 function saveProject(): boolean {
+	commitMaterialHistory();
 	if (save.disabled) return false;
 	download(JSON.stringify(project), 'part.mircad', 'application/json');
 	history.save();
@@ -5985,6 +6184,7 @@ function saveProject(): boolean {
 }
 
 async function confirmUnsavedChanges(action: string): Promise<boolean> {
+	commitMaterialHistory();
 	if (!history.dirty) return true;
 	const canSave = !save.disabled;
 	const activeProject = project;
@@ -6008,11 +6208,13 @@ async function replacePart(example: boolean, ask = true): Promise<void> {
 	if (ask && !(await confirmUnsavedChanges(example ? 'loading the example' : 'creating a new document'))) return;
 	if (!editorReady || opening) return;
 	finishInlineRename(false, false);
+	materialEditBefore = undefined;
 	project = emptyProject();
 	history.reset();
 	sketchEdit = undefined;
 	blockedFeatures.clear();
 	resetVisibility();
+	syncViewportBodyMaterials();
 	states.clear();
 	loadedId = undefined;
 	currentId = undefined;
@@ -6091,6 +6293,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 		case 'sketcher:resolved': {
 			if (opening?.request !== data.request) break;
 			const restore = opening.restore;
+			materialEditBefore = undefined;
 			project = opening.project;
 			opening = undefined;
 			sketchEdit = undefined;
@@ -6100,6 +6303,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 				history.reset();
 				resetVisibility();
 			}
+			syncViewportBodyMaterials();
 			loadedId = undefined;
 			editorSession++;
 			states.clear();
@@ -6970,6 +7174,40 @@ reattach.onclick = () => {
 };
 newDocument.onclick = () => void replacePart(false);
 sample.onclick = () => void replacePart(true);
+
+bodyMaterialPreset.onchange = () => {
+	const value = bodyMaterialPreset.value;
+	if (value === 'default') {
+		resetSelectedBodyMaterials();
+		return;
+	}
+	const preset = materialPresetById(value);
+	if (!preset) return;
+	applyBodyMaterialPreset(preset.material);
+};
+bodyMaterialTexture.onchange = () => {
+	const value = bodyMaterialTexture.value;
+	if (value === '') {
+		applyBodyMaterialTexture(undefined);
+	} else if (isBodyTextureId(value)) {
+		applyBodyMaterialTexture(value);
+	}
+};
+bodyMaterialScale.oninput = () => applyBodyMaterialPatch({ textureScale: bodyMaterialScale.valueAsNumber }, false);
+bodyMaterialScale.onchange = () => commitMaterialHistory();
+bodyMaterialColor.oninput = () => applyBodyMaterialPatch({ color: bodyMaterialColor.value }, false);
+bodyMaterialColor.onchange = () => commitMaterialHistory();
+bodyMaterialOpacity.oninput = () => applyBodyMaterialPatch({ opacity: bodyMaterialOpacity.valueAsNumber }, false);
+bodyMaterialOpacity.onchange = () => commitMaterialHistory();
+bodyMaterialMetalness.oninput = () => applyBodyMaterialPatch({ metalness: bodyMaterialMetalness.valueAsNumber }, false);
+bodyMaterialMetalness.onchange = () => commitMaterialHistory();
+bodyMaterialRoughness.oninput = () => applyBodyMaterialPatch({ roughness: bodyMaterialRoughness.valueAsNumber }, false);
+bodyMaterialRoughness.onchange = () => commitMaterialHistory();
+bodyMaterialSpecular.oninput = () => applyBodyMaterialPatch({ specularIntensity: bodyMaterialSpecular.valueAsNumber }, false);
+bodyMaterialSpecular.onchange = () => commitMaterialHistory();
+bodyMaterialIor.oninput = () => applyBodyMaterialPatch({ ior: bodyMaterialIor.valueAsNumber }, false);
+bodyMaterialIor.onchange = () => commitMaterialHistory();
+bodyMaterialReset.onclick = () => resetSelectedBodyMaterials();
 
 function applyExtrusion(): void {
 	if (!profileSelection.length || extrude.disabled) return;

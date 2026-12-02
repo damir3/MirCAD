@@ -194,7 +194,7 @@ export function createChamferGizmo(
 	// Shared 3D geometries for distance arrows (matching extrudeGizmo)
 	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
 	const outlineMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 	});
 	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
 	shaftGeo.translate(0, 0.5, 0);
@@ -203,7 +203,7 @@ export function createChamferGizmo(
 
 	function makeArrow(side: 1 | 2): ArrowMeshes {
 		const material = new MeshBasicMaterial({
-			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 		});
 		const shaftOutline = new Mesh(shaftGeo, outlineMaterial);
 		const coneOutline = new Mesh(coneGeo, outlineMaterial);

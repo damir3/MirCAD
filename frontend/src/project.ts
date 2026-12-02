@@ -1,5 +1,6 @@
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
+import { readBodyMaterial, type BodyMaterial } from './materials';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { sameRemovePick, type RemovePick, type RemoveStep } from './modelProtocol';
@@ -174,6 +175,7 @@ export interface Project {
 	features: Feature[];
 	construction: ConstructionItem[];
 	bodyNames?: Record<number, string>;
+	bodyMaterials?: Record<number, BodyMaterial>;
 }
 
 export const emptyProject = (): Project => ({ format: 'mircad', version: 5, sketches: [], features: [], construction: [] });
@@ -950,8 +952,22 @@ export function readProject(text: string): Project {
 			}
 		}
 	}
+	let bodyMaterials: Record<number, BodyMaterial> | undefined;
+	if (!legacy && data.bodyMaterials !== undefined) {
+		for (const [key, value] of Object.entries(object(data.bodyMaterials))) {
+			const bodyId = readBodyId(Number(key));
+			(bodyMaterials ??= {})[bodyId] = readBodyMaterial(value);
+		}
+	}
 	const construction = readConstruction(data.construction, unique);
-	return { ...emptyProject(), sketches, features, construction, ...(bodyNames ? { bodyNames } : {}) };
+	return {
+		...emptyProject(),
+		sketches,
+		features,
+		construction,
+		...(bodyNames ? { bodyNames } : {}),
+		...(bodyMaterials ? { bodyMaterials } : {}),
+	};
 }
 
 function canonicalRegionSignature(signature: string): string {

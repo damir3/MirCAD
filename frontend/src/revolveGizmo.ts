@@ -357,7 +357,7 @@ export function createRevolveGizmo(
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
 	const previewEdgeMaterial = new LineBasicMaterial({
-		transparent: true, opacity: VIEWPORT_STYLES.previews.revolve.edgeOpacity, depthWrite: false,
+		transparent: true, opacity: VIEWPORT_STYLES.previews.revolve.edgeOpacity, depthWrite: false, toneMapped: false,
 	});
 	const previewMesh = new Mesh(new BufferGeometry(), previewFillMaterial);
 	const previewEdges = new LineSegments(new BufferGeometry(), previewEdgeMaterial);

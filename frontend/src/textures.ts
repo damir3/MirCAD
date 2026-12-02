@@ -1,0 +1,235 @@
+import { DataTexture, MeshPhysicalMaterial, NoColorSpace, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
+import { bodyTextureInfo, DEFAULT_TEXTURE_SCALE, type BodyMaterial, type BodyTextureId } from './materials';
+import { VIEWPORT_STYLES } from './styles';
+
+import oakWoodDiffUrl from './assets/textures/oak_wood_diff.webp?url';
+import oakWoodRoughUrl from './assets/textures/oak_wood_rough.webp?url';
+import oakWoodNormalUrl from './assets/textures/oak_wood_nor_gl.webp?url';
+
+import plywoodDiffUrl from './assets/textures/plywood_diff.webp?url';
+import plywoodRoughUrl from './assets/textures/plywood_rough.webp?url';
+import plywoodNormalUrl from './assets/textures/plywood_nor_gl.webp?url';
+
+import carbonFiberDiffUrl from './assets/textures/carbon_fiber_diff.webp?url';
+import carbonFiberRoughUrl from './assets/textures/carbon_fiber_rough.webp?url';
+import carbonFiberNormalUrl from './assets/textures/carbon_fiber_nor_gl.webp?url';
+
+import graniteDiffUrl from './assets/textures/granite_diff.webp?url';
+import graniteRoughUrl from './assets/textures/granite_rough.webp?url';
+import graniteNormalUrl from './assets/textures/granite_nor_gl.webp?url';
+
+import concreteDiffUrl from './assets/textures/concrete_diff.webp?url';
+import concreteRoughUrl from './assets/textures/concrete_rough.webp?url';
+import concreteNormalUrl from './assets/textures/concrete_nor_gl.webp?url';
+
+import diamondPlateDiffUrl from './assets/textures/diamond_plate_diff.webp?url';
+import diamondPlateRoughUrl from './assets/textures/diamond_plate_rough.webp?url';
+import diamondPlateNormalUrl from './assets/textures/diamond_plate_nor_gl.webp?url';
+
+import leatherDiffUrl from './assets/textures/leather_diff.webp?url';
+import leatherRoughUrl from './assets/textures/leather_rough.webp?url';
+import leatherNormalUrl from './assets/textures/leather_nor_gl.webp?url';
+
+interface TextureUrls {
+	diff: string;
+	rough: string;
+	normal: string;
+}
+
+const TEXTURE_URLS: Record<BodyTextureId, TextureUrls> = {
+	'oak-wood': { diff: oakWoodDiffUrl, rough: oakWoodRoughUrl, normal: oakWoodNormalUrl },
+	'plywood': { diff: plywoodDiffUrl, rough: plywoodRoughUrl, normal: plywoodNormalUrl },
+	'carbon-fiber': { diff: carbonFiberDiffUrl, rough: carbonFiberRoughUrl, normal: carbonFiberNormalUrl },
+	'granite': { diff: graniteDiffUrl, rough: graniteRoughUrl, normal: graniteNormalUrl },
+	'concrete': { diff: concreteDiffUrl, rough: concreteRoughUrl, normal: concreteNormalUrl },
+	'diamond-plate': { diff: diamondPlateDiffUrl, rough: diamondPlateRoughUrl, normal: diamondPlateNormalUrl },
+	'leather': { diff: leatherDiffUrl, rough: leatherRoughUrl, normal: leatherNormalUrl },
+};
+
+interface TextureSet {
+	diff: Texture;
+	rough: Texture;
+	normal: Texture;
+}
+
+export interface TriplanarUniforms {
+	uTriDiffMap: { value: Texture };
+	uTriRoughMap: { value: Texture };
+	uTriNormalMap: { value: Texture };
+	uTriScale: { value: number };
+	uTriNormalStrength: { value: number };
+}
+
+function makeSolidTexture(rgba: [number, number, number, number], srgb: boolean): DataTexture {
+	const tex = new DataTexture(new Uint8Array(rgba), 1, 1);
+	tex.wrapS = RepeatWrapping;
+	tex.wrapT = RepeatWrapping;
+	tex.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+	tex.needsUpdate = true;
+	return tex;
+}
+
+export class TriplanarTextureManager {
+	private readonly loader = new TextureLoader();
+	private readonly anisotropy: number;
+	private readonly onTextureLoaded: () => void;
+	private readonly fallbacks: TextureSet;
+	private readonly cache = new Map<BodyTextureId, TextureSet>();
+
+	constructor(maxAnisotropy: number, onTextureLoaded: () => void) {
+		this.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+		this.onTextureLoaded = onTextureLoaded;
+		this.fallbacks = {
+			diff: makeSolidTexture([255, 255, 255, 255], true),
+			rough: makeSolidTexture([255, 255, 255, 255], false),
+			normal: makeSolidTexture([128, 128, 255, 255], false),
+		};
+	}
+
+	private getSet(id: BodyTextureId): TextureSet {
+		const existing = this.cache.get(id);
+		if (existing) return existing;
+
+		const urls = TEXTURE_URLS[id];
+		const entry: TextureSet = {
+			diff: this.fallbacks.diff,
+			rough: this.fallbacks.rough,
+			normal: this.fallbacks.normal,
+		};
+		this.cache.set(id, entry);
+
+		const loadMap = (url: string, key: keyof TextureSet, srgb: boolean) => {
+			this.loader.load(
+				url,
+				loaded => {
+					loaded.wrapS = RepeatWrapping;
+					loaded.wrapT = RepeatWrapping;
+					loaded.anisotropy = this.anisotropy;
+					loaded.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+					loaded.needsUpdate = true;
+					entry[key] = loaded;
+					this.onTextureLoaded();
+				},
+				undefined,
+				error => console.warn(`Could not load texture "${id}" (${key})`, error),
+			);
+		};
+
+		loadMap(urls.diff, 'diff', true);
+		loadMap(urls.rough, 'rough', false);
+		loadMap(urls.normal, 'normal', false);
+		return entry;
+	}
+
+	createMaterial(): { material: MeshPhysicalMaterial; uniforms: TriplanarUniforms } {
+		const uniforms: TriplanarUniforms = {
+			uTriDiffMap: { value: this.fallbacks.diff },
+			uTriRoughMap: { value: this.fallbacks.rough },
+			uTriNormalMap: { value: this.fallbacks.normal },
+			uTriScale: { value: 0.01 },
+			uTriNormalStrength: { value: 0.8 },
+		};
+		const material = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial });
+		material.customProgramCacheKey = () => 'mircad-triplanar-v1';
+		material.onBeforeCompile = shader => {
+			Object.assign(shader.uniforms, uniforms);
+			shader.vertexShader = shader.vertexShader
+				.replace(
+					'#include <common>',
+					`#include <common>
+varying vec3 vTriPos;
+varying vec3 vTriNormal;`,
+				)
+				.replace(
+					'#include <begin_vertex>',
+					`#include <begin_vertex>
+vTriPos = position;
+vTriNormal = normalize( objectNormal );`,
+				);
+
+			shader.fragmentShader = shader.fragmentShader
+				.replace(
+					'#include <common>',
+					`#include <common>
+#ifndef USE_NORMALMAP_OBJECTSPACE
+uniform mat3 normalMatrix;
+#endif
+uniform sampler2D uTriDiffMap;
+uniform sampler2D uTriRoughMap;
+uniform sampler2D uTriNormalMap;
+uniform float uTriScale;
+uniform float uTriNormalStrength;
+varying vec3 vTriPos;
+varying vec3 vTriNormal;
+
+vec3 triplanarWeights( vec3 n ) {
+	vec3 w = pow( abs( n ), vec3( 6.0 ) );
+	return w / max( w.x + w.y + w.z, 1e-5 );
+}
+
+vec4 sampleTriplanar( sampler2D tex, vec3 pos, vec3 n, vec3 w, float scale ) {
+	float sx = n.x >= 0.0 ? 1.0 : -1.0;
+	float sy = n.y >= 0.0 ? 1.0 : -1.0;
+	float sz = n.z >= 0.0 ? 1.0 : -1.0;
+	vec2 uvX = vec2( sx * pos.y, pos.z ) * scale;
+	vec2 uvY = vec2( -sy * pos.x, pos.z ) * scale;
+	vec2 uvZ = vec2( sz * pos.x, pos.y ) * scale;
+	return texture2D( tex, uvX ) * w.x
+		+ texture2D( tex, uvY ) * w.y
+		+ texture2D( tex, uvZ ) * w.z;
+}`,
+				)
+				.replace(
+					'#include <map_fragment>',
+					`#include <map_fragment>
+vec3 triN = normalize( vTriNormal );
+vec3 triW = triplanarWeights( triN );
+diffuseColor.rgb *= sampleTriplanar( uTriDiffMap, vTriPos, triN, triW, uTriScale ).rgb;`,
+				)
+				.replace(
+					'#include <roughnessmap_fragment>',
+					`#include <roughnessmap_fragment>
+roughnessFactor *= sampleTriplanar( uTriRoughMap, vTriPos, triN, triW, uTriScale ).g;`,
+				)
+				.replace(
+					'#include <normal_fragment_maps>',
+					`#include <normal_fragment_maps>
+{
+	float sx = triN.x >= 0.0 ? 1.0 : -1.0;
+	float sy = triN.y >= 0.0 ? 1.0 : -1.0;
+	float sz = triN.z >= 0.0 ? 1.0 : -1.0;
+	vec2 uvX = vec2( sx * vTriPos.y, vTriPos.z ) * uTriScale;
+	vec2 uvY = vec2( -sy * vTriPos.x, vTriPos.z ) * uTriScale;
+	vec2 uvZ = vec2( sz * vTriPos.x, vTriPos.y ) * uTriScale;
+	vec3 tX = texture2D( uTriNormalMap, uvX ).xyz * 2.0 - 1.0;
+	vec3 tY = texture2D( uTriNormalMap, uvY ).xyz * 2.0 - 1.0;
+	vec3 tZ = texture2D( uTriNormalMap, uvZ ).xyz * 2.0 - 1.0;
+	tX.xy *= uTriNormalStrength;
+	tY.xy *= uTriNormalStrength;
+	tZ.xy *= uTriNormalStrength;
+	vec3 nX = vec3( tX.z * triN.x, tX.x * sx + triN.y, tX.y + triN.z );
+	vec3 nY = vec3( -tY.x * sy + triN.x, tY.z * triN.y, tY.y + triN.z );
+	vec3 nZ = vec3( tZ.x * sz + triN.x, tZ.y + triN.y, tZ.z * triN.z );
+	vec3 triObjNormal = normalize( nX * triW.x + nY * triW.y + nZ * triW.z );
+	normal = normalize( normalMatrix * triObjNormal );
+	#ifdef DOUBLE_SIDED
+		normal *= faceDirection;
+	#endif
+}`,
+				);
+		};
+		return { material, uniforms };
+	}
+
+	applyUniforms(uniforms: TriplanarUniforms, spec: BodyMaterial): void {
+		if (!spec.texture) return;
+		const info = bodyTextureInfo(spec.texture);
+		const set = this.getSet(spec.texture);
+		const scale = spec.textureScale ?? DEFAULT_TEXTURE_SCALE;
+		uniforms.uTriDiffMap.value = set.diff;
+		uniforms.uTriRoughMap.value = set.rough;
+		uniforms.uTriNormalMap.value = set.normal;
+		uniforms.uTriScale.value = 1 / (info.defaultTileMm * scale);
+		uniforms.uTriNormalStrength.value = info.normalStrength;
+	}
+}

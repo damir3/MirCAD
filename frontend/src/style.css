@@ -430,6 +430,82 @@
   width: 100%;
 }
 
+.mircad-color-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 65%;
+  min-width: 0;
+  padding: 3px 7px 3px 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mircad-color-control:focus-within {
+  border-color: var(--cad-blue);
+}
+
+.mircad-color-input {
+  flex: none;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mircad-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.mircad-color-input::-webkit-color-swatch {
+  border: 1px solid var(--border-strong, var(--border-color));
+  border-radius: 3px;
+}
+
+.mircad-color-input::-moz-color-swatch {
+  border: 1px solid var(--border-strong, var(--border-color));
+  border-radius: 3px;
+}
+
+.mircad-color-hex {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+
+.mircad-range-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 65%;
+  min-width: 0;
+}
+
+.mircad-range {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--cad-blue);
+  cursor: pointer;
+}
+
+.mircad-range-value {
+  flex: none;
+  min-width: 34px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .combine-picker {
   width: auto;
   max-width: 65%;

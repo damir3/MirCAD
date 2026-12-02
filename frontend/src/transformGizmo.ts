@@ -218,10 +218,10 @@ export function createTransformGizmo(
 
 	const hitMaterial = new MeshBasicMaterial({ visible: false, side: DoubleSide });
 	const outlineMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 	});
 	const anchorMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 	});
 
 	const dotGeo = new SphereGeometry(1, 14, 10);
@@ -241,10 +241,10 @@ export function createTransformGizmo(
 
 	function makeArrow(axis: TransformAxis): ArrowMeshes {
 		const material = new MeshBasicMaterial({
-			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity,
+			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 		});
 		const stemMaterial = new LineBasicMaterial({
-			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.transform.stemOpacity,
+			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.transform.stemOpacity, toneMapped: false,
 		});
 		const stem = new Line(stemGeo, stemMaterial);
 		const shaftOutline = new Mesh(shaftGeo, outlineMaterial);
@@ -269,11 +269,11 @@ export function createTransformGizmo(
 
 	function makePlane(plane: TransformPlane): PlaneMeshes {
 		const fillMaterial = new MeshBasicMaterial({
-			side: DoubleSide, depthTest: false, depthWrite: false, transparent: true,
+			side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
 			opacity: VIEWPORT_STYLES.gizmos.transform.planeIdleOpacity,
 		});
 		const outlineMaterialPlane = new LineBasicMaterial({
-			depthTest: false, depthWrite: false, transparent: true,
+			depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
 			opacity: VIEWPORT_STYLES.gizmos.transform.planeOutlineIdleOpacity,
 		});
 		const fill = new Mesh(squareGeo, fillMaterial);

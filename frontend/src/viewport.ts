@@ -2,7 +2,7 @@ import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, typ
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { bodySnapPoints, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import {
-	Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
+	AgXToneMapping, Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
 	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -21,6 +21,8 @@ import { createDraftGizmo, type DraftGizmoState } from './draftGizmo';
 import { createPullGizmo, type PullGizmoState } from './pullGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
+import type { BodyMaterial } from './materials';
+import { TriplanarTextureManager, type TriplanarUniforms } from './textures';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane } from './modelProtocol';
 import { createNavigationCube } from './navigationCube';
@@ -102,7 +104,7 @@ function boundaryPositions(geometry: BufferGeometry): Float32Array {
 
 function highlightOutlineMaterial(linewidth: number, opacity = 1): LineMaterial {
 	return new LineMaterial({
-		linewidth, opacity, transparent: true, depthWrite: false, alphaToCoverage: true,
+		linewidth, opacity, transparent: true, depthWrite: false, alphaToCoverage: true, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
 	});
 }
@@ -186,6 +188,8 @@ export function createViewport(
 	let hiddenBodies: ReadonlySet<number> = new Set();
 	let hiddenSketches: ReadonlySet<number> = new Set();
 	const renderer = new WebGLRenderer({ antialias: true, alpha: true });
+	renderer.toneMapping = AgXToneMapping;
+	renderer.toneMappingExposure = 1;
 	renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 	renderer.domElement.setAttribute('aria-label', '3D model viewport');
 	const grid = createViewportGrid(host);
@@ -229,6 +233,7 @@ export function createViewport(
 		color: resolveColor(VIEWPORT_STYLES.body.edges.color, theme),
 		transparent: true,
 		opacity: VIEWPORT_STYLES.body.edges.opacity,
+		toneMapped: false,
 	});
 	const selectedMaterial = material.clone();
 	const selectedBodyEdges = edgeMaterial.clone();
@@ -240,6 +245,58 @@ export function createViewport(
 	combineMaterial.polygonOffsetUnits = -1;
 	const combineEdges = edgeMaterial.clone();
 	combineEdges.opacity = 0.85;
+	let bodyMaterialSpecs: Readonly<Record<number, BodyMaterial>> = {};
+	const bodyMaterials = new Map<number, { material: MeshPhysicalMaterial; uniforms?: TriplanarUniforms }>();
+	const triplanarTextures = new TriplanarTextureManager(renderer.capabilities.getMaxAnisotropy(), () => {
+		for (const [id, entry] of bodyMaterials) {
+			const spec = bodyMaterialSpecs[id];
+			if (spec?.texture && entry.uniforms) triplanarTextures.applyUniforms(entry.uniforms, spec);
+		}
+		render();
+	});
+
+	function applyBodyMaterialSpec(target: MeshPhysicalMaterial, spec: BodyMaterial): void {
+		const transparent = spec.opacity < 1;
+		const transparencyChanged = target.transparent !== transparent;
+		target.color.set(spec.color);
+		target.opacity = spec.opacity;
+		target.transparent = transparent;
+		target.depthWrite = !transparent;
+		target.metalness = spec.metalness;
+		target.roughness = spec.roughness;
+		target.specularIntensity = spec.specularIntensity ?? VIEWPORT_STYLES.solidMaterial.specularIntensity;
+		target.ior = spec.ior ?? VIEWPORT_STYLES.solidMaterial.ior;
+		if (transparencyChanged) target.needsUpdate = true;
+	}
+
+	function surfaceMaterialFor(id: number): MeshPhysicalMaterial {
+		const spec = bodyMaterialSpecs[id];
+		if (!spec) {
+			const existing = bodyMaterials.get(id);
+			if (existing) {
+				existing.material.dispose();
+				bodyMaterials.delete(id);
+			}
+			return material;
+		}
+		const wantsTexture = Boolean(spec.texture);
+		let entry = bodyMaterials.get(id);
+		if (entry && Boolean(entry.uniforms) !== wantsTexture) {
+			entry.material.dispose();
+			bodyMaterials.delete(id);
+			entry = undefined;
+		}
+		if (!entry) {
+			entry = wantsTexture
+				? triplanarTextures.createMaterial()
+				: { material: new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial }) };
+			bodyMaterials.set(id, entry);
+		}
+		applyBodyMaterialSpec(entry.material, spec);
+		if (entry.uniforms) triplanarTextures.applyUniforms(entry.uniforms, spec);
+		return entry.material;
+	}
+
 	const models = new Map<number, {
 		surface: Mesh<BufferGeometry, MeshPhysicalMaterial>;
 		edges: LineSegments<BufferGeometry, LineBasicMaterial>;
@@ -305,6 +362,7 @@ export function createViewport(
 		color: resolveColor(VIEWPORT_STYLES.previews.loft.color, theme),
 		transparent: true,
 		opacity: VIEWPORT_STYLES.previews.loft.edgeOpacity,
+		toneMapped: false,
 	}));
 	loftPreviewEdges.visible = false;
 	loftPreviewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
@@ -321,6 +379,7 @@ export function createViewport(
 		color: resolveColor(VIEWPORT_STYLES.previews.sweep.color, theme),
 		transparent: true,
 		opacity: VIEWPORT_STYLES.previews.sweep.edgeOpacity,
+		toneMapped: false,
 	}));
 	sweepPreviewEdges.visible = false;
 	sweepPreviewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
@@ -357,15 +416,15 @@ export function createViewport(
 	let movePointOverlay: { origin?: Point3; target?: Point3 } = {};
 	let movePointHover: { point?: Point3; markers: readonly Point3[]; marker?: Point3; face?: BodyPick; profile?: ProfilePick; constructionId?: number; movedPreview?: boolean } | undefined;
 	const profileIdleMaterial = new MeshBasicMaterial({
-		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false,
+		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	});
 	const profileHoverMaterial = new MeshBasicMaterial({
-		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.hover.opacity, depthWrite: false,
+		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.hover.opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 	});
 	const profileSelectedMaterial = new MeshBasicMaterial({
-		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.selected.opacity, depthWrite: false,
+		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.selected.opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 	});
 	const profileOutlineMaterial = highlightOutlineMaterial(
@@ -399,6 +458,7 @@ export function createViewport(
 		depthTest: false,
 		depthWrite: false,
 		alphaToCoverage: false,
+		toneMapped: false,
 	});
 	const sketchConstruction = new LineMaterial({
 		linewidth: VIEWPORT_STYLES.sketches.construction.linewidth,
@@ -407,13 +467,14 @@ export function createViewport(
 		depthTest: false,
 		depthWrite: false,
 		alphaToCoverage: false,
+		toneMapped: false,
 		dashed: true,
 		dashSize: VIEWPORT_STYLES.sketches.construction.dashSize,
 		gapSize: VIEWPORT_STYLES.sketches.construction.gapSize,
 	});
 	const sketchPoints = new PointsMaterial({
 		size: VIEWPORT_STYLES.sketches.points.size, sizeAttenuation: false,
-		transparent: true, opacity: VIEWPORT_STYLES.sketches.points.opacity, depthTest: false, depthWrite: false,
+		transparent: true, opacity: VIEWPORT_STYLES.sketches.points.opacity, depthTest: false, depthWrite: false, toneMapped: false,
 	});
 	const highlightedLines = new LineMaterial({
 		linewidth: VIEWPORT_STYLES.sketches.lines.highlightedLinewidth,
@@ -422,6 +483,7 @@ export function createViewport(
 		depthTest: false,
 		depthWrite: false,
 		alphaToCoverage: false,
+		toneMapped: false,
 	});
 	const highlightedConstruction = new LineMaterial({
 		linewidth: VIEWPORT_STYLES.sketches.construction.highlightedLinewidth,
@@ -430,6 +492,7 @@ export function createViewport(
 		depthTest: false,
 		depthWrite: false,
 		alphaToCoverage: false,
+		toneMapped: false,
 		dashed: true,
 		dashSize: VIEWPORT_STYLES.sketches.construction.dashSize,
 		gapSize: VIEWPORT_STYLES.sketches.construction.gapSize,
@@ -443,10 +506,10 @@ export function createViewport(
 	scene.add(originPlanes);
 	const originPlaneViews = ORIGIN_AXES.map(axis => {
 		const fillMaterial = new MeshBasicMaterial({
-			side: DoubleSide, transparent: true, depthTest: false, depthWrite: false,
+			side: DoubleSide, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
 		});
 		const outlineMaterial = new LineBasicMaterial({
-			transparent: true, depthTest: false, depthWrite: false,
+			transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
 		});
 		const quadrants = [-0.25, 0.25].flatMap(u => [-0.25, 0.25].map(v => {
 			const fill = new Mesh(originQuadrantGeometry, fillMaterial);
@@ -467,7 +530,7 @@ export function createViewport(
 			return { fill, outline };
 		}));
 		const labelMaterial = new SpriteMaterial({
-			transparent: true, opacity: VIEWPORT_STYLES.originPlanes.label.opacity.idle, depthTest: false, depthWrite: false,
+			transparent: true, opacity: VIEWPORT_STYLES.originPlanes.label.opacity.idle, depthTest: false, depthWrite: false, toneMapped: false,
 		});
 		const label = new Sprite(labelMaterial);
 		label.userData.axis = axis;
@@ -487,10 +550,10 @@ export function createViewport(
 	const draftNeutralOverlay = makeOverlay(draftNeutralStyle.faceOpacity, draftNeutralOutline);
 	const draftPlaneGeometry = new PlaneGeometry(1, 1);
 	const draftPlaneFill = new Mesh(draftPlaneGeometry, new MeshBasicMaterial({
-		side: DoubleSide, transparent: true, opacity: draftNeutralStyle.planeOpacity, depthWrite: false,
+		side: DoubleSide, transparent: true, opacity: draftNeutralStyle.planeOpacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
 	}));
-	const draftPlaneOutline = new LineSegments(new EdgesGeometry(draftPlaneGeometry), new LineBasicMaterial({ depthWrite: false }));
+	const draftPlaneOutline = new LineSegments(new EdgesGeometry(draftPlaneGeometry), new LineBasicMaterial({ depthWrite: false, toneMapped: false }));
 	draftPlaneFill.renderOrder = VIEWPORT_STYLES.renderOrder.faceOverlay;
 	draftPlaneOutline.renderOrder = VIEWPORT_STYLES.renderOrder.faceOutline;
 	const draftPlaneGroup = new Group();
@@ -983,7 +1046,7 @@ export function createViewport(
 
 	function makeOverlay(opacity: number, outlineMaterial = faceOutlineMaterial) {
 		const material = new MeshBasicMaterial({
-			transparent: true, opacity, depthWrite: false,
+			transparent: true, opacity, depthWrite: false, toneMapped: false,
 			polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 		});
 		const surface = new Mesh(new BufferGeometry(), material);
@@ -2265,6 +2328,8 @@ export function createViewport(
 			scene.remove(surface, edges);
 			surface.geometry.dispose();
 			edges.geometry.dispose();
+			bodyMaterials.get(id)?.material.dispose();
+			bodyMaterials.delete(id);
 			models.delete(id);
 		}
 		hovered = undefined;
@@ -2346,7 +2411,7 @@ export function createViewport(
 			geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
 			geometry.setIndex(new BufferAttribute(mesh.indices, 1));
 			geometry.computeBoundingBox();
-			const surface = new Mesh(geometry, material);
+			const surface = new Mesh(geometry, surfaceMaterialFor(id));
 			surface.visible = bodiesVisible && !hiddenBodies.has(id);
 			surface.userData.body = id;
 			const edges = new LineSegments(new EdgesGeometry(geometry, VIEWPORT_STYLES.body.edges.thresholdAngle), edgeMaterial);
@@ -2520,14 +2585,15 @@ export function createViewport(
 			const bodySelected = pickMode !== 'extrude' && selection.some(pick => pick.body === id && pick.face === undefined);
 			const bodyHovered = hoveredBody() === id && !hoveredMovePreview;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
-			surface.material = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : material;
+			const baseMaterial = surfaceMaterialFor(id);
+			surface.material = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : baseMaterial;
 			edges.material = bodyHovered ? bodyHoverEdges : bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
 		}
 		if (moveBodyPreview) {
 			const held = heldPreviews.has('moveBody') && pickMode !== 'moveBody' && pickMode !== 'movePoint';
 			for (const clone of moveBodyPreview.clones) {
 				const cloneHovered = pickMode === 'moveBody' && hovered?.body === clone.id && (hoveredMovePreview || !moveBodyPreview.createCopy);
-				clone.surface.material = held ? material : cloneHovered ? bodyHoverMaterial : selectedMaterial;
+				clone.surface.material = held ? surfaceMaterialFor(clone.id) : cloneHovered ? bodyHoverMaterial : selectedMaterial;
 				clone.edges.material = held ? edgeMaterial : cloneHovered ? bodyHoverEdges : selectedBodyEdges;
 			}
 		}
@@ -3117,5 +3183,17 @@ export function createViewport(
 		return box.getCenter(new Vector3()).toArray();
 	}
 
-	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setTheme };
+	function setBodyMaterials(next?: Readonly<Record<number, BodyMaterial>>): void {
+		bodyMaterialSpecs = next ?? {};
+		syncSelection();
+		for (const [id, entry] of bodyMaterials) {
+			if (!bodyMaterialSpecs[id]) {
+				entry.material.dispose();
+				bodyMaterials.delete(id);
+			}
+		}
+		render();
+	}
+
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

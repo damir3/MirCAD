@@ -51,6 +51,7 @@ export const VIEWPORT_STYLES = {
 	},
 	solidMaterial: {
 		ior: 1.5,
+		specularIntensity: 1,
 		roughness: 0.25,
 		metalness: 0.5,
 	},
@@ -77,11 +78,11 @@ export const VIEWPORT_STYLES = {
 	faces: {
 		hover: {
 			color: { light: '#f3b63f', dark: '#ffdd82' },
-			opacity: 0.48,
+			opacity: 0.3,
 		},
 		selected: {
 			color: { light: '#e5a11b', dark: '#ffcb4f' },
-			opacity: 0.85,
+			opacity: 0.5,
 		},
 		neutral: {
 			color: { light: '#8953c4', dark: '#b78af4' },

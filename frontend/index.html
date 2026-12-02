@@ -168,6 +168,105 @@
               <button id="construction-rename" class="btn-header" type="button">Rename</button>
               <button id="construction-delete" class="btn-header" type="button">Delete</button>
             </div>
+            <section id="body-material-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="body"></span>
+                <span id="body-material-title">Material</span>
+              </h2>
+              <label class="inspector-param-row" for="body-material-preset">
+                <span class="inspector-param-label">Preset</span>
+                <select id="body-material-preset" class="mircad-field">
+                  <option value="default">Default (Theme)</option>
+                  <optgroup label="Solid">
+                    <option value="matte-plastic">Matte Plastic</option>
+                    <option value="glossy-plastic">Glossy Plastic</option>
+                    <option value="aluminum">Aluminum</option>
+                    <option value="steel">Steel</option>
+                    <option value="brass">Brass</option>
+                    <option value="copper">Copper</option>
+                    <option value="rubber">Rubber</option>
+                    <option value="glass">Glass / Acrylic</option>
+                  </optgroup>
+                  <optgroup label="Textured">
+                    <option value="oak-wood">Oak Wood</option>
+                    <option value="plywood">Plywood</option>
+                    <option value="carbon-fiber">Carbon Fiber</option>
+                    <option value="granite">Granite</option>
+                    <option value="concrete">Concrete</option>
+                    <option value="diamond-plate">Diamond Plate</option>
+                    <option value="leather">Leather</option>
+                  </optgroup>
+                  <option value="custom" hidden>Custom</option>
+                  <option value="mixed" hidden>Mixed</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="body-material-texture">
+                <span class="inspector-param-label">Texture</span>
+                <select id="body-material-texture" class="mircad-field">
+                  <option value="">None</option>
+                  <option value="oak-wood">Oak Wood</option>
+                  <option value="plywood">Plywood</option>
+                  <option value="carbon-fiber">Carbon Fiber</option>
+                  <option value="granite">Granite</option>
+                  <option value="concrete">Concrete</option>
+                  <option value="diamond-plate">Diamond Plate</option>
+                  <option value="leather">Leather</option>
+                  <option value="mixed" hidden>Mixed</option>
+                </select>
+              </label>
+              <label id="body-material-scale-row" class="inspector-param-row" for="body-material-scale" hidden>
+                <span class="inspector-param-label">Scale</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-scale" class="mircad-range" type="range" min="0.2" max="5" step="0.05" value="1">
+                  <output id="body-material-scale-value" class="mircad-range-value" for="body-material-scale">1.0×</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-color">
+                <span class="inspector-param-label">Color</span>
+                <span class="mircad-color-control">
+                  <input id="body-material-color" class="mircad-color-input" type="color" value="#8eb3d4">
+                  <output id="body-material-color-value" class="mircad-color-hex" for="body-material-color">#8eb3d4</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-opacity">
+                <span class="inspector-param-label">Opacity</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-opacity" class="mircad-range" type="range" min="0.05" max="1" step="0.01" value="1">
+                  <output id="body-material-opacity-value" class="mircad-range-value" for="body-material-opacity">100%</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-metalness">
+                <span class="inspector-param-label">Metalness</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-metalness" class="mircad-range" type="range" min="0" max="1" step="0.01" value="0.5">
+                  <output id="body-material-metalness-value" class="mircad-range-value" for="body-material-metalness">50%</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-roughness">
+                <span class="inspector-param-label">Roughness</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-roughness" class="mircad-range" type="range" min="0" max="1" step="0.01" value="0.25">
+                  <output id="body-material-roughness-value" class="mircad-range-value" for="body-material-roughness">25%</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-specular">
+                <span class="inspector-param-label">Specular</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-specular" class="mircad-range" type="range" min="0" max="1" step="0.01" value="1">
+                  <output id="body-material-specular-value" class="mircad-range-value" for="body-material-specular">100%</output>
+                </span>
+              </label>
+              <label class="inspector-param-row" for="body-material-ior">
+                <span class="inspector-param-label">IOR</span>
+                <span class="mircad-range-control">
+                  <input id="body-material-ior" class="mircad-range" type="range" min="1" max="2.33" step="0.01" value="1.5">
+                  <output id="body-material-ior-value" class="mircad-range-value" for="body-material-ior">1.50</output>
+                </span>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="body-material-reset" class="btn-header" type="button" disabled>Reset</button>
+              </div>
+            </section>
             <form id="extrusion" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span>Extrude</h2>
               <div class="inspector-param-row">
