@@ -123,14 +123,20 @@ export function fitCamera(camera: ViewportCamera, currentTarget: Vector3, aspect
 	return { target, planeZ: center.z };
 }
 
-export function interpolateCameraFit(camera: ViewportCamera, destination: ViewportCamera, destinationTarget: Vector3, planeZ: number): (t: number, aspect: number) => void {
+export function interpolateCameraFit(
+	camera: ViewportCamera,
+	destination: ViewportCamera,
+	destinationTarget: Vector3,
+	planeZ: number,
+	orbit?: { target: Vector3; planeZ: number },
+): (t: number, aspect: number) => void {
 	// Interpolate the center and scale on the fit plane so an off-axis dolly
 	// moves smoothly in the viewport as the camera depth changes.
-	const backward = new Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
-	function frameAtPlane(view: ViewportCamera) {
+	function frameAtPlane(view: ViewportCamera, target: Vector3, z: number) {
 		const { elements } = view.projectionMatrix;
 		const perspective = view instanceof PerspectiveCamera;
-		const depth = perspective ? Math.max(view.near, view.position.clone().sub(destinationTarget).dot(backward) - planeZ) : 1;
+		const backward = new Vector3(0, 0, 1).applyQuaternion(view.quaternion);
+		const depth = perspective ? Math.max(view.near, view.position.clone().sub(target).dot(backward) - z) : 1;
 		return {
 			position: view.position.clone(), depth, near: view.near, far: view.far, zoom: view.zoom,
 			x: (perspective ? elements[8] : -elements[12]) * depth / elements[0],
@@ -139,11 +145,15 @@ export function interpolateCameraFit(camera: ViewportCamera, destination: Viewpo
 		};
 	}
 
-	const from = frameAtPlane(camera);
-	const to = frameAtPlane(destination);
+	const from = frameAtPlane(camera, orbit?.target ?? destinationTarget, orbit?.planeZ ?? planeZ);
+	const to = frameAtPlane(destination, destinationTarget, planeZ);
+	const rotate = orbit && interpolateCameraOrbit(
+		camera, orbit.target, destination.position.clone().sub(destinationTarget), destination.position.distanceTo(destinationTarget),
+	);
 	const { lerp } = MathUtils;
 	return (t, aspect) => {
-		camera.position.copy(from.position).multiplyScalar(1 - t).addScaledVector(to.position, t);
+		if (rotate) rotate(t);
+		else camera.position.copy(from.position).multiplyScalar(1 - t).addScaledVector(to.position, t);
 		camera.near = lerp(from.near, to.near, t);
 		camera.far = lerp(from.far, to.far, t);
 		const x = lerp(from.x, to.x, t);
@@ -157,6 +167,27 @@ export function interpolateCameraFit(camera: ViewportCamera, destination: Viewpo
 			camera.zoom = depth * Math.tan(Math.PI * camera.fov / 360) / halfHeight;
 			setPerspectiveFrustum(camera, aspect, x / depth, y / depth);
 		}
+		if (!rotate) camera.updateMatrixWorld();
+	};
+}
+
+export function interpolateCameraOrbit(camera: ViewportCamera, target: Vector3, direction: Vector3, endDistance?: number): (t: number) => void {
+	const offset = camera.position.clone().sub(target);
+	const startDistance = offset.length();
+	const startAzimuth = Math.atan2(offset.y, offset.x);
+	const startPolar = Math.atan2(Math.hypot(offset.x, offset.y), offset.z);
+	const horizontal = Math.hypot(direction.x, direction.y);
+	// Match OrbitControls' pole tolerance and keep +X to the right in both XY views.
+	const endPolar = MathUtils.clamp(Math.atan2(horizontal, direction.z), 1e-6, Math.PI - 1e-6);
+	const endAzimuth = horizontal === 0 ? -Math.PI / 2 : Math.atan2(direction.y, direction.x);
+	const azimuthDelta = MathUtils.euclideanModulo(endAzimuth - startAzimuth + Math.PI, 2 * Math.PI) - Math.PI;
+	return t => {
+		const azimuth = startAzimuth + t * azimuthDelta;
+		const polar = MathUtils.lerp(startPolar, endPolar, t);
+		const distance = MathUtils.lerp(startDistance, endDistance ?? startDistance, t);
+		const radius = distance * Math.sin(polar);
+		camera.position.copy(target).add(offset.set(radius * Math.cos(azimuth), radius * Math.sin(azimuth), distance * Math.cos(polar)));
+		camera.lookAt(target);
 		camera.updateMatrixWorld();
 	};
 }

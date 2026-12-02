@@ -675,6 +675,139 @@
   height: 100%;
 }
 
+.mircad-navigation-cube {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  pointer-events: none;
+  user-select: none;
+}
+
+.mircad-navigation-cube > svg {
+  display: block;
+  overflow: visible;
+}
+
+.mircad-navigation-region {
+  --face-color: var(--bg-surface);
+  fill: color-mix(in srgb, var(--face-color), var(--text-primary) 7%);
+  pointer-events: all;
+  touch-action: none;
+  cursor: pointer;
+  outline: none;
+}
+
+[data-plane="XZ"] > .mircad-navigation-region {
+  --face-color: color-mix(in srgb, var(--bg-surface), var(--text-primary) 7%);
+}
+
+[data-plane="YZ"] > .mircad-navigation-region {
+  --face-color: color-mix(in srgb, var(--bg-surface), var(--text-primary) 14%);
+}
+
+.mircad-navigation-region.is-face {
+  fill: var(--face-color);
+}
+
+.mircad-navigation-cube:not(.is-dragging) .mircad-navigation-region.is-highlighted,
+.mircad-navigation-region:focus-visible {
+  fill: color-mix(in srgb, var(--face-color), var(--cad-blue) 40%);
+}
+
+.mircad-navigation-cube.is-dragging > svg {
+  pointer-events: auto;
+}
+
+.mircad-navigation-cube.is-dragging > svg,
+.mircad-navigation-cube.is-dragging .mircad-navigation-region {
+  cursor: grabbing;
+}
+
+.mircad-navigation-outline {
+  fill: none;
+  stroke: color-mix(in srgb, var(--bg-surface), var(--text-primary) 40%);
+  stroke-width: 1px;
+}
+
+.mircad-navigation-label {
+  fill: var(--text-primary);
+  font-size: 10px;
+  font-weight: 650;
+  text-anchor: middle;
+}
+
+.mircad-navigation-plane {
+  fill: var(--text-secondary);
+  font-size: 8px;
+}
+
+.mircad-navigation-axes [data-axis="x"] { color: var(--cad-red); }
+.mircad-navigation-axes [data-axis="y"] { color: var(--cad-green); }
+.mircad-navigation-axes [data-axis="z"] { color: var(--cad-blue); }
+
+.mircad-navigation-axes line {
+  stroke: currentColor;
+  stroke-width: 1px;
+}
+
+.mircad-navigation-axes line.is-occluded {
+  stroke-dasharray: 2 2;
+  stroke-opacity: 0.5;
+}
+
+.mircad-navigation-axis-labels {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.mircad-navigation-axis-labels text {
+  fill: currentColor;
+}
+
+.mircad-navigation-button {
+  position: absolute;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.mircad-navigation-home {
+  left: 0;
+}
+
+.mircad-navigation-fit {
+  right: 0;
+}
+
+.mircad-navigation-button:hover,
+.mircad-navigation-button:focus-visible {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.mircad-navigation-button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mircad-navigation-home svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .mircad-sketch-underlay {
   position: fixed;
   inset: auto;

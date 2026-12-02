@@ -13,7 +13,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
-import { cameraDirectionFrom, fitCamera, interpolateCameraFit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type FitPositions, type ViewportCamera } from './camera';
+import { cameraDirectionFrom, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type FitPositions, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
@@ -23,6 +23,7 @@ import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type ModelMesh, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane } from './modelProtocol';
+import { createNavigationCube } from './navigationCube';
 import type { Coordinates, ViewRect } from './sketchProtocol';
 import { createViewportGrid } from './viewportGrid';
 
@@ -63,13 +64,14 @@ export interface ConstructionSelection {
 }
 
 const ORIGIN_POINT = new Vector3(0, 0, 0);
-const DEFAULT_VIEW_DIRECTION = new Vector3(1, -1.55, 1.06).normalize();
+const DEFAULT_VIEW_DIRECTION = new Vector3(1, -1, 1).normalize();
 const DEFAULT_ORTHO_DISTANCE = 240;
 const DEFAULT_ORTHO_HALF_HEIGHT = 40;
 const DEFAULT_CAMERA_NEAR = 0.01;
 const DEFAULT_CAMERA_FAR = 10_000;
 const PERSPECTIVE_FOV = 35;
-const FIT_DURATION = 500;
+const CAMERA_ANIMATION_DURATION = 500;
+const NAVIGATION_CUBE_ROTATE_SPEED = 4;
 const EDGE_PICK_RADIUS_PX = 6;
 const EDGE_TOUCH_PICK_RADIUS_PX = 18;
 const easeInOut = (t: number, power: number) =>
@@ -137,6 +139,7 @@ export function createViewport(
 	onTransformChange: (next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean) => void,
 	onMoveBodyPick: (pick: BodyPick) => void,
 	onMovePointPick: (point: Point3) => void,
+	onFit: (direction?: Vector3) => void,
 ) {
 	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [] };
 	let revolveProfiles: readonly ProfilePick[] = [];
@@ -200,13 +203,15 @@ export function createViewport(
 	let projection: CameraProjection = 'orthographic';
 	let camera: ViewportCamera = orthographicCamera;
 	let framingPlaneZ = 0;
-	let fitFrame: number | undefined;
+	let cameraFrame: number | undefined;
+	let rotatingFromCube = false;
 	let renderWidth = 0;
 	let renderHeight = 0;
 	const getCamera = (): ViewportCamera => camera;
 	const controls = new OrbitControls<ViewportCamera>(camera, renderer.domElement);
 	controls.minZoom = 1e-4;
 	controls.maxZoom = 1e4;
+	const navigationCube = createNavigationCube(host, orientCamera, rotateFromNavigationCube, onFit);
 	const constructionGizmo = createConstructionGizmo(host, getCamera, controls);
 	const dirLight = VIEWPORT_STYLES.fallbackLights.directional;
 	const hemiLight = VIEWPORT_STYLES.fallbackLights.hemisphere;
@@ -1636,7 +1641,7 @@ export function createViewport(
 	}
 
 	host.addEventListener('pointerdown', event => {
-		cancelFitAnimation();
+		cancelCameraAnimation();
 		if (!event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
 		if (!ndc) return;
@@ -1866,6 +1871,7 @@ export function createViewport(
 	function setSketchView(next: typeof sketchView): void {
 		const entering = next && !sketchView;
 		sketchView = next;
+		navigationCube.setVisible(!next);
 		if (entering) clearHover();
 		render();
 	}
@@ -1882,6 +1888,7 @@ export function createViewport(
 			renderSketchView(sketchView);
 			return;
 		}
+		navigationCube.render(camera);
 		grid.render(camera, controls.target, width, height);
 		syncOriginPlanes();
 		extrudeGizmo.sync();
@@ -2041,39 +2048,61 @@ export function createViewport(
 		for (const { mesh } of profiles) appendFitPositions(positions, mesh);
 	}
 
-	function cancelFitAnimation(): void {
-		if (fitFrame === undefined) return;
-		cancelAnimationFrame(fitFrame);
-		fitFrame = undefined;
+	function cancelCameraAnimation(): void {
+		if (cameraFrame === undefined) return;
+		cancelAnimationFrame(cameraFrame);
+		cameraFrame = undefined;
 	}
 
-	function animateFit(destination: ViewportCamera, target: Vector3, depth: number): void {
-		const updateFrame = interpolateCameraFit(camera, destination, target, depth);
-		const startTarget = controls.target.clone();
-		const startDepth = framingPlaneZ;
+	function animateCamera(updateFrame: (t: number) => void): void {
+		cancelCameraAnimation();
 		const startedAt = performance.now();
 		const step = (now: number) => {
-			const progress = Math.min(1, Math.max(0, (now - startedAt) / FIT_DURATION));
-			const eased = easeInOut(progress, 3);
-			controls.target.copy(startTarget).multiplyScalar(1 - eased).addScaledVector(target, eased);
-			updateFrame(eased, viewportAspect());
-			framingPlaneZ = (1 - eased) * startDepth + eased * depth;
-			fitFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
+			const progress = Math.min(1, Math.max(0, (now - startedAt) / CAMERA_ANIMATION_DURATION));
+			updateFrame(easeInOut(progress, 3));
+			cameraFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
 			render();
-			if (fitFrame === undefined) scheduleHover();
+			if (cameraFrame === undefined) scheduleHover();
 		};
-		fitFrame = requestAnimationFrame(step);
+		cameraFrame = requestAnimationFrame(step);
 	}
 
-	function framePositions(positions: FitPositions[], animate: boolean): boolean {
+	function orientCamera(direction: Vector3): void {
+		animateCamera(interpolateCameraOrbit(camera, controls.target, direction));
+	}
+
+	function rotateFromNavigationCube(dx: number, dy: number): void {
+		if (!controls.enabled || !controls.enableRotate) return;
+		const radiansPerPixel = 2 * Math.PI * NAVIGATION_CUBE_ROTATE_SPEED * controls.rotateSpeed / renderer.domElement.clientHeight;
+		cancelCameraAnimation();
+		rotatingFromCube = true;
+		try {
+			if (dx) controls.rotateLeft(dx * radiansPerPixel);
+			if (dy) controls.rotateUp(dy * radiansPerPixel);
+		} finally {
+			rotatingFromCube = false;
+		}
+		render();
+	}
+
+	function framePositions(positions: FitPositions[], animate: boolean, direction?: Vector3): boolean {
 		if (!positions.length) return false;
 		const destination = animate ? camera.clone() : camera;
+		if (direction) interpolateCameraOrbit(destination, controls.target, direction)(1);
 		const fit = fitCamera(destination, controls.target, viewportAspect(), positions, contentBounds());
 		if (!fit) return false;
-		cancelFitAnimation();
 		if (animate) {
-			animateFit(destination, fit.target, fit.planeZ);
+			const orbit = direction ? { target: controls.target, planeZ: framingPlaneZ } : undefined;
+			const updateFrame = interpolateCameraFit(camera, destination, fit.target, fit.planeZ, orbit);
+			const startTarget = controls.target.clone();
+			const startDepth = framingPlaneZ;
+			animateCamera(t => {
+				controls.target.lerpVectors(startTarget, fit.target, t);
+				updateFrame(t, viewportAspect());
+				framingPlaneZ = (1 - t) * startDepth + t * fit.planeZ;
+			});
 		} else {
+			cancelCameraAnimation();
 			controls.target.copy(fit.target);
 			framingPlaneZ = fit.planeZ;
 			render();
@@ -2082,7 +2111,7 @@ export function createViewport(
 		return true;
 	}
 
-	function fitScene(animate = false): void {
+	function fitScene(animate = false, direction?: Vector3): boolean {
 		const positions: FitPositions[] = [];
 		for (const { surface } of models.values()) appendFitPositions(positions, surface);
 		for (const sketch of sketches.values()) {
@@ -2090,10 +2119,10 @@ export function createViewport(
 		}
 		const constructed = constructionGizmo.fitPoints(false);
 		if (constructed.length) positions.push(new BufferAttribute(new Float32Array(constructed.flat()), 3));
-		framePositions(positions, animate);
+		return framePositions(positions, animate, direction);
 	}
 
-	function fit(featureBodies: readonly number[] = []): void {
+	function fit(featureBodies: readonly number[] = [], direction?: Vector3): void {
 		const positions: FitPositions[] = [];
 		appendFitPositions(positions, selectedOverlay.surface);
 		appendFitPositions(positions, selectedEdgeLine);
@@ -2120,12 +2149,12 @@ export function createViewport(
 				if (body) appendFitPositions(positions, body.surface);
 			}
 		}
-		if (!framePositions(positions, true)) fitScene(true);
+		if (!framePositions(positions, true, direction) && !fitScene(true, direction) && direction) orientCamera(direction);
 	}
 
 	function setProjection(next: CameraProjection): void {
 		if (next === projection) return;
-		cancelFitAnimation();
+		cancelCameraAnimation();
 		const aspect = viewportAspect();
 		const extent = sceneExtent();
 		const target = controls.target;
@@ -2166,7 +2195,7 @@ export function createViewport(
 	}
 
 	function resetCamera(): void {
-		cancelFitAnimation();
+		cancelCameraAnimation();
 		const aspect = viewportAspect();
 		const halfTanFov = Math.tan(Math.PI * PERSPECTIVE_FOV / 360);
 		const perspectiveDistance = DEFAULT_ORTHO_HALF_HEIGHT / halfTanFov;
@@ -2197,9 +2226,10 @@ export function createViewport(
 		scheduleHover();
 	}
 
-	controls.addEventListener('start', cancelFitAnimation);
+	controls.addEventListener('start', cancelCameraAnimation);
 	controls.addEventListener('change', () => {
-		cancelFitAnimation();
+		if (rotatingFromCube) return;
+		cancelCameraAnimation();
 		render();
 		scheduleHover();
 	});
@@ -2297,7 +2327,7 @@ export function createViewport(
 	}
 
 	function clear(preserveCamera = false): void {
-		if (!preserveCamera) cancelFitAnimation();
+		if (!preserveCamera) cancelCameraAnimation();
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels();
@@ -2305,7 +2335,7 @@ export function createViewport(
 	}
 
 	function update(bodies: DisplayBody[], framing: ViewportFraming): void {
-		if (framing !== 'preserve') cancelFitAnimation();
+		if (framing !== 'preserve') cancelCameraAnimation();
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));

@@ -1,48 +1,9 @@
-import { Box2, Frustum, MathUtils, Matrix4, Vector2, Vector3 } from 'three';
+import { Box2, Frustum, Matrix4, Vector2, Vector3 } from 'three';
 import { getGridStep, GRID_SUBDIVISIONS } from '../../vendor/svg-sketcher/src/canvas/gridSpacing';
 import { COLORS, STROKE_WIDTH, SVG_NS } from '../../vendor/svg-sketcher/src/canvas/styles';
 import type { ViewportCamera } from './camera';
 
 type GridAxis = 'x' | 'y';
-
-interface GridLabel {
-	text: SVGTextElement;
-	axis: GridAxis;
-	start: Vector2;
-	end: Vector2;
-	preferred: Vector2;
-}
-
-function fitLabel({ text, axis, start, end, preferred }: GridLabel, width: number, height: number): Vector2 | undefined {
-	const box = text.getBBox();
-	const padding = 5;
-	// Account for the label's offset and, for X, its rotation around the anchor.
-	const min = axis === 'x' ? new Vector2(box.y, 4 - box.x - box.width) : new Vector2(8 + box.x, box.y);
-	const max = axis === 'x' ? new Vector2(box.y + box.height, 4 - box.x) : new Vector2(8 + box.x + box.width, box.y + box.height);
-	const lower = new Vector2(padding, padding).sub(min);
-	const upper = new Vector2(width - padding, height - padding).sub(max);
-	const direction = end.clone().sub(start);
-	let first = 0;
-	let last = 1;
-	for (const coord of ['x', 'y'] as const) {
-		if (lower[coord] > upper[coord]) return;
-		const delta = direction[coord];
-		if (Math.abs(delta) < 1e-6) {
-			if (start[coord] < lower[coord] || start[coord] > upper[coord]) return;
-			continue;
-		}
-		const t0 = (lower[coord] - start[coord]) / delta;
-		const t1 = (upper[coord] - start[coord]) / delta;
-		first = Math.max(first, Math.min(t0, t1));
-		last = Math.min(last, Math.max(t0, t1));
-	}
-	if (first > last) return;
-	const t = preferred.clone().sub(start).dot(direction) / direction.lengthSq();
-	const anchor = start.clone().addScaledVector(direction, MathUtils.clamp(t, first, last));
-	if (axis === 'x') anchor.y += 4;
-	else anchor.x += 8;
-	return anchor;
-}
 
 function gridPath(stroke: string, width: number): SVGPathElement {
 	const path = document.createElementNS(SVG_NS, 'path');
@@ -122,7 +83,6 @@ export function createViewportGrid(host: HTMLElement) {
 		const minorLines: string[] = [];
 		const majorLines: string[] = [];
 		const nextLabels = document.createDocumentFragment();
-		const labelPositions: GridLabel[] = [];
 		const axes = { x: '', y: '' };
 		if (corners) {
 			const size = bounds.getSize(new Vector2());
@@ -168,16 +128,22 @@ export function createViewportGrid(host: HTMLElement) {
 					const segment = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
 					if (index === 0) axes[across] = segment;
 					if (showLines) (isMajor ? majorLines : minorLines).push(segment);
-					if (!isMajor || index === 0) return;
+					// Label ticks only where their intersection with the axis is in view.
+					if (!isMajor || index === 0 || lo > 0 || hi < 0) return;
 					const label = Number((index / GRID_SUBDIVISIONS * step).toFixed(6));
 					if (Math.abs(label) <= 1e-4) return;
 
+					const anchor = pointAt(0);
+					const x = (anchor.x + (axis === 'y' ? 8 : 0)).toFixed(1);
+					const y = (anchor.y + (axis === 'x' ? 4 : 0)).toFixed(1);
 					const text = document.createElementNS(SVG_NS, 'text');
 					text.classList.add('grid-label');
 					text.textContent = String(label);
 					text.setAttribute('text-anchor', axis === 'x' ? 'end' : 'start');
+					text.setAttribute('x', x);
+					text.setAttribute('y', y);
+					if (axis === 'x') text.setAttribute('transform', `rotate(-90 ${x} ${y})`);
 					nextLabels.append(text);
-					labelPositions.push({ text, axis, start: a, end: b, preferred: pointAt(MathUtils.clamp(0, lo, hi)) });
 				};
 				if (!showLines) {
 					drawLine(0);
@@ -196,19 +162,6 @@ export function createViewportGrid(host: HTMLElement) {
 		xAxis.setAttribute('d', axes.x);
 		yAxis.setAttribute('d', axes.y);
 		labels.replaceChildren(nextLabels);
-		const anchors = labelPositions.map(label => fitLabel(label, width, height));
-		for (const [index, { text, axis }] of labelPositions.entries()) {
-			const anchor = anchors[index];
-			if (!anchor) {
-				text.remove();
-				continue;
-			}
-			const x = anchor.x.toFixed(1);
-			const y = anchor.y.toFixed(1);
-			text.setAttribute('x', x);
-			text.setAttribute('y', y);
-			if (axis === 'x') text.setAttribute('transform', `rotate(-90 ${x} ${y})`);
-		}
 	}
 
 	return { render, setVisible: (visible: boolean) => { svg.toggleAttribute('hidden', !visible); } };

@@ -174,7 +174,6 @@ const exportStep = button('export');
 const fileInput = input('file');
 const status = element('status');
 const buildTime = element<HTMLOutputElement>('build-time');
-const fit = button('fit');
 const projectionButton = button('projection');
 const undo = button('undo');
 const redo = button('redo');
@@ -264,11 +263,11 @@ try {
 		handleTransformChange,
 		pickMoveBody,
 		pickMovePoint,
+		fitToView,
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
 	notice.hidden = false;
-	fit.disabled = true;
 	projectionButton.disabled = true;
 }
 
@@ -6441,10 +6440,10 @@ tree.ondblclick = event => {
 	const feature = project.features.find(entry => entry.id === featureId);
 	if (feature) editFeature(feature);
 };
-function fitToView(): void {
+function fitToView(direction?: Vector3): void {
 	const feature = tool === 'select' ? currentUnion ?? project.features.find(entry => entry.id === selectedFeatureId) : undefined;
 	if (!feature || feature.suppressed || blockedFeatures.has(feature.id) || kernelBlockedFillets.includes(feature.id)) {
-		view?.fit();
+		view?.fit([], direction);
 		return;
 	}
 	const results = new Set(feature.kind === 'fillet' || feature.kind === 'chamfer'
@@ -6469,10 +6468,9 @@ function fitToView(): void {
 			if (step.kind === 'remove') for (const pick of step.selection) if (pick.kind === 'body') results.delete(pick.body);
 		}
 	}
-	view?.fit([...results]);
+	view?.fit([...results], direction);
 }
 
-fit.onclick = fitToView;
 projectionButton.onclick = () => {
 	if (!view) return;
 	view.setProjection(view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic');
