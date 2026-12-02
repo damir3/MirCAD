@@ -23,7 +23,7 @@ import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureS
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -381,6 +381,8 @@ const projectedStateRequests = new Map<number, { resolve: (state: SketchState) =
 let modelFraming: ViewportFraming = 'fit';
 const history = new ProjectHistory();
 let sketchEdit: { id: number; before: HistoryEntry; changed: boolean } | undefined;
+let sketchMode: 'model' | 'preparing' | 'sketch' = 'model';
+let pendingSketchEntry: { session: number; sketchId: number; fitRequest?: number } | undefined;
 let sketchView: SketchViewport | undefined;
 let blockedFeatures = new Map<number, string>();
 let kernelBlockedFillets: readonly number[] = [];
@@ -908,7 +910,7 @@ async function applyProjectParameters(parameters: ProjectParameter[], renames: M
 }
 
 function commitProjectParameters({ parameters, values, renames }: ParameterEdit, solved: SolvedSketch[]): void {
-	const activeSketch = !frame.hidden ? currentSketch() : undefined;
+	const activeSketch = sketchMode === 'sketch' ? currentSketch() : undefined;
 	if (activeSketch) finishSketchEdit();
 	const before = checkpoint();
 	let needsRebuild = solved.some(({ id }) => sketchFeatureIndex(id) >= 0);
@@ -964,7 +966,7 @@ function commitProjectParameters({ parameters, values, renames }: ParameterEdit,
 
 function restoreHistory(direction: HistoryDirection): void {
 	commitMaterialHistory();
-	if (!frame.hidden || (direction === 'undo' ? undo.disabled : redo.disabled)) return;
+	if (sketchMode !== 'model' || (direction === 'undo' ? undo.disabled : redo.disabled)) return;
 	const entry = history.peek(direction);
 	if (entry) beginOpen(structuredClone(entry.project), { direction, entry, current: checkpoint() });
 }
@@ -1010,28 +1012,97 @@ function updateTheme(): void {
 	document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.ui['bg-surface']);
 }
 
+function sketchTransitionTarget(id: number, plane: SketchPlane, viewport: SketchViewport): SketchTransitionTarget {
+	const frameRect = frame.getBoundingClientRect();
+	return {
+		id,
+		plane,
+		viewBox: viewport.viewBox,
+		sketchRect: {
+			x: frameRect.left + viewport.rect.x,
+			y: frameRect.top + viewport.rect.y,
+			width: viewport.rect.width,
+			height: viewport.rect.height,
+		},
+	};
+}
+
 function syncSketchView(): void {
-	if (!view || frame.hidden || !sketchView || sketchView.session !== editorSession) return;
+	if (!view || sketchMode !== 'sketch' || !sketchView || sketchView.session !== editorSession) return;
 	const sketch = project.sketches.find(entry => entry.id === sketchEdit?.id);
 	const plane = sketch && sketchPlaneFrame(sketch);
 	if (!sketch || !plane) {
 		viewportHost.hidden = true;
 		return;
 	}
+	const frameRect = frame.getBoundingClientRect();
 	const { x, y, width, height } = sketchView.rect;
 	Object.assign(viewportHost.style, {
-		left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px`,
+		left: `${frameRect.left + x}px`, top: `${frameRect.top + y}px`, width: `${width}px`, height: `${height}px`,
 	});
 	viewportHost.hidden = false;
 	view.setSketchView({ id: sketch.id, plane, viewBox: sketchView.viewBox });
 }
 
-function mode(value: 'model' | 'sketch'): void {
+function enterSketchMode(sketch: SketchFeature): void {
+	if (!view) {
+		mode('sketch');
+		return;
+	}
+	finishInlineRename(true, false);
+	sketchMode = 'preparing';
+	sketchView = undefined;
+	pendingSketchEntry = { session: editorSession, sketchId: sketch.id };
+	modelShell.inert = true;
+	frame.classList.add('mircad-sketch-preparing');
+	frame.setAttribute('aria-hidden', 'true');
+	frame.tabIndex = -1;
+	frame.hidden = false;
+}
+
+function requestSketchEntryFit(session: number, sketchId: number): void {
+	if (sketchMode !== 'preparing' || pendingSketchEntry?.session !== session || pendingSketchEntry.sketchId !== sketchId) return;
+	const fitRequest = ++requestId;
+	pendingSketchEntry.fitRequest = fitRequest;
+	editorSend({ type: 'mircad:fit', session, request: fitRequest });
+}
+
+function finishSketchEntry(initialView?: SketchViewport): void {
+	pendingSketchEntry = undefined;
+	sketchMode = 'sketch';
+	modelShell.inert = false;
+	sketchView = initialView;
+	if (view) {
+		viewportHost.inert = true;
+		viewportHost.classList.add('mircad-sketch-underlay');
+		frame.before(viewportHost);
+		if (initialView) syncSketchView();
+		else {
+			viewportHost.hidden = true;
+			view.setSketchView(undefined);
+		}
+	}
+	frame.classList.remove('mircad-sketch-preparing');
+	frame.removeAttribute('aria-hidden');
+	frame.removeAttribute('tabindex');
+	frame.hidden = false;
+	modelShell.hidden = true;
+	frame.focus();
+	if (!initialView) requestAnimationFrame(() => editorSend({ type: 'mircad:fit' }));
+}
+
+function mode(value: 'model' | 'sketch', exitTarget?: SketchTransitionTarget): void {
 	const editing = value === 'sketch';
 	if (editing) finishInlineRename(true, false);
-	const changed = editing === frame.hidden;
+	const wasEditing = sketchMode === 'sketch';
+	pendingSketchEntry = undefined;
+	sketchMode = value;
+	modelShell.inert = false;
 	sketchView = undefined;
-	if (changed && view && editing) {
+	frame.classList.remove('mircad-sketch-preparing');
+	frame.removeAttribute('aria-hidden');
+	frame.removeAttribute('tabindex');
+	if (!wasEditing && view && editing) {
 		viewportHost.hidden = true;
 		viewportHost.inert = true;
 		viewportHost.classList.add('mircad-sketch-underlay');
@@ -1039,13 +1110,14 @@ function mode(value: 'model' | 'sketch'): void {
 	}
 	frame.hidden = !editing;
 	modelShell.hidden = editing;
-	if (changed && view && !editing) {
-		modelCanvas.prepend(viewportHost);
+	if (view && !editing) {
+		if (viewportHost.parentElement !== modelCanvas) modelCanvas.prepend(viewportHost);
 		viewportHost.classList.remove('mircad-sketch-underlay');
 		Object.assign(viewportHost.style, { left: '', top: '', width: '', height: '' });
 		viewportHost.inert = false;
 		viewportHost.hidden = false;
-		view.setSketchView(undefined);
+		if (exitTarget) view.leaveSketchTransition(exitTarget);
+		else view.setSketchView(undefined);
 	}
 	if (editing) requestAnimationFrame(() => {
 		frame.focus();
@@ -1079,12 +1151,13 @@ function askProjectedState(snapshot: unknown, links: PointLink[], edges: Project
 
 async function showProjection(sketch: SketchFeature): Promise<void> {
 	const session = editorSession;
-	const selected = () => session === editorSession && sketch.id === loadedId && !frame.hidden;
+	const selected = () => session === editorSession && sketch.id === loadedId && sketchMode !== 'model';
 	const featureIndex = sketchFeatureIndex(sketch.id);
 	const earlier = featureIndex < 0 ? null : new Set(project.features.slice(0, featureIndex).map(feature => feature.id));
 	const steps = earlier ? builtSteps.filter(step => earlier.has(step.id)) : builtSteps;
 	if (!sketch.support) {
 		editorSend({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
+		requestSketchEntryFit(session, sketch.id);
 		return;
 	}
 	let edges: ProjectedEdge[] = [];
@@ -1105,6 +1178,7 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
 				sketch.snapshot = state.snapshot;
 				states.set(sketch.id, state);
 				loadEditorDocument({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot, parameters: parameterValues });
+				if (pendingSketchEntry?.sketchId === sketch.id) pendingSketchEntry.session = editorSession;
 				return;
 			}
 		}
@@ -1114,7 +1188,10 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
 		updateSketchViewport();
 		failure = error instanceof Error ? error.message : String(error);
 	}
-	if (selected()) editorSend({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure });
+	if (selected()) {
+		editorSend({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure });
+		requestSketchEntryFit(session, sketch.id);
+	}
 }
 
 function editSketch(): void {
@@ -1132,7 +1209,7 @@ function editSketch(): void {
 		loadEditorDocument({ type: 'mircad:restore', session: ++editorSession, snapshot: sketch.snapshot, parameters: parameterValues });
 	}
 	editorSend({ type: 'mircad:name', name: sketch.name });
-	mode('sketch');
+	enterSketchMode(sketch);
 	if (!restore) void showProjection(sketch);
 }
 
@@ -1913,7 +1990,7 @@ function resolveRenameTarget(): TreeTarget | undefined {
 }
 
 function requestDeletion(target: TreeTarget): boolean {
-	if (!editorReady || opening || !frame.hidden || confirmDialog.open) return false;
+	if (!editorReady || opening || sketchMode !== 'model' || confirmDialog.open) return false;
 	const name = targetCurrentName(target);
 	const deletion = planDeletion(project, target, splitBodiesByFeature);
 	if (name === undefined || !deletion) return false;
@@ -5792,7 +5869,7 @@ function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, l
 }
 
 async function updateDraftProjection(): Promise<void> {
-	if (!frame.hidden || opening || preparedSequence !== buildSequence) return;
+	if (sketchMode !== 'model' || opening || preparedSequence !== buildSequence) return;
 	const sequence = buildSequence;
 	for (const sketch of project.sketches) {
 		if (!sketch.support || sketch.snapshot === undefined || sketchFeatureIndex(sketch.id) >= 0) continue;
@@ -6441,7 +6518,7 @@ function addSketch(support: FaceKey | null, plane?: ProfilePlane, example = fals
 	loadedId = sketch.id;
 	loadEditorDocument({ type: 'mircad:reset', session: ++editorSession, example, parameters: parameterValues });
 	editorSend({ type: 'mircad:name', name: sketch.name });
-	if (!example) mode('sketch');
+	if (!example) enterSketchMode(sketch);
 }
 
 function beginNewSketch(): void {
@@ -6511,7 +6588,7 @@ async function replacePart(example: boolean, ask = true): Promise<void> {
 
 frame.addEventListener('sketcher:view', event => {
 	const viewport = (event as CustomEvent<SketchViewport>).detail;
-	if (frame.hidden || viewport.session !== editorSession) return;
+	if (sketchMode !== 'sketch' || viewport.session !== editorSession) return;
 	sketchView = viewport;
 	syncSketchView();
 });
@@ -6528,14 +6605,38 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			void replacePart(true, false);
 			break;
 		case 'sketcher:show-parameters':
-			if (!frame.hidden && data.session === editorSession) showParameters();
+			if (sketchMode === 'sketch' && data.session === editorSession) showParameters();
 			break;
-		case 'sketcher:show-model':
+		case 'sketcher:fitted': {
+			if (sketchMode !== 'preparing' || !pendingSketchEntry
+				|| data.request !== pendingSketchEntry.fitRequest || data.session !== pendingSketchEntry.session) break;
+			const entry = pendingSketchEntry;
+			const sketch = project.sketches.find(candidate => candidate.id === entry.sketchId);
+			const plane = sketch && sketchPlaneFrame(sketch);
+			const targetView = data.viewport;
+			if (!view || !sketch || !plane || !targetView) {
+				finishSketchEntry(targetView);
+				break;
+			}
+			const target = sketchTransitionTarget(sketch.id, plane, targetView);
+			void view.enterSketchTransition(target).then(completed => {
+				if (!completed || sketchMode !== 'preparing' || pendingSketchEntry !== entry) return;
+				finishSketchEntry(targetView);
+			});
+			break;
+		}
+		case 'sketcher:show-model': {
+			const exitSketch = project.sketches.find(entry => entry.id === sketchEdit?.id);
+			const exitPlane = exitSketch && sketchPlaneFrame(exitSketch);
+			const exitTarget = exitSketch && exitPlane && sketchView
+				? sketchTransitionTarget(exitSketch.id, exitPlane, sketchView)
+				: undefined;
 			finishSketchEdit();
 			chooseSketch(currentId);
-			mode('model');
+			mode('model', exitTarget);
 			updateHistoryButtons();
 			break;
+		}
 		case 'sketcher:theme': {
 			const theme = findTheme(data.themeId);
 			if (theme && theme !== getTheme()) setTheme(theme, false);
@@ -6567,7 +6668,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			if (sketchEdit?.id === sketch.id && !replaced && data.edited && snapshotChanged) {
 				sketchEdit.changed = true;
 			}
-			if (replaced && !frame.hidden) void showProjection(sketch);
+			if (replaced && sketchMode !== 'model') void showProjection(sketch);
 			if (sketch.id === currentId) updateInspector();
 			if (data.parametersApplied) break;
 			if (sketchFeatureIndex(sketch.id) >= 0) rebuild();
@@ -6632,6 +6733,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			show(data.message, true);
 			break;
 		case 'sketcher:error':
+			if (sketchMode === 'preparing' && pendingSketchEntry?.fitRequest === undefined) {
+				finishSketchEdit();
+				mode('model');
+				updateHistoryButtons();
+			}
 			show(data.message, true);
 			break;
 	}
@@ -7004,7 +7110,7 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || confirmDialog.open || parametersDialog.open || event.defaultPrevented) return;
+	if (modelShell.hidden || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open || event.defaultPrevented) return;
 	if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
 		event.preventDefault();
 		showParameters();
@@ -7706,7 +7812,7 @@ frame.src = './sketcher/';
 
 if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.addEventListener('controllerchange', () => {
-		if (!sketcherHasCurves && frame.hidden && !history.dirty) {
+		if (!sketcherHasCurves && sketchMode === 'model' && !history.dirty) {
 			editorReady = false;
 			frame.src = './sketcher/';
 		}

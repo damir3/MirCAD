@@ -44,6 +44,16 @@
   border: 0;
 }
 
+#sketch-frame.mircad-sketch-preparing {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
 #model-shell .header-start,
 #model-shell .header-actions {
   flex-wrap: wrap;

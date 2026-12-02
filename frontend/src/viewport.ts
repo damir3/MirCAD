@@ -13,7 +13,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
-import { cameraDirectionFrom, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type FitPositions, type ViewportCamera } from './camera';
+import { applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
@@ -29,7 +29,7 @@ import { createNavigationCube } from './navigationCube';
 import type { Coordinates, ViewRect } from './sketchProtocol';
 import { createViewportGrid } from './viewportGrid';
 
-export type { CameraProjection } from './camera';
+export type { CameraProjection, SketchTransitionTarget } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
 export type { ExtrudeGizmoState } from './extrudeGizmo';
 export type { FilletGizmoState } from './filletGizmo';
@@ -72,7 +72,7 @@ const DEFAULT_ORTHO_HALF_HEIGHT = 40;
 const DEFAULT_CAMERA_NEAR = 0.01;
 const DEFAULT_CAMERA_FAR = 10_000;
 const PERSPECTIVE_FOV = 35;
-const CAMERA_ANIMATION_DURATION = 500;
+const CAMERA_ANIMATION_DURATION = 700;
 const NAVIGATION_CUBE_ROTATE_SPEED = 4;
 const EDGE_PICK_RADIUS_PX = 6;
 const EDGE_TOUCH_PICK_RADIUS_PX = 18;
@@ -201,7 +201,20 @@ export function createViewport(
 	perspectiveCamera.up.set(0, 0, 1);
 	const orthographicCamera = new OrthographicCamera(-1, 1, 1, -1, DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
 	const sketchCamera = new OrthographicCamera();
+	const transitionOrthoCamera = new OrthographicCamera();
+	const transitionPerspCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
 	let sketchView: { id: number; plane: SketchPlane; viewBox: ViewRect } | undefined;
+	let sketchTransition: {
+		direction: 'enter' | 'leave';
+		target: SketchTransitionTarget;
+		modelFrame: CameraTransitionFrame;
+		sketchFrame: CameraTransitionFrame;
+		u: number;
+		frame: number | undefined;
+		resolve?: (completed: boolean) => void;
+	} | undefined;
+	let transitionCamera: ViewportCamera | undefined;
+	const transitionTarget = new Vector3();
 	orthographicCamera.up.set(0, 0, 1);
 	orthographicCamera.position.copy(DEFAULT_VIEW_DIRECTION).multiplyScalar(DEFAULT_ORTHO_DISTANCE);
 	setOrthographicFrustum(orthographicCamera, 1, DEFAULT_ORTHO_HALF_HEIGHT);
@@ -212,7 +225,8 @@ export function createViewport(
 	let rotatingFromCube = false;
 	let renderWidth = 0;
 	let renderHeight = 0;
-	const getCamera = (): ViewportCamera => camera;
+	const activeCamera = (): ViewportCamera => transitionCamera ?? camera;
+	const getCamera = (): ViewportCamera => activeCamera();
 	const controls = new OrbitControls<ViewportCamera>(camera, renderer.domElement);
 	controls.minZoom = 1e-4;
 	controls.maxZoom = 1e4;
@@ -638,12 +652,13 @@ export function createViewport(
 	function syncOriginPlanes(): void {
 		const height = host.clientHeight;
 		if (!originPlanes.visible || !height) return;
-		const worldUnitsPerPixel = worldPerPixelAt(camera, ORIGIN_POINT, height);
+		const renderCamera = activeCamera();
+		const worldUnitsPerPixel = worldPerPixelAt(renderCamera, ORIGIN_POINT, height);
 		originPlanes.scale.setScalar(ORIGIN_PLANE_PX * worldUnitsPerPixel);
 		originPlanes.updateMatrixWorld(true);
 		// The axes split the quadrants into half-spaces. Draw the far side of each
 		// split, its plane, then the near side so intersecting fills blend in order.
-		const viewer = cameraDirectionFrom(camera, ORIGIN_POINT, originViewDir);
+		const viewer = cameraDirectionFrom(renderCamera, ORIGIN_POINT, originViewDir);
 		for (const { fill, outline } of originPlaneQuadrants) {
 			const { x, y, z } = fill.position;
 			const order = 9 * halfSpaceOrder(x, viewer.x) + 3 * halfSpaceOrder(y, viewer.y) + halfSpaceOrder(z, viewer.z);
@@ -817,8 +832,9 @@ export function createViewport(
 	}
 
 	function projectViewportSegment(points: readonly [Point3, Point3], width: number, height: number): [Vector2, Vector2, number, number] | undefined {
-		const [a, b] = points.map(point => new Vector3(...point).applyMatrix4(camera.matrixWorldInverse));
-		const { near, far } = camera;
+		const renderCamera = activeCamera();
+		const [a, b] = points.map(point => new Vector3(...point).applyMatrix4(renderCamera.matrixWorldInverse));
+		const { near, far } = renderCamera;
 		const depthA = -a.z, depthB = -b.z;
 		if (Math.max(depthA, depthB) < near || Math.min(depthA, depthB) > far) return;
 		const clip = (from: Vector3, to: Vector3, depth: number, targetDepth: number) => {
@@ -828,7 +844,7 @@ export function createViewport(
 		const clippedA = clip(a, b, depthA, depthB);
 		const clippedB = clip(b, a, depthB, depthA);
 		const toScreen = (point: Vector3) => {
-			point.applyMatrix4(camera.projectionMatrix);
+			point.applyMatrix4(renderCamera.projectionMatrix);
 			return new Vector2((point.x + 1) * width / 2, (1 - point.y) * height / 2);
 		};
 		const depth = [-clippedA.z, -clippedB.z] as const;
@@ -1946,6 +1962,7 @@ export function createViewport(
 
 	function setSketchView(next: typeof sketchView): void {
 		const entering = next && !sketchView;
+		cancelSketchTransition(false);
 		sketchView = next;
 		navigationCube.setVisible(!next);
 		if (entering) clearHover();
@@ -1964,8 +1981,11 @@ export function createViewport(
 			renderSketchView(sketchView);
 			return;
 		}
-		navigationCube.render(camera);
-		grid.render(camera, controls.target, width, height);
+		if (sketchTransition) updateTransitionCamera();
+		const renderCamera = activeCamera();
+		const renderTarget = sketchTransition ? transitionTarget : controls.target;
+		navigationCube.render(renderCamera);
+		grid.render(renderCamera, renderTarget, width, height);
 		syncOriginPlanes();
 		extrudeGizmo.sync();
 		revolveGizmo.sync();
@@ -2025,9 +2045,12 @@ export function createViewport(
 				if (visible && !moveBodyPreview.createCopy) hideOriginal(model);
 			}
 		}
+		const hideOriginPlanes = Boolean(sketchTransition && originPlanes.visible);
+		if (hideOriginPlanes) originPlanes.visible = false;
 		try {
-			renderer.render(scene, camera);
+			renderer.render(scene, renderCamera);
 		} finally {
+			if (hideOriginPlanes) originPlanes.visible = true;
 			for (const model of originals) model.surface.visible = model.edges.visible = true;
 		}
 		const sketch = selectedSketch === undefined ? undefined : sketches.get(selectedSketch);
@@ -2124,10 +2147,128 @@ export function createViewport(
 		for (const { mesh } of profiles) appendFitPositions(positions, mesh);
 	}
 
-	function cancelCameraAnimation(): void {
+	function hostRect(): ViewRect {
+		const rect = host.getBoundingClientRect();
+		return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+	}
+
+	function syncCameraAspect(aspect: number): void {
+		const matrix = perspectiveCamera.projectionMatrix.elements;
+		setPerspectiveFrustum(perspectiveCamera, aspect, matrix[8] / matrix[0], matrix[9] / matrix[5]);
+		const { top, bottom, left, right } = orthographicCamera;
+		setOrthographicFrustum(orthographicCamera, aspect, (top - bottom) / 2, (left + right) / 2, (top + bottom) / 2);
+	}
+
+	function updateTransitionCamera(): void {
+		if (!sketchTransition) {
+			transitionCamera = undefined;
+			return;
+		}
+		const applied = applySketchTransitionCamera(
+			sketchTransition.u,
+			sketchTransition.modelFrame,
+			sketchTransition.sketchFrame,
+			contentBounds(),
+			viewportAspect(),
+			transitionOrthoCamera,
+			transitionPerspCamera,
+		);
+		transitionCamera = applied.camera;
+		transitionTarget.copy(applied.target);
+	}
+
+	function cancelSketchTransition(completed = false): void {
+		if (!sketchTransition) return;
+		const current = sketchTransition;
+		sketchTransition = undefined;
+		if (current.frame !== undefined) cancelAnimationFrame(current.frame);
+		transitionCamera = undefined;
+		if (current.direction === 'enter') controls.enabled = true;
+		current.resolve?.(completed);
+	}
+
+	function cancelCameraAnimation(preserveSketchTransition = false): void {
+		if (!preserveSketchTransition) cancelSketchTransition(false);
 		if (cameraFrame === undefined) return;
 		cancelAnimationFrame(cameraFrame);
 		cameraFrame = undefined;
+	}
+
+	function enterSketchTransition(target: SketchTransitionTarget): Promise<boolean> {
+		cancelCameraAnimation();
+		clearHover();
+		const rect = hostRect();
+		if (!rect.width || !rect.height) return Promise.resolve(true);
+		const modelFrame = captureModelCameraFrame(camera, controls.target, framingPlaneZ);
+		const sketchFrame = captureSketchCameraFrame(target.plane, target.viewBox, target.sketchRect, rect);
+		controls.enabled = false;
+		const startedAt = performance.now();
+		return new Promise<boolean>(resolve => {
+			const transition = {
+				direction: 'enter' as const,
+				target,
+				modelFrame,
+				sketchFrame,
+				u: 0,
+				frame: undefined as number | undefined,
+				resolve,
+			};
+			sketchTransition = transition;
+			const step = (now: number) => {
+				if (sketchTransition !== transition) return;
+				const progress = Math.min(1, Math.max(0, (now - startedAt) / CAMERA_ANIMATION_DURATION));
+				transition.u = easeInOut(progress, 3);
+				render();
+				if (progress < 1) {
+					transition.frame = requestAnimationFrame(step);
+				} else {
+					cancelSketchTransition(true);
+				}
+			};
+			transition.frame = requestAnimationFrame(step);
+		});
+	}
+
+	function leaveSketchTransition(target: SketchTransitionTarget): void {
+		cancelCameraAnimation();
+		sketchView = undefined;
+		navigationCube.setVisible(true);
+		clearHover();
+		const rect = hostRect();
+		if (!rect.width || !rect.height) {
+			render();
+			scheduleHover();
+			return;
+		}
+		syncCameraAspect(rect.width / rect.height);
+		const modelFrame = captureModelCameraFrame(camera, controls.target, framingPlaneZ);
+		const sketchFrame = captureSketchCameraFrame(target.plane, target.viewBox, target.sketchRect, rect);
+		const startedAt = performance.now();
+		const transition = {
+			direction: 'leave' as const,
+			target,
+			modelFrame,
+			sketchFrame,
+			u: 1,
+			frame: undefined as number | undefined,
+		};
+		sketchTransition = transition;
+		render();
+
+		const step = (now: number) => {
+			if (sketchTransition !== transition) return;
+			const progress = Math.min(1, Math.max(0, (now - startedAt) / CAMERA_ANIMATION_DURATION));
+			transition.u = 1 - easeInOut(progress, 3);
+			if (progress < 1) {
+				transition.frame = requestAnimationFrame(step);
+				render();
+			} else {
+				cancelSketchTransition(true);
+				render();
+				scheduleHover();
+			}
+		};
+		transition.frame = requestAnimationFrame(step);
 	}
 
 	function animateCamera(updateFrame: (t: number) => void): void {
@@ -2302,7 +2443,7 @@ export function createViewport(
 		scheduleHover();
 	}
 
-	controls.addEventListener('start', cancelCameraAnimation);
+	controls.addEventListener('start', () => cancelCameraAnimation());
 	controls.addEventListener('change', () => {
 		if (rotatingFromCube) return;
 		cancelCameraAnimation();
@@ -2312,11 +2453,16 @@ export function createViewport(
 	const observer = new ResizeObserver(() => {
 		const { clientWidth: width, clientHeight: height } = host;
 		if (!width || !height || sketchView) return;
-		const aspect = width / height;
-		const matrix = perspectiveCamera.projectionMatrix.elements;
-		setPerspectiveFrustum(perspectiveCamera, aspect, matrix[8] / matrix[0], matrix[9] / matrix[5]);
-		const { top, bottom, left, right } = orthographicCamera;
-		setOrthographicFrustum(orthographicCamera, aspect, (top - bottom) / 2, (left + right) / 2, (top + bottom) / 2);
+		syncCameraAspect(width / height);
+		if (sketchTransition) {
+			sketchTransition.modelFrame = captureModelCameraFrame(camera, controls.target, framingPlaneZ);
+			sketchTransition.sketchFrame = captureSketchCameraFrame(
+				sketchTransition.target.plane,
+				sketchTransition.target.viewBox,
+				sketchTransition.target.sketchRect,
+				hostRect(),
+			);
+		}
 		render();
 		scheduleHover();
 	});
@@ -2413,7 +2559,7 @@ export function createViewport(
 	}
 
 	function update(bodies: DisplayBody[], framing: ViewportFraming): void {
-		if (framing !== 'preserve') cancelCameraAnimation();
+		if (framing !== 'preserve') cancelCameraAnimation(framing === 'adjust');
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
@@ -2447,7 +2593,7 @@ export function createViewport(
 		syncEdgeHighlights();
 		if (framing === 'fit') fitScene();
 		else {
-			if (framing === 'adjust') ensureCameraClipRange();
+			if (framing === 'adjust' && !sketchTransition) ensureCameraClipRange();
 			render();
 		}
 		scheduleHover();
@@ -3210,5 +3356,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

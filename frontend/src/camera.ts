@@ -1,8 +1,28 @@
-import { Box2, Box3, MathUtils, Matrix4, OrthographicCamera, PerspectiveCamera, Vector3, type BufferAttribute, type InterleavedBufferAttribute } from 'three';
+import { Box2, Box3, MathUtils, Matrix4, OrthographicCamera, PerspectiveCamera, Quaternion, Vector3, type BufferAttribute, type InterleavedBufferAttribute } from 'three';
+import { sketchPoint, type SketchPlane } from './modelProtocol';
+import type { ViewRect } from './sketchProtocol';
 
 export type CameraProjection = 'orthographic' | 'perspective';
 export type ViewportCamera = PerspectiveCamera | OrthographicCamera;
 export type FitPositions = BufferAttribute | InterleavedBufferAttribute;
+
+export interface SketchTransitionTarget {
+	id: number;
+	plane: SketchPlane;
+	viewBox: ViewRect;
+	sketchRect: ViewRect;
+}
+
+export interface CameraTransitionFrame {
+	quaternion: Quaternion;
+	pivot: Vector3;
+	halfHeight: number;
+	ox: number;
+	oy: number;
+	tanHalfFov: number;
+	depth: number;
+	near: number;
+}
 
 const FIT_FRACTION = 0.9;
 const MIN_HALF_HEIGHT = 0.0005;
@@ -240,4 +260,121 @@ export function cameraFacingAxis(camera: ViewportCamera, anchor: Vector3, direct
 export function arrowDragAxis(camera: ViewportCamera, anchor: Vector3, direction: Vector3): Vector3 {
 	const toView = cameraDirectionFrom(camera, anchor).normalize();
 	return Math.abs(direction.dot(toView)) > 0.998 ? cameraFacingAxis(camera, anchor, direction) : direction;
+}
+
+export function captureModelCameraFrame(camera: ViewportCamera, target: Vector3, framingPlaneZ: number): CameraTransitionFrame {
+	camera.updateMatrixWorld();
+	const quaternion = camera.quaternion.clone();
+	const right = new Vector3(1, 0, 0).applyQuaternion(quaternion);
+	const up = new Vector3(0, 1, 0).applyQuaternion(quaternion);
+	const back = new Vector3(0, 0, 1).applyQuaternion(quaternion);
+	if (camera instanceof OrthographicCamera) {
+		const halfHeight = Math.max(1e-6, (camera.top - camera.bottom) / (2 * camera.zoom));
+		const cx = (camera.left + camera.right) / 2;
+		const cy = (camera.top + camera.bottom) / 2;
+		const depth = camera.position.clone().sub(target).dot(back);
+		const pivot = camera.position.clone()
+			.addScaledVector(back, -depth)
+			.addScaledVector(right, cx)
+			.addScaledVector(up, cy);
+		return { quaternion, pivot, halfHeight, ox: 0, oy: 0, tanHalfFov: 0, depth: Math.max(1, depth), near: camera.near };
+	}
+	const { elements } = camera.projectionMatrix;
+	const depth = Math.max(camera.near, camera.position.clone().sub(target).dot(back) - framingPlaneZ);
+	const halfHeight = Math.max(1e-6, depth / elements[5]);
+	const ox = (elements[8] / elements[0]) * depth;
+	const oy = (elements[9] / elements[5]) * depth;
+	const pivot = camera.position.clone().addScaledVector(back, -depth);
+	return { quaternion, pivot, halfHeight, ox, oy, tanHalfFov: halfHeight / depth, depth, near: camera.near };
+}
+
+export function captureSketchCameraFrame(
+	plane: SketchPlane,
+	viewBox: ViewRect,
+	sketchRect: ViewRect,
+	viewportRect: ViewRect,
+): CameraTransitionFrame {
+	const hasRects = sketchRect.width > 0 && sketchRect.height > 0 && viewportRect.width > 0 && viewportRect.height > 0;
+	const uLeft = hasRects
+		? viewBox.x + ((viewportRect.x - sketchRect.x) / sketchRect.width) * viewBox.width
+		: viewBox.x;
+	const uRight = hasRects
+		? viewBox.x + ((viewportRect.x + viewportRect.width - sketchRect.x) / sketchRect.width) * viewBox.width
+		: viewBox.x + viewBox.width;
+	const vTop = hasRects
+		? -(viewBox.y + ((viewportRect.y - sketchRect.y) / sketchRect.height) * viewBox.height)
+		: -viewBox.y;
+	const vBottom = hasRects
+		? -(viewBox.y + ((viewportRect.y + viewportRect.height - sketchRect.y) / sketchRect.height) * viewBox.height)
+		: -(viewBox.y + viewBox.height);
+
+	const pivot = new Vector3(...sketchPoint(plane, [(uLeft + uRight) / 2, (vBottom + vTop) / 2]));
+	const halfHeight = Math.max(1e-6, (vTop - vBottom) / 2);
+
+	// Match sketchCamera.up.set(...plane.y_dir); sketchCamera.lookAt(center) identically.
+	const z = new Vector3(...plane.x_dir).cross(new Vector3(...plane.y_dir)).normalize();
+	const x = new Vector3(...plane.y_dir).cross(z);
+	if (x.lengthSq() < 1e-12) x.set(...plane.x_dir);
+	x.normalize();
+	const y = z.clone().cross(x).normalize();
+	const quaternion = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+
+	return { quaternion, pivot, halfHeight, ox: 0, oy: 0, tanHalfFov: 0, depth: 1, near: 0.01 };
+}
+
+const transitionQuat = new Quaternion();
+const transitionPivot = new Vector3();
+const transitionBack = new Vector3();
+const transitionUp = new Vector3();
+const transitionTemp = new Vector3();
+
+export function applySketchTransitionCamera(
+	u: number,
+	modelFrame: CameraTransitionFrame,
+	sketchFrame: CameraTransitionFrame,
+	bounds: Box3,
+	aspect: number,
+	orthoCam: OrthographicCamera,
+	perspCam: PerspectiveCamera,
+): { camera: ViewportCamera; target: Vector3 } {
+	transitionQuat.copy(modelFrame.quaternion).slerp(sketchFrame.quaternion, u);
+	transitionPivot.copy(modelFrame.pivot).lerp(sketchFrame.pivot, u);
+	const halfHeight = Math.max(1e-6, modelFrame.halfHeight * Math.pow(sketchFrame.halfHeight / modelFrame.halfHeight, u));
+	transitionBack.set(0, 0, 1).applyQuaternion(transitionQuat);
+	transitionUp.set(0, 1, 0).applyQuaternion(transitionQuat);
+
+	const hasBounds = !bounds.isEmpty();
+	const sceneDepth = hasBounds ? bounds.getCenter(transitionTemp).sub(transitionPivot).dot(transitionBack) : 0;
+	const sceneRadius = hasBounds ? bounds.getSize(transitionTemp).length() / 2 : 0;
+
+	const tanHalfFov = modelFrame.tanHalfFov * (1 - u);
+	if (tanHalfFov > 1e-4) {
+		const depth = halfHeight / tanHalfFov;
+		const ox = modelFrame.ox * (1 - u);
+		const oy = modelFrame.oy * (1 - u);
+		perspCam.fov = 2 * Math.atan(tanHalfFov) * 180 / Math.PI;
+		perspCam.zoom = 1;
+		perspCam.position.copy(transitionPivot).addScaledVector(transitionBack, depth);
+		perspCam.quaternion.copy(transitionQuat);
+		perspCam.up.copy(transitionUp);
+		const minNear = Math.min(0.01, modelFrame.near);
+		const frontExtent = Math.max(sceneDepth + sceneRadius + 1, modelFrame.depth - modelFrame.near);
+		const backExtent = Math.max(sceneRadius - sceneDepth + 1, halfHeight * 10);
+		perspCam.near = Math.max(minNear, Math.min(depth * 0.5, depth - frontExtent));
+		perspCam.far = Math.max(depth + backExtent, perspCam.near + 100, depth * 2);
+		setPerspectiveFrustum(perspCam, aspect, ox / depth, oy / depth);
+		perspCam.updateMatrixWorld();
+		return { camera: perspCam, target: transitionPivot };
+	}
+
+	const distance = Math.max(1, sceneDepth + sceneRadius + 1, halfHeight * 4);
+	orthoCam.position.copy(transitionPivot).addScaledVector(transitionBack, distance);
+	orthoCam.quaternion.copy(transitionQuat);
+	orthoCam.up.copy(transitionUp);
+	orthoCam.zoom = 1;
+	orthoCam.near = 0.01;
+	orthoCam.far = Math.max(distance - Math.min(0, sceneDepth - sceneRadius) + 1, distance + halfHeight * 8, 1000);
+	setOrthographicFrustum(orthoCam, aspect, halfHeight);
+	orthoCam.updateMatrixWorld();
+	return { camera: orthoCam, target: transitionPivot };
 }

@@ -415,6 +415,14 @@ export function connectMirCAD({
 		if (event.code === 'KeyP' && (event.metaKey || event.ctrlKey)) showParameters(event);
 	}, { capture: true });
 	let lastView: SketchViewport | undefined;
+	let fitFrame = 0;
+	function scheduleFit(): void {
+		cancelAnimationFrame(fitFrame);
+		fitFrame = requestAnimationFrame(() => {
+			fitFrame = 0;
+			fit();
+		});
+	}
 	function publishView(): void {
 		const { x, y, width, height } = svg.getBoundingClientRect();
 		if (session === undefined || !width || !height) {
@@ -479,7 +487,7 @@ export function connectMirCAD({
 				boundary = request.edges;
 				projection.show(request.supported, boundary, request.constructionEdges);
 				setTypes(request.constructionEdges);
-				if (boundary.length) requestAnimationFrame(fit);
+				if (boundary.length) scheduleFit();
 				publish(false, edited);
 				if (request.error) send({ type: 'sketcher:error', message: request.error });
 			}
@@ -525,11 +533,29 @@ export function connectMirCAD({
 			return;
 		}
 		if (request?.type === 'mircad:fit') {
-			requestAnimationFrame(() => {
+			cancelAnimationFrame(fitFrame);
+			fitFrame = 0;
+			const targetSession = request.session;
+			const targetRequest = request.request;
+			const runFit = (remainingAttempts: number) => {
+				if (targetSession !== undefined && targetSession !== session) return;
+				const rect = svg.getBoundingClientRect();
+				if ((!rect.width || !rect.height) && remainingAttempts > 0) {
+					fitFrame = requestAnimationFrame(() => {
+						fitFrame = 0;
+						runFit(remainingAttempts - 1);
+					});
+					return;
+				}
+				if (rect.width > 0 && rect.height > 0) viewport.resize(rect.width, rect.height);
 				fit();
 				lastView = undefined;
 				publishView();
-			});
+				if (targetRequest !== undefined && session !== undefined) {
+					send({ type: 'sketcher:fitted', request: targetRequest, session, viewport: lastView });
+				}
+			};
+			runFit(2);
 			return;
 		}
 		if (request?.type === 'mircad:parameters') {
@@ -570,7 +596,7 @@ export function connectMirCAD({
 			projection.show(false, [], []);
 			setTypes([]);
 			publish(true);
-			requestAnimationFrame(fit);
+			scheduleFit();
 		} catch (error) {
 			sketch.setFixedReferences(geometry.primitives);
 			sketch.restoreSnapshot(previous);
