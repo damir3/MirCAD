@@ -1315,6 +1315,12 @@
     gap: 8px 16px;
     padding-block: 8px;
   }
+
+  #document-name {
+    order: -1;
+    flex-basis: 100%;
+    margin-inline: 0;
+  }
 }
 
 @media (max-width: 560px) {

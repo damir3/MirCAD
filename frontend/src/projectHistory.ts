@@ -18,6 +18,10 @@ export class ProjectHistory {
 		return this.version !== this.saved;
 	}
 
+	get currentVersion(): number {
+		return this.version;
+	}
+
 	checkpoint(project: Project, sketch: number | undefined): HistoryEntry {
 		return { project: structuredClone(project), version: this.version, sketch };
 	}
@@ -39,8 +43,8 @@ export class ProjectHistory {
 		this.version = entry.version;
 	}
 
-	save(): void {
-		this.saved = this.version;
+	save(version: number): void {
+		this.saved = version;
 	}
 
 	reset(): void {

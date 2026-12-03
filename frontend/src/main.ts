@@ -21,7 +21,7 @@ import { VIEWPORT_STYLES } from './styles';
 import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
 import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, hasSketchInputs, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis, type RegionRef } from './project';
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
-import type { PipeFeature, PrimitiveFeature } from './project';
+import type { PipeFeature, PrimitiveFeature, ProjectFile, ProjectScene } from './project';
 import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, primitiveDimensions,
 	primitiveNames, validPipe, validShape, type CoilType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -245,6 +245,7 @@ const sample = button('sample');
 const save = button('save');
 const exportStep = button('export');
 const fileInput = input('file');
+const documentNameLabel = element('document-name');
 const status = element('status');
 const buildTime = element<HTMLOutputElement>('build-time');
 const projectionButton = button('projection');
@@ -377,8 +378,10 @@ const gridToggle = setupGridToggle(button('grid-toggle'), visible => {
 	editorSend({ type: 'mircad:grid', visible });
 });
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+const untitledDocumentName = 'Untitled';
 
 let project = emptyProject();
+let documentName = untitledDocumentName;
 let parameterValues = parameterGraph(project.parameters).values;
 const parametersDialog = new ParametersDialog(applyProjectParameters);
 const featureValueControls = createFeatureValueControls(
@@ -418,11 +421,14 @@ function loadEditorDocument(request: Extract<EditorRequest, { type: 'mircad:rese
 let editorSession = 0;
 let editorReady = false;
 let requestId = 0;
-let opening: {
+let saving = false;
+type OpenSource =
+	| { fileName: string; scene?: ProjectScene; restore?: never }
+	| { fileName?: never; scene?: never; restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry } };
+let opening: (OpenSource & {
 	request: number;
 	project: Project;
-	restore?: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
-} | undefined;
+}) | undefined;
 interface ParameterEdit {
 	parameters: ProjectParameter[];
 	values: Map<string, number>;
@@ -482,7 +488,7 @@ const visibility = {
 	construction: { group: true, hidden: new Set<number>() },
 };
 const sketchVisibilityOverrides = new Set<number>();
-let appliedExtrusionSketches = new Map<number, Set<number>>();
+let appliedExtrusionSketches: Map<number, Set<number>> | undefined = new Map();
 type VisibilityGroup = keyof typeof visibility;
 const treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', feature: undefined } as const;
 let currentUnion: UnionFeature | undefined;
@@ -942,7 +948,7 @@ function syncExtrudedSketchVisibility(steps: readonly ModelStep[]): void {
 		for (const sketch of sketches) {
 			usedSketches.add(sketch);
 			// A newly used sketch may have been shown deliberately to select its profile.
-			if (!appliedExtrusionSketches.get(feature.id)?.has(sketch) && !hidden.has(sketch)) {
+			if (appliedExtrusionSketches && !appliedExtrusionSketches.get(feature.id)?.has(sketch) && !hidden.has(sketch)) {
 				sketchVisibilityOverrides.delete(sketch);
 			}
 		}
@@ -956,13 +962,16 @@ function syncExtrudedSketchVisibility(steps: readonly ModelStep[]): void {
 	syncViewportVisibility();
 }
 
-function resetVisibility(): void {
-	for (const layer of Object.values(visibility)) {
-		layer.group = true;
-		layer.hidden.clear();
+function resetVisibility(scene?: ProjectScene): void {
+	for (const kind of ['bodies', 'sketches', 'construction'] as const) {
+		const saved = kind === 'construction' ? undefined : scene?.[kind];
+		visibility[kind].group = saved?.group ?? true;
+		visibility[kind].hidden = new Set(saved?.hidden);
 	}
 	sketchVisibilityOverrides.clear();
-	appliedExtrusionSketches.clear();
+	for (const id of scene?.sketchVisibilityOverrides ?? []) sketchVisibilityOverrides.add(id);
+	// The first rebuild of a saved scene must keep its manual sketch visibility overrides.
+	appliedExtrusionSketches = scene ? undefined : new Map();
 	syncViewportVisibility();
 }
 
@@ -976,13 +985,13 @@ function updateHistoryButtons(): void {
 	redo.disabled = locked || !history.peek('redo');
 }
 
-function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore']): void {
+function beginOpen(next: Project, source: OpenSource): void {
 	treeContextMenu.close(false);
 	finishInlineRename(false, false);
 	materialEditBefore = undefined;
-	opening = { request: ++requestId, project: next, restore };
+	opening = { request: ++requestId, project: next, ...source };
 	updateInspector();
-	show(restore ? (restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
+	show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
 	editorSend({ type: 'mircad:resolve', request: opening.request, sketches: next.sketches,
 		parameters: parameterGraph(next.parameters).values });
 }
@@ -1069,7 +1078,7 @@ function restoreHistory(direction: HistoryDirection): void {
 	commitMaterialHistory();
 	if (sketchMode !== 'model' || (direction === 'undo' ? undo.disabled : redo.disabled)) return;
 	const entry = history.peek(direction);
-	if (entry) beginOpen(structuredClone(entry.project), { direction, entry, current: checkpoint() });
+	if (entry) beginOpen(structuredClone(entry.project), { restore: { direction, entry, current: checkpoint() } });
 }
 
 function finishSketchEdit(): void {
@@ -7493,12 +7502,81 @@ function beginNewSketch(): void {
 	show('Select an origin plane, construction plane or planar face.');
 }
 
-function saveProject(): boolean {
+function setDocumentName(name = untitledDocumentName): void {
+	documentName = name;
+	documentNameLabel.textContent = name;
+	documentNameLabel.title = name;
+}
+
+async function pickProjectFile(suggestedName: string): Promise<FileSystemFileHandle | null | undefined> {
+	const pickerWindow = window as Window & {
+		showSaveFilePicker?(options: {
+			suggestedName: string;
+			types: { description: string; accept: Record<string, string[]> }[];
+			excludeAcceptAllOption: boolean;
+		}): Promise<FileSystemFileHandle>;
+	};
+	try {
+		return await pickerWindow.showSaveFilePicker?.({
+			suggestedName,
+			types: [{ description: 'MirCAD document', accept: { 'application/json': ['.mircad'] } }],
+			excludeAcceptAllOption: true,
+		});
+	} catch (error) {
+		if (error instanceof DOMException) {
+			if (error.name === 'AbortError') return null;
+			if (error.name === 'SecurityError') return undefined;
+		}
+		throw error;
+	}
+}
+
+async function saveProject(): Promise<boolean> {
+	if (saving || save.disabled || sketchMode !== 'model') return false;
 	commitMaterialHistory();
-	if (save.disabled) return false;
-	download(JSON.stringify(project), 'part.mircad', 'application/json');
-	history.save();
-	return true;
+	const name = documentName.replace(/(?:\s*\(\d+\))+$/, '') || untitledDocumentName;
+	const suggestedName = `${name}.mircad`;
+	const activeProject = project;
+	const previousFocus = document.activeElement;
+	saving = true;
+	modelShell.inert = true;
+	try {
+		const handle = await pickProjectFile(suggestedName);
+		if (handle === null || project !== activeProject) return false;
+		const file: ProjectFile = {
+			...activeProject,
+			scene: {
+				camera: view?.captureCamera(),
+				bodies: { group: visibility.bodies.group, hidden: [...visibility.bodies.hidden] },
+				sketches: { group: visibility.sketches.group, hidden: [...visibility.sketches.hidden] },
+				sketchVisibilityOverrides: [...sketchVisibilityOverrides],
+				timelineMarkerAfterId,
+			},
+		};
+		const contents = JSON.stringify(file);
+		if (!handle) {
+			download(contents, suggestedName, 'application/json');
+			show('Document download started.');
+			// The browser does not report whether the download completes or is canceled.
+			return false;
+		}
+		const version = history.currentVersion;
+		const stream = await handle.createWritable();
+		await stream.write(contents);
+		await stream.close();
+		if (project !== activeProject) return false;
+		setDocumentName(handle.name.replace(/\.mircad$/i, '') || handle.name);
+		history.save(version);
+		show('Document saved.');
+		return true;
+	} catch (error) {
+		show(`Could not save document. ${error instanceof Error ? error.message : String(error)}`, true);
+		return false;
+	} finally {
+		saving = false;
+		modelShell.inert = false;
+		if (previousFocus instanceof HTMLElement && modelShell.contains(previousFocus)) previousFocus.focus();
+	}
 }
 
 async function confirmUnsavedChanges(action: string): Promise<boolean> {
@@ -7516,20 +7594,21 @@ async function confirmUnsavedChanges(action: string): Promise<boolean> {
 		],
 		cancelValue: 'cancel',
 	});
-	if (opening || project !== activeProject) return false;
-	if (choice === 'save') return saveProject();
+	if (opening || saving || project !== activeProject) return false;
+	if (choice === 'save') return await saveProject() && !history.dirty;
 	return choice === 'discard';
 }
 
 async function replacePart(example: boolean, ask = true): Promise<void> {
-	if (!editorReady || opening) return;
+	if (!editorReady || opening || saving) return;
 	if (ask && !(await confirmUnsavedChanges(example ? 'loading the example' : 'creating a new document'))) return;
-	if (!editorReady || opening) return;
+	if (!editorReady || opening || saving) return;
 	treeContextMenu.close(false);
 	finishInlineRename(false, false);
 	materialEditBefore = undefined;
 	timelineMarkerAfterId = undefined;
 	project = emptyProject();
+	setDocumentName();
 	parameterValues = parameterGraph(project.parameters).values;
 	history.reset();
 	sketchEdit = undefined;
@@ -7646,7 +7725,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 				break;
 			}
 			if (opening?.request !== data.request) break;
-			const restore = opening.restore;
+			const { restore, fileName, scene } = opening;
 			materialEditBefore = undefined;
 			project = opening.project;
 			parameterValues = parameterGraph(project.parameters).values;
@@ -7657,9 +7736,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 				history.restore(restore.direction, restore.current);
 				normalizeTimelineMarker();
 			} else {
-				timelineMarkerAfterId = undefined;
+				setDocumentName(fileName.replace(/\.(mircad|json)$/i, '') || fileName);
+				timelineMarkerAfterId = scene?.timelineMarkerAfterId;
+				normalizeTimelineMarker();
 				history.reset();
-				resetVisibility();
+				resetVisibility(scene);
 			}
 			syncViewportBodyMaterials();
 			loadedId = undefined;
@@ -7671,15 +7752,20 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 				if (sketch && !sketch.support) sketch.snapshot = state.snapshot;
 			}
 			if (!project.features.length) syncExtrudedSketchVisibility([]);
-			clearModel(restore ? 'preserve' : 'fit');
-			if (!restore) view?.resetCamera();
+			const savedCamera = scene?.camera;
+			clearModel(restore || savedCamera ? 'preserve' : 'fit');
+			if (!restore && !savedCamera) view?.resetCamera();
 			const candidate = restore?.entry.sketch;
 			const restoredSketch = project.sketches.some(sketch => sketch.id === candidate) ? candidate : project.sketches.at(-1)?.id;
 			chooseSketch(restoredSketch);
 			mode('model');
+			if (savedCamera) {
+				view?.restoreCamera(savedCamera);
+				updateProjectionButton();
+			}
 			if (project.features.length) rebuild();
 			else {
-				if (!restore) view?.fitScene();
+				if (!restore && !savedCamera) view?.fitScene();
 				modelFraming = 'fit';
 				show('Part opened.');
 			}
@@ -8164,7 +8250,7 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open || treeContextMenu.isOpen || event.defaultPrevented) return;
+	if (saving || modelShell.hidden || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open || treeContextMenu.isOpen || event.defaultPrevented) return;
 	if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
 		event.preventDefault();
 		showParameters();
@@ -8850,19 +8936,17 @@ open.onclick = () => fileInput.click();
 fileInput.onchange = async () => {
 	const file = fileInput.files?.[0];
 	fileInput.value = '';
-	if (!editorReady || !file) return;
+	if (!editorReady || saving || !file) return;
 	try {
-		const next = readProject(await file.text(), project.parameters);
-		if (opening || !(await confirmUnsavedChanges('opening another document'))) return;
-		if (!editorReady || opening) return;
-		beginOpen(next);
+		const { scene, ...next } = readProject(await file.text(), project.parameters);
+		if (opening || saving || !(await confirmUnsavedChanges('opening another document'))) return;
+		if (!editorReady || opening || saving) return;
+		beginOpen(next, { fileName: file.name, scene });
 	} catch (error) {
 		show(error instanceof Error ? error.message : String(error), true);
 	}
 };
-save.onclick = () => {
-	saveProject();
-};
+save.onclick = () => void saveProject();
 exportStep.onclick = () => {
 	if (solidRevision === undefined || !bodies.length) return;
 	exportStep.disabled = true;
@@ -8873,7 +8957,7 @@ frame.src = './sketcher/';
 
 if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.addEventListener('controllerchange', () => {
-		if (!sketcherHasCurves && sketchMode === 'model' && !history.dirty) {
+		if (!saving && !sketcherHasCurves && sketchMode === 'model' && !history.dirty) {
 			editorReady = false;
 			frame.src = './sketcher/';
 		}

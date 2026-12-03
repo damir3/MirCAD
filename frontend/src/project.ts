@@ -8,6 +8,7 @@ import type { Coordinates, PointLink, Region, SketchState } from './sketchProtoc
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
 import { sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep } from './modelProtocol';
+import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
 	signature: string;
@@ -184,6 +185,23 @@ export interface Project {
 	construction: ConstructionItem[];
 	bodyNames?: Record<number, string>;
 	bodyMaterials?: Record<number, BodyMaterial>;
+}
+
+interface SavedVisibility {
+	group: boolean;
+	hidden: number[];
+}
+
+export interface ProjectScene {
+	camera?: ModelCameraState;
+	bodies: SavedVisibility;
+	sketches: SavedVisibility;
+	sketchVisibilityOverrides: number[];
+	timelineMarkerAfterId?: number | null;
+}
+
+export interface ProjectFile extends Project {
+	scene?: ProjectScene;
 }
 
 export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [] });
@@ -538,7 +556,60 @@ function readLinks(value: unknown): PointLink[] {
 	});
 }
 
-function migrateParameters(project: Project, existing: ProjectParameter[]): Project {
+function readSceneCamera(value: unknown): ModelCameraState {
+	const data = object(value);
+	const number = (entry: unknown): number => {
+		if (typeof entry !== 'number' || !Number.isFinite(entry)) throw new Error('Invalid saved camera.');
+		return entry;
+	};
+	const vector = (entry: unknown, length: number): number[] => {
+		if (!Array.isArray(entry) || entry.length !== length) throw new Error('Invalid saved camera.');
+		return entry.map(number);
+	};
+	const [px, py, pz] = vector(data.position, 3);
+	const [tx, ty, tz] = vector(data.target, 3);
+	const [cx, cy] = vector(data.center, 2);
+	const zoom = number(data.zoom), near = number(data.near), far = number(data.far);
+	if (zoom <= 0 || near < 0 || far <= near || Math.hypot(px - tx, py - ty, pz - tz) === 0) {
+		throw new Error('Invalid saved camera.');
+	}
+	const state = {
+		position: [px, py, pz] as Point3,
+		target: [tx, ty, tz] as Point3,
+		center: [cx, cy] as Coordinates,
+		zoom, near, far, framingPlaneZ: number(data.framingPlaneZ),
+	};
+	if (data.projection === 'perspective' && near > 0) return { ...state, projection: 'perspective' };
+	if (data.projection === 'orthographic') {
+		const halfHeight = number(data.halfHeight);
+		if (halfHeight > 0) return { ...state, projection: 'orthographic', halfHeight };
+	}
+	throw new Error('Invalid saved camera.');
+}
+
+function readProjectScene(value: unknown): ProjectScene | undefined {
+	if (value === undefined) return undefined;
+	const data = object(value);
+	const ids = (entry: unknown, readId: (value: unknown) => number): number[] => {
+		if (!Array.isArray(entry)) throw new Error('Invalid saved visibility.');
+		return [...new Set(entry.map(readId))];
+	};
+	const layer = (entry: unknown, readId: (value: unknown) => number): SavedVisibility => {
+		const { group, hidden } = object(entry);
+		if (typeof group !== 'boolean') throw new Error('Invalid saved visibility.');
+		return { group, hidden: ids(hidden, readId) };
+	};
+	const marker = data.timelineMarkerAfterId;
+	return {
+		camera: data.camera === undefined ? undefined : readSceneCamera(data.camera),
+		bodies: layer(data.bodies, readBodyId),
+		sketches: layer(data.sketches, id),
+		sketchVisibilityOverrides: ids(data.sketchVisibilityOverrides, id),
+		timelineMarkerAfterId: marker === null || marker === undefined ? marker : id(marker),
+	};
+}
+
+function migrateParameters(project: ProjectFile, existing: ProjectParameter[]): ProjectFile {
 	const local = project.sketches.map(sketch => {
 		const { parameters, ...snapshotWithoutParameters } = object(sketch.snapshot);
 		sketch.snapshot = snapshotWithoutParameters;
@@ -548,7 +619,7 @@ function migrateParameters(project: Project, existing: ProjectParameter[]): Proj
 	return project;
 }
 
-export function readProject(text: string, existingParameters: ProjectParameter[] = []): Project {
+export function readProject(text: string, existingParameters: ProjectParameter[] = []): ProjectFile {
 	const data = object(JSON.parse(text));
 	if (data.format !== 'mircad') throw new Error('This is not a MirCAD file.');
 	if (data.version === 1) {
@@ -1113,6 +1184,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		parameters: readParameters(data.parameters),
 		...(bodyNames ? { bodyNames } : {}),
 		...(bodyMaterials ? { bodyMaterials } : {}),
+		scene: readProjectScene(data.scene),
 	}, data.parameters === undefined ? existingParameters : []);
 }
 

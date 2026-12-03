@@ -1,10 +1,23 @@
 import { Box2, Box3, MathUtils, Matrix4, OrthographicCamera, PerspectiveCamera, Quaternion, Vector3, type BufferAttribute, type InterleavedBufferAttribute } from 'three';
-import { sketchPoint, type SketchPlane } from './modelProtocol';
-import type { ViewRect } from './sketchProtocol';
+import { sketchPoint, type Point3, type SketchPlane } from './modelProtocol';
+import type { Coordinates, ViewRect } from './sketchProtocol';
 
 export type CameraProjection = 'orthographic' | 'perspective';
 export type ViewportCamera = PerspectiveCamera | OrthographicCamera;
 export type FitPositions = BufferAttribute | InterleavedBufferAttribute;
+
+export type ModelCameraState = {
+	position: Point3;
+	target: Point3;
+	zoom: number;
+	near: number;
+	far: number;
+	framingPlaneZ: number;
+	center: Coordinates;
+} & (
+	| { projection: 'orthographic'; halfHeight: number }
+	| { projection: 'perspective' }
+);
 
 export interface SketchTransitionTarget {
 	id: number;

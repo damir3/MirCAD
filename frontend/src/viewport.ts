@@ -13,7 +13,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
-import { applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type SketchTransitionTarget, type ViewportCamera } from './camera';
+import { applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
@@ -2454,6 +2454,40 @@ export function createViewport(
 		scheduleHover();
 	}
 
+	function captureCamera(): ModelCameraState {
+		const { position, zoom, near, far } = camera;
+		const state = { position: position.toArray(), target: controls.target.toArray(), zoom, near, far, framingPlaneZ };
+		if (camera instanceof OrthographicCamera) {
+			const { left, right, top, bottom } = camera;
+			return { ...state, projection: 'orthographic', halfHeight: (top - bottom) / 2,
+				center: [(left + right) / 2, (top + bottom) / 2] };
+		}
+		const matrix = camera.projectionMatrix.elements;
+		return { ...state, projection: 'perspective', center: [matrix[8] / matrix[0], matrix[9] / matrix[5]] };
+	}
+
+	function restoreCamera(state: ModelCameraState): void {
+		cancelCameraAnimation();
+		const aspect = viewportAspect();
+		projection = state.projection;
+		camera = projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
+		camera.position.fromArray(state.position);
+		camera.zoom = state.zoom;
+		camera.near = state.near;
+		camera.far = state.far;
+		if (state.projection === 'orthographic') {
+			setOrthographicFrustum(orthographicCamera, aspect, state.halfHeight, ...state.center);
+		} else {
+			setPerspectiveFrustum(perspectiveCamera, aspect, ...state.center);
+		}
+		framingPlaneZ = state.framingPlaneZ;
+		controls.target.fromArray(state.target);
+		controls.object = camera;
+		controls.update();
+		render();
+		scheduleHover();
+	}
+
 	function resetCamera(): void {
 		cancelCameraAnimation();
 		const aspect = viewportAspect();
@@ -3432,5 +3466,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }
