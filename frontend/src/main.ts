@@ -27,6 +27,7 @@ import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionI
 	type PrimitiveTool } from './primitives';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
+import { ContextMenu, type ContextMenuEntry } from './contextMenu';
 import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type ConstructionViewportInput, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -305,7 +306,9 @@ const bodyMaterialSpecularValue = element<HTMLOutputElement>('body-material-spec
 const bodyMaterialIor = input('body-material-ior');
 const bodyMaterialIorValue = element<HTMLOutputElement>('body-material-ior-value');
 const bodyMaterialReset = button('body-material-reset');
+const timelineRollEnd = button('timeline-roll-end');
 const confirmDialog = new ConfirmDialog(modelShell);
+const treeContextMenu = new ContextMenu(modelShell);
 
 const constructionKinds = { plane: 'Plane', axis: 'Axis', point: 'Point' } as const;
 const constructionTools = Object.keys(constructionKinds) as ConstructionKind[];
@@ -604,6 +607,13 @@ let pullFrameKey = '';
 let pullFrameRequest = 0;
 let revolveAxis: AxisRef | undefined;
 let rolledBackFeatureId: number | undefined;
+/**
+ * Manual timeline rollback marker position:
+ * - `undefined`: at the end of the timeline (all features active).
+ * - `null`: rolled back before the first feature (0 active features).
+ * - `number`: rolled back immediately after the feature with this ID.
+ */
+let timelineMarkerAfterId: number | null | undefined;
 let activeRebuild: Promise<void> = Promise.resolve();
 let pickingAxis = false;
 let revolveOperationManual = false;
@@ -967,6 +977,7 @@ function updateHistoryButtons(): void {
 }
 
 function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore']): void {
+	treeContextMenu.close(false);
 	finishInlineRename(false, false);
 	materialEditBefore = undefined;
 	opening = { request: ++requestId, project: next, restore };
@@ -977,6 +988,7 @@ function beginOpen(next: Project, restore?: NonNullable<typeof opening>['restore
 }
 
 function showParameters(): void {
+	treeContextMenu.close(false);
 	if (editorReady && !opening && !confirmDialog.open) parametersDialog.show(project.parameters);
 }
 
@@ -1190,7 +1202,10 @@ function finishSketchEntry(initialView?: SketchViewport): void {
 
 function mode(value: 'model' | 'sketch', exitTarget?: SketchTransitionTarget): void {
 	const editing = value === 'sketch';
-	if (editing) finishInlineRename(true, false);
+	if (editing) {
+		treeContextMenu.close(false);
+		finishInlineRename(true, false);
+	}
 	const wasEditing = sketchMode === 'sketch';
 	pendingSketchEntry = undefined;
 	sketchMode = value;
@@ -1310,22 +1325,12 @@ function editSketch(): void {
 	if (!restore) void showProjection(sketch);
 }
 
-interface TreeEditAction {
-	id: string;
-	title: string;
-	ariaLabel: string;
-	disabled: boolean;
-	active?: boolean;
-	onClick: () => void;
-}
-
 type TreeTarget = ProjectItem;
 
 interface ActiveRename {
 	target: TreeTarget;
 	itemEl: HTMLElement;
 	mainBtn: HTMLButtonElement;
-	editBtn: HTMLButtonElement | null;
 	renameRow: HTMLDivElement;
 	input: HTMLInputElement;
 	settled: boolean;
@@ -1339,7 +1344,6 @@ function treeItem(
 	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 	active: boolean,
 	meta?: string,
-	edit?: TreeEditAction,
 ): { item: HTMLDivElement; main: HTMLButtonElement } {
 	const item = document.createElement('div');
 	item.className = 'tree-item';
@@ -1364,27 +1368,6 @@ function treeItem(
 		main.append(detail);
 	}
 	item.append(main);
-	if (edit) {
-		const editBtn = document.createElement('button');
-		editBtn.type = 'button';
-		editBtn.className = 'tree-edit';
-		editBtn.id = edit.id;
-		editBtn.title = edit.title;
-		editBtn.setAttribute('aria-label', edit.ariaLabel);
-		if (edit.active !== undefined) {
-			editBtn.classList.toggle('active', edit.active);
-			editBtn.setAttribute('aria-pressed', String(edit.active));
-		}
-		editBtn.innerHTML = mircadIcons.edit;
-		editBtn.disabled = edit.disabled;
-		editBtn.hidden = !active;
-		editBtn.onclick = event => {
-			event.stopPropagation();
-			edit.onClick();
-		};
-		editBtn.ondblclick = event => event.stopPropagation();
-		item.append(editBtn);
-	}
 	item.onclick = event => {
 		if (event.target === item && !main.hidden) main.click();
 	};
@@ -1424,39 +1407,111 @@ function visibleTreeRow(row: HTMLElement, kind: VisibilityGroup, id: number, nam
 	return wrapper;
 }
 
-function featureTreeRow(row: HTMLElement, feature: Feature, name: string, rolledBack = false): HTMLElement {
+function normalizeTimelineMarker(): void {
+	if (timelineMarkerAfterId === undefined) return;
+	if (!project.features.length) {
+		timelineMarkerAfterId = undefined;
+		return;
+	}
+	if (timelineMarkerAfterId === null) return;
+	const index = featureIndexById(timelineMarkerAfterId);
+	if (index < 0 || index >= project.features.length - 1) {
+		timelineMarkerAfterId = undefined;
+	}
+}
+
+function timelineActiveCount(): number {
+	if (timelineMarkerAfterId === undefined) return project.features.length;
+	if (timelineMarkerAfterId === null) return 0;
+	const index = featureIndexById(timelineMarkerAfterId);
+	return index >= 0 ? index + 1 : project.features.length;
+}
+
+function isTimelineRolledBack(): boolean {
+	return timelineActiveCount() < project.features.length;
+}
+
+function isFeatureRolledBackByMarker(featureId: number): boolean {
+	const activeCount = timelineActiveCount();
+	if (activeCount >= project.features.length) return false;
+	const index = featureIndexById(featureId);
+	return index >= activeCount;
+}
+
+function insertFeature(feature: Feature): void {
+	normalizeTimelineMarker();
+	const activeCount = timelineActiveCount();
+	if (activeCount < project.features.length) {
+		project.features.splice(activeCount, 0, feature);
+		timelineMarkerAfterId = feature.id;
+	} else {
+		project.features.push(feature);
+	}
+}
+
+function timelineStatusMessage(): string | undefined {
+	if (!isTimelineRolledBack()) return undefined;
+	const active = timelineActiveCount();
+	const total = project.features.length;
+	if (active <= 0) return `Timeline rolled back to start (0/${total}).`;
+	const anchor = project.features[active - 1];
+	return `Timeline rolled back to “${featureName(anchor, active - 1)}” (${active}/${total}).`;
+}
+
+function setTimelineMarkerCount(nextCount: number): void {
+	if (!editorReady || opening) return;
+	treeContextMenu.close(false);
+	finishInlineRename(true, false);
+	const total = project.features.length;
+	const clamped = Math.max(0, Math.min(total, nextCount));
+	const nextAfterId: number | null | undefined = clamped >= total ? undefined : clamped <= 0 ? null : project.features[clamped - 1].id;
+	if (nextAfterId === timelineMarkerAfterId && tool === 'select' && !currentUnion) return;
+	timelineMarkerAfterId = nextAfterId;
+	if (tool !== 'select' || currentUnion) {
+		profileRequestSeq++;
+		tool = 'select';
+		currentUnion = undefined;
+		extrudeFeatureId = undefined;
+		profileSelection = [];
+		selectedEdges = [];
+		sceneSelection = [];
+	}
+	const previousBuild = buildSequence;
+	updateInspector();
+	if (buildSequence === previousBuild) void rebuild();
+}
+
+function rollTimelineMarkerAfter(featureId: number): void {
+	const index = featureIndexById(featureId);
+	if (index < 0) return;
+	setTimelineMarkerCount(index + 1);
+}
+
+function toggleFeatureSuppression(feature: Feature): void {
+	if (opening) return;
+	const before = checkpoint();
+	feature.suppressed = feature.suppressed ? undefined : true;
+	blockedFeatures.delete(feature.id);
+	history.record(before);
+	if (tool === 'extrude') {
+		const target = extrusionTarget.value ? Number(extrusionTarget.value) : currentExtrusion()?.target;
+		setExtrusionTargets(extrusionTargets(), target);
+	}
+	if (tool === 'revolve') setRevolveTargets(revolveTarget.value ? Number(revolveTarget.value) : undefined);
+	if (tool === 'loft') setLoftTargets(loftTarget.value ? Number(loftTarget.value) : undefined);
+	if (tool === 'sweep') setSweepTargets(sweepTarget.value ? Number(sweepTarget.value) : undefined);
+	updateUnion();
+	updateInspector();
+	if (!isFeatureRolledBackByMarker(feature.id)) void rebuild();
+}
+
+function featureTreeRow(row: HTMLElement, feature: Feature, rolledBack = false): HTMLElement {
 	const wrapper = document.createElement('div');
 	wrapper.className = 'mircad-tree-row';
 	wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
 	wrapper.toggleAttribute('data-rolled-back', rolledBack);
 	wrapper.toggleAttribute('data-blocked', blockedFeatures.has(feature.id) || kernelBlockedFillets.includes(feature.id));
-	const control = document.createElement('button');
-	control.type = 'button';
-	control.className = 'tree-eye';
-	control.id = `suppress-feature-${feature.id}`;
-	control.innerHTML = feature.suppressed ? mircadIcons.resume : mircadIcons.pause;
-	control.title = `${feature.suppressed ? 'Enable' : 'Suppress'} ${name}`;
-	control.setAttribute('aria-label', control.title);
-	control.setAttribute('aria-pressed', String(feature.suppressed === true));
-	control.disabled = Boolean(opening);
-	control.onclick = () => {
-		if (opening) return;
-		const before = checkpoint();
-		feature.suppressed = feature.suppressed ? undefined : true;
-		blockedFeatures.delete(feature.id);
-		history.record(before);
-		if (tool === 'extrude') {
-			const target = extrusionTarget.value ? Number(extrusionTarget.value) : currentExtrusion()?.target;
-			setExtrusionTargets(extrusionTargets(), target);
-		}
-		if (tool === 'revolve') setRevolveTargets(revolveTarget.value ? Number(revolveTarget.value) : undefined);
-		if (tool === 'loft') setLoftTargets(loftTarget.value ? Number(loftTarget.value) : undefined);
-		if (tool === 'sweep') setSweepTargets(sweepTarget.value ? Number(sweepTarget.value) : undefined);
-		updateUnion();
-		updateInspector();
-		void rebuild();
-	};
-	wrapper.append(row, control);
+	wrapper.append(row);
 	return wrapper;
 }
 
@@ -1515,6 +1570,10 @@ function featureEditing(feature: Feature): boolean {
 
 function editFeature(feature: Feature): void {
 	if (!editorReady || opening) return;
+	if (isFeatureRolledBackByMarker(feature.id)) {
+		show('Roll the timeline marker past this feature to edit it.');
+		return;
+	}
 	if (feature.kind === 'extrusion') {
 		if (tool === 'extrude' && extrudeFeatureId === feature.id) return;
 		void editExtrusionFeature(feature);
@@ -1924,14 +1983,7 @@ function updateConstructionTree(): void {
 		const spec = constructionModes[entry.mode];
 		const target: TreeTarget = { kind: 'construction', id: entry.id };
 		const { item, main } = treeItem(entry.name, spec.kind, selectedConstructionId === entry.id,
-			resolver.item(entry.id) ? undefined : 'Missing reference', {
-				id: `edit-construction-${entry.id}`,
-				title: 'Edit construction',
-				ariaLabel: `Edit ${entry.name}`,
-				disabled: !editorReady || Boolean(opening),
-				active: constructionDraft?.id === entry.id && tool === 'construct',
-				onClick: () => editTreeTarget(target),
-			});
+			resolver.item(entry.id) ? undefined : 'Missing reference');
 		main.id = `construction-item-${entry.id}`;
 		main.dataset.construction = String(entry.id);
 		main.title = entry.name;
@@ -1974,10 +2026,10 @@ function refreshBodyLabels(bodyId: number): void {
 	updateUnion();
 	syncCombine();
 	syncBodyMaterialPanel();
-	project.features.forEach((feature, index) => {
+	project.features.forEach(feature => {
 		if ((feature.kind !== 'union' && feature.kind !== 'combine') || feature.target !== bodyId) return;
 		if (feature.suppressed || blockedFeatures.has(feature.id)) return;
-		const meta = tree.children[index]?.querySelector<HTMLElement>('.tree-meta');
+		const meta = tree.querySelector<HTMLElement>(`[data-feature="${feature.id}"] .tree-meta`);
 		if (meta) meta.textContent = bodyName(bodyId);
 	});
 }
@@ -2036,14 +2088,11 @@ function applyRename(target: TreeTarget, rawName: string): void {
 function attachRenameSession(session: ActiveRename, mainBtn: HTMLButtonElement): void {
 	const itemEl = mainBtn.closest<HTMLElement>('.tree-item');
 	if (!itemEl) return;
-	const editBtn = itemEl.querySelector<HTMLButtonElement>('.tree-edit');
 	const iconClone = mainBtn.querySelector('.tree-icon')?.cloneNode(true);
 	session.renameRow.replaceChildren(...(iconClone ? [iconClone, session.input] : [session.input]));
 	session.itemEl = itemEl;
 	session.mainBtn = mainBtn;
-	session.editBtn = editBtn;
 	mainBtn.hidden = true;
-	if (editBtn) editBtn.hidden = true;
 	itemEl.classList.add('is-renaming');
 	itemEl.append(session.renameRow);
 }
@@ -2061,21 +2110,10 @@ function finishInlineRename(commit: boolean, restoreFocus: boolean): void {
 		const nameEl = session.mainBtn.querySelector<HTMLElement>('.tree-name');
 		if (nameEl) nameEl.textContent = label;
 		session.mainBtn.hidden = false;
-		if (session.editBtn) {
-			session.editBtn.setAttribute('aria-label', `Edit ${label}`);
-			session.editBtn.hidden = !targetSelected(session.target);
-		}
 		const group = treeVisibilityGroups[session.target.kind];
 		if (group) {
 			const eye = document.getElementById(`${group}-visibility-${session.target.id}`) as HTMLButtonElement | null;
 			if (eye) setEye(eye, label, !visibility[group].hidden.has(session.target.id));
-		} else {
-			const feature = project.features.find(entry => entry.id === session.target.id);
-			const suppress = document.getElementById(`suppress-feature-${session.target.id}`) as HTMLButtonElement | null;
-			if (feature && suppress) {
-				suppress.title = `${feature.suppressed ? 'Enable' : 'Suppress'} ${label}`;
-				suppress.setAttribute('aria-label', suppress.title);
-			}
 		}
 	}
 	if (restoreFocus) {
@@ -2158,8 +2196,20 @@ function requestDeletion(target: TreeTarget): boolean {
 
 function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 	const before = checkpoint();
+	if (typeof timelineMarkerAfterId === 'number' && deletion.features.has(timelineMarkerAfterId)) {
+		const markerIndex = featureIndexById(timelineMarkerAfterId);
+		let previousId: number | null = null;
+		for (let i = markerIndex - 1; i >= 0; i--) {
+			if (!deletion.features.has(project.features[i].id)) {
+				previousId = project.features[i].id;
+				break;
+			}
+		}
+		timelineMarkerAfterId = previousId;
+	}
 	project.sketches = project.sketches.filter(sketch => !deletion.sketches.has(sketch.id));
 	project.features = project.features.filter(feature => !deletion.features.has(feature.id));
+	normalizeTimelineMarker();
 	project.construction = project.construction.filter(entry => !deletion.construction.has(entry.id));
 	for (const id of deletion.construction) visibility.construction.hidden.delete(id);
 	for (const id of deletion.sketches) {
@@ -2262,7 +2312,8 @@ function selectTreeTarget(target: TreeTarget): void {
 		profileRequestSeq++;
 		tool = 'select';
 		selectConstruction(entry.id);
-		updateInspector();
+		// Keep the button attached so the browser can dispatch a double click on it.
+		updateInspector(false);
 		return;
 	}
 	if (target.kind === 'sketch' && tool === 'construct' && constructionDraft && constructionModes[constructionDraft.mode].pick === 'plane') {
@@ -2276,7 +2327,8 @@ function selectTreeTarget(target: TreeTarget): void {
 		return;
 	}
 	if (target.kind === 'sketch') {
-		chooseSketch(target.id, 'all');
+		// Keep the button attached so the browser can dispatch a double click on it.
+		chooseSketch(target.id, 'all', undefined, false);
 		return;
 	}
 	const feature = project.features.find(entry => entry.id === target.id);
@@ -2358,13 +2410,188 @@ function moveTreeSelection(direction: 'up' | 'down' | 'first' | 'last'): boolean
 	return true;
 }
 
+function openTreeContextMenu(
+	target: TreeTarget,
+	x: number,
+	y: number,
+	options?: { anchorEl?: HTMLElement | null; highlightEl?: HTMLElement | null; focusFirst?: boolean },
+): void {
+	if (!editorReady || opening || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open) return;
+	finishInlineRename(true, false);
+	const name = targetCurrentName(target);
+	if (name === undefined) return;
+	const items: ContextMenuEntry[] = [];
+	if (target.kind === 'feature') {
+		const feature = project.features.find(entry => entry.id === target.id);
+		if (!feature) return;
+		const index = featureIndexById(feature.id);
+		const rolledBack = isFeatureRolledBackByMarker(feature.id);
+		const alreadyAtMarker = index + 1 === timelineActiveCount();
+		items.push(
+			{
+				kind: 'action',
+				id: 'edit',
+				label: 'Edit',
+				icon: mircadIcons.edit,
+				shortcut: 'Enter',
+				disabled: rolledBack,
+				title: rolledBack ? 'Roll timeline marker past this feature to edit' : undefined,
+				onSelect: () => editTreeTarget(target),
+			},
+			{
+				kind: 'action',
+				id: 'rename',
+				label: 'Rename',
+				icon: mircadIcons.rename,
+				shortcut: 'F2',
+				onSelect: () => startInlineRename(target),
+			},
+			{
+				kind: 'action',
+				id: 'suppress',
+				label: feature.suppressed ? 'Unsuppress' : 'Suppress',
+				icon: feature.suppressed ? mircadIcons.resume : mircadIcons.pause,
+				onSelect: () => toggleFeatureSuppression(feature),
+			},
+			{
+				kind: 'action',
+				id: 'roll-timeline-marker',
+				label: 'Roll timeline marker here',
+				icon: mircadIcons.timelineMarker,
+				disabled: alreadyAtMarker,
+				title: alreadyAtMarker ? 'Timeline marker is already here' : undefined,
+				onSelect: () => rollTimelineMarkerAfter(feature.id),
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'action',
+				id: 'delete',
+				label: 'Delete',
+				icon: mircadIcons.remove,
+				shortcut: 'Del',
+				tone: 'danger',
+				onSelect: () => requestDeletion(target),
+			},
+		);
+	} else if (target.kind === 'sketch') {
+		const sketch = project.sketches.find(entry => entry.id === target.id);
+		if (!sketch) return;
+		items.push(
+			{
+				kind: 'action',
+				id: 'edit',
+				label: 'Edit',
+				icon: mircadIcons.edit,
+				shortcut: 'Enter',
+				disabled: sketch.snapshot === undefined,
+				onSelect: () => editTreeTarget(target),
+			},
+			{
+				kind: 'action',
+				id: 'rename',
+				label: 'Rename',
+				icon: mircadIcons.rename,
+				shortcut: 'F2',
+				onSelect: () => startInlineRename(target),
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'action',
+				id: 'delete',
+				label: 'Delete',
+				icon: mircadIcons.remove,
+				shortcut: 'Del',
+				tone: 'danger',
+				onSelect: () => requestDeletion(target),
+			},
+		);
+	} else if (target.kind === 'construction') {
+		items.push(
+			{
+				kind: 'action',
+				id: 'edit',
+				label: 'Edit',
+				icon: mircadIcons.edit,
+				shortcut: 'Enter',
+				onSelect: () => editTreeTarget(target),
+			},
+			{
+				kind: 'action',
+				id: 'rename',
+				label: 'Rename',
+				icon: mircadIcons.rename,
+				shortcut: 'F2',
+				onSelect: () => startInlineRename(target),
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'action',
+				id: 'delete',
+				label: 'Delete',
+				icon: mircadIcons.remove,
+				shortcut: 'Del',
+				tone: 'danger',
+				onSelect: () => requestDeletion(target),
+			},
+		);
+	} else {
+		items.push(
+			{
+				kind: 'action',
+				id: 'rename',
+				label: 'Rename',
+				icon: mircadIcons.rename,
+				shortcut: 'F2',
+				onSelect: () => startInlineRename(target),
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'action',
+				id: 'delete',
+				label: 'Delete',
+				icon: mircadIcons.remove,
+				shortcut: 'Del',
+				tone: 'danger',
+				onSelect: () => requestDeletion(target),
+			},
+		);
+	}
+	const anchorEl = options?.anchorEl ?? findTargetButton(target);
+	const highlightEl = options?.highlightEl ?? anchorEl?.closest<HTMLElement>('.mircad-tree-row') ?? null;
+	treeContextMenu.open({
+		x,
+		y,
+		items,
+		label: `${name} actions`,
+		anchorEl,
+		highlightEl,
+		focusFirst: options?.focusFirst,
+	});
+}
+
 function handleTreeKeydown(event: KeyboardEvent): boolean {
 	if (opening || activeRename) return false;
 	const targetEl = event.target instanceof Element ? event.target : null;
+	if (targetEl?.closest('.mircad-timeline-marker')) return false;
 	const inTreePane = Boolean(targetEl && sidebarTreePane.contains(targetEl));
 	const onTreeRowButton = Boolean(targetEl?.closest('.tree-item-button'));
-	const onTreeAuxButton = inTreePane && Boolean(targetEl?.closest('.tree-eye, .tree-edit'));
+	const onTreeAuxButton = inTreePane && Boolean(targetEl?.closest('.tree-eye, .tree-timeline-reset'));
 	const onInteractiveOutside = !inTreePane && Boolean(targetEl?.closest('button, a, [role="separator"]'));
+
+	if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+		const target = (inTreePane ? treeTargetFromElement(targetEl) : undefined) ?? (inTreePane ? selectedTreeTarget() : undefined);
+		if (!target) return false;
+		const anchor = findTargetButton(target);
+		const rect = anchor?.getBoundingClientRect();
+		if (!rect) return false;
+		event.preventDefault();
+		openTreeContextMenu(target, rect.left + Math.min(rect.width - 12, 24), rect.bottom + 4, {
+			anchorEl: anchor,
+			highlightEl: anchor?.closest<HTMLElement>('.mircad-tree-row') ?? null,
+			focusFirst: true,
+		});
+		return true;
+	}
 
 	if (event.key === 'Delete' || event.key === 'Backspace') {
 		if (event.repeat || event.isComposing || (!inTreePane && (onInteractiveOutside || tool !== 'select'))) return false;
@@ -2428,6 +2655,7 @@ function handleTreeKeydown(event: KeyboardEvent): boolean {
 
 function startInlineRename(target = resolveRenameTarget()): void {
 	if (opening || activeRename || !target) return;
+	treeContextMenu.close(false);
 	const current = targetCurrentName(target);
 	const mainBtn = findTargetButton(target);
 	const itemEl = mainBtn?.closest<HTMLElement>('.tree-item');
@@ -2448,7 +2676,6 @@ function startInlineRename(target = resolveRenameTarget()): void {
 		target,
 		itemEl,
 		mainBtn,
-		editBtn: itemEl.querySelector<HTMLButtonElement>('.tree-edit'),
 		renameRow,
 		input: field,
 		settled: false,
@@ -2518,43 +2745,47 @@ function updateTree(rebuildFeatures = true): void {
 			main.onclick = () => selectTreeTarget({ kind: 'body', id: body.id });
 			return visibleTreeRow(item, 'bodies', body.id, name);
 		}));
-		sketchTree.replaceChildren(...project.sketches.map(sketch => {
-			const plane = sketch.plane ?? defaultPlane;
-			const placement = sketch.support ? 'Face' : 'axis' in plane
-				? plane.offset ? `${plane.axis} · ${number.format(plane.offset)} mm` : plane.axis
-				: 'Plane';
-			const selected = sketch.id === selectedSketch();
-			const { item, main } = treeItem(sketch.name, 'sketch', selected, placement, {
-				id: `edit-sketch-${sketch.id}`,
-				title: 'Edit sketch',
-				ariaLabel: `Edit ${sketch.name}`,
-				disabled: !editorReady || sketch.snapshot === undefined || Boolean(opening),
-				onClick: () => {
-					if (currentId !== sketch.id) chooseSketch(sketch.id, 'all');
-					editSketch();
-				},
-			});
-			main.id = `sketch-item-${sketch.id}`;
-			main.dataset.sketch = String(sketch.id);
-			main.onclick = () => selectTreeTarget({ kind: 'sketch', id: sketch.id });
-			return visibleTreeRow(item, 'sketches', sketch.id, sketch.name);
-		}));
-		updateConstructionTree();
+		const canReuseSketches = !rebuildFeatures && sketchTree.children.length === project.sketches.length
+			&& project.sketches.every(sketch => sketchTree.querySelector(`[data-sketch="${sketch.id}"]`) !== null);
+		if (canReuseSketches) {
+			const selectedId = selectedSketch();
+			for (const sketch of project.sketches) {
+				const item = sketchTree.querySelector<HTMLElement>(`[data-sketch="${sketch.id}"]`)?.closest<HTMLElement>('.tree-item');
+				item?.classList.toggle('selected', sketch.id === selectedId);
+			}
+		} else {
+			sketchTree.replaceChildren(...project.sketches.map(sketch => {
+				const plane = sketch.plane ?? defaultPlane;
+				const placement = sketch.support ? 'Face' : 'axis' in plane
+					? plane.offset ? `${plane.axis} · ${number.format(plane.offset)} mm` : plane.axis
+					: 'Plane';
+				const selected = sketch.id === selectedSketch();
+				const { item, main } = treeItem(sketch.name, 'sketch', selected, placement);
+				main.id = `sketch-item-${sketch.id}`;
+				main.dataset.sketch = String(sketch.id);
+				main.onclick = () => selectTreeTarget({ kind: 'sketch', id: sketch.id });
+				return visibleTreeRow(item, 'sketches', sketch.id, sketch.name);
+			}));
+		}
+		const canReuseConstruction = !rebuildFeatures && constructionTree.children.length === project.construction.length
+			&& project.construction.every(entry => constructionTree.querySelector(`[data-construction="${entry.id}"]`) !== null);
+		if (canReuseConstruction) {
+			constructionTreeSection.hidden = !project.construction.length;
+			setEye(constructionVisibility, 'construction', visibility.construction.group);
+			for (const entry of project.construction) {
+				const item = constructionTree.querySelector<HTMLElement>(`[data-construction="${entry.id}"]`)?.closest<HTMLElement>('.tree-item');
+				item?.classList.toggle('selected', selectedConstructionId === entry.id);
+			}
+		} else {
+			updateConstructionTree();
+		}
 		if (rebuildFeatures) {
 			updateFeatureTree();
 		} else {
-			for (const [index, feature] of project.features.entries()) {
-				const item = tree.children[index]?.firstElementChild;
+			for (const feature of project.features) {
+				const item = tree.querySelector<HTMLElement>(`[data-feature="${feature.id}"]`)?.closest<HTMLElement>('.tree-item');
 				const selected = featureSelected(feature);
 				item?.classList.toggle('selected', selected);
-				const editBtn = item?.querySelector<HTMLButtonElement>('.tree-edit');
-				if (editBtn) {
-					const editing = featureEditing(feature);
-					editBtn.hidden = !selected || item?.classList.contains('is-renaming') === true;
-					editBtn.disabled = !editorReady || Boolean(opening);
-					editBtn.classList.toggle('active', editing);
-					editBtn.setAttribute('aria-pressed', String(editing));
-				}
 			}
 		}
 		if (activeRename && !activeRename.settled) {
@@ -2569,7 +2800,7 @@ function updateTree(rebuildFeatures = true): void {
 				activeRename.settled = true;
 				activeRename = undefined;
 			}
-		} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|suppress-feature-|edit-sketch-|edit-feature-|body-item-|sketch-item-|feature-item-|construction-item-|edit-construction-)/.test(focus)) {
+		} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|body-item-|sketch-item-|feature-item-|construction-item-|timeline-marker$|timeline-roll-end$)/.test(focus)) {
 			const target = document.getElementById(focus) as HTMLElement | null;
 			if (target && !target.hidden) target.focus({ preventScroll: true });
 		}
@@ -2578,39 +2809,204 @@ function updateTree(rebuildFeatures = true): void {
 	}
 }
 
+function createTimelineMarkerElement(markerCount: number, total: number): HTMLDivElement {
+	const rolledBack = markerCount < total;
+	const marker = document.createElement('div');
+	marker.id = 'timeline-marker';
+	marker.className = 'mircad-timeline-marker';
+	marker.setAttribute('role', 'slider');
+	marker.setAttribute('aria-orientation', 'vertical');
+	marker.setAttribute('aria-label', 'Timeline rollback marker');
+	marker.setAttribute('aria-valuemin', '0');
+	marker.setAttribute('aria-valuemax', String(total));
+	marker.setAttribute('aria-valuenow', String(markerCount));
+	marker.tabIndex = 0;
+	marker.toggleAttribute('data-rolled-back', rolledBack);
+	marker.title = rolledBack
+		? 'Drag to move timeline marker · Double-click to roll to end'
+		: 'Drag up to roll back timeline';
+
+	let drag: {
+		pointerId: number;
+		rows: HTMLElement[];
+		midpoints: number[];
+		slotY: number[];
+		markerCenterY: number;
+		initialCount: number;
+		previewCount: number;
+		moved: boolean;
+	} | undefined;
+
+	const placePreview = (slot: number) => {
+		if (!drag) return;
+		drag.previewCount = slot;
+		const offsetY = Math.round(drag.slotY[slot] - drag.markerCenterY);
+		marker.style.transform = offsetY ? `translateY(${offsetY}px)` : '';
+		marker.toggleAttribute('data-rolled-back', slot < drag.rows.length);
+		marker.setAttribute('aria-valuenow', String(slot));
+		const editIdx = editingFeatureIndex();
+		drag.rows.forEach((row, index) => {
+			row.toggleAttribute('data-rolled-back', (editIdx >= 0 && index > editIdx) || index >= slot);
+		});
+	};
+
+	const onWindowPointerMove = (event: PointerEvent) => {
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		let slot = 0;
+		while (slot < drag.midpoints.length && event.clientY > drag.midpoints[slot]) slot++;
+		if (slot !== drag.previewCount) {
+			drag.moved = true;
+			placePreview(slot);
+		}
+	};
+
+	const finishDrag = (commit: boolean, pointerId?: number) => {
+		if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
+		const state = drag;
+		drag = undefined;
+		window.removeEventListener('pointermove', onWindowPointerMove);
+		window.removeEventListener('pointerup', onWindowPointerUp);
+		window.removeEventListener('pointercancel', onWindowPointerCancel);
+		window.removeEventListener('blur', onWindowBlur);
+		marker.style.transform = '';
+		marker.classList.remove('is-dragging');
+		tree.classList.remove('is-dragging-timeline');
+		if (marker.hasPointerCapture(state.pointerId)) {
+			try {
+				marker.releasePointerCapture(state.pointerId);
+			} catch {
+				// Ignore if capture was already released.
+			}
+		}
+		if (commit && state.moved && state.previewCount !== state.initialCount) {
+			setTimelineMarkerCount(state.previewCount);
+		} else if (state.moved) {
+			updateFeatureTree();
+		}
+	};
+
+	const onWindowPointerUp = (event: PointerEvent) => finishDrag(true, event.pointerId);
+	const onWindowPointerCancel = (event: PointerEvent) => finishDrag(false, event.pointerId);
+	const onWindowBlur = () => finishDrag(false);
+
+	marker.addEventListener('pointerdown', event => {
+		if (event.button !== 0 || !editorReady || opening) return;
+		const rows = Array.from(tree.querySelectorAll<HTMLElement>('.mircad-tree-row'));
+		if (!rows.length) return;
+		event.preventDefault();
+		treeContextMenu.close(false);
+		const rowRects = rows.map(row => row.getBoundingClientRect());
+		const markerRect = marker.getBoundingClientRect();
+		const markerCenterY = markerRect.top + markerRect.height / 2;
+		const midpoints = rowRects.map(rect => rect.top + rect.height / 2);
+		const slotY: number[] = [];
+		for (let i = 0; i <= rowRects.length; i++) {
+			if (i === markerCount) slotY.push(markerCenterY);
+			else if (i === 0) slotY.push(rowRects[0].top);
+			else if (i === rowRects.length) slotY.push(rowRects[rowRects.length - 1].bottom);
+			else slotY.push((rowRects[i - 1].bottom + rowRects[i].top) / 2);
+		}
+		drag = {
+			pointerId: event.pointerId,
+			rows,
+			midpoints,
+			slotY,
+			markerCenterY,
+			initialCount: markerCount,
+			previewCount: markerCount,
+			moved: false,
+		};
+		try {
+			marker.setPointerCapture(event.pointerId);
+		} catch {
+			// Window listeners handle tracking even without pointer capture.
+		}
+		marker.classList.add('is-dragging');
+		tree.classList.add('is-dragging-timeline');
+		window.addEventListener('pointermove', onWindowPointerMove);
+		window.addEventListener('pointerup', onWindowPointerUp);
+		window.addEventListener('pointercancel', onWindowPointerCancel);
+		window.addEventListener('blur', onWindowBlur);
+	});
+
+	marker.addEventListener('lostpointercapture', event => finishDrag(true, event.pointerId));
+	marker.addEventListener('dblclick', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		if (isTimelineRolledBack()) setTimelineMarkerCount(project.features.length);
+	});
+	marker.addEventListener('keydown', event => {
+		if (!editorReady || opening) return;
+		if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			event.stopPropagation();
+			setTimelineMarkerCount(markerCount - 1);
+		} else if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			event.stopPropagation();
+			setTimelineMarkerCount(markerCount + 1);
+		} else if (event.key === 'Home') {
+			event.preventDefault();
+			event.stopPropagation();
+			setTimelineMarkerCount(0);
+		} else if (event.key === 'End') {
+			event.preventDefault();
+			event.stopPropagation();
+			setTimelineMarkerCount(total);
+		}
+	});
+	marker.addEventListener('contextmenu', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		if (!isTimelineRolledBack() || !editorReady || opening) return;
+		treeContextMenu.open({
+			x: event.clientX,
+			y: event.clientY,
+			label: 'Timeline marker actions',
+			anchorEl: marker,
+			items: [{
+				kind: 'action',
+				id: 'roll-to-end',
+				label: 'Roll timeline marker to end',
+				icon: mircadIcons.timelineMarker,
+				onSelect: () => setTimelineMarkerCount(project.features.length),
+			}],
+		});
+	});
+	return marker;
+}
+
 function updateFeatureTree(): void {
+	normalizeTimelineMarker();
+	tree.classList.remove('is-dragging-timeline');
 	const rows: HTMLElement[] = [];
-	const rollbackIndex = editingFeatureIndex();
+	const editIndex = editingFeatureIndex();
+	const markerCount = timelineActiveCount();
+	const total = project.features.length;
+	const rolledBackByMarker = markerCount < total;
+	timelineRollEnd.hidden = !rolledBackByMarker;
+	timelineRollEnd.disabled = !editorReady || Boolean(opening);
 	project.features.forEach((saved, index) => {
 		const feature = resolveFeature(saved, parameterValues).feature;
 		const label = featureName(saved, index);
 		const selected = featureSelected(saved);
-		const editing = featureEditing(saved);
 		const blocked = blockedFeatures.get(feature.id)
 			?? (kernelBlockedFillets.includes(feature.id)
 				? (feature.kind === 'chamfer' ? missingChamferEdge : feature.kind === 'pull' ? missingPullFace : feature.kind === 'shell' ? missingShellFace : feature.kind === 'draft' ? missingDraftFace : feature.kind === 'move' ? missingMoveFace : missingFilletEdge)
 				: undefined);
 		const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
-		const editAction: TreeEditAction = {
-			id: `edit-feature-${feature.id}`,
-			title: 'Edit feature',
-			ariaLabel: `Edit ${label}`,
-			disabled: !editorReady || Boolean(opening),
-			active: editing,
-			onClick: () => editFeature(saved),
-		};
 		let entry: { item: HTMLDivElement; main: HTMLButtonElement };
 		if (feature.kind === 'union' || feature.kind === 'combine') {
-			entry = treeItem(label, 'combine', selected, status ?? bodyName(feature.target), editAction);
+			entry = treeItem(label, 'combine', selected, status ?? bodyName(feature.target));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'fillet') {
-			entry = treeItem(label, 'fillet', selected, status ?? filletDetail(feature.parameters), editAction);
+			entry = treeItem(label, 'fillet', selected, status ?? filletDetail(feature.parameters));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'chamfer') {
-			entry = treeItem(label, 'chamfer', selected, status ?? chamferDetail(feature.parameters), editAction);
+			entry = treeItem(label, 'chamfer', selected, status ?? chamferDetail(feature.parameters));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'draft') {
-			entry = treeItem(label, 'draft', selected, status ?? `${number.format(feature.angle)}°`, editAction);
+			entry = treeItem(label, 'draft', selected, status ?? `${number.format(feature.angle)}°`);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'move') {
 			const dist = Math.hypot(...feature.translation);
@@ -2619,43 +3015,47 @@ function updateFeatureTree(): void {
 			if (dist >= 1e-6) parts.push(`${number.format(dist)} mm`);
 			if (maxRot >= 1e-6) parts.push(`${number.format(maxRot)}°`);
 			if (feature.createCopy) parts.push('Copy');
-			entry = treeItem(label, 'move', selected, status ?? (parts.join(' · ') || undefined), editAction);
+			entry = treeItem(label, 'move', selected, status ?? (parts.join(' · ') || undefined));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'remove') {
-			entry = treeItem(label, 'remove', selected, status ?? removeSelectionLabel(feature.selection), editAction);
+			entry = treeItem(label, 'remove', selected, status ?? removeSelectionLabel(feature.selection));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'shell') {
 			const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
 				+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
-			entry = treeItem(label, 'shell', selected, status ?? `${number.format(thickness)} mm`, editAction);
+			entry = treeItem(label, 'shell', selected, status ?? `${number.format(thickness)} mm`);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'pull') {
-			entry = treeItem(label, 'pull', selected, status ?? `${number.format(feature.distance)} mm`, editAction);
+			entry = treeItem(label, 'pull', selected, status ?? `${number.format(feature.distance)} mm`);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'revolution') {
 			const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
-			entry = treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`), editAction);
+			entry = treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${number.format(sweep)}°`));
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'loft') {
 			const detail = `${feature.sources.length} profiles`;
-			entry = treeItem(label, 'loft', selected, status ?? detail, editAction);
+			entry = treeItem(label, 'loft', selected, status ?? detail);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
-			entry = treeItem(label, primitiveKind(feature), selected, status, editAction);
+			entry = treeItem(label, primitiveKind(feature), selected, status);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'sweep') {
-			entry = treeItem(label, 'sweep', selected, status, editAction);
+			entry = treeItem(label, 'sweep', selected, status);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else {
 			const detail = feature.taperAngle ? `${number.format(feature.depth)} mm · ${number.format(feature.taperAngle)}°` : `${number.format(feature.depth)} mm`;
-			entry = treeItem(label, 'extrude', selected, status ?? detail, editAction);
+			entry = treeItem(label, 'extrude', selected, status ?? detail);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		}
 		entry.main.id = `feature-item-${feature.id}`;
 		entry.main.dataset.feature = String(feature.id);
 		if (blocked) entry.main.title = blocked;
-		rows.push(featureTreeRow(entry.item, saved, label, rollbackIndex >= 0 && index > rollbackIndex));
+		const rowRolledBack = (editIndex >= 0 && index > editIndex) || index >= markerCount;
+		rows.push(featureTreeRow(entry.item, saved, rowRolledBack));
 	});
+	if (total > 0) {
+		rows.splice(markerCount, 0, createTimelineMarkerElement(markerCount, total));
+	}
 	tree.replaceChildren(...rows);
 }
 
@@ -2914,8 +3314,8 @@ function profileSteps(): ModelStep[] {
 
 function canReferenceProfileFeature(featureId: number): boolean {
 	const idx = featureIndexById(profileFeatureId());
-	if (idx < 0) return true;
-	return project.features.slice(0, idx).some(f => f.id === featureId);
+	const limit = idx < 0 ? timelineActiveCount() : idx;
+	return project.features.slice(0, limit).some(f => f.id === featureId);
 }
 
 function setDefaultsForFirstExtrudePick(preferredBodyId: number | undefined): void {
@@ -3235,7 +3635,7 @@ function applyCombine(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (existing) project.features[project.features.indexOf(existing)] = feature;
-		else project.features.push(feature);
+		else insertFeature(feature);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -3269,7 +3669,7 @@ function revolveParameters() {
 
 function setRevolveTargets(preferred?: number | null): void {
 	const index = featureIndexById(revolveFeatureId);
-	const candidates = bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	const candidates = bodyIdsBefore(project, index < 0 ? timelineActiveCount() : index, splitBodiesByFeature);
 	for (const option of Array.from(revolveOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
 	if (!candidates.length) revolveOperation.value = 'new';
 	bodyOptions(revolveTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -3587,7 +3987,7 @@ function applyRevolve(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (feature) project.features[project.features.indexOf(feature)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -3602,7 +4002,7 @@ function applyRevolve(): void {
 
 function setLoftTargets(preferred?: number | null): void {
 	const index = featureIndexById(loftFeatureId);
-	const candidates = bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	const candidates = bodyIdsBefore(project, index < 0 ? timelineActiveCount() : index, splitBodiesByFeature);
 	for (const option of Array.from(loftOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
 	if (!candidates.length) loftOperation.value = 'new';
 	bodyOptions(loftTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -3887,7 +4287,7 @@ function applyLoft(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (feature) project.features[project.features.indexOf(feature)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -3959,7 +4359,7 @@ function cancelPrimitive(): void {
 
 function setPrimitiveTargets(preferred?: number): void {
 	const index = featureIndexById(primitiveDraft?.feature?.id);
-	const ids = bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	const ids = bodyIdsBefore(project, index < 0 ? timelineActiveCount() : index, splitBodiesByFeature);
 	for (const option of Array.from(primitiveOperation.options)) option.disabled = option.value !== 'new' && !ids.length;
 	bodyOptions(primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
 }
@@ -4249,7 +4649,7 @@ async function applyPrimitive(): Promise<void> {
 		if (changed) {
 			const before = checkpoint();
 			if (previous) project.features[index] = feature;
-			else project.features.push(feature);
+			else insertFeature(feature);
 			history.record(before);
 		}
 		const rolledBack = rolledBackFeatureId !== undefined;
@@ -4301,7 +4701,7 @@ function collectWorldSketchCurves(
 
 function setSweepTargets(preferred?: number | null): void {
 	const index = featureIndexById(sweepFeatureId);
-	const candidates = bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	const candidates = bodyIdsBefore(project, index < 0 ? timelineActiveCount() : index, splitBodiesByFeature);
 	for (const option of Array.from(sweepOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
 	if (!candidates.length) sweepOperation.value = 'new';
 	bodyOptions(sweepTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -4588,7 +4988,7 @@ function applySweep(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (feature) project.features[project.features.indexOf(feature)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -4792,7 +5192,7 @@ function applyFillet(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -4969,7 +5369,7 @@ function applyChamfer(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -5096,7 +5496,7 @@ async function applyRemove(): Promise<void> {
 		if (edit !== removeEdit || sequence !== buildSequence || !removeBaseReady(edit)) return;
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -5242,7 +5642,7 @@ function applyPull(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -5426,7 +5826,7 @@ function applyShell(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -5634,7 +6034,7 @@ function applyDraft(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -6175,7 +6575,7 @@ function applyMove(): void {
 	if (changed) {
 		const before = checkpoint();
 		if (previous) project.features[project.features.indexOf(previous)] = updated;
-		else project.features.push(updated);
+		else insertFeature(updated);
 		history.record(before);
 	}
 	const wasRolledBack = rolledBackFeatureId !== undefined;
@@ -6273,7 +6673,7 @@ function updateExtrudeButton(): void {
 
 function extrusionTargets(): number[] {
 	const index = featureIndexById(extrudeFeatureId);
-	return bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	return bodyIdsBefore(project, index < 0 ? timelineActiveCount() : index, splitBodiesByFeature);
 }
 
 function setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
@@ -6400,7 +6800,7 @@ async function loadProfileSelection(feature: ExtrusionFeature | RevolutionFeatur
 	updateInspector();
 }
 
-function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string): void {
+function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string, rebuildTree = true): void {
 	selectedConstructionId = undefined;
 	profileRequestSeq++;
 	selectedEdges = [];
@@ -6413,7 +6813,7 @@ function chooseSketch(id: number | undefined, regions?: SketchRegionSelection, l
 	profileSelection = [];
 	tool = 'select';
 	sceneSelection = [];
-	updateInspector();
+	updateInspector(rebuildTree);
 }
 
 async function updateDraftProjection(): Promise<void> {
@@ -6483,6 +6883,10 @@ async function rebuild(appended?: Feature): Promise<void> {
 	const editIndex = featureIndexById(editId);
 	const rollingBack = editIndex >= 0;
 	rolledBackFeatureId = rollingBack ? editId : undefined;
+	normalizeTimelineMarker();
+	const markerCount = timelineActiveCount();
+	const markerRolledBack = markerCount < project.features.length;
+	const targetCount = rollingBack ? Math.min(editIndex, markerCount) : markerCount;
 	// An in-flight edit can still be preparing steps while the last mesh is visible.
 	const append = !rollingBack && solidRevision === revision && preparedSequence === buildSequence && !blockedFeatures.size ? appended : undefined;
 	const sequence = ++buildSequence;
@@ -6503,7 +6907,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 	let resolvingSplitBodies = false;
 	const priorStatus = status.textContent ?? '';
 	const priorError = status.hasAttribute('data-error');
-	const targetFeatures = append ? [append] : rollingBack ? project.features.slice(0, editIndex) : project.features;
+	const targetFeatures = append ? [append] : project.features.slice(0, targetCount);
 	const sketchResults = new Map(project.sketches.map(sketch => [sketch.id, sketchParameterResults(sketch.snapshot, parameterValues)]));
 	const validateGeometry = project.features.some(feature => feature.expressions)
 		|| [...sketchResults.values()].some(results => results.length > 0);
@@ -6997,6 +7401,24 @@ async function rebuild(appended?: Feature): Promise<void> {
 			updateInspector();
 			return;
 		}
+		if (markerRolledBack) {
+			builtSteps = [];
+			filletBaseRevision = undefined;
+			preparedSequence = sequence;
+			bodies = [];
+			solidRevision = undefined;
+			exportStep.disabled = true;
+			lastRequest = '';
+			syncExtrudedSketchVisibility([]);
+			view?.clear(viewportFraming() === 'preserve');
+			workerSend({ type: 'clear' });
+			updateInspector();
+			refreshConstruction();
+			show(markerCount === 0
+				? (timelineStatusMessage() ?? 'Timeline rolled back to start.')
+				: 'All active operations before the timeline marker are suppressed.');
+			return;
+		}
 		syncExtrudedSketchVisibility([]);
 		clearModel();
 		if (project.features.every(feature => feature.suppressed)) show('All operations are suppressed.');
@@ -7022,6 +7444,10 @@ async function rebuild(appended?: Feature): Promise<void> {
 		if (resolvingProjection || resolvingSplitBodies) {
 			exportStep.disabled = solidRevision === undefined || rollingBack || !bodies.length;
 			show(priorStatus, priorError);
+		} else if (!rollingBack) {
+			const markerStatus = timelineStatusMessage();
+			if (markerStatus) show(markerStatus);
+			else if (priorStatus.startsWith('Timeline rolled back')) show(bodies.length ? 'Part built.' : 'No bodies in the model.');
 		}
 		updateInspector();
 		if (solidRevision === revision && !rollingBack) void updateDraftProjection();
@@ -7099,8 +7525,10 @@ async function replacePart(example: boolean, ask = true): Promise<void> {
 	if (!editorReady || opening) return;
 	if (ask && !(await confirmUnsavedChanges(example ? 'loading the example' : 'creating a new document'))) return;
 	if (!editorReady || opening) return;
+	treeContextMenu.close(false);
 	finishInlineRename(false, false);
 	materialEditBefore = undefined;
+	timelineMarkerAfterId = undefined;
 	project = emptyProject();
 	parameterValues = parameterGraph(project.parameters).values;
 	history.reset();
@@ -7225,8 +7653,11 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 			opening = undefined;
 			sketchEdit = undefined;
 			blockedFeatures.clear();
-			if (restore) history.restore(restore.direction, restore.current);
-			else {
+			if (restore) {
+				history.restore(restore.direction, restore.current);
+				normalizeTimelineMarker();
+			} else {
+				timelineMarkerAfterId = undefined;
 				history.reset();
 				resetVisibility();
 			}
@@ -7442,7 +7873,7 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		modelFraming = 'adjust';
 		if (!rolledBack) {
 			showBuildTime();
-			show(data.failure ?? (bodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
+			show(data.failure ?? timelineStatusMessage() ?? (bodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
 		} else if (data.failure) {
 			show(data.failure, true);
 		}
@@ -7612,6 +8043,7 @@ button('primitive-clear-path').onclick = () => {
 	syncPrimitive();
 };
 sweepTool.onclick = () => beginSweep();
+timelineRollEnd.onclick = () => setTimelineMarkerCount(project.features.length);
 sidebarTreePane.addEventListener('click', event => {
 	const target = event.target instanceof Element ? event.target : null;
 	const itemButton = target?.closest<HTMLButtonElement>('.tree-item-button');
@@ -7619,6 +8051,32 @@ sidebarTreePane.addEventListener('click', event => {
 		itemButton.focus({ preventScroll: true });
 	}
 }, true);
+sidebarTreePane.addEventListener('contextmenu', event => {
+	event.preventDefault();
+	const targetEl = event.target instanceof Element
+		? event.target
+		: event.target instanceof Node ? event.target.parentElement : null;
+	if (!targetEl || targetEl.closest('.tree-rename-row, .mircad-timeline-marker')) return;
+	const row = targetEl.closest<HTMLElement>('.mircad-tree-row');
+	const target = treeTargetFromElement(row);
+	if (!row || !target) return;
+	openTreeContextMenu(target, event.clientX, event.clientY, {
+		anchorEl: row.querySelector<HTMLButtonElement>('.tree-item-button'),
+		highlightEl: row,
+	});
+});
+modelShell.addEventListener('contextmenu', event => {
+	const targetEl = event.target instanceof Element
+		? event.target
+		: event.target instanceof Node ? event.target.parentElement : null;
+	if (targetEl?.closest('input, textarea, [contenteditable]')) return;
+	event.preventDefault();
+});
+constructionTree.ondblclick = event => {
+	const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-construction]') : null;
+	if (!item) return;
+	editTreeTarget({ kind: 'construction', id: Number(item.dataset.construction) });
+};
 sketchTree.ondblclick = event => {
 	const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sketch]') : null;
 	if (!item) return;
@@ -7706,7 +8164,7 @@ const modelToolShortcuts = new Map([
 ]);
 
 window.addEventListener('keydown', event => {
-	if (modelShell.hidden || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open || event.defaultPrevented) return;
+	if (modelShell.hidden || sketchMode !== 'model' || confirmDialog.open || parametersDialog.open || treeContextMenu.isOpen || event.defaultPrevented) return;
 	if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
 		event.preventDefault();
 		showParameters();
@@ -7752,7 +8210,7 @@ window.addEventListener('keydown', event => {
 		startInlineRename();
 		return;
 	}
-	if (!event.shiftKey && handleTreeKeydown(event)) return;
+	if ((!event.shiftKey || event.key === 'F10') && handleTreeKeydown(event)) return;
 	if (!event.shiftKey && !event.isComposing && !event.repeat) {
 		const shortcut = modelToolShortcuts.get(event.code);
 		if (shortcut && !shortcut.disabled) {
@@ -8261,6 +8719,7 @@ function applyExtrusion(): void {
 	const expressions = featureExpressions({ ...(feature ?? { kind: 'extrusion', id: 0, region: null }),
 		...primaryFields, ...extents, operation: op, target, reverse: reverseDir });
 	let changed = true;
+	let created: Feature | undefined;
 	if (feature) {
 		const prevSources = profileSources(feature);
 		changed = JSON.stringify((feature as Feature).expressions) !== JSON.stringify(expressions)
@@ -8291,7 +8750,7 @@ function applyExtrusion(): void {
 	} else {
 		const before = checkpoint();
 		const id = newId();
-		project.features.push({
+		created = {
 			kind: 'extrusion',
 			id,
 			...primaryFields,
@@ -8301,7 +8760,8 @@ function applyExtrusion(): void {
 			...extents,
 			reverse: reverseDir,
 			expressions,
-		});
+		};
+		insertFeature(created);
 		history.record(before);
 		selectedFeatureId = id;
 	}
@@ -8311,7 +8771,7 @@ function applyExtrusion(): void {
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	updateInspector();
-	if (changed && !wasRolledBack) void rebuild(feature ? undefined : project.features.at(-1));
+	if (changed && !wasRolledBack) void rebuild(feature ? undefined : created);
 }
 
 function syncExtrusionInputs(): void {

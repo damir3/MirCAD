@@ -24,7 +24,8 @@ import point from './assets/icons/point.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
 import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
 import pull from './assets/icons/pull.svg?raw';
-import rename from './assets/icons/rename.svg?raw';
+import edit from './assets/icons/rename.svg?raw';
+import rename from './assets/icons/text-rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
 import save from './assets/icons/save.svg?raw';
@@ -32,6 +33,7 @@ import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
+import timelineMarker from './assets/icons/timeline-marker.svg?raw';
 
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
@@ -78,8 +80,9 @@ export const mircadIcons = {
 	redo,
 	pause,
 	resume,
-	edit: rename,
+	edit,
 	rename,
+	timelineMarker,
 	export: exportStep,
 	fit,
 	projectionOrtho,
