@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+  <defs>
+    <radialGradient id="mircad-ao-ball" cx="38%" cy="34%" r="68%" fx="32%" fy="28%">
+      <stop offset="0%" stop-color="currentColor" stop-opacity="0"/>
+      <stop offset="40%" stop-color="currentColor" stop-opacity="0.06"/>
+      <stop offset="72%" stop-color="currentColor" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="currentColor" stop-opacity="0.95"/>
+    </radialGradient>
+    <radialGradient id="mircad-ao-shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="currentColor" stop-opacity="0.92"/>
+      <stop offset="55%" stop-color="currentColor" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="12" cy="19.8" rx="8" ry="2.3" fill="url(#mircad-ao-shadow)"/>
+  <circle cx="12" cy="10.2" r="7.2" fill="url(#mircad-ao-ball)" stroke="currentColor" stroke-width="1.65"/>
+</svg>

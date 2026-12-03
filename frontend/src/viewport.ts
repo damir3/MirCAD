@@ -21,6 +21,7 @@ import { createDraftGizmo, type DraftGizmoState } from './draftGizmo';
 import { createPullGizmo, type PullGizmoState } from './pullGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
+import { GtaoPipeline } from './gtao';
 import type { BodyMaterial } from './materials';
 import { TriplanarTextureManager, type TriplanarUniforms } from './textures';
 import { applyViewportCssStyles, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
@@ -194,6 +195,7 @@ export function createViewport(
 	renderer.toneMappingExposure = 1;
 	renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 	renderer.domElement.setAttribute('aria-label', '3D model viewport');
+	const gtao = new GtaoPipeline(renderer, true);
 	const grid = createViewportGrid(host);
 	host.append(renderer.domElement);
 
@@ -1987,6 +1989,7 @@ export function createViewport(
 		const hidden = [activeSketch, originPlanes].flatMap(object => object?.visible ? [object] : []);
 		for (const object of hidden) object.visible = false;
 		try {
+			gtao.prepareFrame(renderer, scene, sketchCamera, sceneExtent(), renderWidth);
 			renderer.render(scene, sketchCamera);
 		} finally {
 			for (const object of hidden) object.visible = true;
@@ -2081,6 +2084,7 @@ export function createViewport(
 		const hideOriginPlanes = Boolean(sketchTransition && originPlanes.visible);
 		if (hideOriginPlanes) originPlanes.visible = false;
 		try {
+			gtao.prepareFrame(renderer, scene, renderCamera, sceneExtent(), width);
 			renderer.render(scene, renderCamera);
 		} finally {
 			if (hideOriginPlanes) originPlanes.visible = true;
@@ -2132,6 +2136,12 @@ export function createViewport(
 	function setGridVisible(visible: boolean): void {
 		grid.setVisible(visible);
 		if (visible) render();
+	}
+
+	function setAmbientOcclusion(enabled: boolean): void {
+		if (gtao.isEnabled() === enabled) return;
+		gtao.setEnabled(enabled);
+		render();
 	}
 
 	function viewportAspect(): number {
@@ -3422,5 +3432,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

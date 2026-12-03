@@ -5,6 +5,7 @@ import sphere from './assets/icons/sphere.svg?raw';
 import torus from './assets/icons/torus.svg?raw';
 import coil from './assets/icons/coil.svg?raw';
 import pipe from './assets/icons/pipe.svg?raw';
+import ambientOcclusion from './assets/icons/ambient-occlusion.svg?raw';
 import axis from './assets/icons/axis.svg?raw';
 import body from './assets/icons/body.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
@@ -83,6 +84,7 @@ export const mircadIcons = {
 	fit,
 	projectionOrtho,
 	projectionPerspective,
+	ambientOcclusion,
 	github,
 	sketch,
 	select,

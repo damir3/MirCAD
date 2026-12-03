@@ -55,6 +55,16 @@ export const VIEWPORT_STYLES = {
 		roughness: 0.25,
 		metalness: 0.5,
 	},
+	gtao: {
+		intensity: 1,
+		radiusScale: 0.44,
+		minWorldRadius: 1,
+		maxWorldRadius: 1000,
+		minScreenRadiusCssPx: 1.5,
+		maxScreenRadiusCssPx: 192,
+		power: 1.6,
+		maxPixels: 2_400_000,
+	},
 
 	body: {
 		surface: {

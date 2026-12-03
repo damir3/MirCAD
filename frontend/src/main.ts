@@ -247,6 +247,7 @@ const fileInput = input('file');
 const status = element('status');
 const buildTime = element<HTMLOutputElement>('build-time');
 const projectionButton = button('projection');
+const aoButton = button('ambient-occlusion');
 const undo = button('undo');
 const redo = button('redo');
 const notice = element('view-notice');
@@ -362,6 +363,7 @@ try {
 	notice.textContent = 'WebGL 2 is unavailable.';
 	notice.hidden = false;
 	projectionButton.disabled = true;
+	aoButton.disabled = true;
 }
 
 const worker = new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' });
@@ -1085,6 +1087,14 @@ function updateProjectionButton(): void {
 	projectionButton.title = label;
 	projectionButton.setAttribute('aria-label', label);
 	projectionButton.dataset.projection = projection;
+}
+
+const aoStorageKey = 'mircad:ao';
+function updateAoButton(): void {
+	const enabled = view?.getAmbientOcclusion() ?? false;
+	aoButton.classList.toggle('active', enabled);
+	aoButton.setAttribute('aria-pressed', String(enabled));
+	aoButton.title = enabled ? 'Disable Ambient Occlusion' : 'Enable Ambient Occlusion';
 }
 
 function updateTheme(): void {
@@ -7660,6 +7670,26 @@ projectionButton.onclick = () => {
 	updateProjectionButton();
 };
 updateProjectionButton();
+aoButton.innerHTML = mircadIcons.ambientOcclusion;
+aoButton.setAttribute('aria-label', 'Ambient Occlusion');
+try {
+	const savedAo = localStorage.getItem(aoStorageKey);
+	if (savedAo === '0' || savedAo === 'false') view?.setAmbientOcclusion(false);
+} catch {
+	// Keep default enabled state.
+}
+aoButton.onclick = () => {
+	if (!view) return;
+	const next = !view.getAmbientOcclusion();
+	view.setAmbientOcclusion(next);
+	try {
+		localStorage.setItem(aoStorageKey, next ? '1' : '0');
+	} catch {
+		// Ignore storage restrictions.
+	}
+	updateAoButton();
+};
+updateAoButton();
 themeButton.onclick = () => editorSend({ type: 'mircad:theme', themeId: cycleTheme().id });
 onThemeChange(updateTheme);
 updateTheme();
