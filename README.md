@@ -1,13 +1,24 @@
 # MirCAD
 
-MirCAD is a browser-based parametric CAD project. SVG Sketcher edits the 2D
-sketch. Solidcore performs modelling and exports STEP in a Web Worker. Three.js
-renders the result.
+MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. Start with a dimensioned 2D sketch or a solid primitive, then build up the part with editable modeling operations. Change a dimension or an earlier feature and MirCAD rebuilds the geometry that depends on it. The model runs locally in your browser and can be exported as STEP.
 
-## Build and run
+## Live Demo
 
-Initialize the SVG Sketcher submodule and install the locked dependencies.
-The Rust WebAssembly target and wasm-bindgen CLI 0.2.105 are required.
+[Open MirCAD online](https://damir3.github.io/MirCAD/) and click **Load Example** to explore a model with an editable sketch.
+
+## Features
+
+- **Constrained sketching.** Draw and dimension profiles in the embedded SVG Sketcher on an origin plane, a construction plane, or a supported planar face. Sketches on faces project the face boundaries, including holes, so you can snap to existing geometry and use it in constraints and profiles.
+- **Shared parameters.** Define named values such as `width` and `wall`, then use expressions such as `width / 2` to drive both sketch dimensions and 3D feature settings. Change a parameter once to update the geometry that uses it.
+- **Solid modeling.** Extrude one or more profiles with one-sided, two-sided, or symmetric distances and taper. Revolve a profile around an axis, loft between sections, or sweep along a path. Create boxes, cylinders, cones, spheres, tori, coils, and solid or hollow pipes.
+- **Body and face editing.** Round edges with fillets, bevel them with chamfers, pull faces, add draft, and hollow bodies with Shell. Combine bodies by joining, cutting, or intersecting them. Move, rotate, copy, or remove bodies, and use viewport handles to preview changes in supported tools.
+- **Construction and feature history.** Create reference planes, axes, and points for sketches and modeling operations. Edit or suppress features in the model tree, roll the timeline back to inspect an earlier stage, and undo or redo edits.
+- **3D workspace.** Navigate with the view cube, switch between perspective and orthographic projections, and control sketch and body visibility in the model tree. Assign materials to individual bodies and toggle the grid and ambient occlusion.
+- **Project files and STEP export.** Save sketches, parameters, the feature history, and the current view in a `.mircad` file that you can reopen and edit. Export the current bodies as named solids in a single STEP AP242 file.
+
+## Try it locally
+
+Install Node.js with npm, Rust with `rustup`, and Python 3. From the repository root, initialize the sketch editor submodule and build the app.
 
 ```sh
 git submodule update --init --recursive
@@ -18,80 +29,20 @@ npm run build
 python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```
 
-Open [MirCAD](http://127.0.0.1:4173). The local HTTP server serves files only.
-After **Available offline** appears, the app runs from the browser cache,
-including both WASM modules and Sketcher assets. Open the same address to
-return to the app.
+Open [MirCAD on localhost](http://127.0.0.1:4173) and click **Load Example** to explore a model with an editable sketch. To make your own part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
 
-## Model a part
+When **Available offline** appears, the browser has cached the app, the sketch editor, and both WebAssembly modules. You can reopen MirCAD at the same address while offline.
 
-- **New Part** starts a blank document. **New Sketch** displays the XY, YZ
-  and XZ origin planes at `(0, 0, 0)` on top of the scene and lets you click
-  an origin plane or any supported planar body face to create a sketch and
-  start drawing immediately.
-- With a supported planar face already selected in **Select** mode, clicking
-  **New Sketch** immediately creates a sketch on that face.
-- Draw a closed contour, then use **Model** in the Sketcher header to return.
-  Select **Extrude** and click a closed sketch profile or a planar body face
-  in the 3D view. Drag the 3D arrow to adjust the signed distance, or drag the
-  handle along the 2D semicircle to adjust the taper angle (with snapping at
-  0°, ±15°, ±22.5°, ±30°, ±45°, ±60°, ±75°). Use **New Solid** to add a body,
-  or choose a **Target Body** for **Join** or **Cut**. Each resulting body
-  must remain a connected solid.
-- In **Select**, click a body edge to replace the selection, Shift-click to add
-  an edge, or use Cmd-click on macOS or Ctrl-click to toggle an edge. **Fillet**
-  takes that selection. In the tool, click edges to toggle them and change
-  its dimensions in millimetres to preview the rounded bodies before applying.
-  **Radius Type** supports a constant radius, chord length, start and end
-  radii for a single edge, or two asymmetric setbacks. **Flip** swaps the
-  sides of asymmetric setbacks. **Tangent Chain** starts enabled and adds
-  smooth continuations, highlighted along with the picked edges. Switch it
-  off to use a variable radius on one edge of a longer tangent chain.
-  Supported boundaries include arcs, circles, ellipses, elliptical arcs,
-  and splines.
-  If an edge reference cannot be resolved after a rebuild, the feature is
-  **Blocked** until you select replacement edges.
-- Select a body in the **Bodies** tree or the viewport to inspect it. In
-  **Union**, choose the target and the body to merge into it. The target keeps
-  its identity. The union must connect both bodies, and its operands can be
-  edited from the feature tree.
-- Use **Sketches** to select or open an editable sketch and **Features** to
-  edit operations. Sketches appear on their planes in the 3D view. The eye
-  buttons control the visibility of individual sketches and bodies or their
-  entire groups. Selection in either list highlights the item in 3D.
-- Changing a sketch or earlier feature rebuilds the operations in order.
-  Sketches can attach to extrusion caps or planar sides with a unique source
-  edge. If the support disappears or splits ambiguously, MirCAD displays the
-  last completed stage. Select a replacement face for the sketch.
-- In **Model**, use **Undo** and **Redo** to step through changes. Changes
-  made in **Sketch** are recorded as one step when you return to **Model**.
-- Pause an operation from its **Features** row to suppress it. Dependent
-  operations with unavailable inputs are marked **Blocked** while independent
-  operations rebuild. Use the same control to enable a suppressed operation.
-- **Save** writes the editable feature history and suppression states to a
-  `.mircad` file. **Open** also accepts versions 1–3. **Export STEP**
-  writes all current bodies as separately named solids in one STEP AP242 file.
+## Development
 
-### Projected edges in a face sketch
+The TypeScript frontend uses Three.js for the 3D viewport. The Solidcore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling and STEP export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
 
-MirCAD inserts the entire supporting boundary automatically, including inner
-loops. Projected edges are fixed and participate in closed profiles.
-Drawing and point dragging snap to projected curves and vertices and create
-the corresponding sketch constraints.
-Constraint tools can also use a projected vertex or edge as a fixed reference.
-The sketch stores these constraints and resolves the references against the
-supporting face when the project is opened or rebuilt.
+- `npm run typecheck` checks the frontend TypeScript.
+- `cargo test --locked` runs the Rust modeling tests.
+- `sh scripts/build-probe.sh` builds the standalone kernel probe. Serve `web/` to run it in a browser.
 
-Each sketch can drive one extrusion. The example includes an editable,
-constrained hole.
+To build with another compatible SVG Sketcher revision, set `SVG_SKETCHER_SOURCE` to a checkout of that revision before running `npm run build`.
 
-The Model workspace uses styles, icons, and themes from the pinned SVG Sketcher
-submodule. The embedded editor starts through SVG Sketcher’s `startSketcher`
-API. To test another compatible committed revision, set `SVG_SKETCHER_SOURCE`
-to its checkout before running `npm run build`.
+## License
 
-## Checks
-
-`cargo test --locked` checks extrusion and the original Solidcore modelling
-probe. To run the probe in the browser, build with `sh scripts/build-probe.sh`
-and serve the `web` directory instead of `dist`.
+MirCAD is licensed under the [Apache License 2.0](./LICENSE).
