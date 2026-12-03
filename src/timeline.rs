@@ -3577,6 +3577,51 @@ fn sweep_tapered_loop(
     sweep_extrude(&curves, dir, depth, draft_rad, corner, true).map_err(at("Tapered extrude"))
 }
 
+fn region_is_lines_and_arcs(region: &Region2) -> bool {
+    region
+        .loops()
+        .flat_map(|lp| lp.segs.iter())
+        .all(|seg| matches!(seg, Seg2::Line { .. } | Seg2::Arc { .. }))
+}
+
+fn place_from_xy(body: &Body, plane: Plane) -> Result<(), String> {
+    if plane == Plane::XY {
+        return Ok(());
+    }
+    let normal = unit(cross(plane.x, plane.y))
+        .ok_or_else(|| "Invalid extrusion plane normal.".to_string())?;
+    let x = [plane.x.x, plane.x.y, plane.x.z, 0.0];
+    let y = [plane.y.x, plane.y.y, plane.y.z, 0.0];
+    let z = [normal.x, normal.y, normal.z, 0.0];
+    let o = [plane.origin.x, plane.origin.y, plane.origin.z, 1.0];
+    body.transform(&[x, y, z, o])
+        .map_err(at("Place tapered extrude"))
+}
+
+fn sweep_tapered_region(
+    plane: Plane,
+    profile: &Region2,
+    end: f64,
+    depth: f64,
+    draft_rad: f64,
+) -> Result<Body, String> {
+    // Sweep on Plane::XY and transform into place: solidcore's taper sweep snaps
+    // computed profile normals with |z| > 0.98 to ±Z, which would skew gently tilted planes.
+    let dir = [0.0, 0.0, end.signum()];
+    let mut body = sweep_tapered_loop(&profile.outer, &Plane::XY, dir, depth, draft_rad)?;
+    for hole in &profile.holes {
+        let plug = sweep_tapered_loop(hole, &Plane::XY, dir, depth, -draft_rad)?;
+        body = boolean(body, plug, BooleanOp::Subtract)
+            .map_err(at("Subtract tapered hole"))?
+            .ok_or_else(|| "Tapered hole removed the entire extrusion.".to_string())?;
+    }
+    if body.is_manifold_solid().ok() != Some(true) || body.solid_count().ok().unwrap_or(0) == 0 {
+        return Err("Tapered extrude did not produce a valid solid.".into());
+    }
+    place_from_xy(&body, plane)?;
+    Ok(body)
+}
+
 fn coplanar_planes(a: Plane, b: Plane) -> bool {
     let Some(na) = unit(cross(a.x, a.y)) else {
         return false;
@@ -3592,7 +3637,7 @@ fn region_has_clean_holes(region: &Region2) -> bool {
         return true;
     }
     for (i, hole) in region.holes.iter().enumerate() {
-        if loop_placement(&region.outer, hole, EXTRUDE_TOLERANCE) != Some(LoopPlacement::Inside) {
+        if loop_placement(hole, &region.outer, EXTRUDE_TOLERANCE) != Some(LoopPlacement::Inside) {
             return false;
         }
         for other in &region.holes[i + 1..] {
@@ -3673,20 +3718,14 @@ fn extrude_straight_regions(
     extrude_planar_regions(plane, profiles, start, end).map_err(at("Extrude sketch"))
 }
 
-fn build_single_tapered_tool(
+fn draft_tapered_regions(
     plane: Plane,
-    profile: &Region2,
+    profiles: &[Region2],
     end: f64,
-    depth: f64,
     pull: Vec3,
     draft_rad: f64,
 ) -> Result<Body, String> {
-    let tool = extrude_straight_regions(
-        &plane,
-        std::slice::from_ref(profile),
-        end.min(0.0),
-        end.max(0.0),
-    )?;
+    let tool = extrude_straight_regions(&plane, profiles, end.min(0.0), end.max(0.0))?;
     let (record, order) = tool.to_record().map_err(at("Read extrusion faces"))?;
     let end_plane = Plane {
         origin: plane.origin + cross(plane.x, plane.y) * end,
@@ -3707,18 +3746,31 @@ fn build_single_tapered_tool(
     }
     let origin = [plane.origin.x, plane.origin.y, plane.origin.z];
     let dir = [pull.x, pull.y, pull.z];
-    match draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad) {
-        Ok(()) => Ok(tool),
-        Err(_) => {
-            let mut body = sweep_tapered_loop(&profile.outer, &plane, dir, depth, draft_rad)?;
-            for hole in &profile.holes {
-                let plug = sweep_tapered_loop(hole, &plane, dir, depth, -draft_rad)?;
-                body = boolean(body, plug, BooleanOp::Subtract)
-                    .map_err(at("Subtract tapered hole"))?
-                    .ok_or_else(|| "Tapered hole removed the entire extrusion.".to_string())?;
-            }
-            Ok(body)
+    draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad).map_err(at("Tapered extrude"))?;
+    Ok(tool)
+}
+
+fn build_single_tapered_tool(
+    plane: Plane,
+    profile: &Region2,
+    end: f64,
+    depth: f64,
+    pull: Vec3,
+    draft_rad: f64,
+) -> Result<Body, String> {
+    // For lines-and-arcs profiles, solidcore's native tapered sweep builds exact analytic
+    // planes/cones directly and avoids the expensive local-operation reach solver in `draft`.
+    // Spline profiles stay on `draft` first because `sweep_extrude` falls back to a B-spline
+    // offset path that converts straight side walls to splines and splits corners.
+    if region_is_lines_and_arcs(profile) && region_has_clean_holes(profile) {
+        if let Ok(body) = sweep_tapered_region(plane, profile, end, depth, draft_rad) {
+            return Ok(body);
         }
+        return draft_tapered_regions(plane, std::slice::from_ref(profile), end, pull, draft_rad);
+    }
+    match draft_tapered_regions(plane, std::slice::from_ref(profile), end, pull, draft_rad) {
+        Ok(tool) => Ok(tool),
+        Err(_) => sweep_tapered_region(plane, profile, end, depth, draft_rad),
     }
 }
 
@@ -3793,32 +3845,29 @@ fn build_extrusion_tool(
     if profiles.len() == 1 {
         return build_single_tapered_tool(plane, &profiles[0], end, depth, pull, draft_rad);
     }
-    // Try drafting the combined straight extrusion first (handles overlapping/touching profiles),
-    // falling back to per-profile tapered solids united together.
-    if let Ok(tool) = extrude_straight_regions(&plane, profiles, end.min(0.0), end.max(0.0)) {
-        if let Ok((record, order)) = tool.to_record() {
-            let end_plane = Plane {
-                origin: plane.origin + cross(plane.x, plane.y) * end,
-                ..plane
-            };
-            let side_faces: Vec<usize> = record
-                .faces
+    // Unite overlapping/touching profiles in 2D first so each disjoint region can use the
+    // fast native tapered sweep instead of drafting a combined straight extrusion.
+    if let Ok(regions) =
+        planar_regions_boolean(&profiles[..1], &profiles[1..], BooleanOp::Union, EXTRUDE_TOLERANCE)
+    {
+        if !regions.is_empty() {
+            let normalized: Vec<Region2> = regions.into_iter().map(normalize_region).collect();
+            if let Ok(mut solids) = normalized
                 .iter()
-                .enumerate()
-                .filter(|(_, face)| {
-                    !lies_on_plane(&record, &face.surface, &plane)
-                        && !lies_on_plane(&record, &face.surface, &end_plane)
-                })
-                .map(|(index, _)| index)
-                .collect();
-            if !side_faces.is_empty() {
-                let origin = [plane.origin.x, plane.origin.y, plane.origin.z];
-                let dir = [pull.x, pull.y, pull.z];
-                if draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad).is_ok() {
-                    return Ok(tool);
+                .map(|region| build_single_tapered_tool(plane, region, end, depth, pull, draft_rad))
+                .collect::<Result<Vec<_>, _>>()
+            {
+                if solids.len() == 1 {
+                    return Ok(solids.pop().unwrap());
+                }
+                if let Ok(body) = union_all(solids) {
+                    return Ok(body);
                 }
             }
         }
+    }
+    if let Ok(tool) = draft_tapered_regions(plane, profiles, end, pull, draft_rad) {
+        return Ok(tool);
     }
     let mut solids = Vec::with_capacity(profiles.len());
     for profile in profiles {
@@ -6886,6 +6935,150 @@ mod tests {
         let vol = part.body(1).unwrap().solid.volume().unwrap();
         assert!(vol > base_vol);
         assert!(vol < base_vol + straight_add);
+    }
+
+    #[test]
+    fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+
+        // 1. Rounded rectangle (lines + arcs) with positive and negative taper.
+        let (w, h, r, depth) = (40.0_f64, 30.0_f64, 5.0_f64, 10.0_f64);
+        let rounded = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line { a: Vec2::new(r, 0.0), b: Vec2::new(w - r, 0.0) },
+                    Seg2::Arc { center: Vec2::new(w - r, r), radius: r, start: -FRAC_PI_2, sweep: FRAC_PI_2 },
+                    Seg2::Line { a: Vec2::new(w, r), b: Vec2::new(w, h - r) },
+                    Seg2::Arc { center: Vec2::new(w - r, h - r), radius: r, start: 0.0, sweep: FRAC_PI_2 },
+                    Seg2::Line { a: Vec2::new(w - r, h), b: Vec2::new(r, h) },
+                    Seg2::Arc { center: Vec2::new(r, h - r), radius: r, start: FRAC_PI_2, sweep: FRAC_PI_2 },
+                    Seg2::Line { a: Vec2::new(0.0, h - r), b: Vec2::new(0.0, r) },
+                    Seg2::Arc { center: Vec2::new(r, r), radius: r, start: PI, sweep: FRAC_PI_2 },
+                ],
+            },
+            holes: vec![],
+        };
+        let base_area = w * h - (4.0 - PI) * r * r;
+        let base_perim = 2.0 * (w + h - 4.0 * r) + 2.0 * PI * r;
+        for taper_angle in [-10.0_f64, 10.0_f64] {
+            let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(rounded.clone()),
+                depth,
+                profiles: vec![],
+                faces: vec![],
+                taper_angle,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+            })])
+            .unwrap();
+            let d = depth * taper_angle.to_radians().tan();
+            // Parallel offset of a convex rounded rectangle by `s`: A(s) = A0 + P0*s + pi*s^2
+            let expected = depth * (base_area + 0.5 * base_perim * d + (PI / 3.0) * d * d);
+            let solid = &part.body(1).unwrap().solid;
+            let measured = solid.volume().unwrap();
+            assert!((measured - expected).abs() < 1e-3, "rounded taper {taper_angle}: got {measured}, expected {expected}");
+            solid.mesh().unwrap();
+        }
+
+        // 2. Rectangle with circular hole: hole tapers opposite to the outer wall.
+        let mut with_hole = rectangle(0.0, 0.0, 60.0, 40.0);
+        with_hole.holes.push(Loop2 {
+            segs: vec![
+                Seg2::Arc { center: Vec2::new(30.0, 20.0), radius: 8.0, start: 0.0, sweep: -PI },
+                Seg2::Arc { center: Vec2::new(30.0, 20.0), radius: 8.0, start: -PI, sweep: -PI },
+            ],
+        });
+        for taper_angle in [-10.0_f64, 10.0_f64] {
+            let part = Part::build(vec![Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(with_hole.clone()),
+                depth,
+                profiles: vec![],
+                faces: vec![],
+                taper_angle,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+            })])
+            .unwrap();
+            let d = depth * taper_angle.to_radians().tan();
+            // Parallel offset of a WxH rectangle by `s`: A(s) = W*H + 2*(W+H)*s + 4*s^2
+            let outer_vol = depth * (60.0 * 40.0 + (60.0 + 40.0) * d + (4.0 / 3.0) * d * d);
+            let r0 = 8.0_f64;
+            let r1 = r0 - d;
+            let hole_vol = (PI * depth / 3.0) * (r0 * r0 + r0 * r1 + r1 * r1);
+            let expected = outer_vol - hole_vol;
+            let measured = part.body(1).unwrap().solid.volume().unwrap();
+            assert!((measured - expected).abs() < 1e-3, "hole taper {taper_angle}: got {measured}, expected {expected}");
+        }
+
+        // 3. Gently tilted plane (5 deg from XY, where |normal.z| > 0.98) must keep exact normal.
+        let tilt = 5.0_f64.to_radians();
+        let tilted_plane = Plane {
+            origin: Vec3::new(1.0, 2.0, 3.0),
+            x: Vec3::new(tilt.cos(), 0.0, tilt.sin()),
+            y: Vec3::new(0.0, 1.0, 0.0),
+        };
+        let tilted_normal = cross(tilted_plane.x, tilted_plane.y);
+        let tilted = Part::build(vec![Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: Some(ProfilePlane::Frame(tilted_plane)),
+            profile: Some(rectangle(0.0, 0.0, 20.0, 20.0)),
+            depth: 10.0,
+            profiles: vec![],
+            faces: vec![],
+            taper_angle: -10.0,
+            extents: ExtrusionExtents::default(),
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })])
+        .unwrap();
+        let top_side = 20.0 - 2.0 * 10.0 * 10.0_f64.to_radians().tan();
+        let expected_tilted = 10.0 / 3.0 * (400.0 + top_side * top_side + 20.0 * top_side);
+        let measured_tilted = tilted.body(1).unwrap().solid.volume().unwrap();
+        assert!((measured_tilted - expected_tilted).abs() < 1e-3);
+        let cap = tilted
+            .face_projection(&FaceKey { feature: 1, role: "end".into() })
+            .unwrap();
+        let expected_origin = tilted_plane.origin + tilted_normal * 10.0;
+        assert!(magnitude(cap.frame.origin - expected_origin) < 1e-6);
+
+        // 4. Touching/overlapping multi-profiles unite into one solid with exact volume.
+        let merged = Part::build(vec![Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: None,
+            profiles: vec![
+                rectangle(0.0, 0.0, 10.0, 20.0),
+                rectangle(10.0, 0.0, 10.0, 20.0),
+            ],
+            faces: vec![],
+            depth: 5.0,
+            taper_angle: -45.0,
+            extents: ExtrusionExtents::default(),
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+        })])
+        .unwrap();
+        assert_eq!(merged.bodies.len(), 1);
+        let expected_merged = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
+        assert!((merged.body(1).unwrap().solid.volume().unwrap() - expected_merged).abs() < 1e-2);
     }
 
     #[test]
