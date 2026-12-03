@@ -1,3 +1,4 @@
+import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
 import type { Coordinates, FaceKey, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
@@ -335,6 +336,30 @@ export type SweepStep = ProfileInputs & {
 	operation: Operation;
 };
 
+export interface PrimitiveStep {
+	kind: 'primitive';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	point: Point3;
+	planePoint?: Point3;
+	pointOffset?: number;
+	shape: PrimitiveShape;
+	operation: Operation;
+	target: number | null;
+}
+
+export interface PipeStep {
+	kind: 'pipe';
+	id: number;
+	path: SweepPathStep[];
+	chainSelection: boolean;
+	diameter: number;
+	wall: number | null;
+	operation: Operation;
+	target: number | null;
+}
+
 export type ExtrudeDirection = 'one' | 'two' | 'symmetric';
 
 export interface ExtrusionExtents {
@@ -372,6 +397,8 @@ export type ModelStep =
 	| RevolutionStep
 	| LoftStep
 	| SweepStep
+	| PrimitiveStep
+	| PipeStep
 	| FilletStep
 	| ChamferStep
 	| PullStep
@@ -661,6 +688,7 @@ export type ModelRequest =
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
 	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
+	| { type: 'primitive-preview'; request: number; steps: ModelStep[]; step: PrimitiveStep | PipeStep }
 	| { type: 'edge-chain'; request: number; steps: ModelStep[]; edges: EdgePick[] }
 	| { type: 'export'; revision: number }
 	| { type: 'clear' };
@@ -689,6 +717,7 @@ export type ModelResult =
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'sweep-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
 	| { type: 'step'; revision: number; contents: string }

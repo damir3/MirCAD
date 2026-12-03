@@ -65,6 +65,10 @@
           </section>
           <div class="toolbar-divider"></div>
           <section class="toolbar-section">
+            <div id="primitive-tools" class="toolbar-grid"></div>
+          </section>
+          <div class="toolbar-divider"></div>
+          <section class="toolbar-section">
             <h2 class="toolbar-title">Modify</h2>
             <div class="toolbar-grid">
               <button id="fillet-tool" class="tool-btn" type="button" data-icon="fillet"
@@ -504,6 +508,106 @@
               <div class="mircad-inspector-actions">
                 <button id="sweep" class="btn-header primary" type="submit" disabled>Sweep</button>
                 <button id="cancel-sweep" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="primitive-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span id="primitive-icon" class="mircad-icon"></span><span id="primitive-title"></span></h2>
+              <p id="primitive-hint" class="mircad-hint" aria-live="polite"></p>
+              <div id="primitive-profile-row" class="inspector-param-row">
+                <label class="inspector-param-label" for="primitive-profile">Profile</label>
+                <span class="mircad-profile-picker">
+                  <button id="primitive-profile" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select primitive profile" aria-pressed="false">Select</button>
+                </span>
+              </div>
+              <div id="primitive-point-row" class="inspector-param-row">
+                <label class="inspector-param-label" for="primitive-point">Point</label>
+                <span class="mircad-profile-picker">
+                  <button id="primitive-point" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select primitive point" aria-pressed="false">Select</button>
+                </span>
+              </div>
+              <div id="primitive-point-coordinates" hidden>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="primitive-point-x">Plane X</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="primitive-point-x" class="mircad-field" type="number" step="any" value="0">
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="primitive-point-y">Plane Y</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="primitive-point-y" class="mircad-field" type="number" step="any" value="0">
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="primitive-point-z">Plane Z</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="primitive-point-z" class="mircad-field" type="number" step="any" value="0">
+                    <span>mm</span>
+                  </span>
+                </div>
+              </div>
+              <div id="primitive-point-offset-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="primitive-point-offset">Offset</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="primitive-point-offset" class="mircad-field" type="number" step="any" value="0">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div id="primitive-path-row" class="inspector-param-row">
+                <span class="inspector-param-label">Path</span>
+                <span class="mircad-profile-picker">
+                  <span id="primitive-path" class="mircad-profile-status empty" aria-live="polite">Select in 3D</span>
+                  <button id="primitive-clear-path" class="mircad-clear-btn" type="button" aria-label="Clear Pipe path">&times;</button>
+                </span>
+              </div>
+              <label id="primitive-chain-row" class="inspector-param-row">
+                <span class="inspector-param-label">Chain Selection</span>
+                <input id="primitive-chain" type="checkbox" checked>
+              </label>
+              <label id="primitive-coil-type-row" class="inspector-param-row">
+                <span class="inspector-param-label">Type</span>
+                <select id="primitive-coil-type" class="mircad-field"></select>
+              </label>
+              <label id="primitive-pipe-type-row" class="inspector-param-row">
+                <span class="inspector-param-label">Type</span>
+                <select id="primitive-pipe-type" class="mircad-field">
+                  <option value="solid">Solid</option>
+                  <option value="hollow">Hollow</option>
+                </select>
+              </label>
+              <div id="primitive-dimensions"></div>
+              <label id="primitive-section-row" class="inspector-param-row">
+                <span class="inspector-param-label">Section</span>
+                <select id="primitive-section" class="mircad-field"></select>
+              </label>
+              <label id="primitive-clockwise-row" class="inspector-param-row">
+                <span class="inspector-param-label">Clockwise</span>
+                <input id="primitive-clockwise" type="checkbox">
+              </label>
+              <label id="primitive-reverse-row" class="inspector-param-row">
+                <span class="inspector-param-label">Reverse Direction</span>
+                <input id="primitive-reverse" type="checkbox">
+              </label>
+              <label class="inspector-param-row">
+                <span class="inspector-param-label">Operation</span>
+                <select id="primitive-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="primitive-target-row" class="inspector-param-row" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="primitive-target" class="mircad-field"></select>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="primitive-apply" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="primitive-cancel" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="fillet-settings" class="inspector-card" hidden>

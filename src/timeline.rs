@@ -33,6 +33,7 @@ use crate::move_copy::{
     self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, has_motion,
     move_body_geometry, transform_matrix,
 };
+use crate::primitive::{self, PipeStep, PrimitiveStep};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
 use crate::remove::{RemovePick, RemoveStep, remove_faces};
 #[cfg(target_arch = "wasm32")]
@@ -415,6 +416,8 @@ pub enum Step {
     Revolution(RevolutionStep),
     Loft(LoftStep),
     Sweep(SweepStep),
+    Primitive(PrimitiveStep),
+    Pipe(PipeStep),
     Fillet(FilletStep),
     Chamfer(ChamferStep),
     Pull(PullStep),
@@ -437,6 +440,8 @@ impl Step {
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,
             Self::Sweep(step) => step.id,
+            Self::Primitive(step) => step.id,
+            Self::Pipe(step) => step.id,
             Self::Fillet(step) => step.id,
             Self::Chamfer(step) => step.id,
             Self::Pull(step) => step.id,
@@ -1058,6 +1063,20 @@ impl Part {
             Step::Revolution(step) => self.revolve(step)?,
             Step::Loft(step) => self.loft(step)?,
             Step::Sweep(step) => self.sweep(step)?,
+            Step::Primitive(step) => {
+                if step.support.is_some() == step.plane.is_some() {
+                    return Err("Choose a plane or a planar face for the primitive.".into());
+                }
+                let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
+                let normal = cross(plane.x, plane.y);
+                let point = step.plane_point.map_or_else(
+                    || step.point + normal * step.point_offset,
+                    |p| plane.origin + plane.x * p.x + plane.y * p.y + normal * p.z,
+                );
+                let (tool, faces) = primitive::build(plane, point, step.shape)?;
+                self.finish_feature(step.id, step.operation, step.target, tool, &faces)?
+            }
+            Step::Pipe(step) => self.pipe(step)?,
             Step::Fillet(step) => {
                 if let Some(results) = self.fillet(&step)? {
                     for RoundedBody { body: rounded, .. } in results {
@@ -1672,65 +1691,7 @@ impl Part {
         }
         let profiles: Vec<Region2> = profiles.into_iter().map(normalize_region).collect();
 
-        // Collect all 3D path curves from sketch segments and body edges.
-        let mut raw_curves: Vec<SweepCurve> = Vec::new();
-        let mut body_edges = std::collections::BTreeMap::<BodyId, Vec<EdgeKey>>::new();
-        for item in step.path {
-            match item {
-                SweepPathItem::Sketch {
-                    support,
-                    plane: path_plane,
-                    segments,
-                } => {
-                    if support.is_some() && path_plane.is_some() {
-                        return Err("A face sketch cannot also use a separate plane.".into());
-                    }
-                    let frame = self.profile_plane(support.as_ref(), path_plane, &[])?;
-                    for seg in segments {
-                        let curve = SweepCurve::from_seg2(&seg, &frame)
-                            .ok_or("Unsupported curve segment in sweep path.")?;
-                        raw_curves.push(curve);
-                    }
-                }
-                SweepPathItem::Edge { body, edge } => {
-                    let list = body_edges.entry(body).or_default();
-                    if !list.contains(&edge) {
-                        list.push(edge);
-                    }
-                }
-            }
-        }
-        for (body_id, keys) in body_edges {
-            let body = self.body(body_id)?;
-            let base = &body.solid.body;
-            let (record, order) = base.to_record().map_err(at("Read sweep path edge"))?;
-            let edge_keys = body.edge_keys(&record);
-            let mut indices = Vec::with_capacity(keys.len());
-            for key in &keys {
-                let index = edge_keys
-                    .iter()
-                    .position(|candidate| candidate.as_ref() == Some(key))
-                    .ok_or("The sweep path edge is unavailable.")?;
-                if !indices.contains(&index) {
-                    indices.push(index);
-                }
-            }
-            if step.chain_selection {
-                if let Ok(chain) = tangent_chain(base, Some(&order), &indices, &[], 1e-3) {
-                    indices = chain.members;
-                }
-            }
-            for index in indices {
-                let edge = &record.edges[index];
-                let curve = edge.nurbs.as_ref().unwrap_or(&edge.curve);
-                let pieces = SweepCurve::from_record(curve, edge.interval)
-                    .map_err(at("Read sweep path curve"))?;
-                raw_curves.extend(pieces);
-            }
-        }
-        if raw_curves.is_empty() {
-            return Err("Select a valid curve or edge for the sweep path.".into());
-        }
+        let raw_curves = self.sweep_path(step.path, step.chain_selection)?;
 
         let centroid = loop_centroid_3d(plane, &profiles[0].outer);
         let (path_curves, is_closed) = assemble_sweep_path(raw_curves, plane, centroid)?;
@@ -1777,6 +1738,134 @@ impl Part {
             }
         }
         self.finish_feature(step.id, step.operation, step.target, tool, &candidates)
+    }
+
+    fn sweep_path(
+        &self,
+        path: Vec<SweepPathItem>,
+        chain_selection: bool,
+    ) -> Result<Vec<SweepCurve>, String> {
+        // Collect all 3D path curves from sketch segments and body edges.
+        let mut raw_curves: Vec<SweepCurve> = Vec::new();
+        let mut body_edges = std::collections::BTreeMap::<BodyId, Vec<EdgeKey>>::new();
+        for item in path {
+            match item {
+                SweepPathItem::Sketch {
+                    support,
+                    plane: path_plane,
+                    segments,
+                } => {
+                    if support.is_some() && path_plane.is_some() {
+                        return Err("A face sketch cannot also use a separate plane.".into());
+                    }
+                    let frame = self.profile_plane(support.as_ref(), path_plane, &[])?;
+                    for seg in segments {
+                        let curve = SweepCurve::from_seg2(&seg, &frame)
+                            .ok_or("Unsupported curve segment in sweep path.")?;
+                        raw_curves.push(curve);
+                    }
+                }
+                SweepPathItem::Edge { body, edge } => {
+                    let list = body_edges.entry(body).or_default();
+                    if !list.contains(&edge) {
+                        list.push(edge);
+                    }
+                }
+            }
+        }
+        for (body_id, keys) in body_edges {
+            let body = self.body(body_id)?;
+            let base = &body.solid.body;
+            let (record, order) = base.to_record().map_err(at("Read sweep path edge"))?;
+            let edge_keys = body.edge_keys(&record);
+            let mut indices = Vec::with_capacity(keys.len());
+            for key in &keys {
+                let index = edge_keys
+                    .iter()
+                    .position(|candidate| candidate.as_ref() == Some(key))
+                    .ok_or("The sweep path edge is unavailable.")?;
+                if !indices.contains(&index) {
+                    indices.push(index);
+                }
+            }
+            if chain_selection {
+                if let Ok(chain) = tangent_chain(base, Some(&order), &indices, &[], 1e-3) {
+                    indices = chain.members;
+                }
+            }
+            for index in indices {
+                let edge = &record.edges[index];
+                let curve = edge.nurbs.as_ref().unwrap_or(&edge.curve);
+                let pieces = SweepCurve::from_record(curve, edge.interval)
+                    .map_err(at("Read sweep path curve"))?;
+                raw_curves.extend(pieces);
+            }
+        }
+        if raw_curves.is_empty() {
+            return Err("Select a valid curve or edge for the sweep path.".into());
+        }
+
+        Ok(raw_curves)
+    }
+
+    fn pipe(&self, step: PipeStep) -> Result<ModelBody, String> {
+        let radius = step.diameter / 2.0;
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err("Pipe diameter must be positive.".into());
+        }
+        let inner = match step.wall {
+            Some(wall) if wall.is_finite() && wall > 0.0 && wall < radius => Some(radius - wall),
+            Some(_) => return Err("Pipe wall must be positive and less than the radius.".into()),
+            None => None,
+        };
+        let raw = self.sweep_path(step.path, step.chain_selection)?;
+        let start = sweep_curve_ends(&raw[0]).ok_or("Invalid pipe path.")?.0;
+        let (path, closed) = assemble_sweep_path(
+            raw,
+            Plane {
+                origin: start,
+                ..Plane::XY
+            },
+            start,
+        )?;
+        let (origin, direction) = eval_sweep_curve(&path[0], 0.0);
+        let seed = if dot(direction, Vec3::X).abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let x =
+            unit(seed - direction * dot(seed, direction)).ok_or("Invalid pipe path tangent.")?;
+        let plane = Plane {
+            origin,
+            x,
+            y: cross(direction, x),
+        };
+        let sweep = |radius| {
+            sweep_loop_along_path(
+                &primitive::circle(radius),
+                plane,
+                &path,
+                closed,
+                SweepOrientation::Perpendicular,
+                0.0,
+                1.0,
+            )
+        };
+        let (mut tool, end) = sweep(radius)?;
+        if let Some(inner) = inner {
+            tool = boolean(tool, sweep(inner)?.0, BooleanOp::Subtract)
+                .map_err(at("Hollow pipe"))?
+                .ok_or("The pipe wall is empty.")?;
+        }
+        let mut faces = Vec::new();
+        if !closed {
+            faces.push(("start".into(), plane));
+            if let Some(end) = end {
+                faces.push(("end".into(), end));
+            }
+        }
+        self.finish_feature(step.id, step.operation, step.target, tool, &faces)
     }
 
     fn finish_feature(
@@ -7660,6 +7749,143 @@ mod tests {
             offset: 0.0,
             z_up: false,
         })
+    }
+
+    #[test]
+    fn pipe_builds_solid_and_hollow_sections_along_straight_and_circular_paths() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+        for (segment, length) in [
+            (
+                Seg2::Line {
+                    a: Vec2::new(0.0, 0.0),
+                    b: Vec2::new(20.0, 0.0),
+                },
+                20.0,
+            ),
+            (
+                Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 20.0,
+                    start: 0.0,
+                    sweep: FRAC_PI_2,
+                },
+                20.0 * FRAC_PI_2,
+            ),
+            (
+                Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 20.0,
+                    start: 0.0,
+                    sweep: TAU,
+                },
+                20.0 * TAU,
+            ),
+        ] {
+            for wall in [None, Some(1.0)] {
+                let part = Part::build(vec![Step::Pipe(PipeStep {
+                    id: 1,
+                    diameter: 10.0,
+                    wall,
+                    operation: Operation::New,
+                    target: None,
+                    chain_selection: true,
+                    path: vec![SweepPathItem::Sketch {
+                        support: None,
+                        plane: None,
+                        segments: vec![segment.clone()],
+                    }],
+                })])
+                .unwrap();
+                let solid = &part.body(1).unwrap().solid;
+                let expected = (if wall.is_some() { 9.0 } else { 25.0 }) * PI * length;
+                let volume = solid.volume().unwrap();
+                assert!((volume / expected - 1.0).abs() < 1e-4, "volume = {volume}");
+                solid.mesh().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn primitive_box_is_centered_on_its_point_in_the_profile_frame() {
+        let plane = Plane {
+            origin: Vec3::new(1.0, 5.0, 2.0),
+            x: Vec3::Z,
+            y: Vec3::X,
+        };
+        let part = Part::build(vec![Step::Primitive(PrimitiveStep {
+            id: 1,
+            support: None,
+            plane: Some(ProfilePlane::Frame(plane)),
+            point: Vec3::ZERO,
+            plane_point: Some(Vec3::new(4.0, 7.0, 2.0)),
+            point_offset: 0.0,
+            shape: primitive::PrimitiveShape::Box {
+                length: 2.0,
+                width: 3.0,
+                height: 4.0,
+            },
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let (min, max) = part.body(1).unwrap().solid.body.bounds().unwrap();
+        assert_eq!(min, [6.5, 7.0, 5.0]);
+        assert_eq!(max, [9.5, 11.0, 7.0]);
+    }
+
+    #[test]
+    fn primitive_uses_its_reference_point_and_combines_with_the_target() {
+        use crate::primitive::PrimitiveShape;
+
+        let base = || {
+            Step::Primitive(PrimitiveStep {
+                id: 1,
+                support: None,
+                plane: Some(ProfilePlane::Frame(Plane::XY)),
+                point: Vec3::new(10.0, 10.0, 0.0),
+                plane_point: None,
+                point_offset: 0.0,
+                shape: PrimitiveShape::Box {
+                    length: 20.0,
+                    width: 20.0,
+                    height: 10.0,
+                },
+                operation: Operation::New,
+                target: None,
+            })
+        };
+        let sphere = |operation, z, point_offset| {
+            Step::Primitive(PrimitiveStep {
+                id: 2,
+                support: Some(FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                }),
+                plane: None,
+                point: Vec3::new(10.0, 10.0, z),
+                plane_point: None,
+                point_offset,
+                shape: PrimitiveShape::Sphere { radius: 5.0 },
+                operation,
+                target: (!matches!(operation, Operation::New)).then_some(1),
+            })
+        };
+        let floating = Part::build(vec![base(), sphere(Operation::New, 21.0, 2.0)]).unwrap();
+        let (min, max) = floating.body(2).unwrap().solid.body.bounds().unwrap();
+        assert!((min[2] - 18.0).abs() < 1e-8);
+        assert!((max[2] - 28.0).abs() < 1e-8);
+
+        let half_sphere = 2.0 * std::f64::consts::PI * 125.0 / 3.0;
+        for (operation, expected) in [
+            (Operation::Join, 4000.0 + half_sphere),
+            (Operation::Cut, 4000.0 - half_sphere),
+            (Operation::Intersect, half_sphere),
+        ] {
+            let part = Part::build(vec![base(), sphere(operation, 12.0, -2.0)]).unwrap();
+            let volume = part.body(1).unwrap().solid.volume().unwrap();
+            assert!((volume - expected).abs() < 1e-3, "volume = {volume}");
+        }
     }
 
     #[test]

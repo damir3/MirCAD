@@ -11,19 +11,23 @@ import { ParametersDialog } from './parametersDialog';
 import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
-import type { EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
+import type { Coordinates, EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
 	Operation, Point3, ProfilePlane, PullFrame, RemovePick, RemoveStep, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
-import { defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
+import { bodyOwner, defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
 import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, type ExtrusionStep } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D, reprojectProfile, type ExtrudeSide } from './extrudeGizmo';
 import { VIEWPORT_STYLES } from './styles';
 import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
-import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, isProfileFeature, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis, type RegionRef } from './project';
+import { bodyIdsBefore, emptyProject, profileSources, featureSketchIds, featureSupports, FeatureChain, hasSketchInputs, planDeletion, readProject, resolvedRegion, revolutionAngles, sketchAxis, type RegionRef } from './project';
 import type { AxisRef, ChamferFeature, CombineFeature, DeletionPlan, DraftFeature, ExtentType, ProfileSourceRef, ExtrusionFeature, Feature, FilletFeature, LoftFeature, MoveFeature, Project, ProjectItem, PullFeature, RemoveFeature, RevolutionFeature, RevolveDirection, ShellFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
+import type { PipeFeature, PrimitiveFeature } from './project';
+import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, primitiveDimensions,
+	primitiveNames, validPipe, validShape, type CoilType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
+	type PrimitiveTool } from './primitives';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type ConstructionViewportInput, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -75,6 +79,60 @@ const sweepEndScale = input('sweep-end-scale');
 const sweepOperation = select('sweep-operation');
 const sweepTarget = select('sweep-target');
 const sweepTargetRow = element('sweep-target-row');
+const primitiveSettings = element<HTMLFormElement>('primitive-settings');
+const primitiveApply = button('primitive-apply');
+const primitiveOperation = select('primitive-operation');
+const primitiveTarget = select('primitive-target');
+const primitiveCoilType = select('primitive-coil-type');
+const primitivePipeType = select('primitive-pipe-type');
+const primitiveSection = select('primitive-section');
+const primitiveChain = input('primitive-chain');
+const primitiveClockwise = input('primitive-clockwise');
+const primitiveReverse = input('primitive-reverse');
+const primitivePointX = input('primitive-point-x');
+const primitivePointY = input('primitive-point-y');
+const primitivePointZ = input('primitive-point-z');
+const primitivePointOffset = input('primitive-point-offset');
+const primitiveTools = (Object.keys(primitiveNames) as PrimitiveTool[]).map(kind => {
+	const control = document.createElement('button');
+	control.type = 'button';
+	control.className = 'tool-btn';
+	control.id = `${kind}-tool`;
+	control.title = primitiveNames[kind];
+	control.setAttribute('aria-label', primitiveNames[kind]);
+	control.innerHTML = mircadIcons[kind];
+	control.onclick = () => beginPrimitive(kind);
+	element('primitive-tools').append(control);
+	return { kind, control };
+});
+const dimensionFields = (Object.keys(primitiveDimensions) as PrimitiveDimension[]).map(key => {
+	const [caption, unit] = primitiveDimensions[key];
+	const row = document.createElement('div');
+	row.className = 'inspector-param-row';
+	const label = document.createElement('label');
+	label.className = 'inspector-param-label';
+	label.htmlFor = dimensionId(key);
+	label.textContent = caption;
+	const group = document.createElement('span');
+	group.className = 'inspector-value-group mircad-unit-input';
+	const field = document.createElement('input');
+	field.className = 'mircad-field';
+	field.type = 'number';
+	field.step = 'any';
+	field.id = dimensionId(key);
+	group.append(field);
+	if (unit) {
+		const suffix = document.createElement('span');
+		suffix.textContent = unit;
+		group.append(suffix);
+	}
+	row.append(label, group);
+	element('primitive-dimensions').append(row);
+	return { key, row, field };
+});
+for (const [control, options] of [[primitiveCoilType, coilTypes], [primitiveSection, coilSections]] as const) {
+	control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
+}
 const filletTool = button('fillet-tool');
 const filletSettings = element<HTMLFormElement>('fillet-settings');
 const filletRadiusType = select('fillet-radius-type');
@@ -392,7 +450,7 @@ const missingDraftFace = 'A draft face or neutral plane is missing or ambiguous.
 const missingShellFace = 'The shell face is missing or ambiguous. Select a face again.';
 const missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
 const missingMoveFace = 'A move face is missing or ambiguous. Select it again.';
-let tool: 'select' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+let tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
 let sceneSelection: readonly BodyPick[] = [];
 const primaryScenePick = () => sceneSelection.at(-1);
 let selectedRegions: SketchRegionSelection | undefined;
@@ -435,6 +493,34 @@ let combinePreviewInFlight = false;
 type ProfileSelectionItem =
 	| { kind: 'profile'; sketchId: number; regionIndex: number; plane: SketchPlane; region: Region }
 	| { kind: 'face'; face: FaceKey; bodyId: number; pick?: BodyPick; plane: SketchPlane; profile: Profile };
+
+type SolidPrimitiveFeature = (PrimitiveFeature | PipeFeature) & Pick<Feature, 'expressions'>;
+type PrimitiveModelStep = Extract<ModelStep, { kind: 'primitive' | 'pipe' }>;
+type PrimitiveDraft = {
+	kind: PrimitiveTool;
+	feature?: SolidPrimitiveFeature;
+	profile?: Pick<PrimitiveFeature, 'support' | 'plane'>;
+	profileName?: string;
+	faceFrame?: SketchPlane;
+	frameSequence?: number;
+	point?: { kind: 'reference'; position: Point3 } | { kind: 'plane' };
+	pickingProfile: boolean;
+	pickingPoint: boolean;
+	path: SweepPathRef[];
+	pending: boolean;
+	error?: string;
+	previewError?: string;
+};
+let primitiveDraft: PrimitiveDraft | undefined;
+let primitivePreviewKey = '';
+let primitivePreviewReady = false;
+let primitivePreviewTimer: number | undefined;
+let primitivePreviewInFlight = false;
+let primitivePreviewWanted: Extract<ModelRequest, { type: 'primitive-preview' }> | undefined;
+let pipeSelectionActive = false;
+let pipeChainKey = '';
+let pipeChainRequest = 0;
+let pipeChain: { body: number; indices: number[] }[] = [];
 
 let selectedFeatureId: number | undefined;
 let extrudeFeatureId: number | undefined;
@@ -565,7 +651,7 @@ const currentExtrusion = () => project.features.find((feature): feature is Extru
 	feature.kind === 'extrusion' && feature.id === extrudeFeatureId);
 
 const sketchFeatureIndex = (sketch: number | undefined) => sketch === undefined ? -1
-	: project.features.findIndex(feature => isProfileFeature(feature) && featureSketchIds(feature).has(sketch));
+	: project.features.findIndex(feature => hasSketchInputs(feature) && featureSketchIds(feature).has(sketch));
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(feature => feature.id === id);
 const selectedBody = () => bodies.find(body => body.id === primaryScenePick()?.body);
 const pickedFace = () => {
@@ -588,6 +674,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
+	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[primitiveKind(feature)]} ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join'
 		: feature.operation === 'cut' ? 'Cut'
 		: feature.operation === 'intersect' ? 'Intersect'
@@ -1239,7 +1326,7 @@ let updatingTree = false;
 
 function treeItem(
 	label: string,
-	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | ConstructionKind,
+	icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 	active: boolean,
 	meta?: string,
 	edit?: TreeEditAction,
@@ -1377,6 +1464,7 @@ function editingFeatureId(): number | undefined {
 	if (tool === 'revolve') return revolveFeatureId;
 	if (tool === 'loft') return loftFeatureId;
 	if (tool === 'sweep') return sweepFeatureId;
+	if (tool === 'primitive') return primitiveDraft?.feature?.id;
 	if (tool === 'fillet') return filletFeature?.id;
 	if (tool === 'chamfer') return chamferFeature?.id;
 	if (tool === 'pull') return pullFeature?.id;
@@ -1400,6 +1488,7 @@ function syncFeatureRollback(): void {
 }
 
 function featureEditing(feature: Feature): boolean {
+	if (feature.kind === 'primitive' || feature.kind === 'pipe') return tool === 'primitive' && primitiveDraft?.feature?.id === feature.id;
 	if (feature.kind === 'extrusion') return tool === 'extrude' && extrudeFeatureId === feature.id;
 	if (feature.kind === 'revolution') return tool === 'revolve' && revolveFeatureId === feature.id;
 	if (feature.kind === 'loft') return tool === 'loft' && loftFeatureId === feature.id;
@@ -1428,6 +1517,8 @@ function editFeature(feature: Feature): void {
 	} else if (feature.kind === 'sweep') {
 		if (tool === 'sweep' && sweepFeatureId === feature.id) return;
 		beginSweep(feature);
+	} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
+		if (!featureEditing(feature)) beginPrimitive(primitiveKind(feature), feature);
 	} else if (feature.kind === 'fillet') {
 		beginFillet(feature);
 	} else if (feature.kind === 'chamfer') {
@@ -1532,7 +1623,16 @@ function refreshConstruction(): void {
 	const resolver = constructionResolver();
 	const excluded = draft?.id === undefined ? new Set<number>()
 		: constructionDependents(project.construction, new Set([draft.id]));
-	const selected = draft && (draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
+	const primitive = tool === 'primitive' && !opening ? primitiveDraft : undefined;
+	const primitiveProfile = primitive?.profile;
+	const placementPlane = primitive && primitiveProfileFrame(primitive);
+	const placementPoint = primitive && placementPlane && primitivePlacementPoint(primitive, placementPlane);
+	const primitivePickingPoint = Boolean(primitive && primitive.pickingPoint && !primitive.pickingProfile && placementPlane);
+	const selected: ConstructionInput[] = primitiveProfile ? [
+		...(primitiveProfile.support ? [{ kind: 'face' as const, face: primitiveProfile.support }]
+			: primitiveProfile.plane && 'axis' in primitiveProfile.plane ? [{ kind: 'datum' as const, axis: primitiveProfile.plane.axis }] : []),
+		...(placementPoint ? [{ kind: 'position' as const, point: placementPoint, normal: [0, 0, 1] as Point3 }] : []),
+	] : draft && (draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
 		? draft.inputs : [];
 	const references: ConstructionSelection | undefined = selected.length
 		? { datums: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
@@ -1595,8 +1695,27 @@ function refreshConstruction(): void {
 		};
 		error.textContent = errors[draft.mode] ?? 'Check the reference and parameter values.';
 	}
-	view?.setConstruction(items, result, draft?.mode === 'midplane' ? 'midplane' : pickMode, references, excluded, acceptConstructionInput, dragConstruction);
-	if (draft?.mode === 'spacePoint' && result?.geometry.kind === 'point') {
+	view?.setConstruction(items, result,
+		primitivePickingPoint ? 'primitivePoint' : draft?.mode === 'midplane' ? 'midplane' : pickMode,
+		references, excluded, reference => {
+			if (primitive) pickPrimitiveConstructionPoint(reference);
+			else if (reference.kind !== 'planePoint') acceptConstructionInput(reference);
+		}, dragConstruction, primitivePickingPoint ? placementPlane : undefined);
+	if (primitive?.point && placementPlane && placementPoint && !primitivePickingPoint
+		&& !primitive.pickingProfile && !primitive.pending) {
+		const reference = primitive.point.kind === 'reference';
+		view?.setTransformGizmo({
+			origin: placementPoint,
+			axes: { x: placementPlane.x_dir, y: placementPlane.y_dir, z: planeNormal(placementPlane).toArray() },
+			translation: reference ? [0, 0, fieldNumber(primitivePointOffset)] : primitivePointCoordinates(),
+			rotation: [0, 0, 0],
+			translateAxes: reference ? ['z'] : ['x', 'y', 'z'],
+			translatePlanes: [],
+			rotateAxes: [],
+			axisLabels: reference ? ['', '', 'Offset'] : undefined,
+			arrowAnchor: reference ? 'tail' : undefined,
+		});
+	} else if (draft?.mode === 'spacePoint' && result?.geometry.kind === 'point') {
 		view?.setTransformGizmo({
 			origin: result.geometry.point,
 			translation: [draft.values[0] ?? 0, draft.values[1] ?? 0, draft.values[2] ?? 0],
@@ -2107,6 +2226,14 @@ function selectTreeTarget(target: TreeTarget): void {
 	}
 	if (target.kind === 'construction') {
 		const entry = constructionEntry(target.id);
+		if (tool === 'primitive' && primitiveDraft?.kind !== 'pipe') {
+			if (entry && constructionModes[entry.mode].kind === 'plane' && primitiveDraft?.pickingProfile) {
+				pickPrimitiveProfile({ kind: 'construction', id: entry.id });
+			} else if (entry && constructionModes[entry.mode].kind === 'point') {
+				pickPrimitiveConstructionPoint({ kind: 'construction', id: entry.id });
+			}
+			return;
+		}
 		if (tool === 'sketch') {
 			if (entry && constructionModes[entry.mode].kind === 'plane') pickSketchTarget({ kind: 'construction', id: entry.id });
 			return;
@@ -2503,6 +2630,9 @@ function updateFeatureTree(): void {
 			const detail = `${feature.sources.length} profiles`;
 			entry = treeItem(label, 'loft', selected, status ?? detail, editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
+		} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
+			entry = treeItem(label, primitiveKind(feature), selected, status, editAction);
+			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
 		} else if (feature.kind === 'sweep') {
 			entry = treeItem(label, 'sweep', selected, status, editAction);
 			entry.main.onclick = () => selectTreeTarget({ kind: 'feature', id: feature.id });
@@ -2568,6 +2698,14 @@ function updateInspector(rebuildFeatures = true): void {
 	if (selectedConstructionId !== undefined && !constructionEntry(selectedConstructionId)) selectedConstructionId = undefined;
 	const constructing = tool === 'construct';
 	if (!constructing) constructionDraft = undefined;
+	if (tool !== 'primitive') primitiveDraft = undefined;
+	primitiveSettings.hidden = !primitiveDraft || Boolean(opening);
+	for (const { kind, control } of primitiveTools) {
+		const pressed = primitiveDraft?.kind === kind;
+		control.disabled = !editorReady || Boolean(opening) || !view;
+		control.classList.toggle('active', pressed);
+		control.setAttribute('aria-pressed', String(pressed));
+	}
 	const combining = tool === 'combine';
 	if (!combining) combineDraft = undefined;
 	if (tool !== 'select' && !constructing) selectedConstructionId = undefined;
@@ -2634,7 +2772,9 @@ function updateInspector(rebuildFeatures = true): void {
 	const movePickMode: ViewportPickMode = moveEdit && moveEdit.pickSlot !== 'selection'
 		? 'movePoint'
 		: moveEdit?.object === 'faces' ? 'moveFace' : 'moveBody';
-	const pickMode: ViewportPickMode = opening ? 'none' : removing ? 'remove' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
+	const primitivePickMode: ViewportPickMode = primitiveDraft?.kind === 'pipe' ? 'sweepPath'
+		: primitiveDraft?.pickingProfile ? 'sketch' : 'construction';
+	const pickMode: ViewportPickMode = opening ? 'none' : primitiveDraft ? primitivePickMode : removing ? 'remove' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -2661,6 +2801,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncRevolve();
 	syncLoft();
 	syncSweep();
+	syncPrimitive();
 	syncFillet();
 	syncChamfer();
 	syncPull();
@@ -2724,6 +2865,10 @@ function selectModelTarget(
 }
 
 function pickSketchTarget(target: SketchPickTarget): void {
+	if (tool === 'primitive') {
+		pickPrimitiveProfile(target);
+		return;
+	}
 	if (tool !== 'sketch' || !editorReady || opening) return;
 	if (target.kind === 'plane') {
 		const axis = target.axis;
@@ -2743,6 +2888,7 @@ function pickSketchTarget(target: SketchPickTarget): void {
 }
 
 function profileFeatureId(): number | undefined {
+	if (tool === 'primitive') return primitiveDraft?.feature?.id;
 	if (tool === 'revolve') return revolveFeatureId;
 	if (tool === 'loft') return loftFeatureId;
 	if (tool === 'sweep') return sweepFeatureId;
@@ -3744,6 +3890,375 @@ function applyLoft(): void {
 	if (changed && !wasRolledBack) void rebuild(feature ? undefined : updated);
 }
 
+function primitiveKind(feature: SolidPrimitiveFeature): PrimitiveTool {
+	return feature.kind === 'pipe' ? 'pipe' : feature.shape.type;
+}
+
+function beginPrimitive(kind: PrimitiveTool, feature?: SolidPrimitiveFeature): void {
+	if (!editorReady || opening || !view) return;
+	const preselectedBody = tool === 'select' ? primaryScenePick()?.body : undefined;
+	const initialPath: SweepPathRef[] = [];
+	if (kind === 'pipe' && !feature && tool === 'select') {
+		const sketch = selectedSketch();
+		if (sketch !== undefined && selectedSketchLine !== undefined) {
+			initialPath.push({ kind: 'sketch', sketch, curve: selectedSketchLine });
+		} else {
+			initialPath.push(...selectedEdges.map(edge => ({ kind: 'edge' as const, ...edge })));
+		}
+	}
+	const placed = feature?.kind === 'primitive' ? feature : undefined;
+	const pipe = feature?.kind === 'pipe' ? feature : undefined;
+	const shape = placed?.shape;
+	primitiveDraft = {
+		kind, feature, profile: placed && { support: placed.support, plane: placed.plane },
+		point: placed && (placed.planePoint ? { kind: 'plane' } : { kind: 'reference', position: placed.point }),
+		pickingProfile: !placed, pickingPoint: false,
+		path: pipe ? structuredClone(pipe.path) : initialPath, pending: false,
+	};
+	tool = 'primitive';
+	++profileRequestSeq;
+	sceneSelection = [];
+	selectedEdges = [];
+	currentUnion = undefined;
+	selectedFeatureId = feature?.id;
+	primitiveCoilType.value = shape?.type === 'coil' ? shape.coilType : 'revolution_pitch';
+	primitiveSection.value = shape?.type === 'coil' ? shape.section : 'circular';
+	primitiveClockwise.checked = shape?.type === 'coil' && shape.clockwise;
+	primitiveReverse.checked = shape?.type === 'coil' && shape.reverseDirection;
+	primitivePipeType.value = pipe?.wall != null ? 'hollow' : 'solid';
+	primitiveChain.checked = pipe?.chainSelection ?? true;
+	primitiveOperation.value = feature?.operation ?? 'new';
+	const values = (shape ?? pipe) as Partial<Record<PrimitiveDimension, number | null>> | undefined;
+	for (const { key, field } of dimensionFields) field.value = String(values?.[key] ?? defaultDimension(kind, key));
+	primitivePointX.value = String(placed?.planePoint?.[0] ?? 0);
+	primitivePointY.value = String(placed?.planePoint?.[1] ?? 0);
+	primitivePointZ.value = String(placed?.planePoint?.[2] ?? 0);
+	primitivePointOffset.value = String(placed?.pointOffset ?? 0);
+	restoreFeatureExpressions(feature);
+	setPrimitiveTargets(feature?.target ?? preselectedBody);
+	element('primitive-title').textContent = primitiveNames[kind];
+	element('primitive-icon').innerHTML = mircadIcons[kind];
+	updateInspector();
+}
+
+function cancelPrimitive(): void {
+	if (tool !== 'primitive') return;
+	tool = 'select';
+	updateInspector();
+}
+
+function setPrimitiveTargets(preferred?: number): void {
+	const index = featureIndexById(primitiveDraft?.feature?.id);
+	const ids = bodyIdsBefore(project, index < 0 ? project.features.length : index, splitBodiesByFeature);
+	for (const option of Array.from(primitiveOperation.options)) option.disabled = option.value !== 'new' && !ids.length;
+	bodyOptions(primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
+}
+
+function pickPrimitiveProfile(target: SketchPickTarget): void {
+	const draft = primitiveDraft;
+	if (!draft?.pickingProfile || draft.kind === 'pipe' || draft.pending || opening) return;
+	if (target.kind === 'plane') {
+		draft.profile = { support: null, plane: { axis: target.axis, offset: 0, ...(target.axis === 'XZ' ? { z_up: true } : {}) } };
+		draft.profileName = target.axis;
+	} else if (target.kind === 'construction') {
+		const geometry = constructionResolver().item(target.id)?.geometry;
+		if (geometry?.kind !== 'plane') return;
+		draft.profile = { support: null, plane: geometry.plane };
+		draft.profileName = constructionEntry(target.id)?.name;
+	} else {
+		const { body, face } = target.pick;
+		const source = bodies.find(candidate => candidate.id === body);
+		const axis = face === undefined ? undefined : source?.faceAxes[face];
+		if (!axis?.planar || !canReferenceProfileFeature(axis.key.feature)) return;
+		draft.profile = { support: axis.key };
+		draft.profileName = 'Planar face';
+		setPrimitiveTargets(body);
+	}
+	draft.pickingProfile = false;
+	draft.pickingPoint = true;
+	draft.faceFrame = undefined;
+	draft.frameSequence = undefined;
+	draft.point = undefined;
+	draft.error = undefined;
+	updateInspector();
+}
+
+function primitiveProfileFrame(draft: PrimitiveDraft): SketchPlane | undefined {
+	const plane = draft.profile?.plane;
+	return plane ? ('axis' in plane ? datumFrame(plane) : plane) : draft.faceFrame;
+}
+
+function loadPrimitiveFaceFrame(draft: PrimitiveDraft): void {
+	const profile = draft.profile;
+	const sequence = buildSequence;
+	if (!profile?.support || preparedSequence !== sequence || draft.frameSequence === sequence) return;
+	draft.frameSequence = sequence;
+	void askProjection(profile.support, profileSteps()).then(projection => {
+		if (primitiveDraft !== draft || draft.profile !== profile || buildSequence !== sequence) return;
+		draft.faceFrame = projection.frame;
+		draft.error = undefined;
+		updateInspector(false);
+	}, error => {
+		if (primitiveDraft !== draft || draft.profile !== profile || buildSequence !== sequence) return;
+		draft.faceFrame = undefined;
+		draft.error = error instanceof Error ? error.message : String(error);
+		updateInspector(false);
+	});
+}
+
+function primitivePointCoordinates(): [number, number, number] {
+	return [fieldNumber(primitivePointX), fieldNumber(primitivePointY), fieldNumber(primitivePointZ)];
+}
+
+function primitivePlaneCoordinates(plane: SketchPlane, point: Point3): Coordinates {
+	const offset = new Vector3(...point).sub(new Vector3(...plane.origin));
+	return [offset.dot(new Vector3(...plane.x_dir)), offset.dot(new Vector3(...plane.y_dir))];
+}
+
+function primitiveWorldPoint(plane: SketchPlane, [x, y, z]: Point3): Point3 {
+	const point = sketchPoint(plane, [x, y]);
+	return new Vector3(...point).addScaledVector(planeNormal(plane), z).toArray();
+}
+
+function primitivePlacementPoint(draft: PrimitiveDraft, plane: SketchPlane): Point3 | undefined {
+	if (draft.point?.kind === 'reference') {
+		const offset = fieldNumber(primitivePointOffset);
+		if (Number.isFinite(offset)) return new Vector3(...draft.point.position).addScaledVector(planeNormal(plane), offset).toArray();
+	}
+	if (draft.point?.kind === 'plane') {
+		const coordinates = primitivePointCoordinates();
+		if (coordinates.every(Number.isFinite)) return primitiveWorldPoint(plane, coordinates);
+	}
+}
+
+function pickPrimitiveConstructionPoint(reference: ConstructionViewportInput): void {
+	const draft = primitiveDraft;
+	if (!draft?.pickingPoint || draft.kind === 'pipe' || draft.pickingProfile || draft.pending || opening) return;
+	const plane = primitiveProfileFrame(draft);
+	if (!plane) return;
+	if (reference.kind === 'planePoint') {
+		const [x, y] = primitivePlaneCoordinates(plane, reference.point);
+		primitivePointX.value = String(roundCoord(x));
+		primitivePointY.value = String(roundCoord(y));
+		primitivePointZ.value = '0';
+		draft.point = { kind: 'plane' };
+	} else {
+		const resolved = constructionResolver().resolvePoint(reference);
+		if (!resolved) return;
+		const position = resolved.point.toArray();
+		const previous = draft.point;
+		if (previous?.kind !== 'reference' || position.some((value, i) => value !== previous.position[i])) {
+			primitivePointOffset.value = '0';
+		}
+		draft.point = { kind: 'reference', position };
+	}
+	draft.pickingPoint = false;
+	draft.error = undefined;
+	updateInspector();
+}
+
+function readPrimitiveFeature(draft: PrimitiveDraft): SolidPrimitiveFeature | undefined {
+	const operation = primitiveOperation.value as Operation;
+	const target = operation === 'new' ? null : Number(primitiveTarget.value) || null;
+	const settings = { id: draft.feature?.id ?? newId(), name: draft.feature?.name,
+		suppressed: draft.feature?.suppressed, operation, target };
+	const coilType = primitiveCoilType.value as CoilType;
+	const pipeType = primitivePipeType.value as PipeType;
+	const active = activeDimensions(draft.kind, coilType, pipeType);
+	const values = Object.fromEntries(dimensionKeys(draft.kind).map(key => {
+		const value = active.includes(key) ? fieldNumber(input(dimensionId(key))) : defaultDimension(draft.kind, key);
+		return [key, value];
+	}));
+	if (draft.kind === 'pipe') {
+		const { diameter } = values;
+		const wall = pipeType === 'hollow' ? values.wall : null;
+		if (!draft.path.length || !validPipe(diameter, wall)) return;
+		return { kind: 'pipe', ...settings, path: [...draft.path], chainSelection: primitiveChain.checked, diameter, wall };
+	}
+	const plane = primitiveProfileFrame(draft);
+	if (!draft.profile || !draft.point || !plane || draft.pickingProfile) return;
+	const reference = draft.point.kind === 'reference' ? draft.point.position : undefined;
+	const planePoint = reference ? undefined : primitivePointCoordinates();
+	const pointOffset = reference ? fieldNumber(primitivePointOffset) : 0;
+	if (!Number.isFinite(pointOffset) || (planePoint && !planePoint.every(Number.isFinite))) return;
+	const point = planePoint ? primitiveWorldPoint(plane, planePoint) : reference;
+	if (!point) return;
+	const shape = (draft.kind === 'coil' ? {
+		type: draft.kind, ...values, coilType, section: primitiveSection.value,
+		clockwise: primitiveClockwise.checked, reverseDirection: primitiveReverse.checked,
+	} : { type: draft.kind, ...values }) as PrimitiveShape;
+	if (!validShape(shape)) return;
+	return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape };
+}
+
+function primitiveModelStep(feature: SolidPrimitiveFeature, resolvedPath?: SweepPathStep[]): PrimitiveModelStep | undefined {
+	const { kind, id, operation, target } = feature;
+	if (kind === 'primitive') {
+		const { support, plane, point, planePoint, pointOffset, shape } = feature;
+		return { kind, id, operation, target, support, plane, point, planePoint, pointOffset, shape };
+	}
+	const { chainSelection, diameter, wall } = feature;
+	const path = resolvedPath ?? liveSweepPath(feature.path, chainSelection).pathSteps;
+	if (path.length) return { kind, id, operation, target, path, chainSelection, diameter, wall };
+}
+
+function dispatchPrimitivePreview(): void {
+	if (!primitivePreviewWanted || primitivePreviewInFlight || primitivePreviewTimer !== undefined) return;
+	primitivePreviewInFlight = true;
+	workerSend(primitivePreviewWanted);
+}
+
+function requestPrimitivePreview(step?: PrimitiveModelStep, steps: ModelStep[] = []): void {
+	const key = step ? JSON.stringify([steps, step]) : '';
+	if (key === primitivePreviewKey) return;
+	primitivePreviewKey = key;
+	primitivePreviewReady = false;
+	window.clearTimeout(primitivePreviewTimer);
+	primitivePreviewTimer = undefined;
+	primitivePreviewWanted = undefined;
+	if (primitiveDraft) primitiveDraft.previewError = undefined;
+	if (!step) {
+		if (!previewHold) view?.setPrimitivePreview();
+		return;
+	}
+	primitivePreviewWanted = { type: 'primitive-preview', request: ++requestId, steps, step };
+	primitivePreviewTimer = window.setTimeout(() => {
+		primitivePreviewTimer = undefined;
+		dispatchPrimitivePreview();
+	}, 80);
+}
+
+function syncPrimitive(): void {
+	const draft = primitiveDraft;
+	if (!draft || opening) {
+		requestPrimitivePreview();
+		if (pipeSelectionActive && tool !== 'sweep') view?.setSweepSelection([], [], [], [], []);
+		pipeSelectionActive = false;
+		pipeChainKey = '';
+		pipeChain = [];
+		return;
+	}
+	loadPrimitiveFaceFrame(draft);
+	const plane = primitiveProfileFrame(draft);
+	const isPipe = draft.kind === 'pipe';
+	const isCoil = draft.kind === 'coil';
+	for (const field of ['profile', 'point']) element(`primitive-${field}-row`).hidden = isPipe;
+	for (const field of ['path', 'chain', 'pipe-type']) element(`primitive-${field}-row`).hidden = !isPipe;
+	for (const field of ['coil-type', 'section', 'clockwise', 'reverse']) element(`primitive-${field}-row`).hidden = !isCoil;
+	const active = activeDimensions(draft.kind, primitiveCoilType.value as CoilType, primitivePipeType.value as PipeType);
+	for (const { key, row } of dimensionFields) row.hidden = !active.includes(key);
+	element('primitive-target-row').hidden = primitiveOperation.value === 'new';
+	const profile = button('primitive-profile');
+	profile.textContent = draft.profileName ?? (draft.profile?.support ? 'Planar face'
+		: draft.profile?.plane && 'axis' in draft.profile.plane ? draft.profile.plane.axis
+		: draft.profile ? 'Construction plane' : 'Select');
+	profile.setAttribute('aria-pressed', String(draft.pickingProfile && !isPipe));
+	profile.classList.toggle('empty', !draft.profile);
+	profile.disabled = draft.pending;
+	const point = button('primitive-point');
+	const isPlanePoint = draft.point?.kind === 'plane';
+	point.textContent = draft.point?.kind === 'reference' ? draft.point.position.map(value => number.format(value)).join(', ')
+		: isPlanePoint ? 'Free point' : 'Select';
+	point.setAttribute('aria-pressed', String(draft.pickingPoint && !draft.pickingProfile));
+	point.classList.toggle('empty', !draft.point);
+	point.disabled = !plane || draft.pickingProfile || draft.pending;
+	element('primitive-point-coordinates').hidden = !isPlanePoint || draft.pickingProfile;
+	element('primitive-point-offset-row').hidden = draft.point?.kind !== 'reference' || draft.pickingProfile;
+	let pathSteps: SweepPathStep[] | undefined;
+	if (isPipe) {
+		const pathInputs = liveSweepPath(draft.path, primitiveChain.checked);
+		const { curves, edgePicks } = pathInputs;
+		pathSteps = pathInputs.pathSteps;
+		const steps = profileSteps();
+		const key = primitiveChain.checked && edgePicks.length ? JSON.stringify([steps, edgePicks]) : '';
+		if (key !== pipeChainKey) {
+			pipeChainKey = key;
+			pipeChain = [];
+			pipeChainRequest = ++requestId;
+			if (key) workerSend({ type: 'edge-chain', request: pipeChainRequest, steps, edges: edgePicks });
+		}
+		const count = curves.length + edgePicks.length;
+		const path = element('primitive-path');
+		path.textContent = count ? `${count} selected` : 'Select in 3D';
+		path.classList.toggle('empty', !count);
+		button('primitive-clear-path').hidden = !draft.path.length;
+		button('primitive-clear-path').disabled = draft.pending;
+		view?.setSweepSelection([], [], curves.map(curve => curve.points3D), edgePicks, pipeChain);
+		pipeSelectionActive = true;
+	} else if (pipeSelectionActive) {
+		view?.setSweepSelection([], [], [], [], []);
+		pipeSelectionActive = false;
+		pipeChainKey = '';
+		pipeChain = [];
+	}
+	const feature = readPrimitiveFeature(draft);
+	const step = feature && primitiveModelStep(feature, pathSteps);
+	const previewStep = step?.kind === 'primitive' && plane ? { ...step, support: null, plane } : step;
+	const needsPathBodies = previewStep?.kind === 'pipe' && previewStep.path.some(item => item.kind === 'edge' || item.support);
+	requestPrimitivePreview(previewStep, needsPathBodies ? profileSteps() : []);
+	const hint = element('primitive-hint');
+	hint.textContent = draft.error ?? (draft.pending ? 'Checking geometry…'
+		: isPipe && !pathSteps?.length ? 'Select sketch curves or body edges to define the path.'
+		: draft.pickingProfile ? 'Select an origin plane, construction plane or planar face.'
+		: !isPipe && !plane ? 'Loading the placement plane…'
+		: draft.pickingPoint ? 'Click on the plane or select a reference point. Hold Alt to place on the plane.'
+		: draft.previewError ?? (!primitivePreviewReady && step ? 'Updating preview…' : ''));
+	hint.hidden = !hint.textContent;
+	const missingTarget = step && step.operation !== 'new' && step.target === null;
+	primitiveApply.disabled = draft.pending || draft.pickingPoint || !step || !primitivePreviewReady || Boolean(missingTarget);
+}
+
+async function applyPrimitive(): Promise<void> {
+	const draft = primitiveDraft;
+	if (!draft || opening || primitiveApply.disabled) return;
+	const feature = readPrimitiveFeature(draft);
+	if (!feature) return;
+	const step = primitiveModelStep(feature);
+	if (!step) return;
+	saveFeatureExpressions(feature);
+	const activeProject = project;
+	const version = buildSequence;
+	draft.error = undefined;
+	draft.pending = true;
+	syncPrimitive();
+	refreshConstruction();
+	try {
+		await activeRebuild;
+		if (primitiveDraft !== draft || opening || project !== activeProject || buildSequence !== version) return;
+		if (builtSteps.length && preparedSequence !== version) throw new Error('Wait for the model rebuild to finish before creating the primitive.');
+		await askBodyIds([...profileSteps(), step], feature.id);
+		if (primitiveDraft !== draft || opening || project !== activeProject || buildSequence !== version) return;
+		const latest = readPrimitiveFeature(draft);
+		if (!latest) return;
+		saveFeatureExpressions(latest);
+		if (JSON.stringify(latest) !== JSON.stringify(feature)) return;
+		const index = featureIndexById(draft.feature?.id);
+		if (draft.feature && index < 0) return;
+		const previous = project.features[index];
+		const changed = JSON.stringify(previous) !== JSON.stringify(feature);
+		if (changed) {
+			const before = checkpoint();
+			if (previous) project.features[index] = feature;
+			else project.features.push(feature);
+			history.record(before);
+		}
+		const rolledBack = rolledBackFeatureId !== undefined;
+		if (primitivePreviewReady && (changed || rolledBack)) holdToolPreview('primitive');
+		selectedFeatureId = feature.id;
+		tool = 'select';
+		updateInspector();
+		if (changed && !rolledBack) void rebuild(previous ? undefined : feature);
+	} catch (error) {
+		if (primitiveDraft === draft) draft.error = error instanceof Error ? error.message : String(error);
+	} finally {
+		if (primitiveDraft === draft) {
+			draft.pending = false;
+			syncPrimitive();
+			refreshConstruction();
+		}
+	}
+}
+
 function sameSweepPathItem(a: SweepPathRef, b: SweepPathRef): boolean {
 	if (a.kind === 'sketch') return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
 	return b.kind === 'edge' && sameEdgePick(a, b);
@@ -3831,7 +4346,8 @@ function beginSweep(feature?: SweepFeature): void {
 }
 
 function pickSweepPath(target: SweepPathPick): void {
-	if (tool !== 'sweep' || !pickingSweepPath || opening) return;
+	const pipe = tool === 'primitive' && primitiveDraft?.kind === 'pipe' ? primitiveDraft : undefined;
+	if (opening || (pipe ? pipe.pending : tool !== 'sweep' || !pickingSweepPath)) return;
 	let item: SweepPathRef;
 	if (target.kind === 'sketch') {
 		const sketch = project.sketches.find(entry => entry.id === target.sketchId);
@@ -3842,17 +4358,55 @@ function pickSweepPath(target: SweepPathPick): void {
 		}
 		item = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
 	} else {
-		if (!canReferenceProfileFeature(target.body)) {
+		if (!canReferenceProfileFeature(bodyOwner(target.body))) {
 			show('Choose an edge from an earlier body.', true);
 			return;
 		}
-		item = { kind: 'edge', body: target.body, edge: target.edge };
+		item = target;
 	}
-	const existing = sweepPath.findIndex(entry => sameSweepPathItem(entry, item));
-	if (existing >= 0) sweepPath.splice(existing, 1);
-	else sweepPath.push(item);
-	updateInspector();
-	showProfileHint();
+	const path = pipe?.path ?? sweepPath;
+	const existing = path.findIndex(entry => sameSweepPathItem(entry, item));
+	if (existing >= 0) path.splice(existing, 1);
+	else path.push(item);
+	if (pipe) {
+		pipe.error = undefined;
+		syncPrimitive();
+	} else {
+		updateInspector();
+		showProfileHint();
+	}
+}
+
+function resolveSweepPath(
+	path: readonly SweepPathRef[], chainSelection: boolean,
+	allowedSketch: Parameters<typeof collectWorldSketchCurves>[0],
+	getState: Parameters<typeof collectWorldSketchCurves>[1],
+) {
+	const seeds = path.flatMap(entry => entry.kind === 'sketch' ? [{ sketchId: entry.sketch, curveId: entry.curve }] : []);
+	const edgePicks = path.flatMap((entry): EdgePick[] => entry.kind === 'edge' ? [{ body: entry.body, edge: entry.edge }] : []);
+	const candidates = seeds.length ? collectWorldSketchCurves(allowedSketch, getState) : [];
+	const curves = chainSelection ? expandSketchTangentChain(candidates, seeds) : seeds.flatMap(seed => {
+		const match = candidates.find(candidate => candidate.sketchId === seed.sketchId && candidate.curveId === seed.curveId);
+		return match ? [match] : [];
+	});
+	const pathSteps: SweepPathStep[] = [
+		...curves.flatMap((curve): SweepPathStep[] => {
+			const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
+			return sketch ? [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }] : [];
+		}),
+		...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
+	];
+	return { curves, edgePicks, pathSteps };
+}
+
+function liveSweepPath(path: readonly SweepPathRef[], chainSelection: boolean) {
+	return resolveSweepPath(path, chainSelection,
+		sketch => !sketch.support || canReferenceProfileFeature(sketch.support.feature),
+		sketch => {
+			const state = states.get(sketch.id);
+			const plane = sketchPlaneFrame(sketch);
+			return state && plane ? { state, plane, projection: sketchProjection(sketch) } : undefined;
+		});
 }
 
 function updateSweepButton(): void {
@@ -3902,28 +4456,7 @@ function syncSweep(immediatePreview = false): void {
 	const twistValid = Number.isFinite(twist) && Math.abs(twist) <= 1440;
 	const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
 
-	// Resolve sketch path curves (with live tangent-chain expansion when chainSelection is enabled).
-	const sketchSeeds = sweepPath
-		.filter((entry): entry is Extract<SweepPathRef, { kind: 'sketch' }> => entry.kind === 'sketch')
-		.map(entry => ({ sketchId: entry.sketch, curveId: entry.curve }));
-	const edgePicks = sweepPath
-		.filter((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> => entry.kind === 'edge')
-		.map(({ body, edge }): EdgePick => ({ body, edge }));
-
-	const candidates = sketchSeeds.length ? collectWorldSketchCurves(
-		sketch => !sketch.support || canReferenceProfileFeature(sketch.support.feature),
-		sketch => {
-			const state = states.get(sketch.id);
-			const plane = sketchPlaneFrame(sketch);
-			return state && plane ? { state, plane, projection: sketchProjection(sketch) } : undefined;
-		},
-	) : [];
-	const resolvedSketchCurves = chainEnabled
-		? expandSketchTangentChain(candidates, sketchSeeds)
-		: sketchSeeds.flatMap(seed => {
-			const match = candidates.find(c => c.sketchId === seed.sketchId && c.curveId === seed.curveId);
-			return match ? [match] : [];
-		});
+	const { curves: resolvedSketchCurves, edgePicks, pathSteps } = liveSweepPath(sweepPath, chainEnabled);
 
 	const pathCount = resolvedSketchCurves.length + edgePicks.length
 		+ (chainEnabled ? sweepEdgeChain.reduce((sum, entry) => sum + entry.indices.length, 0) : 0);
@@ -3966,14 +4499,6 @@ function syncSweep(immediatePreview = false): void {
 		const sketchId = first.kind === 'profile' ? first.sketchId : undefined;
 		const anchor = project.sketches.find(sketch => sketch.id === sketchId);
 		const support = first.kind === 'face' ? first.face : anchor?.support ?? null;
-		const pathSteps: SweepPathStep[] = [
-			...resolvedSketchCurves.flatMap((curve): SweepPathStep[] => {
-				const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
-				if (!sketch) return [];
-				return [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }];
-			}),
-			...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
-		];
 		if (pathSteps.length) {
 			step = {
 				kind: 'sweep',
@@ -5309,6 +5834,19 @@ function handleTransformChange(
 	next: { translation: [number, number, number]; rotation: [number, number, number] },
 	commit: boolean,
 ): void {
+	if (tool === 'primitive' && primitiveDraft?.point) {
+		if (primitiveDraft.point.kind === 'reference') {
+			primitivePointOffset.value = String(roundCoord(next.translation[2]));
+		} else {
+			primitivePointX.value = String(roundCoord(next.translation[0]));
+			primitivePointY.value = String(roundCoord(next.translation[1]));
+			primitivePointZ.value = String(roundCoord(next.translation[2]));
+		}
+		primitiveDraft.error = undefined;
+		syncPrimitive();
+		refreshConstruction();
+		return;
+	}
 	if (tool === 'extrude') {
 		handleExtrudeDistance(1, next.translation[2]);
 		return;
@@ -5998,7 +6536,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 		const missing = chain.missingInput(feature, supports);
 		if (feature.suppressed) {
 			// A suppressed feature can still have a visible sketch on its original support.
-			if (isProfileFeature(feature)) {
+			if (hasSketchInputs(feature)) {
 				for (const id of featureSketchIds(feature)) {
 					const sketch = project.sketches.find(entry => entry.id === id);
 					if (sketch?.support && chain.solids.has(sketch.support.feature)) {
@@ -6019,7 +6557,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			block(feature, resolved.error ?? missing!);
 			continue;
 		}
-		if (isProfileFeature(feature)) {
+		if (hasSketchInputs(feature)) {
 			const sketchIds = featureSketchIds(feature);
 			const badSketch = project.sketches.find(sketch => sketchIds.has(sketch.id)
 				&& (sketchResults.get(sketch.id)?.some(result => typeof result === 'string') || states.get(sketch.id)?.parameterSolveError));
@@ -6085,8 +6623,15 @@ async function rebuild(appended?: Feature): Promise<void> {
 			if (sequence !== buildSequence) return;
 			continue;
 		}
-		const sources = profileSources(feature);
-		if (!sources.length) {
+		if (feature.kind === 'primitive') {
+			const { kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target } = feature;
+			steps.push({ kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target });
+			await acceptFeature(feature);
+			if (sequence !== buildSequence) return;
+			continue;
+		}
+		const sources = feature.kind === 'pipe' ? [] : profileSources(feature);
+		if (!sources.length && feature.kind !== 'pipe') {
 			if (validateGeometry) {
 				block(feature, `Operation ${feature.id}: Choose at least one profile or face.`);
 				continue features;
@@ -6223,7 +6768,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 
 		const axisRef = feature.kind === 'revolution' ? feature.axis : undefined;
 		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef;
-		const sweepPathSketches = feature.kind === 'sweep'
+		const sweepPathSketches = feature.kind === 'sweep' || feature.kind === 'pipe'
 			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
 				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))
 			: [];
@@ -6377,59 +6922,37 @@ async function rebuild(appended?: Feature): Promise<void> {
 				break;
 			}
 			steps.push({ ...inputsForStep, ...angles, kind: 'revolution', axis, profileSides, operation: feature.operation });
-		} else if (feature.kind === 'sweep') {
-			const sketchSeeds = feature.path
-				.filter((entry): entry is Extract<SweepPathRef, { kind: 'sketch' }> => entry.kind === 'sketch')
-				.map(entry => ({ sketchId: entry.sketch, curveId: entry.curve }));
-			const edgePicks = feature.path.filter((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> => entry.kind === 'edge');
-			const candidates = sketchSeeds.length ? collectWorldSketchCurves(
+		} else if (feature.kind === 'sweep' || feature.kind === 'pipe') {
+			const { pathSteps } = resolveSweepPath(feature.path, feature.chainSelection,
 				sketch => !sketch.support || chain.solids.has(sketch.support.feature),
 				sketch => {
 					const solved = solvedSketches.get(sketch.id);
-					if (solved) return { state: solved.state, plane: solved.frame, projection: applied.get(sketch.id)?.projection };
+					const projection = applied.get(sketch.id)?.projection;
+					if (solved) return { state: solved.state, plane: solved.frame, projection };
 					const state = states.get(sketch.id);
-					const placement = applied.get(sketch.id);
-					const plane = sketch.support
-						? placement?.projection.frame
-						: (() => {
-							const p = sketch.plane ?? defaultPlane;
-							return 'axis' in p ? datumFrame(p) : p;
-						})();
-					return state && plane ? { state, plane, projection: placement?.projection } : undefined;
-				},
-			) : [];
-			const resolvedSketchCurves = feature.chainSelection
-				? expandSketchTangentChain(candidates, sketchSeeds)
-				: sketchSeeds.flatMap(seed => {
-					const match = candidates.find(c => c.sketchId === seed.sketchId && c.curveId === seed.curveId);
-					return match ? [match] : [];
+					const placement = sketch.plane ?? defaultPlane;
+					const plane = sketch.support ? projection?.frame : 'axis' in placement ? datumFrame(placement) : placement;
+					return state && plane ? { state, plane, projection } : undefined;
 				});
-			const pathSteps: SweepPathStep[] = [
-				...resolvedSketchCurves.flatMap((curve): SweepPathStep[] => {
-					const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
-					if (!sketch) return [];
-					return [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }];
-				}),
-				...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
-			];
 			if (!pathSteps.length) {
+				const message = `Operation ${feature.id}: The ${feature.kind === 'pipe' ? 'Pipe' : 'Sweep'} path is unavailable.`;
 				if (validateGeometry) {
-					block(feature, `Operation ${feature.id}: The Sweep path is unavailable.`);
+					block(feature, message);
 					continue features;
 				}
-				incomplete = `Operation ${feature.id}: The Sweep path is unavailable.`;
+				incomplete = message;
 				break;
 			}
-			steps.push({
-				...inputsForStep,
-				kind: 'sweep',
-				path: pathSteps,
-				chainSelection: feature.chainSelection,
-				orientation: feature.orientation,
-				twist: feature.twist,
-				endScale: feature.endScale,
-				operation: feature.operation,
-			});
+			const { id, operation, target, chainSelection } = feature;
+			if (feature.kind === 'pipe') {
+				const { diameter, wall } = feature;
+				steps.push({ kind: 'pipe', id, operation, target, path: pathSteps, chainSelection, diameter, wall });
+			} else {
+				steps.push({
+					...inputsForStep, kind: 'sweep', path: pathSteps, chainSelection,
+					orientation: feature.orientation, twist: feature.twist, endScale: feature.endScale, operation,
+				});
+			}
 		} else {
 			steps.push({
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
@@ -6845,7 +7368,25 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		else showProfileHint();
 		return;
 	}
+	if (data.type === 'primitive-preview') {
+		primitivePreviewInFlight = false;
+		const wanted = primitivePreviewWanted;
+		if (primitiveDraft && !opening && data.request === wanted?.request) {
+			primitivePreviewWanted = undefined;
+			primitivePreviewReady = Boolean(data.mesh);
+			primitiveDraft.previewError = data.failure;
+			view?.setPrimitivePreview(data.mesh, wanted.step.operation === 'cut');
+			syncPrimitive();
+		}
+		dispatchPrimitivePreview();
+		return;
+	}
 	if (data.type === 'edge-chain') {
+		if (tool === 'primitive' && primitiveDraft?.kind === 'pipe' && data.request === pipeChainRequest && !opening) {
+			pipeChain = data.chain ?? [];
+			syncPrimitive();
+			return;
+		}
 		if (tool !== 'sweep' || data.request !== sweepEdgeChainRequest || opening) return;
 		sweepEdgeChain = data.chain ?? [];
 		syncSweep();
@@ -7035,6 +7576,31 @@ redo.onclick = () => restoreHistory('redo');
 extrudeTool.onclick = beginNewExtrude;
 revolveTool.onclick = () => beginRevolve();
 loftTool.onclick = () => beginLoft();
+primitiveSettings.onsubmit = event => { event.preventDefault(); void applyPrimitive(); };
+primitiveSettings.oninput = () => {
+	if (primitiveDraft) primitiveDraft.error = undefined;
+	syncPrimitive();
+	refreshConstruction();
+};
+button('primitive-cancel').onclick = cancelPrimitive;
+button('primitive-profile').onclick = () => {
+	if (!primitiveDraft) return;
+	primitiveDraft.pickingProfile = true;
+	primitiveDraft.error = undefined;
+	updateInspector();
+};
+button('primitive-point').onclick = () => {
+	if (!primitiveDraft) return;
+	primitiveDraft.pickingPoint = true;
+	primitiveDraft.error = undefined;
+	updateInspector();
+};
+button('primitive-clear-path').onclick = () => {
+	if (!primitiveDraft) return;
+	primitiveDraft.path = [];
+	primitiveDraft.error = undefined;
+	syncPrimitive();
+};
 sweepTool.onclick = () => beginSweep();
 sidebarTreePane.addEventListener('click', event => {
 	const target = event.target instanceof Element ? event.target : null;
@@ -7131,6 +7697,11 @@ window.addEventListener('keydown', event => {
 	if (tool === 'construct' && event.key === 'Escape' && !opening) {
 		event.preventDefault();
 		cancelConstruction();
+		return;
+	}
+	if (tool === 'primitive' && event.key === 'Escape' && !opening) {
+		event.preventDefault();
+		cancelPrimitive();
 		return;
 	}
 	if (tool === 'combine' && event.key === 'Escape' && !opening) {

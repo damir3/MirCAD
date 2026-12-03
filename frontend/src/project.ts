@@ -1,3 +1,5 @@
+import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
+import type { PipeStep, PrimitiveStep } from './modelProtocol';
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
@@ -90,6 +92,9 @@ export interface SweepFeature {
 	target: number | null;
 }
 
+export type PrimitiveFeature = PrimitiveStep & { name?: string; suppressed?: boolean };
+export type PipeFeature = Omit<PipeStep, 'path'> & { path: SweepPathRef[]; name?: string; suppressed?: boolean };
+
 export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
 	if (extent === 'full') return { startAngle: 0, sweepAngle: 360 };
 	if (!Number.isFinite(angle)) return;
@@ -151,16 +156,18 @@ export type MoveFeature = MoveStep & {
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature) & { expressions?: Expressions };
 
-export function isProfileFeature(feature: Feature): feature is ProfileFeature {
-	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep';
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature {
+	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
+		|| feature.kind === 'sweep' || feature.kind === 'pipe';
 }
 
-export function featureSketchIds(feature: ProfileFeature): Set<number> {
-	const ids = new Set(profileSources(feature).flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
+export function featureSketchIds(feature: ProfileFeature | PipeFeature): Set<number> {
+	const sources = feature.kind === 'pipe' ? [] : profileSources(feature);
+	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
-	if (feature.kind === 'sweep') {
+	if (feature.kind === 'sweep' || feature.kind === 'pipe') {
 		for (const item of feature.path) {
 			if (item.kind === 'sketch') ids.add(item.sketch);
 		}
@@ -207,8 +214,9 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	// Every operation references earlier operations. Sketch supports are also
 	// included in featureSupports, so dependents can be collected in one pass.
 	for (const feature of project.features) {
-		const profile = isProfileFeature(feature) ? feature : undefined;
-		const createsBody = profile?.operation === 'new' || (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy);
+		const usesSketches = hasSketchInputs(feature);
+		const createsBody = ((usesSketches || feature.kind === 'primitive') && feature.operation === 'new')
+			|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy);
 		const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
 		const selected = (item.kind === 'feature' && feature.id === item.id)
 			|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
@@ -223,8 +231,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 						|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 						|| (feature.kind === 'union' && missing(feature.source))
 						|| (feature.kind === 'combine' && feature.tools.some(missing))
-						|| (feature.kind === 'sweep' && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
-		const missingSketch = item.kind === 'sketch' && profile && featureSketchIds(profile).has(item.id);
+						|| ((feature.kind === 'sweep' || feature.kind === 'pipe') && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
+		const missingSketch = item.kind === 'sketch' && usesSketches && featureSketchIds(feature).has(item.id);
 		const missingSupport = removedFeatures.size > 0
 			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
 		if (!selected && !missingBody && !missingSketch && !missingSupport) continue;
@@ -259,6 +267,7 @@ export class FeatureChain {
 			case 'draft': return feature.neutralPlane.kind === 'face' ? [feature.target, feature.neutralPlane.body] : [feature.target];
 			case 'revolution': return [...(feature.target === null ? [] : [feature.target]),
 				...(feature.axis.kind === 'edge' ? [feature.axis.body] : [])];
+			case 'pipe':
 			case 'sweep': return [...(feature.target === null ? [] : [feature.target]),
 				...feature.path.flatMap(path => path.kind === 'edge' ? [path.body] : [])];
 			default: return feature.target === null ? [] : [feature.target];
@@ -322,7 +331,7 @@ export class FeatureChain {
 		if (feature.kind === 'revolution' && feature.axis.kind === 'edge' && !this.bodies.has(feature.axis.body)) {
 			return `Axis ${defaultBodyName(feature.axis.body)} is unavailable.`;
 		}
-		if (feature.kind === 'sweep') {
+		if (feature.kind === 'sweep' || feature.kind === 'pipe') {
 			const missingEdge = feature.path.find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
 				entry.kind === 'edge' && !this.bodies.has(entry.body));
 			if (missingEdge) return `Path ${defaultBodyName(missingEdge.body)} is unavailable.`;
@@ -368,8 +377,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'move') {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
+	if (feature.kind === 'primitive') return feature.support ? [feature.support] : [];
 	const keys: FaceKey[] = [];
-	for (const source of profileSources(feature)) {
+	for (const source of feature.kind === 'pipe' ? [] : profileSources(feature)) {
 		if (source.kind === 'face') {
 			keys.push(source.face);
 		} else {
@@ -386,7 +396,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 			if (support) keys.push(support);
 		}
 	}
-	if (feature.kind === 'sweep') {
+	if (feature.kind === 'sweep' || feature.kind === 'pipe') {
 		for (const item of feature.path) {
 			if (item.kind === 'edge') {
 				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
@@ -592,6 +602,19 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		return candidate;
 	}
 
+	function readSolidOperation(value: unknown): Operation {
+		if (value !== 'new' && value !== 'join' && value !== 'cut' && value !== 'intersect') {
+			throw new Error('Invalid solid operation.');
+		}
+		return value;
+	}
+
+	function readSolidTarget(operation: Operation, value: unknown): number | null {
+		if (operation !== 'new') return body(value);
+		if (value !== null) throw new Error('A new solid cannot target an existing body.');
+		return null;
+	}
+
 	const features = entries.map((value, i): Feature => {
 		const feature = object(value);
 		const featureId = unique(feature.id);
@@ -644,6 +667,44 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				if (priorFeatures.has(feature)) return { feature, signature, index };
 			}
 			throw new Error(`Invalid ${kind} edge.`);
+		}
+		if (kind === 'primitive') {
+			const shape = object(feature.shape);
+			const type = shape.type;
+			if (typeof type !== 'string' || type === 'pipe' || !Object.hasOwn(primitiveNames, type)
+				|| (type === 'coil' && (typeof shape.coilType !== 'string' || !Object.hasOwn(coilTypes, shape.coilType)
+					|| typeof shape.section !== 'string' || !Object.hasOwn(coilSections, shape.section)
+					|| typeof shape.clockwise !== 'boolean' || typeof shape.reverseDirection !== 'boolean'))) {
+				throw new Error('Invalid primitive shape.');
+			}
+			const spec = shape as PrimitiveShape;
+			if (!validShape(spec)) throw new Error('Invalid primitive dimensions.');
+			const operation = readSolidOperation(feature.operation);
+			const target = readSolidTarget(operation, feature.target);
+			const support = feature.support === null ? null : readFace(feature.support);
+			const plane = feature.plane === undefined ? undefined : readPlane(feature.plane);
+			const point = feature.point;
+			if (Boolean(support) === Boolean(plane) || !Array.isArray(point) || point.length !== 3
+				|| !point.every(coord => typeof coord === 'number' && Number.isFinite(coord))) {
+				throw new Error('Invalid primitive placement.');
+			}
+			const coordinates = feature.planePoint;
+			let planePoint: Point3 | undefined;
+			if (coordinates !== undefined) {
+				if (!Array.isArray(coordinates) || (coordinates.length !== 2 && coordinates.length !== 3)
+					|| !coordinates.every(coord => typeof coord === 'number' && Number.isFinite(coord))) {
+					throw new Error('Invalid point coordinates on the primitive plane.');
+				}
+				planePoint = [coordinates[0], coordinates[1], coordinates[2] ?? 0];
+			}
+			const pointOffset = feature.pointOffset;
+			if (pointOffset !== undefined && (planePoint || typeof pointOffset !== 'number' || !Number.isFinite(pointOffset))) {
+				throw new Error('Invalid primitive point offset.');
+			}
+			priorFeatures.add(featureId);
+			if (operation === 'new') priorBodies.add(featureId);
+			return { kind, id: featureId, name: customName, suppressed, shape: spec, operation, target,
+				support, plane, point: [point[0], point[1], point[2]], planePoint, pointOffset };
 		}
 		if (kind === 'fillet' || kind === 'chamfer') {
 			const refs = feature.edges ?? [{ body: feature.target, edge: feature.edge }];
@@ -839,7 +900,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				suppressed,
 			};
 		}
-		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);
@@ -859,9 +920,9 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				throw new Error('Invalid profile source.');
 			});
 		}
-		if (kind === 'sweep') {
-			if (!sources?.length) throw new Error('Choose a profile for Sweep.');
-			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error('Choose a path for Sweep.');
+		if (kind === 'sweep' || kind === 'pipe') {
+			const label = kind === 'sweep' ? 'Sweep' : 'Pipe';
+			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error(`Choose a path for ${label}.`);
 			const path: SweepPathRef[] = feature.path.map((entry): SweepPathRef => {
 				const item = object(entry);
 				if (item.kind === 'sketch' && typeof item.curve === 'string') {
@@ -870,15 +931,27 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				if (item.kind === 'edge') {
 					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
 				}
-				throw new Error('Invalid Sweep path.');
+				throw new Error(`Invalid ${label} path.`);
 			});
 			const chainSelection = feature.chainSelection ?? true;
+			if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
+			if (kind === 'pipe') {
+				const operation = readSolidOperation(feature.operation);
+				const target = readSolidTarget(operation, feature.target);
+				const { diameter, wall } = feature;
+				if (typeof diameter !== 'number' || (wall !== null && typeof wall !== 'number') || !validPipe(diameter, wall)) {
+					throw new Error('Invalid Pipe dimensions.');
+				}
+				priorFeatures.add(featureId);
+				if (operation === 'new') priorBodies.add(featureId);
+				return { kind, id: featureId, name: customName, suppressed, path, chainSelection, diameter, wall, operation, target };
+			}
+			if (!sources?.length) throw new Error('Choose a profile for Sweep.');
 			const orientation = feature.orientation ?? 'parallel';
 			const twist = feature.twist ?? 0;
 			const endScale = feature.endScale ?? 1;
 			const operation = feature.operation;
-			if (typeof chainSelection !== 'boolean'
-				|| (orientation !== 'parallel' && orientation !== 'perpendicular')
+			if ((orientation !== 'parallel' && orientation !== 'perpendicular')
 				|| typeof twist !== 'number' || !Number.isFinite(twist) || Math.abs(twist) > 1440
 				|| typeof endScale !== 'number' || !Number.isFinite(endScale) || endScale < 0.01 || endScale > 100
 				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {

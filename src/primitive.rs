@@ -1,0 +1,521 @@
+use std::f64::consts::TAU;
+
+use serde::Deserialize;
+use solidcore_ops::sweep::{Affine, Curve, Ends, MAX_STATIONS, screw_sweep, sweep_stations};
+use solidcore_ops::{Body, Error, make_box, make_cone, make_cylinder, make_sphere, make_torus};
+use solidcore_record::{Loop2, Plane, Seg2, Vec2, Vec3};
+
+use crate::model::at;
+use crate::timeline::{BodyId, FaceKey, Operation, ProfilePlane, SweepPathItem, cross};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrimitiveStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub point: Vec3,
+    #[serde(default, deserialize_with = "read_plane_point")]
+    pub plane_point: Option<Vec3>,
+    #[serde(default)]
+    pub point_offset: f64,
+    pub shape: PrimitiveShape,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
+fn read_plane_point<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Vec3>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Point {
+        Spatial([f64; 3]),
+        Planar([f64; 2]),
+    }
+
+    Ok(
+        Option::<Point>::deserialize(input)?.map(|point| match point {
+            Point::Spatial([x, y, z]) => Vec3::new(x, y, z),
+            Point::Planar([x, y]) => Vec3::new(x, y, 0.0),
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipeStep {
+    pub id: u32,
+    pub path: Vec<SweepPathItem>,
+    pub chain_selection: bool,
+    pub diameter: f64,
+    pub wall: Option<f64>,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PrimitiveShape {
+    Box {
+        length: f64,
+        width: f64,
+        height: f64,
+    },
+    Cylinder {
+        diameter: f64,
+        height: f64,
+    },
+    Cone {
+        diameter: f64,
+        top_diameter: f64,
+        height: f64,
+    },
+    Sphere {
+        radius: f64,
+    },
+    Torus {
+        major_radius: f64,
+        minor_radius: f64,
+    },
+    Coil {
+        coil_type: CoilType,
+        diameter: f64,
+        revolutions: f64,
+        pitch: f64,
+        height: f64,
+        section_size: f64,
+        section: CoilSection,
+        start_angle: f64,
+        clockwise: bool,
+        reverse_direction: bool,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoilType {
+    RevolutionPitch,
+    RevolutionHeight,
+    HeightPitch,
+    Spiral,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoilSection {
+    Circular,
+    Square,
+    TriangularExternal,
+    TriangularInternal,
+}
+
+type PlacedBody = (Body, Vec<(String, Plane)>);
+
+pub(crate) fn build(
+    mut plane: Plane,
+    point: Vec3,
+    shape: PrimitiveShape,
+) -> Result<PlacedBody, String> {
+    let normal = cross(plane.x, plane.y);
+    plane.origin = point;
+    let zero = [0.0; 3];
+    let caps = |height| {
+        vec![
+            ("start".into(), Plane::XY),
+            (
+                "end".into(),
+                Plane {
+                    origin: Vec3::Z * height,
+                    ..Plane::XY
+                },
+            ),
+        ]
+    };
+    let (body, faces) = match shape {
+        PrimitiveShape::Box {
+            length,
+            width,
+            height,
+        } => {
+            let half_length = length / 2.0;
+            let half_width = width / 2.0;
+            let mut faces = caps(height);
+            for (label, origin, x, y) in [
+                ("left", Vec3::X * -half_length, Vec3::Y, Vec3::Z),
+                ("right", Vec3::X * half_length, Vec3::Y, Vec3::Z),
+                ("front", Vec3::Y * -half_width, Vec3::X, Vec3::Z),
+                ("back", Vec3::Y * half_width, Vec3::X, Vec3::Z),
+            ] {
+                faces.push((label.into(), Plane { origin, x, y }));
+            }
+            (
+                make_box([-half_length, -half_width, 0.0], [length, width, height]),
+                faces,
+            )
+        }
+        PrimitiveShape::Cylinder { diameter, height } => {
+            (make_cylinder(zero, diameter / 2.0, height), caps(height))
+        }
+        PrimitiveShape::Cone {
+            diameter,
+            top_diameter,
+            height,
+        } => {
+            let make = if diameter == top_diameter {
+                make_cylinder(zero, diameter / 2.0, height)
+            } else {
+                make_cone(zero, diameter / 2.0, top_diameter / 2.0, height)
+            };
+            (make, caps(height))
+        }
+        PrimitiveShape::Sphere { radius } => (make_sphere(zero, radius), vec![]),
+        PrimitiveShape::Torus {
+            major_radius,
+            minor_radius,
+        } => (make_torus(zero, major_radius, minor_radius), vec![]),
+        PrimitiveShape::Coil {
+            coil_type,
+            diameter,
+            revolutions,
+            pitch,
+            height,
+            section_size,
+            section,
+            start_angle,
+            clockwise,
+            reverse_direction,
+        } => {
+            let (turns, pitch) = match coil_type {
+                CoilType::RevolutionPitch | CoilType::Spiral => (revolutions, pitch),
+                CoilType::RevolutionHeight => (revolutions, height / revolutions),
+                CoilType::HeightPitch => (height / pitch, pitch),
+            };
+            let (body, faces) = coil(
+                turns,
+                pitch,
+                diameter / 2.0,
+                section_size,
+                section,
+                start_angle,
+                clockwise,
+                reverse_direction,
+                matches!(coil_type, CoilType::Spiral),
+            )?;
+            (Ok(body), faces)
+        }
+    };
+    let body = body.map_err(at("Create primitive"))?;
+    let axes = [plane.x, plane.y, normal];
+    if plane != Plane::XY {
+        let [x, y, z] = axes.map(|axis| [axis.x, axis.y, axis.z, 0.0]);
+        let o = plane.origin;
+        body.transform(&[x, y, z, [o.x, o.y, o.z, 1.0]])
+            .map_err(at("Place primitive"))?;
+    }
+    let vector = |v: Vec3| axes[0] * v.x + axes[1] * v.y + axes[2] * v.z;
+    let faces = faces
+        .into_iter()
+        .map(|(name, frame)| {
+            (
+                name,
+                Plane {
+                    origin: plane.origin + vector(frame.origin),
+                    x: vector(frame.x),
+                    y: vector(frame.y),
+                },
+            )
+        })
+        .collect();
+    Ok((body, faces))
+}
+
+pub(crate) fn circle(radius: f64) -> Loop2 {
+    Loop2 {
+        segs: vec![Seg2::Arc {
+            center: Vec2::new(0.0, 0.0),
+            radius,
+            start: 0.0,
+            sweep: TAU,
+        }],
+    }
+}
+
+fn polygon(points: &[Vec2]) -> Loop2 {
+    Loop2 {
+        segs: points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(&a, &b)| Seg2::Line { a, b })
+            .collect(),
+    }
+}
+
+fn coil_section(section: CoilSection, size: f64) -> Loop2 {
+    let half = size / 2.0;
+    match section {
+        CoilSection::Circular => circle(half),
+        CoilSection::Square => polygon(&[
+            Vec2::new(-half, -half),
+            Vec2::new(half, -half),
+            Vec2::new(half, half),
+            Vec2::new(-half, half),
+        ]),
+        CoilSection::TriangularExternal | CoilSection::TriangularInternal => {
+            let tip = size / 3.0_f64.sqrt();
+            let points = if matches!(section, CoilSection::TriangularExternal) {
+                [
+                    Vec2::new(tip, 0.0),
+                    Vec2::new(-tip / 2.0, half),
+                    Vec2::new(-tip / 2.0, -half),
+                ]
+            } else {
+                [
+                    Vec2::new(-tip, 0.0),
+                    Vec2::new(tip / 2.0, -half),
+                    Vec2::new(tip / 2.0, half),
+                ]
+            };
+            polygon(&points)
+        }
+    }
+}
+
+const COIL_SWEEP_TOLERANCE: f64 = 1e-4;
+
+#[allow(clippy::too_many_arguments)]
+fn coil(
+    turns: f64,
+    pitch: f64,
+    radius: f64,
+    size: f64,
+    section: CoilSection,
+    start: f64,
+    clockwise: bool,
+    reverse: bool,
+    spiral: bool,
+) -> Result<PlacedBody, String> {
+    if !turns.is_finite()
+        || turns <= 0.0
+        || !pitch.is_finite()
+        || pitch <= 0.0
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !size.is_finite()
+        || size <= 0.0
+        || !start.is_finite()
+    {
+        return Err("Coil dimensions and revolutions must be positive and finite.".into());
+    }
+    let direction = if reverse { -1.0 } else { 1.0 };
+    let winding = if clockwise { -1.0 } else { 1.0 };
+    let start = start.rem_euclid(360.0).to_radians();
+    let frame = |turn| {
+        let angle: f64 = start + winding * TAU * turn;
+        let radial = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        let origin = if spiral {
+            let radial_turns = if reverse { turns - turn } else { turn };
+            radial * (radius + pitch * radial_turns)
+        } else {
+            radial * radius + Vec3::Z * (direction * pitch * turn)
+        };
+        Plane {
+            origin,
+            x: radial,
+            y: Vec3::Z,
+        }
+    };
+    let first = frame(0.0);
+    let curves = |size, plane: &Plane| {
+        coil_section(section, size)
+            .segs
+            .iter()
+            .map(|seg| Curve::from_seg2(seg, plane))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Invalid coil section.".to_string())
+    };
+    let closed_pitch = turns >= 1.0 && (pitch - size).abs() <= COIL_SWEEP_TOLERANCE;
+    // Line contact between adjacent turns is not a manifold solid. Preserve pitch and keep
+    // the section's shape, with a gap large enough for the approximated sweep surfaces.
+    let clear_size = pitch.min(size) - (4.0 * COIL_SWEEP_TOLERANCE).min(size * 0.01);
+    let body = if spiral {
+        if radius <= size / 3.0_f64.sqrt() {
+            return Err("The spiral section must stay clear of its axis.".into());
+        }
+        let count = (turns * 24.0).ceil().max(2.0) as usize;
+        if count >= MAX_STATIONS {
+            return Err("The spiral has too many revolutions.".into());
+        }
+        let stations = (0..=count)
+            .map(|i| {
+                let f = frame(turns * (i as f64 / count as f64));
+                Affine {
+                    m: [f.x.into(), f.y.into(), cross(f.x, f.y).into()],
+                    t: f.origin.into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        // The station sweep does not join flanks of touching square turns.
+        let size = if closed_pitch && matches!(section, CoilSection::Circular | CoilSection::Square) {
+            clear_size
+        } else {
+            size
+        };
+        sweep_stations(&curves(size, &Plane::XY)?, &stations, Ends::Capped)
+    } else {
+        let sweep = |profile: &[Curve]| {
+            screw_sweep(
+                profile,
+                [0.0; 3],
+                [0.0, 0.0, winding],
+                pitch * direction * winding,
+                turns,
+                None,
+                COIL_SWEEP_TOLERANCE,
+            )
+        };
+        match sweep(&curves(size, &first)?) {
+            Err(Error::Refused {
+                reason: "neighbouring turns touch along a line without overlapping: the result would not be a solid",
+                ..
+            }) if closed_pitch => sweep(&curves(clear_size, &first)?),
+            result => result,
+        }
+    }
+    .map_err(at("Create coil"))?;
+    Ok((
+        body,
+        vec![("start".into(), first), ("end".into(), frame(turns))],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::mesh_body;
+
+    #[test]
+    fn builds_and_meshes_all_primitive_shapes() {
+        crate::model::enable_kernel_fixes();
+        for (shape, expected_volume) in [
+            (
+                PrimitiveShape::Box {
+                    length: 10.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                1000.0,
+            ),
+            (
+                PrimitiveShape::Cylinder {
+                    diameter: 10.0,
+                    height: 10.0,
+                },
+                250.0 * std::f64::consts::PI,
+            ),
+            (
+                PrimitiveShape::Cone {
+                    diameter: 10.0,
+                    top_diameter: 0.0,
+                    height: 10.0,
+                },
+                250.0 * std::f64::consts::PI / 3.0,
+            ),
+            (
+                PrimitiveShape::Sphere { radius: 10.0 },
+                4000.0 * std::f64::consts::PI / 3.0,
+            ),
+            (
+                PrimitiveShape::Torus {
+                    major_radius: 10.0,
+                    minor_radius: 5.0,
+                },
+                125.0 * TAU * TAU,
+            ),
+        ] {
+            let plane = Plane {
+                origin: Vec3::new(0.0, 5.0, 0.0),
+                x: Vec3::Z,
+                y: Vec3::X,
+            };
+            let (body, _) = build(plane, Vec3::new(2.0, 9.0, 4.0), shape).unwrap();
+            let volume = body.volume(1e-8).unwrap();
+            assert!(
+                (volume / expected_volume - 1.0).abs() < 1e-5,
+                "volume = {volume}"
+            );
+            mesh_body(&body).unwrap();
+        }
+    }
+
+    #[test]
+    fn builds_coils_when_pitch_equals_section_size() {
+        crate::model::enable_kernel_fixes();
+        for (section, spiral) in [
+            (CoilSection::Circular, false),
+            (CoilSection::Square, false),
+            (CoilSection::TriangularExternal, false),
+            (CoilSection::TriangularInternal, false),
+            (CoilSection::Circular, true),
+            (CoilSection::Square, true),
+        ] {
+            let (body, faces) =
+                coil(4.0, 3.0, 10.0, 3.0, section, 0.0, false, false, spiral).unwrap();
+            let end = faces[1].1.origin;
+            if spiral {
+                assert!((end.x - 22.0).abs() < 1e-9);
+            } else {
+                assert!((end.z - 12.0).abs() < 1e-9);
+            }
+            assert_eq!(body.solid_count().unwrap(), 1);
+            mesh_body(&body).unwrap();
+        }
+    }
+
+    #[test]
+    fn builds_all_coil_sections_and_modes() {
+        crate::model::enable_kernel_fixes();
+        for (coil_type, section, clockwise, reverse_direction) in [
+            (
+                CoilType::RevolutionPitch,
+                CoilSection::Circular,
+                false,
+                false,
+            ),
+            (CoilType::RevolutionHeight, CoilSection::Square, true, false),
+            (
+                CoilType::HeightPitch,
+                CoilSection::TriangularExternal,
+                false,
+                true,
+            ),
+            (
+                CoilType::Spiral,
+                CoilSection::TriangularInternal,
+                true,
+                true,
+            ),
+        ] {
+            let (body, _) = build(
+                Plane::XY,
+                Vec3::ZERO,
+                PrimitiveShape::Coil {
+                    coil_type,
+                    diameter: 20.0,
+                    revolutions: 4.0,
+                    pitch: 6.0,
+                    height: 24.0,
+                    section_size: 3.0,
+                    section,
+                    start_angle: 25.0,
+                    clockwise,
+                    reverse_direction,
+                },
+            )
+            .unwrap();
+            mesh_body(&body).unwrap();
+        }
+    }
+}

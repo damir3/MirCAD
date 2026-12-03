@@ -372,24 +372,26 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'sweep-preview') {
-		const { request, steps, step } = data;
+	if (data.type === 'sweep-preview' || data.type === 'primitive-preview') {
+		const { request, steps, step, type } = data;
 		try {
 			await (initialization ??= init());
-			const needsBody = Boolean(step.support) || step.faces.length > 0
-				|| step.path.some(item => item.kind === 'edge' || item.support !== null);
+			const needsPath = step.kind !== 'primitive'
+				&& step.path.some(item => item.kind === 'edge' || item.support !== null);
+			const needsBody = (step.kind !== 'pipe' && Boolean(step.support))
+				|| (step.kind === 'sweep' && step.faces.length > 0) || needsPath;
 			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
 				const transfer: Transferable[] = [];
 				const mesh = readMesh(part, step.id, transfer);
-				send({ type: 'sweep-preview', request, mesh }, transfer);
+				send({ type, request, mesh }, transfer);
 			} finally {
 				part.free();
 			}
 		} catch (error) {
-			send({ type: 'sweep-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			send({ type, request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

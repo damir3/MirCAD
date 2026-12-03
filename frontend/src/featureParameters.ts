@@ -1,3 +1,4 @@
+import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { hasMoveMotion, validChamferParameters, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { revolutionAngles, type Feature } from './project';
@@ -33,6 +34,24 @@ function featureInputs(feature: Feature): NumericInput[] {
 				scalar('revolve-angle', feature, 'angle', feature.direction === 'symmetric' ? 0 : -360, feature.direction === 'symmetric' ? undefined : 360),
 				...(feature.direction === 'two' ? [scalar('revolve-angle-2', feature, 'angle2', -360, 360)] : []),
 			];
+		case 'primitive': {
+			const shape = feature.shape;
+			const dimensions = activeDimensions(shape.type, shape.type === 'coil' ? shape.coilType : 'revolution_pitch', 'solid')
+				.map(key => scalar(dimensionId(key), shape as typeof shape & Record<PrimitiveDimension, number>, key));
+			if (feature.planePoint) {
+				dimensions.push(
+					scalar('primitive-point-x', feature.planePoint, 0),
+					scalar('primitive-point-y', feature.planePoint, 1),
+					scalar('primitive-point-z', feature.planePoint, 2),
+				);
+			} else {
+				dimensions.push(scalar('primitive-point-offset', feature, 'pointOffset'));
+			}
+			return dimensions;
+		}
+		case 'pipe':
+			return [scalar(dimensionId('diameter'), feature, 'diameter'),
+				...(feature.wall === null ? [] : [scalar(dimensionId('wall'), feature, 'wall')])];
 		case 'sweep':
 			return [scalar('sweep-twist', feature, 'twist', -1440, 1440), scalar('sweep-end-scale', feature, 'endScale', 0.01, 100)];
 		case 'combine':
@@ -90,6 +109,8 @@ export function featureInputIds(feature: Feature): string[] {
 
 function invalidDimensions(feature: Feature): string | undefined {
 	switch (feature.kind) {
+		case 'primitive': return validShape(feature.shape) ? undefined : 'Invalid primitive dimensions.';
+		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
 		case 'extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';
 			break;
