@@ -1,0 +1,80 @@
+import type { HistoryDirection } from './projectHistory';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Tool = WorkspaceBindings['tool'];
+type ToolActions<T> = Partial<Record<Tool, T>>;
+
+interface ApplyAction {
+	available(): boolean;
+	run(): void;
+	allowButtonFocus?: boolean;
+}
+
+interface KeyboardActions {
+	tool(): Tool;
+	blocked(): boolean;
+	opening(): boolean;
+	showParameters(): void;
+	constructionMode(event: KeyboardEvent): void;
+	restoreHistory(direction: HistoryDirection): void;
+	rename(): void;
+	treeKeydown(event: KeyboardEvent): boolean;
+	fit(): void;
+	resetSelection(): void;
+	shortcuts: ReadonlyMap<string, HTMLButtonElement>;
+	escapeBeforeEditing: ToolActions<() => void>;
+	escape: ToolActions<() => void>;
+	apply: ToolActions<ApplyAction>;
+}
+
+export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
+	window.addEventListener('keydown', event => {
+		if (actions.blocked() || event.defaultPrevented) return;
+		if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
+			event.preventDefault();
+			actions.showParameters();
+			return;
+		}
+		if (event.altKey) {
+			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) actions.constructionMode(event);
+			return;
+		}
+		const escape = event.key === 'Escape' && !actions.opening() ? actions.escapeBeforeEditing[actions.tool()] : undefined;
+		if (escape) {
+			event.preventDefault();
+			escape();
+			return;
+		}
+		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
+		if (event.ctrlKey || event.metaKey) {
+			if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
+				event.preventDefault();
+				actions.restoreHistory(event.shiftKey || event.code === 'KeyY' ? 'redo' : 'undo');
+			}
+			return;
+		}
+		if (event.key === 'F2' && !event.shiftKey) {
+			event.preventDefault();
+			actions.rename();
+			return;
+		}
+		if ((!event.shiftKey || event.key === 'F10') && actions.treeKeydown(event)) return;
+		if (!event.shiftKey && !event.isComposing && !event.repeat) {
+			const shortcut = actions.shortcuts.get(event.code);
+			if (shortcut && !shortcut.disabled) {
+				event.preventDefault();
+				shortcut.click();
+				return;
+			}
+		}
+		if (event.code === 'KeyZ') actions.fit();
+		if (event.key === 'Escape') (actions.escape[actions.tool()] ?? actions.resetSelection)();
+		if (event.key === 'Enter') {
+			const apply = actions.apply[actions.tool()];
+			if (apply?.available() && (apply.allowButtonFocus || !(event.target instanceof HTMLButtonElement))) {
+				event.preventDefault();
+				apply.run();
+			}
+		}
+	});
+}

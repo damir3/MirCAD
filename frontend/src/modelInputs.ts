@@ -1,0 +1,109 @@
+import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
+import type { ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MoveStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import { featureSketchIds, hasSketchInputs } from './project';
+import type { Project, DraftFeature, MoveFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
+import type { SketchState } from './sketchProtocol';
+
+export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
+
+const datumAxes: Record<DatumAxis, Omit<SketchPlane, 'origin'>> = {
+	XY: { x_dir: [1, 0, 0], y_dir: [0, 1, 0] },
+	XZ: { x_dir: [1, 0, 0], y_dir: [0, 0, -1] },
+	YZ: { x_dir: [0, 1, 0], y_dir: [0, 0, 1] },
+};
+
+const xzUpAxes: Omit<SketchPlane, 'origin'> = { x_dir: datumAxes.XZ.x_dir, y_dir: [0, 0, 1] };
+
+export function datumFrame({ axis, offset, z_up }: DatumPlane): SketchPlane {
+	const origin: SketchPlane['origin'] = axis === 'XY' ? [0, 0, offset]
+		: axis === 'XZ' ? [0, offset, 0] : [offset, 0, 0];
+	return { origin, ...(axis === 'XZ' && z_up ? xzUpAxes : datumAxes[axis]) };
+}
+
+export function sameFace(a: FaceKey | null, b: FaceKey): boolean {
+	return a?.feature === b.feature && a.role === b.role;
+}
+
+export function removeStep(feature: RemoveFeature): RemoveStep {
+	const { kind, id, selection } = feature;
+	return { kind, id, selection };
+}
+
+export function shellStep(feature: ShellFeature): ShellStep {
+	const { kind, id, target, faces, direction, insideThickness, outsideThickness, tangentChain } = feature;
+	return { kind, id, target, faces, direction, insideThickness, outsideThickness, tangentChain };
+}
+
+export function draftStep(feature: DraftFeature): DraftStep {
+	const { kind, id, target, faces, neutralPlane, angle, tangentChain } = feature;
+	return { kind, id, target, faces, neutralPlane, angle, tangentChain };
+}
+
+export function moveStep(feature: MoveFeature): MoveStep {
+	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
+	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+}
+
+function collectWorldSketchCurves(
+	sketches: readonly SketchFeature[],
+	allowedSketch: (sketch: SketchFeature) => boolean,
+	getState: (sketch: SketchFeature) => { state: SketchState; plane: SketchPlane; projection?: FaceProjection } | undefined,
+): WorldCurveCandidate[] {
+	const candidates: WorldCurveCandidate[] = [];
+	for (const sketch of sketches) {
+		if (!allowedSketch(sketch)) continue;
+		const resolved = getState(sketch);
+		if (!resolved || resolved.state.projectionError) continue;
+		const { state, plane, projection } = resolved;
+		for (const entry of sketchCurves(state.drawing, projection).values()) {
+			const ends = sketchCurveWorldEndpoints(plane, entry.segments);
+			if (!ends) continue;
+			candidates.push({
+				sketchId: sketch.id,
+				curveId: entry.id,
+				plane,
+				segments: entry.segments,
+				points3D: entry.points.map(point => sketchPoint(plane, point)),
+				...ends,
+			});
+		}
+	}
+	return candidates;
+}
+
+export function resolveSweepPath(
+	sketches: readonly SketchFeature[],
+	path: readonly SweepPathRef[], chainSelection: boolean,
+	allowedSketch: Parameters<typeof collectWorldSketchCurves>[1],
+	getState: Parameters<typeof collectWorldSketchCurves>[2],
+) {
+	const seeds = path.flatMap(entry => entry.kind === 'sketch' ? [{ sketchId: entry.sketch, curveId: entry.curve }] : []);
+	const edgePicks = path.flatMap((entry): EdgePick[] => entry.kind === 'edge' ? [{ body: entry.body, edge: entry.edge }] : []);
+	const candidates = seeds.length ? collectWorldSketchCurves(sketches, allowedSketch, getState) : [];
+	const curves = chainSelection ? expandSketchTangentChain(candidates, seeds) : seeds.flatMap(seed => {
+		const match = candidates.find(candidate => candidate.sketchId === seed.sketchId && candidate.curveId === seed.curveId);
+		return match ? [match] : [];
+	});
+	const pathSteps: SweepPathStep[] = [
+		...curves.map(({ plane, segments }): SweepPathStep => ({ kind: 'sketch', support: null, plane, segments })),
+		...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
+	];
+	return { curves, edgePicks, pathSteps };
+}
+
+export function sketchFeatureIndex(project: Project, sketch: number | undefined): number {
+	return sketch === undefined ? -1 : project.features.findIndex(feature => hasSketchInputs(feature) && featureSketchIds(feature).has(sketch));
+}
+
+export function sketchProjectionSteps(project: Project, sketchId: number, steps: ModelStep[]): ModelStep[] {
+	const firstUse = sketchFeatureIndex(project, sketchId);
+	if (firstUse < 0) return steps;
+	// The first consuming feature marks the sketch's position in the timeline.
+	const earlier = new Set(project.features.slice(0, firstUse).map(feature => feature.id));
+	return steps.filter(step => earlier.has(step.id));
+}
+
+export function roundCoord(value: number): number {
+	const rounded = Math.round(value * 1000) / 1000;
+	return Object.is(rounded, -0) || Math.abs(rounded) < 1e-9 ? 0 : rounded;
+}

@@ -1,0 +1,119 @@
+import { ParametersDialog } from './parametersDialog';
+import { controlExpression, resolveFeature } from './featureParameters';
+import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type ProjectParameter } from './parameters';
+import type { SketchState } from './sketchProtocol';
+import { resolvedRegion } from './project';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'checkpoint' | 'confirmDialog' | 'currentSketch' | 'documents' | 'history' | 'modelBuild' | 'nextRequest'
+	| 'profiles' | 'show' | 'sketchEditor' | 'sketchFeatureIndex' | 'sketchSession' | 'treeContextMenu'
+	| 'updateDraftProjection' | 'updateInspector'
+>;
+
+interface ParameterEdit {
+	parameters: ProjectParameter[];
+	values: Map<string, number>;
+	renames: Map<string, string>;
+}
+
+type SolvedSketch = { id: number; state: SketchState };
+
+export class ProjectParametersController {
+	private parameterSolve: { request: number; resolve: (sketches: SolvedSketch[]) => void; reject: (error: Error) => void } | undefined;
+
+	constructor(private readonly workspace: Workspace) {}
+
+	private readonly dialog = new ParametersDialog((parameters, renames) => this.applyProjectParameters(parameters, renames));
+
+	get isOpen(): boolean { return this.dialog.open; }
+
+	receiveSolved(request: number, sketches: SolvedSketch[]): boolean {
+		if (this.parameterSolve?.request !== request) return false;
+		this.parameterSolve.resolve(sketches);
+		this.parameterSolve = undefined;
+		return true;
+	}
+
+	receiveError(request: number, message: string): boolean {
+		if (this.parameterSolve?.request !== request) return false;
+		this.parameterSolve.reject(new Error(message));
+		this.parameterSolve = undefined;
+		return true;
+	}
+
+	showParameters(): void {
+		this.workspace.treeContextMenu.close(false);
+		if (this.workspace.sketchSession.isReady && !this.workspace.documents.isOpening && !this.workspace.confirmDialog.open) this.dialog.show(this.workspace.documents.project.parameters);
+	}
+
+	private async applyProjectParameters(parameters: ProjectParameter[], renames: Map<string, string>): Promise<void> {
+		if (this.workspace.documents.isOpening || (JSON.stringify(this.workspace.documents.project.parameters) === JSON.stringify(parameters) && !renames.size)) return;
+		const values = parameterGraph(parameters).values;
+		const sketches = this.workspace.documents.project.sketches.flatMap(({ id, snapshot }) => {
+			if (snapshot === undefined) return [];
+			const renamed = mapSketchExpressions(snapshot, expression => renameExpression(expression, renames));
+			if (renamed === snapshot
+				&& JSON.stringify(sketchParameterResults(snapshot, this.workspace.documents.parameterValues)) === JSON.stringify(sketchParameterResults(renamed, values))) return [];
+			return [{ id, snapshot: renamed }];
+		});
+		const solved = sketches.length ? await new Promise<SolvedSketch[]>((resolve, reject) => {
+			const request = this.workspace.nextRequest();
+			this.parameterSolve = { request, resolve, reject };
+			this.workspace.sketchEditor.send({ type: 'mircad:resolve', request, sketches, parameters: values });
+		}) : [];
+		this.commitProjectParameters({ parameters, values, renames }, solved);
+	}
+
+	private commitProjectParameters({ parameters, values, renames }: ParameterEdit, solved: SolvedSketch[]): void {
+		const activeSketch = this.workspace.sketchSession.phase === 'sketch' ? this.workspace.currentSketch() : undefined;
+		if (activeSketch) this.workspace.sketchSession.finishEdit();
+		const before = this.workspace.checkpoint();
+		let needsRebuild = solved.some(({ id }) => this.workspace.sketchFeatureIndex(id) >= 0);
+		for (const feature of this.workspace.documents.project.features) {
+			if (!feature.expressions) continue;
+			const previous = resolveFeature(feature, this.workspace.documents.parameterValues);
+			feature.expressions = Object.fromEntries(Object.entries(feature.expressions)
+				.map(([field, expression]) => [field, renameExpression(expression, renames)]));
+			const next = resolveFeature(feature, values);
+			const key = (result: typeof next) => JSON.stringify([result.error, { ...result.feature, expressions: undefined }]);
+			if (!feature.suppressed && key(previous) !== key(next)) needsRebuild = true;
+		}
+		if (renames.size) {
+			for (const field of Array.from(document.querySelectorAll<HTMLInputElement>('form input[data-numeric-step]'))) {
+				const expression = controlExpression(field);
+				if (expression) field.value = renameExpression(expression, renames);
+			}
+		}
+		for (const { id, state } of solved) {
+			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === id);
+			if (!sketch) continue;
+			sketch.snapshot = sketch.support ? mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames)) : state.snapshot;
+			this.workspace.sketchSession.states.set(id, state);
+			if (!sketch.support) {
+				this.workspace.profiles.profileSelection = this.workspace.profiles.profileSelection.flatMap(item => {
+					if (item.kind !== 'profile' || item.sketchId !== id) return [item];
+					const region = resolvedRegion(state, this.workspace.profiles.regionReference(item));
+					return region ? [{ ...item, region, regionIndex: state.regions.indexOf(region) }] : [];
+				});
+			}
+		}
+		const valuesChanged = this.workspace.documents.parameterValues.size !== values.size
+			|| [...this.workspace.documents.parameterValues].some(([name, value]) => values.get(name) !== value);
+		this.workspace.documents.project.parameters = parameters;
+		if (valuesChanged) this.workspace.documents.parameterValues = values;
+		this.workspace.history.record(before);
+		if (activeSketch) {
+			this.workspace.sketchSession.resumeEdit(activeSketch, valuesChanged || solved.some(({ id }) => id === activeSketch.id));
+		}
+		this.workspace.show('Parameters updated.');
+		this.workspace.updateInspector();
+		if (needsRebuild) {
+			this.workspace.modelBuild.track();
+			if (activeSketch?.support) void this.workspace.modelBuild.whenPrepared.then(() => this.workspace.sketchSession.showProjection(activeSketch));
+		} else {
+			void this.workspace.updateDraftProjection();
+		}
+
+	}
+}

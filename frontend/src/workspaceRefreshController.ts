@@ -1,0 +1,169 @@
+import { constructionModes } from './construction';
+import { sketchAxis } from './project';
+import { type ToolPreviewKind, type ViewportPickMode } from './viewport';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'bodyMaterials' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'inspector'
+	| 'lofting' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'pickedFace'
+	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
+	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
+	| 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
+	| 'sketchSession' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'view' | 'visibility'
+>;
+
+export class WorkspaceRefreshController {
+	previewHold = false;
+
+	constructor(private readonly workspace: Workspace) {}
+
+	private syncFeatureRollback(): void {
+		if (this.workspace.documents.isOpening || !this.workspace.documents.project.features.length) return;
+		const targetId = this.workspace.editingFeatureId();
+		if (targetId === this.workspace.modelBuild.rolledBackFeatureId) return;
+		this.workspace.modelBuild.track();
+	}
+
+	holdToolPreview(kind: ToolPreviewKind, options?: { hiddenTools?: readonly number[] }): void {
+		this.previewHold = true;
+		this.workspace.view?.holdToolPreview(kind, options);
+	}
+
+	clearPreviewHold(rerender = false): void {
+		if (!this.previewHold) return;
+		this.previewHold = false;
+		this.workspace.view?.releaseHeldPreviews(rerender);
+	}
+
+	updateInspector(rebuildFeatures = true): void {
+		if (this.workspace.tool !== 'select' && this.previewHold) this.clearPreviewHold(false);
+		if (this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.construction.constructionEntry(this.workspace.construction.selectedConstructionId)) this.workspace.construction.selectedConstructionId = undefined;
+		const constructing = this.workspace.tool === 'construct';
+		const combining = this.workspace.tool === 'combine';
+		const removing = this.workspace.tool === 'remove';
+		const moving = this.workspace.tool === 'move';
+		const pickingSketchPlane = this.workspace.tool === 'sketch';
+		if (!constructing) this.workspace.construction.constructionDraft = undefined;
+		if (this.workspace.tool !== 'primitive') this.workspace.primitives.primitiveDraft = undefined;
+		this.workspace.combine.setActive(combining);
+		if (this.workspace.tool !== 'select' && !constructing) this.workspace.construction.selectedConstructionId = undefined;
+		if (!removing) this.workspace.removeToolController.removeEdit = undefined;
+		if (!pickingSketchPlane) this.workspace.sketchPlaneEdit = undefined;
+
+		const sketch = this.workspace.currentSketch();
+		const available = this.workspace.sketchSession.isReady && !this.workspace.documents.isOpening;
+		const selectedConstruction = this.workspace.construction.constructionDraft;
+		const constructionKind = selectedConstruction && constructionModes[selectedConstruction.mode].kind;
+		const key = this.workspace.pickedFace();
+		const index = this.workspace.sketchFeatureIndex(this.workspace.currentId);
+		const owner = key ? this.workspace.documents.project.features.findIndex(feature => feature.id === key.feature) : -1;
+		this.workspace.inspector.render({
+			documentAvailable: available,
+			canSave: available && this.workspace.documents.project.sketches.every(sketch => sketch.snapshot !== undefined),
+			canReattach: !this.workspace.documents.isOpening,
+			reattachVisible: Boolean(key && sketch?.support && owner >= 0 && (index < 0 || owner < index)),
+			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,
+			profiles: this.workspace.profiles.profileSelection.length,
+			editingExtrusion: Boolean(this.workspace.extrusion.currentExtrusion()),
+			showUnion: this.workspace.tool === 'select' && Boolean(this.workspace.currentUnion),
+			showConstructionActions: !constructing && this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.documents.isOpening,
+			tools: [
+				{ button: this.workspace.newSketch, panel: this.workspace.newSketchSettings, active: pickingSketchPlane && !this.workspace.sketchPlaneEdit,
+					available, showPanel: pickingSketchPlane && !this.workspace.documents.isOpening },
+				{ button: this.workspace.extrusion.extrudeTool, panel: this.workspace.extrusion.extrusionSettings, active: this.workspace.tool === 'extrude', available },
+				{ button: this.workspace.revolution.revolveTool, panel: this.workspace.revolution.revolutionSettings, active: this.workspace.tool === 'revolve', available },
+				{ button: this.workspace.lofting.loftTool, panel: this.workspace.lofting.loftSettings, active: this.workspace.tool === 'loft', available },
+				{ button: this.workspace.sweeping.sweepTool, panel: this.workspace.sweeping.sweepSettings, active: this.workspace.tool === 'sweep', available },
+				{ button: this.workspace.edgeTools.filletTool, panel: this.workspace.edgeTools.filletSettings, active: this.workspace.tool === 'fillet', available },
+				{ button: this.workspace.edgeTools.chamferTool, panel: this.workspace.edgeTools.chamferSettings, active: this.workspace.tool === 'chamfer', available },
+				{ button: this.workspace.pullToolController.pullTool, panel: this.workspace.pullToolController.pullSettings, active: this.workspace.tool === 'pull', available },
+				{ button: this.workspace.shellToolController.shellTool, panel: this.workspace.shellToolController.shellSettings, active: this.workspace.tool === 'shell', available },
+				{ button: this.workspace.draftToolController.draftTool, panel: this.workspace.draftToolController.draftSettings, active: this.workspace.tool === 'draft', available },
+				{ button: this.workspace.moveToolController.moveTool, panel: this.workspace.moveToolController.moveSettings, active: moving, available },
+				{ button: this.workspace.removeToolController.removeTool, panel: this.workspace.removeToolController.removeSettings, active: removing,
+					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
+				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
+					available: available && (combining || (this.workspace.modelBuild.bodies.length >= 2 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+			],
+			shortcuts: [
+				...this.workspace.primitives.primitiveTools.map(({ kind, control }) => ({
+					button: control, active: this.workspace.primitives.primitiveDraft?.kind === kind, available: available && Boolean(this.workspace.view),
+				})),
+				...this.workspace.construction.constructionToolButtons.map((button, index) => ({
+					button, active: constructing && constructionKind === this.workspace.construction.constructionTools[index], available: available && Boolean(this.workspace.view),
+				})),
+			],
+		});
+		this.workspace.primitives.primitiveSettings.hidden = !this.workspace.primitives.primitiveDraft || this.workspace.documents.isOpening;
+		this.workspace.construction.constructionSettings.hidden = !constructing || this.workspace.documents.isOpening;
+		this.workspace.updateUnionButton();
+		this.workspace.extrusion.syncExtrudeOperation();
+		this.workspace.extrusion.updateExtrudeButton();
+		this.workspace.updateHistoryButtons();
+		const pickMode = this.viewportPickMode();
+		const sketchId = this.workspace.selectedSketch();
+		if (sketchId === undefined) {
+			this.workspace.selectedRegions = undefined;
+			this.workspace.selectedSketchLine = undefined;
+		} else if (this.workspace.selectedSketchLine !== undefined) {
+			if (!sketch || !this.workspace.visibility.sketches.group || this.workspace.visibility.sketches.hidden.has(sketchId)
+				|| !sketchAxis(this.workspace.sketchSession.states.get(sketchId), this.workspace.selectedSketchLine, this.workspace.sketchProjection(sketch))) this.workspace.selectedSketchLine = undefined;
+		} else if (typeof this.workspace.selectedRegions === 'number') {
+			const state = this.workspace.sketchSession.states.get(sketchId);
+			if (!this.workspace.visibility.sketches.group || this.workspace.visibility.sketches.hidden.has(sketchId) || state?.projectionError
+				|| !state?.regions[this.workspace.selectedRegions] || !sketch || !this.workspace.sketchPlaneFrame(sketch)) this.workspace.selectedRegions = undefined;
+		}
+		this.workspace.view?.setEdgeSelection(this.workspace.tool === 'fillet' ? this.workspace.edgeTools.filletEdges : this.workspace.tool === 'chamfer' ? this.workspace.edgeTools.chamferEdges : this.workspace.selectedEdges);
+		const picks = this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
+			? [{ body: this.workspace.combine.selection.target }]
+			: moving && this.workspace.moveToolController.moveEdit?.object === 'bodies'
+				? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
+				: this.workspace.sceneSelection;
+		this.workspace.view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? this.workspace.selectedRegions : undefined,
+			pickMode === 'select' ? this.workspace.selectedSketchLine : undefined);
+		this.workspace.combine.sync();
+		this.workspace.updateSketchViewport();
+		this.workspace.extrusion.syncExtrudeGizmo();
+		this.workspace.revolution.syncRevolve();
+		this.workspace.lofting.syncLoft();
+		this.workspace.sweeping.syncSweep();
+		this.workspace.primitives.syncPrimitive();
+		this.workspace.edgeTools.syncFillet();
+		this.workspace.edgeTools.syncChamfer();
+		this.workspace.pullToolController.syncPull();
+		this.workspace.shellToolController.syncShell();
+		this.workspace.draftToolController.syncDraft();
+		this.workspace.moveToolController.syncMove();
+		this.workspace.featureValueControls.refresh();
+		this.workspace.bodyMaterials.syncBodyMaterialPanel();
+		this.workspace.construction.refreshConstruction();
+		this.workspace.projectTree.updateTree(rebuildFeatures);
+		this.syncFeatureRollback();
+	}
+
+	private viewportPickMode(): ViewportPickMode {
+		if (this.workspace.documents.isOpening) return 'none';
+		const primitive = this.workspace.primitives.primitiveDraft;
+		if (primitive) {
+			if (primitive.kind === 'pipe') return 'sweepPath';
+			return primitive.pickingProfile ? 'sketch' : 'construction';
+		}
+		switch (this.workspace.tool) {
+			case 'primitive': return 'select';
+			case 'construct': return 'construction';
+			case 'fillet':
+			case 'chamfer': return 'edge';
+			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
+			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
+			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
+			case 'move': {
+				const edit = this.workspace.moveToolController.moveEdit;
+				if (edit && edit.pickSlot !== 'selection') return 'movePoint';
+				return edit?.object === 'faces' ? 'moveFace' : 'moveBody';
+			}
+			default: return this.workspace.tool;
+		}
+	}
+}

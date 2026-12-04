@@ -1,0 +1,423 @@
+import { button, input, select, element } from './dom';
+import { sameFace } from './modelInputs';
+import { controlExpression } from './featureParameters';
+import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation } from './modelProtocol';
+import { faceAxisSegment, sketchPoint } from './modelProtocol';
+import { reprojectProfile } from './extrudeGizmo';
+import { bodyIdsBefore, revolutionAngles, sketchAxis } from './project';
+import type { AxisRef, ExtentType, RevolutionFeature, RevolveDirection } from './project';
+import { type AxisPick, type AxisPickSource } from './viewport';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint'
+	| 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
+	| 'findBodyPickForFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection'
+	| 'modelBuild' | 'modelWorker' | 'newId' | 'previewHold' | 'primaryScenePick' | 'profileRequestSeq'
+	| 'profileSelection' | 'profileSteps' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
+	| 'selectedBody' | 'selectedEdges' | 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources'
+	| 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine' | 'show' | 'showProfileHint' | 'sketchPlaneFrame'
+	| 'sketchProjection' | 'sketchSession' | 'straightBodyEdge' | 'timelineActiveCount' | 'tool' | 'updateInspector'
+	| 'view'
+>;
+
+export class RevolveController {
+	readonly revolveTool = button('revolve-tool');
+	readonly revolutionSettings = element<HTMLFormElement>('revolution');
+	readonly revolve = button('revolve');
+	private readonly revolveProfiles = button('revolve-pick-profiles');
+	private readonly revolveAxisPicker = button('revolve-pick-axis');
+	readonly revolveAxisSource = select('revolve-axis-source');
+	private readonly revolveAxisSourceRow = element('revolve-axis-source-row');
+	private readonly revolveClearProfiles = button('revolve-clear-profiles');
+	private readonly revolveClearAxis = button('revolve-clear-axis');
+	readonly revolveExtent = select('revolve-extent');
+	private readonly revolveDirection = select('revolve-direction');
+	private readonly revolveAngle = input('revolve-angle');
+	private readonly revolveAngle2 = input('revolve-angle-2');
+	private readonly revolveOperation = select('revolve-operation');
+	readonly revolveTarget = select('revolve-target');
+	revolveFeatureId: number | undefined;
+	revolveAxis: AxisRef | undefined;
+	pickingAxis = false;
+	revolveOperationManual = false;
+	private previousRevolveDirection: RevolveDirection = 'one';
+	private previewKey = '';
+	private previewRequest = 0;
+	private previewTimer: number | undefined;
+	private previewInFlight = false;
+	private pendingPreview: { request: number; steps: ModelStep[]; step: RevolutionStep } | undefined;
+	private revolvePreviewReady = false;
+	private revolvePreviewFailed = false;
+
+	constructor(private readonly workspace: Workspace) {
+		this.revolveTool.onclick = () => this.beginRevolve();
+		button('cancel-revolve').onclick = () => this.workspace.chooseSketch(this.workspace.currentId);
+		this.revolveProfiles.onclick = () => {
+			this.pickingAxis = false;
+			this.workspace.updateInspector();
+			this.workspace.showProfileHint();
+		};
+		this.revolveAxisPicker.onclick = () => {
+			this.pickingAxis = true;
+			this.workspace.updateInspector();
+			this.workspace.showProfileHint();
+		};
+		this.revolveAxisSource.onchange = () => {
+			this.workspace.view?.setAxisPickSource(this.revolveAxisSource.value as AxisPickSource);
+			this.workspace.showProfileHint();
+		};
+		this.revolveClearProfiles.onclick = () => {
+			this.workspace.profileRequestSeq++;
+			this.workspace.profileSelection = [];
+			this.setRevolveProfileDefaults();
+			this.workspace.updateInspector();
+			this.workspace.showProfileHint();
+		};
+		this.revolveClearAxis.onclick = () => {
+			this.revolveAxis = undefined;
+			this.revolveAxisPicker.click();
+		};
+		for (const field of [this.revolveAngle, this.revolveAngle2, this.revolveExtent, this.revolveTarget]) field.oninput = () => this.syncRevolve();
+		this.revolveDirection.oninput = () => {
+			const direction = this.revolveDirection.value as RevolveDirection;
+			const angle = this.workspace.fieldNumber(this.revolveAngle);
+			if (direction === 'symmetric' && angle < 0) {
+				const expression = controlExpression(this.revolveAngle);
+				this.revolveAngle.value = expression ? `-(${expression})` : String(-angle);
+			}
+			if (direction === 'two' && this.previousRevolveDirection !== 'two') {
+				this.revolveAngle2.value = this.previousRevolveDirection === 'symmetric' ? this.revolveAngle.value : '0';
+			}
+			this.previousRevolveDirection = direction;
+			this.syncRevolve();
+		};
+		this.revolveOperation.onchange = () => {
+			this.revolveOperationManual = true;
+			this.syncRevolve();
+		};
+		this.revolutionSettings.onsubmit = event => {
+			event.preventDefault();
+			this.applyRevolve();
+		};
+	}
+
+	handleRevolveAngle(angle: number, angle2: number, commit: boolean): void {
+		if (this.workspace.tool !== 'revolve' || !this.workspace.profileSelection.length || !this.revolveAxis) return;
+		this.revolveAngle.value = String(angle);
+		if (this.revolveDirection.value === 'two') {
+			this.revolveAngle2.value = String(angle2);
+		}
+		this.syncRevolve(commit);
+	}
+
+	private revolveParameters() {
+		return {
+			extent: this.revolveExtent.value as ExtentType,
+			direction: this.revolveDirection.value as RevolveDirection,
+			angle: this.workspace.fieldNumber(this.revolveAngle),
+			angle2: this.workspace.fieldNumber(this.revolveAngle2),
+		};
+	}
+
+	setRevolveTargets(preferred?: number | null): void {
+		const index = this.workspace.featureIndexById(this.revolveFeatureId);
+		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		for (const option of Array.from(this.revolveOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+		if (!candidates.length) this.revolveOperation.value = 'new';
+		this.workspace.bodyOptions(this.revolveTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
+	}
+
+	setRevolveProfileDefaults(): void {
+		if (this.revolveOperationManual) return;
+		const face = this.workspace.profileSelection.find(item => item.kind === 'face');
+		this.revolveOperation.value = face ? 'join' : 'new';
+		this.setRevolveTargets(face?.bodyId);
+	}
+
+	beginRevolve(feature?: RevolutionFeature): void {
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (!feature && this.workspace.tool === 'revolve' && this.revolveFeatureId === undefined)) return;
+		const useSelection = !feature && this.workspace.tool === 'select';
+		const sketchId = useSelection ? this.workspace.selectedSketch() : undefined;
+		const regions = useSelection ? this.workspace.selectedRegions : undefined;
+		const preselected = useSelection ? this.workspace.selectedProfileFaces() : [];
+		const faceIndex = useSelection ? this.workspace.primaryScenePick()?.face : undefined;
+		const faceAxis = faceIndex === undefined ? undefined : this.workspace.selectedBody()?.faceAxes[faceIndex];
+		let initialAxis: AxisRef | undefined;
+		if (sketchId !== undefined && this.workspace.selectedSketchLine !== undefined) {
+			initialAxis = { kind: 'line', sketch: sketchId, line: this.workspace.selectedSketchLine };
+		} else if (faceAxis && !faceAxis.planar) {
+			initialAxis = { kind: 'face', face: faceAxis.key };
+		} else if (useSelection && this.workspace.selectedEdges.length === 1 && this.workspace.straightBodyEdge(this.workspace.selectedEdges[0])) {
+			initialAxis = { kind: 'edge', ...this.workspace.selectedEdges[0] };
+		}
+		const sequence = ++this.workspace.profileRequestSeq;
+		this.workspace.tool = 'revolve';
+		this.workspace.sceneSelection = [];
+		this.workspace.currentUnion = undefined;
+		this.workspace.selectedFeatureId = this.revolveFeatureId = feature?.id;
+		this.workspace.profileSelection = [];
+		this.revolveAxis = feature?.axis ?? initialAxis;
+		this.revolveAxisSource.value = 'auto';
+		this.workspace.view?.setAxisPickSource('auto');
+		this.revolveOperationManual = Boolean(feature);
+		this.revolveExtent.value = feature?.extent ?? 'partial';
+		this.previousRevolveDirection = feature?.direction ?? 'one';
+		this.revolveDirection.value = this.previousRevolveDirection;
+		this.revolveAngle.value = String(feature?.angle ?? 360);
+		this.revolveAngle2.value = String(feature?.angle2 ?? 0);
+		this.workspace.restoreFeatureExpressions(feature);
+		this.revolveOperation.value = feature?.operation ?? 'new';
+		this.setRevolveTargets(feature?.target ?? preselected[0]?.body);
+		const addedProfiles = sketchId !== undefined && regions !== undefined && this.workspace.addSketchProfiles(sketchId, regions);
+		this.pickingAxis = !this.revolveAxis && Boolean(addedProfiles || preselected.length);
+		this.workspace.updateInspector();
+		if (feature) {
+			void this.workspace.modelBuild.whenPrepared.then(() => {
+				if (sequence !== this.workspace.profileRequestSeq || this.workspace.tool !== 'revolve' || this.revolveFeatureId !== feature.id || this.workspace.documents.isOpening) return;
+				return this.workspace.loadProfileSelection(feature, sequence);
+			});
+		} else if (preselected.length) {
+			void this.workspace.addSelectedProfileFaces(preselected);
+		}
+		this.workspace.showProfileHint();
+	}
+
+	pickRevolveAxis(target: AxisPick): void {
+		if (this.workspace.tool !== 'revolve' || !this.pickingAxis || this.workspace.documents.isOpening) return;
+		if (target.kind === 'line') {
+			const sketch = this.workspace.documents.project.sketches.find(sketch => sketch.id === target.sketchId);
+			if (!sketch || !sketchAxis(this.workspace.sketchSession.states.get(sketch.id), target.line, this.workspace.sketchProjection(sketch))) return;
+			if (sketch.support && !this.workspace.canReferenceProfileFeature(sketch.support.feature)) {
+				this.workspace.show('Choose a line supported by an earlier operation.', true);
+				return;
+			}
+			this.revolveAxis = { kind: 'line', sketch: sketch.id, line: target.line };
+		} else {
+			const index = target.pick.face;
+			const body = this.workspace.modelBuild.bodies.find(body => body.id === target.pick.body);
+			const axis = index === undefined ? undefined : body?.faceAxes[index];
+			if (!axis) {
+				this.workspace.show('This face has no usable axis. Choose a planar face or a face with an axis of revolution.', true);
+				return;
+			}
+			if (!this.workspace.canReferenceProfileFeature(axis.key.feature)) {
+				this.workspace.show('Choose an axis face created by an earlier operation.', true);
+				return;
+			}
+			this.revolveAxis = { kind: 'face', face: axis.key,
+				...(axis.planar ? { intersection: true, ...(target.boundary ? { boundary: target.boundary } : {}) } : {}),
+			};
+		}
+		this.workspace.updateInspector();
+		this.workspace.showProfileHint();
+	}
+
+	private updateRevolveButton(): void {
+		const targetRequired = this.revolveOperation.value !== 'new';
+		element('revolve-target-row').hidden = !targetRequired;
+		this.revolve.disabled = Boolean(this.workspace.documents.isOpening) || !this.revolvePreviewReady || (targetRequired && !this.revolveTarget.value);
+	}
+
+	private dispatchRevolvePreview(payload: { request: number; steps: ModelStep[]; step: RevolutionStep }): void {
+		this.previewTimer = undefined;
+		this.pendingPreview = undefined;
+		this.previewInFlight = true;
+		this.workspace.modelWorker.send({ type: 'revolve-preview', ...payload });
+	}
+
+	syncRevolve(immediatePreview = false): void {
+		const active = this.workspace.tool === 'revolve' && !this.workspace.documents.isOpening;
+		if (!active) {
+			this.workspace.view?.setRevolveGizmo(undefined);
+			if (this.previewKey && !this.workspace.previewHold) this.workspace.view?.setRevolvePreview(undefined);
+			if (this.previewKey || this.revolveAxis || this.revolveFeatureId !== undefined || this.pickingAxis) this.workspace.view?.setRevolveSelection([], []);
+			if (this.previewKey) this.previewRequest++;
+			window.clearTimeout(this.previewTimer);
+			this.previewTimer = undefined;
+			this.pendingPreview = undefined;
+			this.previewKey = '';
+			this.revolvePreviewReady = false;
+			this.revolvePreviewFailed = false;
+			this.revolveAxis = undefined;
+			this.revolveFeatureId = undefined;
+			this.pickingAxis = false;
+			return;
+		}
+		const counts = [this.workspace.profileSelection.length, Number(Boolean(this.revolveAxis))];
+		for (const [index, control] of [this.revolveProfiles, this.revolveAxisPicker].entries()) {
+			const count = counts[index];
+			control.textContent = count ? `${count} selected` : 'Select';
+			control.classList.toggle('empty', count === 0);
+			control.setAttribute('aria-pressed', String(index === Number(this.pickingAxis)));
+		}
+		this.revolveClearProfiles.hidden = !counts[0];
+		this.revolveClearAxis.hidden = !counts[1];
+		this.revolveAxisSourceRow.hidden = !this.pickingAxis;
+		const partial = this.revolveExtent.value === 'partial';
+		const twoSides = this.revolveDirection.value === 'two';
+		const symmetric = this.revolveDirection.value === 'symmetric';
+		element('revolve-angle-row').hidden = this.revolveAngle.disabled = !partial;
+		element('revolve-angle-2-row').hidden = this.revolveAngle2.disabled = !partial || !twoSides;
+		this.revolveAngle.min = symmetric ? '0' : '-360';
+		this.revolveAngle.max = symmetric ? '' : '360';
+		this.revolveAngle2.min = '-360';
+		this.revolveAngle2.max = '360';
+		const parameters = this.revolveParameters();
+		element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
+		this.revolveDirection.disabled = !partial;
+		this.revolve.textContent = this.revolveFeatureId === undefined ? 'Revolve' : 'Update';
+
+		let axis: RevolveAxis | undefined;
+		let axisPoints: [Point3, Point3] | undefined;
+
+		if (this.revolveAxis?.kind === 'line') {
+			const { sketch: sketchId, line: lineId } = this.revolveAxis;
+			const sketch = this.workspace.documents.project.sketches.find(sketch => sketch.id === sketchId);
+			const plane = sketch && this.workspace.sketchPlaneFrame(sketch);
+			const line = sketch && sketchAxis(this.workspace.sketchSession.states.get(sketchId), lineId, this.workspace.sketchProjection(sketch));
+			if (line && plane) {
+				axisPoints = [sketchPoint(plane, line[0]), sketchPoint(plane, line[1])];
+				axis = { kind: 'line', a: axisPoints[0], b: axisPoints[1] };
+			}
+		} else if (this.revolveAxis?.kind === 'edge') {
+			axis = this.revolveAxis;
+			axisPoints = this.workspace.straightBodyEdge(this.revolveAxis);
+		} else if (this.revolveAxis?.kind === 'face') {
+			const key = this.revolveAxis.face;
+			axis = this.revolveAxis;
+			for (const body of this.workspace.modelBuild.bodies) {
+				const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, key));
+				if (face < 0) continue;
+				const size = Math.max(10, ...this.workspace.profileSelection.map(item => item.kind === 'profile' ? Math.sqrt(item.region.area) : 0));
+				axisPoints = faceAxisSegment(body.faceAxes[face]!, size, this.revolveAxis.intersection ? this.workspace.profileSelection[0]?.plane : undefined, this.revolveAxis.boundary);
+				break;
+			}
+		}
+		const profiles = this.workspace.profileSelection.flatMap(item => item.kind === 'profile'
+			? [{ kind: 'profile' as const, sketchId: item.sketchId, regionIndex: item.regionIndex }] : []);
+		const faces = this.workspace.profileSelection.flatMap(item => {
+			if (item.kind !== 'face') return [];
+			const match = this.workspace.findBodyPickForFace(item.face);
+			return match ? [match] : [];
+		});
+		this.workspace.view?.setRevolveSelection(profiles, faces, axisPoints, this.workspace.profileSelection[0]?.plane);
+		const angles = revolutionAngles(parameters.extent, parameters.direction, parameters.angle, parameters.angle2);
+		const first = this.workspace.profileSelection[0];
+		let step: RevolutionStep | undefined;
+		if (first && axis && angles) {
+			step = {
+				kind: 'revolution', id: this.revolveFeatureId ?? this.workspace.newId(),
+				support: first.kind === 'face' ? first.face : null, plane: first.kind === 'profile' ? first.plane : undefined,
+				profiles: this.workspace.profileSelection.flatMap(item => item.kind === 'profile'
+					? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
+				faces: this.workspace.profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
+				axis, ...angles, operation: 'new', target: null,
+			};
+		}
+		const steps = step ? this.workspace.profileSteps() : [];
+		const key = step ? JSON.stringify([steps, step]) : '';
+		if (key !== this.previewKey) {
+			const request = ++this.previewRequest;
+			this.previewKey = key;
+			this.revolvePreviewReady = false;
+			this.revolvePreviewFailed = false;
+			window.clearTimeout(this.previewTimer);
+			this.previewTimer = undefined;
+			this.pendingPreview = undefined;
+			this.workspace.view?.setRevolvePreview(undefined);
+			if (step) {
+				const payload = { request, steps, step };
+				if (this.previewInFlight) {
+					this.pendingPreview = payload;
+				} else if (immediatePreview === true) {
+					this.dispatchRevolvePreview(payload);
+				} else {
+					this.pendingPreview = payload;
+					this.previewTimer = window.setTimeout(() => {
+						if (this.pendingPreview && !this.previewInFlight) this.dispatchRevolvePreview(this.pendingPreview);
+					}, 100);
+				}
+			}
+		} else if (immediatePreview === true && this.pendingPreview && !this.previewInFlight) {
+			window.clearTimeout(this.previewTimer);
+			this.dispatchRevolvePreview(this.pendingPreview);
+		}
+		if (first && axisPoints && partial) {
+			const gizmoProfiles = this.workspace.profileSelection.map(item =>
+				reprojectProfile(item.kind === 'profile' ? item.region.profile : item.profile, item.plane, first.plane));
+			this.workspace.view?.setRevolveGizmo({
+				plane: first.plane,
+				profiles: gizmoProfiles,
+				axisPoints,
+				direction: parameters.direction,
+				angle: Number.isFinite(parameters.angle) ? parameters.angle : 0,
+				angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
+				isCut: this.revolveOperation.value === 'cut',
+				previewBlocked: this.revolvePreviewFailed,
+			});
+		} else {
+			this.workspace.view?.setRevolveGizmo(undefined);
+		}
+		if (!angles && first && this.revolveAxis) {
+			this.workspace.show(symmetric ? 'Enter an angle greater than 0°.'
+				: twoSides ? 'Enter Angle 1 and Angle 2 between -360° and 360° with a non-zero span.'
+				: 'Enter a non-zero angle between -360° and 360°.', true);
+		}
+		this.updateRevolveButton();
+	}
+
+	applyRevolve(): void {
+		if (this.workspace.tool !== 'revolve' || this.revolve.disabled || !this.revolveAxis) return;
+		const feature = this.workspace.documents.project.features.find((entry): entry is RevolutionFeature =>
+			entry.kind === 'revolution' && entry.id === this.revolveFeatureId);
+		const operation = this.revolveOperation.value as RevolveOperation;
+		const parameters = this.revolveParameters();
+		const updated: RevolutionFeature = {
+			kind: 'revolution', id: feature?.id ?? this.workspace.newId(),
+			...(feature?.name ? { name: feature.name } : {}),
+			suppressed: feature?.suppressed,
+			sources: this.workspace.selectedProfileSources(), axis: this.revolveAxis, ...parameters,
+			angle: Number.isFinite(parameters.angle) ? parameters.angle : 360,
+			angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
+			operation, target: operation === 'new' ? null : Number(this.revolveTarget.value),
+		};
+		this.workspace.saveFeatureExpressions(updated);
+		const changed = JSON.stringify(updated) !== JSON.stringify(feature);
+		if (changed) {
+			const before = this.workspace.checkpoint();
+			if (feature) this.workspace.documents.project.features[this.workspace.documents.project.features.indexOf(feature)] = updated;
+			else this.workspace.insertFeature(updated);
+			this.workspace.history.record(before);
+		}
+		const wasRolledBack = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
+		if (changed || wasRolledBack) this.workspace.holdToolPreview('revolve');
+		this.workspace.tool = 'select';
+		this.revolveFeatureId = undefined;
+		this.workspace.profileSelection = [];
+		this.workspace.selectedFeatureId = updated.id;
+		this.workspace.updateInspector();
+		if (changed && !wasRolledBack) void this.workspace.modelBuild.rebuild(feature ? undefined : updated);
+	}
+
+	receiveRevolvePreview(data: Extract<ModelResult, { type: 'revolve-preview' }>): void {
+		this.previewInFlight = false;
+		if (this.pendingPreview && this.workspace.tool === 'revolve' && !this.workspace.documents.isOpening) {
+			window.clearTimeout(this.previewTimer);
+			this.dispatchRevolvePreview(this.pendingPreview);
+		}
+		if (this.workspace.tool !== 'revolve' || data.request !== this.previewRequest || this.workspace.documents.isOpening) return;
+		this.revolvePreviewReady = Boolean(data.mesh);
+		this.revolvePreviewFailed = Boolean(data.failure);
+		this.workspace.view?.setRevolvePreview(data.mesh);
+		if (this.revolvePreviewFailed) this.syncRevolve();
+		this.updateRevolveButton();
+		if (data.failure) this.workspace.show(data.failure, true);
+		else this.workspace.showProfileHint();
+	}
+
+	workerFailed(): void {
+		this.previewInFlight = false;
+		this.pendingPreview = undefined;
+	}
+}

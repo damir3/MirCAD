@@ -1,0 +1,548 @@
+import { roundCoord } from './modelInputs';
+import { button, input, select, element } from './dom';
+import { datumFrame } from './modelInputs';
+import { Vector3 } from 'three';
+import { planeNormal } from './construction';
+import { mircadIcons } from './icons';
+import type { Coordinates } from './sketchProtocol';
+import type { ModelRequest, ModelResult, ModelStep, Operation, Point3, SketchPlane, SweepPathStep } from './modelProtocol';
+import { sketchPoint } from './modelProtocol';
+import { bodyIdsBefore } from './project';
+import type { Feature, SweepPathRef } from './project';
+import type { PipeFeature, PrimitiveFeature } from './project';
+import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, primitiveDimensions,
+	primitiveNames, validPipe, validShape, type CoilType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
+	type PrimitiveTool } from './primitives';
+import { type ConstructionViewportInput, type SketchPickTarget } from './viewport';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint' | 'constructionEntry' | 'constructionResolver'
+	| 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber' | 'history' | 'holdToolPreview'
+	| 'insertFeature' | 'liveSweepPath' | 'modelBuild' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
+	| 'primaryScenePick' | 'profileRequestSeq' | 'profileSteps' | 'refreshConstruction' | 'nextRequest' | 'restoreFeatureExpressions'
+	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
+	| 'selectedSketch' | 'selectedSketchLine' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector'
+	| 'view'
+>;
+
+type SolidPrimitiveFeature = (PrimitiveFeature | PipeFeature) & Pick<Feature, 'expressions'>;
+
+type PrimitiveModelStep = Extract<ModelStep, { kind: 'primitive' | 'pipe' }>;
+
+export type PrimitiveDraft = {
+	kind: PrimitiveTool;
+	feature?: SolidPrimitiveFeature;
+	profile?: Pick<PrimitiveFeature, 'support' | 'plane'>;
+	profileName?: string;
+	faceFrame?: SketchPlane;
+	frameSequence?: number;
+	point?: { kind: 'reference'; position: Point3 } | { kind: 'plane' };
+	pickingProfile: boolean;
+	pickingPoint: boolean;
+	path: SweepPathRef[];
+	pending: boolean;
+	error?: string;
+	previewError?: string;
+};
+
+export class PrimitiveController {
+	readonly primitiveSettings = element<HTMLFormElement>('primitive-settings');
+	private readonly primitiveApply = button('primitive-apply');
+	private readonly primitiveOperation = select('primitive-operation');
+	private readonly primitiveTarget = select('primitive-target');
+	private readonly primitiveCoilType = select('primitive-coil-type');
+	private readonly primitivePipeType = select('primitive-pipe-type');
+	private readonly primitiveSection = select('primitive-section');
+	private readonly primitiveChain = input('primitive-chain');
+	private readonly primitiveClockwise = input('primitive-clockwise');
+	private readonly primitiveReverse = input('primitive-reverse');
+	private readonly primitivePointX = input('primitive-point-x');
+	private readonly primitivePointY = input('primitive-point-y');
+	private readonly primitivePointZ = input('primitive-point-z');
+	private readonly primitivePointOffset = input('primitive-point-offset');
+	readonly primitiveTools = (Object.keys(primitiveNames) as PrimitiveTool[]).map(kind => {
+		const control = document.createElement('button');
+		control.type = 'button';
+		control.className = 'tool-btn';
+		control.id = `${kind}-tool`;
+		control.title = primitiveNames[kind];
+		control.setAttribute('aria-label', primitiveNames[kind]);
+		control.innerHTML = mircadIcons[kind];
+		control.onclick = () => this.beginPrimitive(kind);
+		element('primitive-tools').append(control);
+		return { kind, control };
+	});
+	private readonly dimensionFields = (Object.keys(primitiveDimensions) as PrimitiveDimension[]).map(key => {
+		const [caption, unit] = primitiveDimensions[key];
+		const row = document.createElement('div');
+		row.className = 'inspector-param-row';
+		const label = document.createElement('label');
+		label.className = 'inspector-param-label';
+		label.htmlFor = dimensionId(key);
+		label.textContent = caption;
+		const group = document.createElement('span');
+		group.className = 'inspector-value-group mircad-unit-input';
+		const field = document.createElement('input');
+		field.className = 'mircad-field';
+		field.type = 'number';
+		field.step = 'any';
+		field.id = dimensionId(key);
+		group.append(field);
+		if (unit) {
+			const suffix = document.createElement('span');
+			suffix.textContent = unit;
+			group.append(suffix);
+		}
+		row.append(label, group);
+		element('primitive-dimensions').append(row);
+		return { key, row, field };
+	});
+	primitiveDraft: PrimitiveDraft | undefined;
+	private primitivePreviewKey = '';
+	private primitivePreviewReady = false;
+	private primitivePreviewTimer: number | undefined;
+	private primitivePreviewInFlight = false;
+	private primitivePreviewWanted: Extract<ModelRequest, { type: 'primitive-preview' }> | undefined;
+	private pipeSelectionActive = false;
+	private pipeChainKey = '';
+	private pipeChainRequest = 0;
+	private pipeChain: { body: number; indices: number[] }[] = [];
+
+	constructor(private readonly workspace: Workspace) {
+		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections]] as const) {
+			control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
+		}
+		this.primitiveSettings.onsubmit = event => { event.preventDefault(); void this.applyPrimitive(); };
+		this.primitiveSettings.oninput = () => {
+			if (this.primitiveDraft) this.primitiveDraft.error = undefined;
+			this.syncPrimitive();
+			this.workspace.refreshConstruction();
+		};
+		button('primitive-cancel').onclick = this.cancelPrimitive.bind(this);
+		button('primitive-profile').onclick = () => {
+			if (!this.primitiveDraft) return;
+			this.primitiveDraft.pickingProfile = true;
+			this.primitiveDraft.error = undefined;
+			this.workspace.updateInspector();
+		};
+		button('primitive-point').onclick = () => {
+			if (!this.primitiveDraft) return;
+			this.primitiveDraft.pickingPoint = true;
+			this.primitiveDraft.error = undefined;
+			this.workspace.updateInspector();
+		};
+		button('primitive-clear-path').onclick = () => {
+			if (!this.primitiveDraft) return;
+			this.primitiveDraft.path = [];
+			this.primitiveDraft.error = undefined;
+			this.syncPrimitive();
+		};
+	}
+
+	pointOffset(): number { return this.workspace.fieldNumber(this.primitivePointOffset); }
+
+	dragPoint(translation: Point3): void {
+		const draft = this.primitiveDraft;
+		if (!draft?.point) return;
+		if (draft.point.kind === 'reference') {
+			this.primitivePointOffset.value = String(roundCoord(translation[2]));
+		} else {
+			this.primitivePointX.value = String(roundCoord(translation[0]));
+			this.primitivePointY.value = String(roundCoord(translation[1]));
+			this.primitivePointZ.value = String(roundCoord(translation[2]));
+		}
+		draft.error = undefined;
+		this.syncPrimitive();
+		this.workspace.refreshConstruction();
+	}
+
+	primitiveKind(feature: SolidPrimitiveFeature): PrimitiveTool {
+		return feature.kind === 'pipe' ? 'pipe' : feature.shape.type;
+	}
+
+	beginPrimitive(kind: PrimitiveTool, feature?: SolidPrimitiveFeature): void {
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || !this.workspace.view) return;
+		const preselectedBody = this.workspace.tool === 'select' ? this.workspace.primaryScenePick()?.body : undefined;
+		const initialPath: SweepPathRef[] = [];
+		if (kind === 'pipe' && !feature && this.workspace.tool === 'select') {
+			const sketch = this.workspace.selectedSketch();
+			if (sketch !== undefined && this.workspace.selectedSketchLine !== undefined) {
+				initialPath.push({ kind: 'sketch', sketch, curve: this.workspace.selectedSketchLine });
+			} else {
+				initialPath.push(...this.workspace.selectedEdges.map(edge => ({ kind: 'edge' as const, ...edge })));
+			}
+		}
+		const placed = feature?.kind === 'primitive' ? feature : undefined;
+		const pipe = feature?.kind === 'pipe' ? feature : undefined;
+		const shape = placed?.shape;
+		this.primitiveDraft = {
+			kind, feature, profile: placed && { support: placed.support, plane: placed.plane },
+			point: placed && (placed.planePoint ? { kind: 'plane' } : { kind: 'reference', position: placed.point }),
+			pickingProfile: !placed, pickingPoint: false,
+			path: pipe ? structuredClone(pipe.path) : initialPath, pending: false,
+		};
+		this.workspace.tool = 'primitive';
+		++this.workspace.profileRequestSeq;
+		this.workspace.sceneSelection = [];
+		this.workspace.selectedEdges = [];
+		this.workspace.currentUnion = undefined;
+		this.workspace.selectedFeatureId = feature?.id;
+		this.primitiveCoilType.value = shape?.type === 'coil' ? shape.coilType : 'revolution_pitch';
+		this.primitiveSection.value = shape?.type === 'coil' ? shape.section : 'circular';
+		this.primitiveClockwise.checked = shape?.type === 'coil' && shape.clockwise;
+		this.primitiveReverse.checked = shape?.type === 'coil' && shape.reverseDirection;
+		this.primitivePipeType.value = pipe?.wall != null ? 'hollow' : 'solid';
+		this.primitiveChain.checked = pipe?.chainSelection ?? true;
+		this.primitiveOperation.value = feature?.operation ?? 'new';
+		const values = (shape ?? pipe) as Partial<Record<PrimitiveDimension, number | null>> | undefined;
+		for (const { key, field } of this.dimensionFields) field.value = String(values?.[key] ?? defaultDimension(kind, key));
+		this.primitivePointX.value = String(placed?.planePoint?.[0] ?? 0);
+		this.primitivePointY.value = String(placed?.planePoint?.[1] ?? 0);
+		this.primitivePointZ.value = String(placed?.planePoint?.[2] ?? 0);
+		this.primitivePointOffset.value = String(placed?.pointOffset ?? 0);
+		this.workspace.restoreFeatureExpressions(feature);
+		this.setPrimitiveTargets(feature?.target ?? preselectedBody);
+		element('primitive-title').textContent = primitiveNames[kind];
+		element('primitive-icon').innerHTML = mircadIcons[kind];
+		this.workspace.updateInspector();
+	}
+
+	cancelPrimitive(): void {
+		if (this.workspace.tool !== 'primitive') return;
+		this.workspace.tool = 'select';
+		this.workspace.updateInspector();
+	}
+
+	private setPrimitiveTargets(preferred?: number): void {
+		const index = this.workspace.featureIndexById(this.primitiveDraft?.feature?.id);
+		const ids = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		for (const option of Array.from(this.primitiveOperation.options)) option.disabled = option.value !== 'new' && !ids.length;
+		this.workspace.bodyOptions(this.primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
+	}
+
+	pickPrimitiveProfile(target: SketchPickTarget): void {
+		const draft = this.primitiveDraft;
+		if (!draft?.pickingProfile || draft.kind === 'pipe' || draft.pending || this.workspace.documents.isOpening) return;
+		if (target.kind === 'plane') {
+			draft.profile = { support: null, plane: { axis: target.axis, offset: 0, ...(target.axis === 'XZ' ? { z_up: true } : {}) } };
+			draft.profileName = target.axis;
+		} else if (target.kind === 'construction') {
+			const geometry = this.workspace.constructionResolver().item(target.id)?.geometry;
+			if (geometry?.kind !== 'plane') return;
+			draft.profile = { support: null, plane: geometry.plane };
+			draft.profileName = this.workspace.constructionEntry(target.id)?.name;
+		} else {
+			const { body, face } = target.pick;
+			const source = this.workspace.modelBuild.bodies.find(candidate => candidate.id === body);
+			const axis = face === undefined ? undefined : source?.faceAxes[face];
+			if (!axis?.planar || !this.workspace.canReferenceProfileFeature(axis.key.feature)) return;
+			draft.profile = { support: axis.key };
+			draft.profileName = 'Planar face';
+			this.setPrimitiveTargets(body);
+		}
+		draft.pickingProfile = false;
+		draft.pickingPoint = true;
+		draft.faceFrame = undefined;
+		draft.frameSequence = undefined;
+		draft.point = undefined;
+		draft.error = undefined;
+		this.workspace.updateInspector();
+	}
+
+	primitiveProfileFrame(draft: PrimitiveDraft): SketchPlane | undefined {
+		const plane = draft.profile?.plane;
+		return plane ? ('axis' in plane ? datumFrame(plane) : plane) : draft.faceFrame;
+	}
+
+	private loadPrimitiveFaceFrame(draft: PrimitiveDraft): void {
+		const profile = draft.profile;
+		const sequence = this.workspace.modelBuild.buildSequence;
+		if (!profile?.support || this.workspace.modelBuild.preparedSequence !== sequence || draft.frameSequence === sequence) return;
+		draft.frameSequence = sequence;
+		void this.workspace.modelWorker.projectFace(profile.support, this.workspace.profileSteps()).then(projection => {
+			if (this.primitiveDraft !== draft || draft.profile !== profile || this.workspace.modelBuild.buildSequence !== sequence) return;
+			draft.faceFrame = projection.frame;
+			draft.error = undefined;
+			this.workspace.updateInspector(false);
+		}, error => {
+			if (this.primitiveDraft !== draft || draft.profile !== profile || this.workspace.modelBuild.buildSequence !== sequence) return;
+			draft.faceFrame = undefined;
+			draft.error = error instanceof Error ? error.message : String(error);
+			this.workspace.updateInspector(false);
+		});
+	}
+
+	primitivePointCoordinates(): [number, number, number] {
+		return [this.workspace.fieldNumber(this.primitivePointX), this.workspace.fieldNumber(this.primitivePointY), this.workspace.fieldNumber(this.primitivePointZ)];
+	}
+
+	private primitivePlaneCoordinates(plane: SketchPlane, point: Point3): Coordinates {
+		const offset = new Vector3(...point).sub(new Vector3(...plane.origin));
+		return [offset.dot(new Vector3(...plane.x_dir)), offset.dot(new Vector3(...plane.y_dir))];
+	}
+
+	private primitiveWorldPoint(plane: SketchPlane, [x, y, z]: Point3): Point3 {
+		const point = sketchPoint(plane, [x, y]);
+		return new Vector3(...point).addScaledVector(planeNormal(plane), z).toArray();
+	}
+
+	primitivePlacementPoint(draft: PrimitiveDraft, plane: SketchPlane): Point3 | undefined {
+		if (draft.point?.kind === 'reference') {
+			const offset = this.workspace.fieldNumber(this.primitivePointOffset);
+			if (Number.isFinite(offset)) return new Vector3(...draft.point.position).addScaledVector(planeNormal(plane), offset).toArray();
+		}
+		if (draft.point?.kind === 'plane') {
+			const coordinates = this.primitivePointCoordinates();
+			if (coordinates.every(Number.isFinite)) return this.primitiveWorldPoint(plane, coordinates);
+		}
+	}
+
+	pickPrimitiveConstructionPoint(reference: ConstructionViewportInput): void {
+		const draft = this.primitiveDraft;
+		if (!draft?.pickingPoint || draft.kind === 'pipe' || draft.pickingProfile || draft.pending || this.workspace.documents.isOpening) return;
+		const plane = this.primitiveProfileFrame(draft);
+		if (!plane) return;
+		if (reference.kind === 'planePoint') {
+			const [x, y] = this.primitivePlaneCoordinates(plane, reference.point);
+			this.primitivePointX.value = String(this.workspace.roundCoord(x));
+			this.primitivePointY.value = String(this.workspace.roundCoord(y));
+			this.primitivePointZ.value = '0';
+			draft.point = { kind: 'plane' };
+		} else {
+			const resolved = this.workspace.constructionResolver().resolvePoint(reference);
+			if (!resolved) return;
+			const position = resolved.point.toArray();
+			const previous = draft.point;
+			if (previous?.kind !== 'reference' || position.some((value, i) => value !== previous.position[i])) {
+				this.primitivePointOffset.value = '0';
+			}
+			draft.point = { kind: 'reference', position };
+		}
+		draft.pickingPoint = false;
+		draft.error = undefined;
+		this.workspace.updateInspector();
+	}
+
+	private readPrimitiveFeature(draft: PrimitiveDraft): SolidPrimitiveFeature | undefined {
+		const operation = this.primitiveOperation.value as Operation;
+		const target = operation === 'new' ? null : Number(this.primitiveTarget.value) || null;
+		const settings = { id: draft.feature?.id ?? this.workspace.newId(), name: draft.feature?.name,
+			suppressed: draft.feature?.suppressed, operation, target };
+		const coilType = this.primitiveCoilType.value as CoilType;
+		const pipeType = this.primitivePipeType.value as PipeType;
+		const active = activeDimensions(draft.kind, coilType, pipeType);
+		const values = Object.fromEntries(dimensionKeys(draft.kind).map(key => {
+			const value = active.includes(key) ? this.workspace.fieldNumber(input(dimensionId(key))) : defaultDimension(draft.kind, key);
+			return [key, value];
+		}));
+		if (draft.kind === 'pipe') {
+			const { diameter } = values;
+			const wall = pipeType === 'hollow' ? values.wall : null;
+			if (!draft.path.length || !validPipe(diameter, wall)) return;
+			return { kind: 'pipe', ...settings, path: [...draft.path], chainSelection: this.primitiveChain.checked, diameter, wall };
+		}
+		const plane = this.primitiveProfileFrame(draft);
+		if (!draft.profile || !draft.point || !plane || draft.pickingProfile) return;
+		const reference = draft.point.kind === 'reference' ? draft.point.position : undefined;
+		const planePoint = reference ? undefined : this.primitivePointCoordinates();
+		const pointOffset = reference ? this.workspace.fieldNumber(this.primitivePointOffset) : 0;
+		if (!Number.isFinite(pointOffset) || (planePoint && !planePoint.every(Number.isFinite))) return;
+		const point = planePoint ? this.primitiveWorldPoint(plane, planePoint) : reference;
+		if (!point) return;
+		const shape = (draft.kind === 'coil' ? {
+			type: draft.kind, ...values, coilType, section: this.primitiveSection.value,
+			clockwise: this.primitiveClockwise.checked, reverseDirection: this.primitiveReverse.checked,
+		} : { type: draft.kind, ...values }) as PrimitiveShape;
+		if (!validShape(shape)) return;
+		return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape };
+	}
+
+	private primitiveModelStep(feature: SolidPrimitiveFeature, resolvedPath?: SweepPathStep[]): PrimitiveModelStep | undefined {
+		const { kind, id, operation, target } = feature;
+		if (kind === 'primitive') {
+			const { support, plane, point, planePoint, pointOffset, shape } = feature;
+			return { kind, id, operation, target, support, plane, point, planePoint, pointOffset, shape };
+		}
+		const { chainSelection, diameter, wall } = feature;
+		const path = resolvedPath ?? this.workspace.liveSweepPath(feature.path, chainSelection).pathSteps;
+		if (path.length) return { kind, id, operation, target, path, chainSelection, diameter, wall };
+	}
+
+	private dispatchPrimitivePreview(): void {
+		if (!this.primitivePreviewWanted || this.primitivePreviewInFlight || this.primitivePreviewTimer !== undefined) return;
+		this.primitivePreviewInFlight = true;
+		this.workspace.modelWorker.send(this.primitivePreviewWanted);
+	}
+
+	private requestPrimitivePreview(step?: PrimitiveModelStep, steps: ModelStep[] = []): void {
+		const key = step ? JSON.stringify([steps, step]) : '';
+		if (key === this.primitivePreviewKey) return;
+		this.primitivePreviewKey = key;
+		this.primitivePreviewReady = false;
+		window.clearTimeout(this.primitivePreviewTimer);
+		this.primitivePreviewTimer = undefined;
+		this.primitivePreviewWanted = undefined;
+		if (this.primitiveDraft) this.primitiveDraft.previewError = undefined;
+		if (!step) {
+			if (!this.workspace.previewHold) this.workspace.view?.setPrimitivePreview();
+			return;
+		}
+		this.primitivePreviewWanted = { type: 'primitive-preview', request: this.workspace.nextRequest(), steps, step };
+		this.primitivePreviewTimer = window.setTimeout(() => {
+			this.primitivePreviewTimer = undefined;
+			this.dispatchPrimitivePreview();
+		}, 80);
+	}
+
+	syncPrimitive(): void {
+		const draft = this.primitiveDraft;
+		if (!draft || this.workspace.documents.isOpening) {
+			this.requestPrimitivePreview();
+			if (this.pipeSelectionActive && this.workspace.tool !== 'sweep') this.workspace.view?.setSweepSelection([], [], [], [], []);
+			this.pipeSelectionActive = false;
+			this.pipeChainKey = '';
+			this.pipeChain = [];
+			return;
+		}
+		this.loadPrimitiveFaceFrame(draft);
+		const plane = this.primitiveProfileFrame(draft);
+		const isPipe = draft.kind === 'pipe';
+		const isCoil = draft.kind === 'coil';
+		for (const field of ['profile', 'point']) element(`primitive-${field}-row`).hidden = isPipe;
+		for (const field of ['path', 'chain', 'pipe-type']) element(`primitive-${field}-row`).hidden = !isPipe;
+		for (const field of ['coil-type', 'section', 'clockwise', 'reverse']) element(`primitive-${field}-row`).hidden = !isCoil;
+		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType);
+		for (const { key, row } of this.dimensionFields) row.hidden = !active.includes(key);
+		element('primitive-target-row').hidden = this.primitiveOperation.value === 'new';
+		const profile = button('primitive-profile');
+		profile.textContent = draft.profileName ?? (draft.profile?.support ? 'Planar face'
+			: draft.profile?.plane && 'axis' in draft.profile.plane ? draft.profile.plane.axis
+			: draft.profile ? 'Construction plane' : 'Select');
+		profile.setAttribute('aria-pressed', String(draft.pickingProfile && !isPipe));
+		profile.classList.toggle('empty', !draft.profile);
+		profile.disabled = draft.pending;
+		const point = button('primitive-point');
+		const isPlanePoint = draft.point?.kind === 'plane';
+		point.textContent = draft.point?.kind === 'reference' ? draft.point.position.map(value => this.workspace.number.format(value)).join(', ')
+			: isPlanePoint ? 'Free point' : 'Select';
+		point.setAttribute('aria-pressed', String(draft.pickingPoint && !draft.pickingProfile));
+		point.classList.toggle('empty', !draft.point);
+		point.disabled = !plane || draft.pickingProfile || draft.pending;
+		element('primitive-point-coordinates').hidden = !isPlanePoint || draft.pickingProfile;
+		element('primitive-point-offset-row').hidden = draft.point?.kind !== 'reference' || draft.pickingProfile;
+		let pathSteps: SweepPathStep[] | undefined;
+		if (isPipe) {
+			const pathInputs = this.workspace.liveSweepPath(draft.path, this.primitiveChain.checked);
+			const { curves, edgePicks } = pathInputs;
+			pathSteps = pathInputs.pathSteps;
+			const steps = this.workspace.profileSteps();
+			const key = this.primitiveChain.checked && edgePicks.length ? JSON.stringify([steps, edgePicks]) : '';
+			if (key !== this.pipeChainKey) {
+				this.pipeChainKey = key;
+				this.pipeChain = [];
+				this.pipeChainRequest = this.workspace.nextRequest();
+				if (key) this.workspace.modelWorker.send({ type: 'edge-chain', request: this.pipeChainRequest, steps, edges: edgePicks });
+			}
+			const count = curves.length + edgePicks.length;
+			const path = element('primitive-path');
+			path.textContent = count ? `${count} selected` : 'Select in 3D';
+			path.classList.toggle('empty', !count);
+			button('primitive-clear-path').hidden = !draft.path.length;
+			button('primitive-clear-path').disabled = draft.pending;
+			this.workspace.view?.setSweepSelection([], [], curves.map(curve => curve.points3D), edgePicks, this.pipeChain);
+			this.pipeSelectionActive = true;
+		} else if (this.pipeSelectionActive) {
+			this.workspace.view?.setSweepSelection([], [], [], [], []);
+			this.pipeSelectionActive = false;
+			this.pipeChainKey = '';
+			this.pipeChain = [];
+		}
+		const feature = this.readPrimitiveFeature(draft);
+		const step = feature && this.primitiveModelStep(feature, pathSteps);
+		const previewStep = step?.kind === 'primitive' && plane ? { ...step, support: null, plane } : step;
+		const needsPathBodies = previewStep?.kind === 'pipe' && previewStep.path.some(item => item.kind === 'edge' || item.support);
+		this.requestPrimitivePreview(previewStep, needsPathBodies ? this.workspace.profileSteps() : []);
+		const hint = element('primitive-hint');
+		hint.textContent = draft.error ?? (draft.pending ? 'Checking geometry…'
+			: isPipe && !pathSteps?.length ? 'Select sketch curves or body edges to define the path.'
+			: draft.pickingProfile ? 'Select an origin plane, construction plane or planar face.'
+			: !isPipe && !plane ? 'Loading the placement plane…'
+			: draft.pickingPoint ? 'Click on the plane or select a reference point. Hold Alt to place on the plane.'
+			: draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
+		hint.hidden = !hint.textContent;
+		const missingTarget = step && step.operation !== 'new' && step.target === null;
+		this.primitiveApply.disabled = draft.pending || draft.pickingPoint || !step || !this.primitivePreviewReady || Boolean(missingTarget);
+	}
+
+	private async applyPrimitive(): Promise<void> {
+		const draft = this.primitiveDraft;
+		if (!draft || this.workspace.documents.isOpening || this.primitiveApply.disabled) return;
+		const feature = this.readPrimitiveFeature(draft);
+		if (!feature) return;
+		const step = this.primitiveModelStep(feature);
+		if (!step) return;
+		this.workspace.saveFeatureExpressions(feature);
+		const activeProject = this.workspace.documents.project;
+		const version = this.workspace.modelBuild.buildSequence;
+		draft.error = undefined;
+		draft.pending = true;
+		this.syncPrimitive();
+		this.workspace.refreshConstruction();
+		try {
+			await this.workspace.modelBuild.whenPrepared;
+			if (this.primitiveDraft !== draft || this.workspace.documents.isOpening || this.workspace.documents.project !== activeProject || this.workspace.modelBuild.buildSequence !== version) return;
+			if (this.workspace.modelBuild.builtSteps.length && this.workspace.modelBuild.preparedSequence !== version) throw new Error('Wait for the model rebuild to finish before creating the primitive.');
+			await this.workspace.modelWorker.bodyIds([...this.workspace.profileSteps(), step], feature.id);
+			if (this.primitiveDraft !== draft || this.workspace.documents.isOpening || this.workspace.documents.project !== activeProject || this.workspace.modelBuild.buildSequence !== version) return;
+			const latest = this.readPrimitiveFeature(draft);
+			if (!latest) return;
+			this.workspace.saveFeatureExpressions(latest);
+			if (JSON.stringify(latest) !== JSON.stringify(feature)) return;
+			const index = this.workspace.featureIndexById(draft.feature?.id);
+			if (draft.feature && index < 0) return;
+			const previous = this.workspace.documents.project.features[index];
+			const changed = JSON.stringify(previous) !== JSON.stringify(feature);
+			if (changed) {
+				const before = this.workspace.checkpoint();
+				if (previous) this.workspace.documents.project.features[index] = feature;
+				else this.workspace.insertFeature(feature);
+				this.workspace.history.record(before);
+			}
+			const rolledBack = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
+			if (this.primitivePreviewReady && (changed || rolledBack)) this.workspace.holdToolPreview('primitive');
+			this.workspace.selectedFeatureId = feature.id;
+			this.workspace.tool = 'select';
+			this.workspace.updateInspector();
+			if (changed && !rolledBack) void this.workspace.modelBuild.rebuild(previous ? undefined : feature);
+		} catch (error) {
+			if (this.primitiveDraft === draft) draft.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (this.primitiveDraft === draft) {
+				draft.pending = false;
+				this.syncPrimitive();
+				this.workspace.refreshConstruction();
+			}
+		}
+	}
+
+	receivePrimitivePreview(data: Extract<ModelResult, { type: 'primitive-preview' }>): void {
+		this.primitivePreviewInFlight = false;
+		const wanted = this.primitivePreviewWanted;
+		if (this.primitiveDraft && !this.workspace.documents.isOpening && data.request === wanted?.request) {
+			this.primitivePreviewWanted = undefined;
+			this.primitivePreviewReady = Boolean(data.mesh);
+			this.primitiveDraft.previewError = data.failure;
+			this.workspace.view?.setPrimitivePreview(data.mesh, wanted.step.operation === 'cut');
+			this.syncPrimitive();
+		}
+		this.dispatchPrimitivePreview();
+	}
+
+	receivePipeChain(data: Extract<ModelResult, { type: 'edge-chain' }>): boolean {
+		if (this.workspace.tool !== 'primitive' || this.primitiveDraft?.kind !== 'pipe' || data.request !== this.pipeChainRequest || this.workspace.documents.isOpening) return false;
+		this.pipeChain = data.chain ?? [];
+		this.syncPrimitive();
+		return true;
+	}
+}

@@ -1,0 +1,266 @@
+import { sameFace } from './modelInputs';
+import { constructionDependents, constructionModes, constructionPickMode } from './construction';
+import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from './modelProtocol';
+import { sameEdge } from './modelProtocol';
+import type { Feature, ProjectItem, UnionFeature } from './project';
+import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelection } from './viewport';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
+	| 'modelBuild' | 'moveToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
+	| 'shellToolController' | 'updateInspector' | 'updateUnion'
+>;
+
+export class ModelSelectionController {
+	currentId: number | undefined;
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+	sceneSelection: readonly BodyPick[] = [];
+	readonly primaryScenePick = () => this.sceneSelection.at(-1);
+	selectedRegions: SketchRegionSelection | undefined;
+	selectedSketchLine: string | undefined;
+	currentUnion: UnionFeature | undefined;
+	selectedFeatureId: number | undefined;
+	selectedEdges: EdgePick[] = [];
+	readonly currentSketch = () => this.workspace.documents.project.sketches.find(sketch => sketch.id === this.currentId);
+	readonly selectedBody = () => this.workspace.modelBuild.bodies.find(body => body.id === this.primaryScenePick()?.body);
+	readonly pickedFace = () => this.planarFaceKey(this.selectedBody(), this.primaryScenePick()?.face);
+
+	constructor(private readonly workspace: Workspace) {}
+
+	planarFaceKey(body: BodySummary | undefined, face: number | undefined): FaceKey | undefined {
+		if (!body || face === undefined) return;
+		const axis = body.faceAxes[face];
+		return body.faces[face]?.key ?? (axis?.planar ? axis.key : undefined);
+	}
+
+	selectedSketch(): number | undefined {
+		return this.tool === 'select' && !this.sceneSelection.length && !this.currentUnion ? this.currentId : undefined;
+	}
+
+	selectedBodyIds(): number[] {
+		const seen = new Set<number>();
+		const ids: number[] = [];
+		for (const pick of this.sceneSelection) {
+			if (seen.has(pick.body) || !this.workspace.modelBuild.bodies.some(body => body.id === pick.body)) continue;
+			seen.add(pick.body);
+			ids.push(pick.body);
+		}
+		return ids;
+	}
+
+	selectTreeTarget(target: ProjectItem): void {
+		if (this.tool === 'draft' && this.workspace.draftToolController.draftEdit?.pickingPlane && target.kind === 'construction') {
+			this.workspace.draftToolController.pickDraftNeutral({ kind: 'construction', id: target.id });
+			return;
+		}
+		if (this.tool === 'shell' && target.kind === 'body') {
+			if (this.workspace.modelBuild.filletBaseRevision !== this.workspace.modelBuild.revision || this.workspace.modelBuild.rolledBackFeatureId !== this.workspace.shellToolController.shellFeature?.id) return;
+			this.workspace.shellToolController.shellTarget = target.id;
+			this.workspace.shellToolController.shellFaces = [];
+			this.workspace.updateInspector();
+			return;
+		}
+		if (this.tool === 'combine' && target.kind === 'body') {
+			this.workspace.combine.pickBody(target.id);
+			return;
+		}
+		if (this.tool === 'remove' && target.kind === 'body') {
+			this.workspace.removeToolController.pickRemove({ body: target.id });
+			return;
+		}
+		if (this.tool === 'move' && this.workspace.moveToolController.moveEdit) {
+			if (target.kind === 'body' && this.workspace.moveToolController.moveEdit.object === 'bodies' && this.workspace.moveToolController.moveEdit.pickSlot === 'selection') {
+				this.workspace.moveToolController.pickMoveBody({ body: target.id });
+				return;
+			}
+			if (target.kind === 'construction' && this.workspace.moveToolController.moveEdit.pickSlot !== 'selection') {
+				const entry = this.workspace.construction.constructionEntry(target.id);
+				const geom = entry && this.workspace.construction.constructionResolver().item(entry.id)?.geometry;
+				if (geom?.kind === 'point') {
+					this.workspace.moveToolController.pickMovePoint(geom.point);
+					return;
+				}
+			}
+		}
+		if (target.kind === 'construction') {
+			const entry = this.workspace.construction.constructionEntry(target.id);
+			if (this.tool === 'primitive' && this.workspace.primitives.primitiveDraft?.kind !== 'pipe') {
+				if (entry && constructionModes[entry.mode].kind === 'plane' && this.workspace.primitives.primitiveDraft?.pickingProfile) {
+					this.workspace.primitives.pickPrimitiveProfile({ kind: 'construction', id: entry.id });
+				} else if (entry && constructionModes[entry.mode].kind === 'point') {
+					this.workspace.primitives.pickPrimitiveConstructionPoint({ kind: 'construction', id: entry.id });
+				}
+				return;
+			}
+			if (this.tool === 'sketch') {
+				if (entry && constructionModes[entry.mode].kind === 'plane') this.workspace.pickSketchTarget({ kind: 'construction', id: entry.id });
+				return;
+			}
+			if (!entry) return;
+			const draft = this.tool === 'construct' ? this.workspace.construction.constructionDraft : undefined;
+			if (draft) {
+				const excluded = draft.id === undefined ? new Set<number>() : constructionDependents(this.workspace.documents.project.construction, new Set([draft.id]));
+				const pick = constructionPickMode(draft.mode, draft.inputs.length);
+				const kind = constructionModes[entry.mode].kind;
+				if ((pick === kind || (pick === 'scenePoint' && kind === 'point')) && !excluded.has(entry.id)) {
+					this.workspace.construction.acceptConstructionInput({ kind: 'construction', id: entry.id });
+				}
+				return;
+			}
+			this.workspace.profiles.profileRequestSeq++;
+			this.tool = 'select';
+			this.workspace.construction.selectConstruction(entry.id);
+			// Keep the button attached so the browser can dispatch a double click on it.
+			this.workspace.updateInspector(false);
+			return;
+		}
+		if (target.kind === 'sketch' && this.tool === 'construct' && this.workspace.construction.constructionDraft && constructionModes[this.workspace.construction.constructionDraft.mode].pick === 'plane') {
+			this.workspace.construction.acceptConstructionInput({ kind: 'sketch', id: target.id });
+			return;
+		}
+		this.workspace.construction.selectedConstructionId = undefined;
+		if (target.kind === 'body') {
+			this.tool = 'select';
+			this.selectScenePicks([{ body: target.id }]);
+			return;
+		}
+		if (target.kind === 'sketch') {
+			// Keep the button attached so the browser can dispatch a double click on it.
+			this.chooseSketch(target.id, 'all', undefined, false);
+			return;
+		}
+		const feature = this.workspace.documents.project.features.find(entry => entry.id === target.id);
+		if (!feature) return;
+		if (feature.kind === 'union') {
+			this.selectedFeatureId = undefined;
+			this.selectedEdges = [];
+			this.currentUnion = feature;
+			this.currentId = undefined;
+			this.workspace.extrusion.extrudeFeatureId = undefined;
+			this.workspace.profiles.profileSelection = [];
+			this.tool = 'select';
+			this.sceneSelection = [];
+			this.workspace.updateUnion();
+			this.workspace.updateInspector();
+		} else {
+			this.selectModelFeature(feature);
+		}
+	}
+
+	private selectModelFeature(feature: Exclude<Feature, UnionFeature>): void {
+		if (this.tool === 'select' && this.selectedFeatureId === feature.id && !this.currentUnion && !this.sceneSelection.length && this.currentId === undefined) return;
+		this.workspace.profiles.profileRequestSeq++;
+		this.selectedFeatureId = feature.id;
+		this.selectedEdges = [];
+		this.currentUnion = undefined;
+		this.currentId = undefined;
+		this.sceneSelection = [];
+		this.workspace.extrusion.extrudeFeatureId = undefined;
+		this.workspace.profiles.profileSelection = [];
+		this.tool = 'select';
+		this.workspace.construction.selectedConstructionId = undefined;
+		// Keep the button attached so the browser can dispatch a double click on it.
+		this.workspace.updateInspector(false);
+	}
+
+	sameScenePick(a: BodyPick, b: BodyPick): boolean {
+		return a.body === b.body && a.face === b.face;
+	}
+
+	selectScenePicks(next: readonly BodyPick[], keepEdges = false): void {
+		if (this.tool !== 'select') return;
+		this.workspace.bodyMaterials.commitMaterialHistory();
+		this.workspace.construction.selectedConstructionId = undefined;
+		if (!keepEdges) this.selectedEdges = [];
+		this.sceneSelection = next;
+		this.selectedRegions = undefined;
+		this.selectedFeatureId = undefined;
+		this.currentUnion = undefined;
+		this.workspace.extrusion.extrudeFeatureId = undefined;
+		this.workspace.profiles.profileSelection = [];
+		this.workspace.updateUnion();
+		this.workspace.updateInspector();
+	}
+
+	selectModelTarget(
+		target: ModelSelectionTarget | undefined,
+		mode: SelectionMode = 'replace',
+		initial: readonly BodyPick[] = this.sceneSelection,
+	): void {
+		if (this.tool === 'combine') {
+			if (target?.kind === 'face') this.workspace.combine.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'remove') {
+			if (target?.kind === 'face') this.workspace.removeToolController.pickRemove(target.pick);
+			return;
+		}
+		if (target?.kind === 'profile') {
+			this.chooseSketch(target.sketchId, target.regionIndex);
+		} else if (target?.kind === 'line') {
+			this.chooseSketch(target.sketchId, undefined, target.line);
+		} else if (target?.kind === 'face') {
+			const pick = target.pick;
+			const present = initial.some(other => this.sameScenePick(other, pick));
+			if (mode === 'add' && present && initial === this.sceneSelection) return;
+			this.selectScenePicks(mode === 'replace' ? [pick]
+				: !present ? [...initial, pick]
+				: mode === 'toggle' ? initial.filter(other => !this.sameScenePick(other, pick)) : initial);
+		} else {
+			this.currentId = undefined;
+			this.selectScenePicks([]);
+		}
+	}
+
+	straightBodyEdge({ body, edge }: EdgePick): [Point3, Point3] | undefined {
+		const model = this.workspace.modelBuild.bodies.find(entry => entry.id === body);
+		if (!model) return;
+		const index = model.edges.findIndex(key => key && sameEdge(key, edge));
+		return model.straightEdges[index] ?? undefined;
+	}
+
+	hasEdge(pick: EdgePick): boolean {
+		return this.workspace.modelBuild.bodies.find(body => body.id === pick.body)?.edges.some(edge => edge && sameEdge(edge, pick.edge)) ?? false;
+	}
+
+	hasFace(ref: FacePick): boolean {
+		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === ref.body);
+		return Boolean(body?.faceKeys.some(candidate => candidate !== null && sameFace(candidate, ref.face)));
+	}
+
+	selectedFaceRefs(bodyId?: number): FacePick[] {
+		return this.sceneSelection.flatMap(({ body, face }) => {
+			if (face === undefined || (bodyId !== undefined && body !== bodyId)) return [];
+			const key = this.workspace.modelBuild.bodies.find(entry => entry.id === body)?.faceKeys[face];
+			return key ? [{ body, face: key }] : [];
+		});
+	}
+
+	resolveFacePicks(faces: readonly FacePick[]): BodyPick[] {
+		const picks: BodyPick[] = [];
+		for (const ref of faces) {
+			const body = this.workspace.modelBuild.bodies.find(entry => entry.id === ref.body);
+			if (!body) continue;
+			const face = body.faceKeys.findIndex(candidate => candidate !== null && sameFace(candidate, ref.face));
+			if (face >= 0) picks.push({ body: body.id, face });
+		}
+		return picks;
+	}
+
+	chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string, rebuildTree = true): void {
+		this.workspace.construction.selectedConstructionId = undefined;
+		this.workspace.profiles.profileRequestSeq++;
+		this.selectedEdges = [];
+		this.currentId = id;
+		this.selectedRegions = regions;
+		this.selectedSketchLine = line;
+		this.selectedFeatureId = undefined;
+		this.currentUnion = undefined;
+		this.workspace.extrusion.extrudeFeatureId = undefined;
+		this.workspace.profiles.profileSelection = [];
+		this.tool = 'select';
+		this.sceneSelection = [];
+		this.workspace.updateInspector(rebuildTree);
+	}
+}

@@ -1,0 +1,342 @@
+import { prepareModelSteps, type Placement } from './modelStepPlanner';
+import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelResult, ModelStep, SketchSupport } from './modelProtocol';
+import type { ModelWorkerClient } from './modelWorkerClient';
+import { sameFace, sketchFeatureIndex } from './modelInputs';
+import type { Feature, Project } from './project';
+import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
+
+interface BuildTimeline {
+	editingFeatureId(): number | undefined;
+	normalizeMarker(): void;
+	activeCount(): number;
+	status(): string | undefined;
+}
+
+interface BuildSketches {
+	readonly states: ReadonlyMap<number, SketchState>;
+	setState(id: number, state: SketchState): void;
+	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
+	updateDrafts(): Promise<void>;
+}
+
+interface BuildDisplay {
+	setExportEnabled(enabled: boolean): void;
+	buildTime(value?: string): void;
+	show(message: string, error?: boolean): void;
+	status(): { message: string; error: boolean };
+	clearSelection(): void;
+	clearEdgeSelection(): void;
+	pruneEdgeSelection(): void;
+	clearScene(): void;
+	showBodies(bodies: DisplayBody[]): void;
+	releasePreview(): void;
+	clearPreview(rerender: boolean): void;
+	syncSketchVisibility(steps: readonly ModelStep[]): void;
+	refresh(): void;
+	refreshConstruction(): void;
+	downloadStep(contents: string): void;
+}
+
+const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+
+export class ModelBuildCoordinator {
+	private currentRevision = 0;
+	private completeRevision: number | undefined;
+	private baseRevision: number | undefined;
+	private startedAt: number | undefined;
+	private lastRequest = '';
+	private sequence = 0;
+	private prepared: number | undefined;
+	private steps: ModelStep[] = [];
+	private splitBodies = new Map<number, number[]>();
+	private currentBodies: BodySummary[] = [];
+	private blocked = new Map<number, string>();
+	private blockedFillets: readonly number[] = [];
+	private sketchPlacements = new Map<number, Placement>();
+	private editingFeature: number | undefined;
+	private active: Promise<void> = Promise.resolve();
+
+	constructor(
+		private readonly worker: Pick<ModelWorkerClient, 'send' | 'bodyIds' | 'projectFace'>,
+		private readonly project: () => Project,
+		private readonly parameters: () => Map<string, number>,
+		private readonly isOpening: () => boolean,
+		private readonly timeline: BuildTimeline,
+		private readonly sketches: BuildSketches,
+		private readonly display: BuildDisplay,
+	) {}
+
+	get revision(): number { return this.currentRevision; }
+	get solidRevision(): number | undefined { return this.completeRevision; }
+	get filletBaseRevision(): number | undefined { return this.baseRevision; }
+	get buildSequence(): number { return this.sequence; }
+	get preparedSequence(): number | undefined { return this.prepared; }
+	get builtSteps(): ModelStep[] { return this.steps; }
+	get bodies(): readonly BodySummary[] { return this.currentBodies; }
+	get splitBodiesByFeature(): ReadonlyMap<number, number[]> { return this.splitBodies; }
+	get blockedFeatures(): ReadonlyMap<number, string> { return this.blocked; }
+	get kernelBlockedFillets(): readonly number[] { return this.blockedFillets; }
+	get placements(): ReadonlyMap<number, Placement> { return this.sketchPlacements; }
+	get rolledBackFeatureId(): number | undefined { return this.editingFeature; }
+	get whenPrepared(): Promise<void> { return this.active; }
+
+	track(): void {
+		this.active = this.rebuild();
+	}
+
+	setPlacement(id: number, placement: Placement): void {
+		this.sketchPlacements.set(id, placement);
+	}
+
+	removePlacement(id: number): void {
+		this.sketchPlacements.delete(id);
+	}
+
+	clearDiagnostics(): void {
+		this.blocked.clear();
+	}
+
+	clearDiagnostic(id: number): void {
+		this.blocked.delete(id);
+	}
+
+	removeBodies(ids: ReadonlySet<number>): void {
+		if (!this.currentBodies.some(body => ids.has(body.id))) return;
+		this.currentBodies = this.currentBodies.filter(body => !ids.has(body.id));
+		this.display.showBodies(this.currentBodies);
+	}
+
+	discardResults(): void {
+		this.lastRequest = '';
+		this.invalidate();
+	}
+
+	workerFailed(error: Error): void {
+		const startedAt = this.startedAt;
+		this.clear();
+		this.display.show(error.message, true);
+		this.showBuildTime(startedAt);
+	}
+
+	exportStep(): void {
+		if (this.completeRevision === undefined || !this.currentBodies.length) return;
+		this.display.setExportEnabled(false);
+		this.worker.send({ type: 'export', revision: this.completeRevision });
+	}
+
+	private featureIndexById(id: number | undefined): number {
+		return id === undefined ? -1 : this.project().features.findIndex(feature => feature.id === id);
+	}
+
+	receive(data: Extract<ModelResult, { type: 'mesh' | 'error' | 'step' }>): void {
+		if (data.revision !== this.currentRevision) return;
+		if (data.type === 'error') {
+			if (data.operation === 'rebuild') {
+				this.display.releasePreview();
+				this.lastRequest = '';
+				this.currentBodies = [];
+				this.display.clearSelection();
+				this.display.clearScene();
+				this.display.refresh();
+				this.showBuildTime();
+			} else {
+				this.display.setExportEnabled(true);
+			}
+			this.display.show(data.message, true);
+		} else if (data.type === 'mesh') {
+			const rolledBack = this.editingFeature !== undefined;
+			this.completeRevision = data.failure || rolledBack ? undefined : data.revision;
+			this.baseRevision = data.failure ? undefined : data.revision;
+			if (!rolledBack) this.blockedFillets = data.blockedFillets;
+			this.currentBodies = data.bodies.map(({ id, faces, faceKeys, faceAxes, edges, straightEdges }) => ({ id, faces, faceKeys, faceAxes, edges, straightEdges }));
+			if (!rolledBack) this.display.pruneEdgeSelection();
+			this.display.clearSelection();
+			for (const placed of data.placements) {
+				const sketch = this.project().sketches.find(candidate => candidate.id === placed.id);
+				if (!sketch || sketchFeatureIndex(this.project(), placed.id) >= 0 || !sameFace(sketch.support, placed.support)) continue;
+				if (placed.projection) this.sketchPlacements.set(placed.id, { support: placed.support, projection: placed.projection });
+				else this.sketchPlacements.delete(placed.id);
+			}
+			this.display.setExportEnabled(!data.failure && !rolledBack && this.currentBodies.length > 0);
+			if (!data.failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
+				this.display.syncSketchVisibility(this.steps);
+			}
+			this.display.refresh();
+			this.display.releasePreview();
+			this.display.showBodies(data.bodies);
+			this.display.refreshConstruction();
+			if (!rolledBack) {
+				this.showBuildTime();
+				this.display.show(data.failure ?? this.timeline.status() ?? (this.currentBodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
+			} else if (data.failure) {
+				this.display.show(data.failure, true);
+			}
+			void this.sketches.updateDrafts();
+		} else {
+			this.display.setExportEnabled(true);
+			this.display.downloadStep(data.contents);
+		}
+	}
+
+	private showBuildTime(startedAt = this.startedAt): void {
+		if (startedAt === undefined) return;
+		this.startedAt = undefined;
+		const milliseconds = Math.round(performance.now() - startedAt);
+		const duration = milliseconds < 1 ? '<1 ms'
+			: milliseconds < 1000 ? `${number.format(milliseconds)} ms`
+			: `${number.format(Math.round(milliseconds / 10) / 100)} s`;
+		this.display.buildTime(`Build time ${duration}`);
+	}
+
+	private invalidate(): void {
+		this.currentRevision++;
+		this.completeRevision = undefined;
+		this.baseRevision = undefined;
+		this.display.setExportEnabled(false);
+		this.startedAt = undefined;
+		this.display.buildTime();
+		this.display.clearSelection();
+		this.display.refresh();
+	}
+
+	clear(): void {
+		this.display.releasePreview();
+		this.sequence++;
+		this.steps = [];
+		this.splitBodies.clear();
+		this.display.clearEdgeSelection();
+		this.blockedFillets = [];
+		this.sketchPlacements.clear();
+		this.currentBodies = [];
+		this.editingFeature = undefined;
+		this.invalidate();
+		this.display.clearScene();
+		this.worker.send({ type: 'clear' });
+		this.lastRequest = '';
+	}
+
+	async rebuild(appended?: Feature): Promise<void> {
+		const startedAt = performance.now();
+		const editId = this.timeline.editingFeatureId();
+		const editIndex = this.featureIndexById(editId);
+		const rollingBack = editIndex >= 0;
+		this.editingFeature = rollingBack ? editId : undefined;
+		this.timeline.normalizeMarker();
+		const markerCount = this.timeline.activeCount();
+		const markerRolledBack = markerCount < this.project().features.length;
+		const targetCount = rollingBack ? Math.min(editIndex, markerCount) : markerCount;
+		// An in-flight edit can still be preparing steps while the last mesh is visible.
+		const append = !rollingBack && this.completeRevision === this.currentRevision && this.prepared === this.sequence && !this.blocked.size ? appended : undefined;
+		const sequence = ++this.sequence;
+		if (!this.project().features.length) {
+			this.display.syncSketchVisibility([]);
+			this.clear();
+			return;
+		}
+		const steps = append ? [...this.steps] : [];
+		const splitBodies = append ? new Map(this.splitBodies) : new Map<number, number[]>();
+		const applied = append || rollingBack ? new Map(this.sketchPlacements) : new Map<number, { support: FaceKey; projection: FaceProjection }>();
+		const { message: priorStatus, error: priorError } = this.display.status();
+		const targetFeatures = append ? [append] : this.project().features.slice(0, targetCount);
+		const reusableSteps = this.completeRevision === this.currentRevision ? this.steps : [];
+		const plan = await prepareModelSteps({
+			project: this.project(), targetFeatures, steps, splitBodies, applied, reusableSteps,
+		}, {
+			parameters: this.parameters,
+			sketchStates: this.sketches.states,
+			setSketchState: (id, state) => this.sketches.setState(id, state),
+			solveProjection: (snapshot, links, edges, constructionEdges) => this.sketches.solveProjection(snapshot, links, edges, constructionEdges),
+			projectFace: (support, steps) => this.worker.projectFace(support, steps),
+			bodyIds: (steps, validate) => this.worker.bodyIds(steps, validate),
+			isCurrent: () => sequence === this.sequence,
+			preparing: kind => {
+				this.display.setExportEnabled(false);
+				if (kind === 'projection') this.display.show('Updating projected edges…');
+				else if (!rollingBack) this.display.show('Rebuilding part…');
+			},
+		});
+		if (!plan || sequence !== this.sequence) return;
+		const { blocked, resolvingProjection, resolvingSplitBodies } = plan;
+		let incomplete = plan.incomplete;
+		if (!rollingBack) {
+			this.blocked = blocked;
+			if (!incomplete && blocked.size) {
+				const [id, message] = blocked.entries().next().value!;
+				incomplete = `Operation ${id} is blocked: ${message}`;
+			}
+		}
+		this.splitBodies = splitBodies;
+		if (!steps.length) {
+			if (rollingBack) {
+				this.steps = [];
+				this.baseRevision = undefined;
+				this.prepared = sequence;
+				this.currentBodies = [];
+				this.completeRevision = undefined;
+				this.display.setExportEnabled(false);
+				this.lastRequest = '';
+				this.display.clearScene();
+				this.worker.send({ type: 'clear' });
+				this.display.refresh();
+				return;
+			}
+			if (markerRolledBack) {
+				this.steps = [];
+				this.baseRevision = undefined;
+				this.prepared = sequence;
+				this.currentBodies = [];
+				this.completeRevision = undefined;
+				this.display.setExportEnabled(false);
+				this.lastRequest = '';
+				this.display.syncSketchVisibility([]);
+				this.display.clearScene();
+				this.worker.send({ type: 'clear' });
+				this.display.refresh();
+				this.display.refreshConstruction();
+				this.display.show(markerCount === 0
+					? (this.timeline.status() ?? 'Timeline rolled back to start.')
+					: 'All active operations before the timeline marker are suppressed.');
+				return;
+			}
+			this.display.syncSketchVisibility([]);
+			this.clear();
+			if (this.project().features.every(feature => feature.suppressed)) this.display.show('All operations are suppressed.');
+			else {
+				this.display.show(incomplete ?? 'Choose a closed profile first.', true);
+				this.showBuildTime(startedAt);
+			}
+			return;
+		}
+		const drafts = this.project().sketches.flatMap((sketch): SketchSupport[] =>
+			sketch.support && sketchFeatureIndex(this.project(), sketch.id) < 0 ? [{ id: sketch.id, support: sketch.support }] : []);
+		for (const draft of drafts) {
+			const placement = this.sketchPlacements.get(draft.id);
+			if (placement && sameFace(draft.support, placement.support)) applied.set(draft.id, placement);
+		}
+		this.sketchPlacements = applied;
+		this.steps = steps;
+		this.prepared = sequence;
+		const next = JSON.stringify([steps, incomplete, drafts]);
+		if (next === this.lastRequest) {
+			this.display.clearPreview(true);
+			if (rollingBack) this.display.setExportEnabled(false);
+			if (resolvingProjection || resolvingSplitBodies) {
+				this.display.setExportEnabled(this.completeRevision !== undefined && !rollingBack && this.currentBodies.length > 0);
+				this.display.show(priorStatus, priorError);
+			} else if (!rollingBack) {
+				const markerStatus = this.timeline.status();
+				if (markerStatus) this.display.show(markerStatus);
+				else if (priorStatus.startsWith('Timeline rolled back')) this.display.show(this.currentBodies.length ? 'Part built.' : 'No bodies in the model.');
+			}
+			this.display.refresh();
+			if (this.completeRevision === this.currentRevision && !rollingBack) void this.sketches.updateDrafts();
+			return;
+		}
+		const baseRevision = this.completeRevision;
+		this.invalidate();
+		this.startedAt = startedAt;
+		this.lastRequest = next;
+		if (!rollingBack) this.display.show('Rebuilding part…');
+		this.worker.send({ type: 'rebuild', revision: this.currentRevision, baseRevision, steps, drafts, incomplete });
+	}
+}

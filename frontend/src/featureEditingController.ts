@@ -1,0 +1,158 @@
+import { bodyIdsBefore } from './project';
+import type { Feature } from './project';
+import { button, select, element } from './dom';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'bodyOptions' | 'checkpoint' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
+	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'modelBuild' | 'moveToolController'
+	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
+	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
+	| 'sketchPlaneEdit' | 'sketchSession' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
+>;
+
+export class FeatureEditingController {
+	readonly unionSettings = element<HTMLFormElement>('union-settings');
+	private readonly unionTarget = select('union-target');
+	private readonly unionSource = select('union-source');
+	private readonly unionButton = button('union');
+
+	constructor(private readonly workspace: Workspace) {
+		this.unionTarget.onchange = () => {
+			const selected = this.unionSource.value ? Number(this.unionSource.value) : undefined;
+			this.workspace.bodyOptions(this.unionSource, this.unionBodies().filter(id => String(id) !== this.unionTarget.value), selected, 'Choose a body to merge');
+			this.updateUnionButton();
+		};
+		this.unionSource.onchange = this.updateUnionButton.bind(this);
+		this.unionSettings.onsubmit = event => {
+			event.preventDefault();
+			const existing = this.workspace.currentUnion;
+			if (!existing || this.unionButton.disabled) return;
+			const target = Number(this.unionTarget.value), source = Number(this.unionSource.value);
+			const wasRolledBack = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
+			const changed = existing.target !== target || existing.source !== source;
+			if (changed) {
+				const before = this.workspace.checkpoint();
+				Object.assign(existing, { target, source });
+				this.workspace.history.record(before);
+			}
+			this.workspace.currentUnion = undefined;
+			this.workspace.selectedFeatureId = existing.id;
+			this.workspace.currentId = undefined;
+			this.workspace.sceneSelection = [];
+			this.updateUnion();
+			this.workspace.updateInspector();
+			if (changed && !wasRolledBack) void this.workspace.modelBuild.rebuild();
+		};
+	}
+
+	editingFeatureId(): number | undefined {
+		if (this.workspace.tool === 'sketch' && this.workspace.sketchPlaneEdit) return this.workspace.documents.project.features[this.workspace.sketchFeatureIndex(this.workspace.sketchPlaneEdit.id)]?.id;
+		if (this.workspace.tool === 'extrude') return this.workspace.extrusion.extrudeFeatureId;
+		if (this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId;
+		if (this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId;
+		if (this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId;
+		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
+		if (this.workspace.tool === 'fillet') return this.workspace.edgeTools.filletFeature?.id;
+		if (this.workspace.tool === 'chamfer') return this.workspace.edgeTools.chamferFeature?.id;
+		if (this.workspace.tool === 'pull') return this.workspace.pullToolController.pullFeature?.id;
+		if (this.workspace.tool === 'shell') return this.workspace.shellToolController.shellFeature?.id;
+		if (this.workspace.tool === 'draft') return this.workspace.draftToolController.draftEdit?.feature?.id;
+		if (this.workspace.tool === 'move') return this.workspace.moveToolController.moveEdit?.feature?.id;
+		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
+		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
+		return this.workspace.currentUnion?.id;
+	}
+
+	editingFeatureIndex(): number {
+		return this.workspace.featureIndexById(this.editingFeatureId());
+	}
+
+	private featureEditing(feature: Feature): boolean {
+		if (feature.kind === 'primitive' || feature.kind === 'pipe') return this.workspace.tool === 'primitive' && this.workspace.primitives.primitiveDraft?.feature?.id === feature.id;
+		if (feature.kind === 'extrusion') return this.workspace.tool === 'extrude' && this.workspace.extrusion.extrudeFeatureId === feature.id;
+		if (feature.kind === 'revolution') return this.workspace.tool === 'revolve' && this.workspace.revolution.revolveFeatureId === feature.id;
+		if (feature.kind === 'loft') return this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id;
+		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
+		if (feature.kind === 'chamfer') return this.workspace.tool === 'chamfer' && this.workspace.edgeTools.chamferFeature === feature;
+		if (feature.kind === 'pull') return this.workspace.tool === 'pull' && this.workspace.pullToolController.pullFeature === feature;
+		if (feature.kind === 'shell') return this.workspace.tool === 'shell' && this.workspace.shellToolController.shellFeature === feature;
+		if (feature.kind === 'draft') return this.workspace.tool === 'draft' && this.workspace.draftToolController.draftEdit?.feature === feature;
+		if (feature.kind === 'move') return this.workspace.tool === 'move' && this.workspace.moveToolController.moveEdit?.feature === feature;
+		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
+		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
+		return feature.kind === 'fillet' && this.workspace.tool === 'fillet' && this.workspace.edgeTools.filletFeature === feature;
+	}
+
+	editFeature(feature: Feature): void {
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if (this.workspace.timeline.isFeatureRolledBackByMarker(feature.id)) {
+			this.workspace.show('Roll the timeline marker past this feature to edit it.');
+			return;
+		}
+		if (feature.kind === 'extrusion') {
+			if (this.workspace.tool === 'extrude' && this.workspace.extrusion.extrudeFeatureId === feature.id) return;
+			void this.workspace.extrusion.editExtrusionFeature(feature);
+		} else if (feature.kind === 'revolution') {
+			if (this.workspace.tool === 'revolve' && this.workspace.revolution.revolveFeatureId === feature.id) return;
+			this.workspace.revolution.beginRevolve(feature);
+		} else if (feature.kind === 'loft') {
+			if (this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id) return;
+			this.workspace.lofting.beginLoft(feature);
+		} else if (feature.kind === 'sweep') {
+			if (this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id) return;
+			this.workspace.sweeping.beginSweep(feature);
+		} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
+			if (!this.featureEditing(feature)) this.workspace.primitives.beginPrimitive(this.workspace.primitives.primitiveKind(feature), feature);
+		} else if (feature.kind === 'fillet') {
+			this.workspace.edgeTools.beginFillet(feature);
+		} else if (feature.kind === 'chamfer') {
+			this.workspace.edgeTools.beginChamfer(feature);
+		} else if (feature.kind === 'pull') {
+			this.workspace.pullToolController.beginPull(feature);
+		} else if (feature.kind === 'shell') {
+			this.workspace.shellToolController.beginShell(feature);
+		} else if (feature.kind === 'draft') {
+			this.workspace.draftToolController.beginDraft(feature);
+		} else if (feature.kind === 'move') {
+			this.workspace.moveToolController.beginMove(feature);
+		} else if (feature.kind === 'remove') {
+			this.workspace.removeToolController.beginRemove(feature);
+		} else if (feature.kind === 'combine') {
+			this.workspace.combine.begin(feature);
+		} else {
+			this.workspace.selectedFeatureId = undefined;
+			this.workspace.selectedEdges = [];
+			this.workspace.currentUnion = feature;
+			this.workspace.currentId = undefined;
+			this.workspace.extrusion.extrudeFeatureId = undefined;
+			this.workspace.profiles.profileSelection = [];
+			this.workspace.tool = 'select';
+			this.workspace.sceneSelection = [];
+			this.updateUnion();
+			this.workspace.updateInspector();
+			this.unionTarget.focus();
+		}
+	}
+
+	private unionBodies(): number[] {
+		const feature = this.workspace.currentUnion;
+		if (!feature) return this.workspace.modelBuild.bodies.map(body => body.id);
+		return bodyIdsBefore(this.workspace.documents.project, this.workspace.documents.project.features.indexOf(feature), this.workspace.modelBuild.splitBodiesByFeature);
+	}
+
+	updateUnion(): void {
+		const ids = this.unionBodies();
+		const target = this.workspace.currentUnion?.target ?? this.workspace.primaryScenePick()?.body;
+		this.workspace.bodyOptions(this.unionTarget, ids, target, 'Choose a target');
+		const candidates = ids.filter(id => id !== target);
+		this.workspace.bodyOptions(this.unionSource, candidates, this.workspace.currentUnion?.source ?? candidates[0], 'Choose a body to merge');
+		this.unionButton.textContent = this.workspace.currentUnion ? 'Update Union' : 'Union';
+		this.updateUnionButton();
+	}
+
+	updateUnionButton(): void {
+		this.unionButton.disabled = Boolean(this.workspace.documents.isOpening) || !this.workspace.currentUnion
+			|| this.unionTarget.value === '' || this.unionSource.value === '' || this.unionTarget.value === this.unionSource.value;
+	}
+}

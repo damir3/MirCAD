@@ -1,0 +1,521 @@
+import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
+import { resolveFeature } from './featureParameters';
+import { sketchPoint, splitBodyOwner } from './modelProtocol';
+import type { FaceKey, FaceProjection, LoftProfileStep, ModelStep, ProfilePlane, RevolveAxis, SketchPlane } from './modelProtocol';
+import { datumFrame, defaultPlane, draftStep, moveStep, removeStep, resolveSweepPath, shellStep, sketchProjectionSteps } from './modelInputs';
+import { sketchParameterResults } from './parameters';
+import { FeatureChain, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import type { Feature, Project } from './project';
+import type { NamedSide, PointLink, Profile, ProjectedEdge, SketchState } from './sketchProtocol';
+
+export type Placement = { support: FaceKey; projection: FaceProjection };
+
+interface PlanInput {
+	project: Project;
+	targetFeatures: readonly Feature[];
+	steps: ModelStep[];
+	splitBodies: Map<number, number[]>;
+	applied: Map<number, Placement>;
+	reusableSteps: readonly ModelStep[];
+}
+
+interface PlanContext {
+	parameters(): Map<string, number>;
+	sketchStates: ReadonlyMap<number, SketchState>;
+	setSketchState(id: number, state: SketchState): void;
+	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
+	projectFace(support: FaceKey, steps: ModelStep[]): Promise<FaceProjection>;
+	bodyIds(steps: ModelStep[], validate?: number): Promise<number[]>;
+	isCurrent(): boolean;
+	preparing(kind: 'projection' | 'body-ids'): void;
+}
+
+interface ModelPlan {
+	blocked: Map<number, string>;
+	incomplete?: string;
+	resolvingProjection: boolean;
+	resolvingSplitBodies: boolean;
+}
+
+export async function prepareModelSteps(
+	{ project, targetFeatures, steps, splitBodies, applied, reusableSteps }: PlanInput,
+	context: PlanContext,
+): Promise<ModelPlan | undefined> {
+	const chain = new FeatureChain();
+	for (const step of steps) chain.add(step, splitBodies.get(step.id));
+	const blocked = new Map<number, string>();
+	const hasSuppression = project.features.some(feature => feature.suppressed);
+	let incomplete: string | undefined;
+	let resolvingProjection = false;
+	let resolvingSplitBodies = false;
+	const sketchResults = new Map(project.sketches.map(sketch => [sketch.id, sketchParameterResults(sketch.snapshot, context.parameters())]));
+	const validateGeometry = project.features.some(feature => feature.expressions)
+		|| [...sketchResults.values()].some(results => results.length > 0);
+	let validatedPrefix = steps.length;
+	const block = (feature: Feature, message: string) => {
+		blocked.set(feature.id, message);
+		if (validateGeometry) chain.block(feature);
+	};
+	const acceptFeature = async (feature: Feature, split = false): Promise<void> => {
+		const index = steps.length - 1;
+		const reusable = validateGeometry && !split && index === validatedPrefix
+			&& JSON.stringify(steps[index]) === JSON.stringify(reusableSteps[index]);
+		if (reusable) validatedPrefix++;
+		if (split || (validateGeometry && !reusable)) {
+			if (!resolvingSplitBodies) {
+				resolvingSplitBodies = true;
+				context.preparing('body-ids');
+			}
+			try {
+				const ids = await context.bodyIds(steps, validateGeometry ? feature.id : undefined);
+				if (!context.isCurrent()) return;
+				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id));
+			} catch (error) {
+				if (!context.isCurrent()) return;
+				const message = error instanceof Error ? error.message : String(error);
+				steps.pop();
+				if (validateGeometry) block(feature, message);
+				else incomplete = message;
+				return;
+			}
+		}
+		chain.add(feature, splitBodies.get(feature.id));
+	};
+	features: for (const saved of targetFeatures) {
+		const resolved = resolveFeature(saved, context.parameters());
+		const feature = resolved.feature;
+		const supports = featureSupports(project, feature);
+		const missing = chain.missingInput(feature, supports);
+		if (feature.suppressed) {
+			// A suppressed feature can still have a visible sketch on its original support.
+			if (hasSketchInputs(feature)) {
+				for (const id of featureSketchIds(feature)) {
+					const sketch = project.sketches.find(entry => entry.id === id);
+					if (sketch?.support && chain.solids.has(sketch.support.feature)) {
+						try {
+							const support = sketch.support;
+							const projection = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+							if (!context.isCurrent()) return;
+							applied.set(sketch.id, { support, projection });
+						} catch {
+							if (!context.isCurrent()) return;
+						}
+					}
+				}
+			}
+			continue;
+		}
+		if (missing || resolved.error) {
+			block(feature, resolved.error ?? missing!);
+			continue;
+		}
+		if (hasSketchInputs(feature)) {
+			const sketchIds = featureSketchIds(feature);
+			const badSketch = project.sketches.find(sketch => sketchIds.has(sketch.id)
+				&& (sketchResults.get(sketch.id)?.some(result => typeof result === 'string') || context.sketchStates.get(sketch.id)?.parameterSolveError));
+			if (badSketch) {
+				const error = sketchResults.get(badSketch.id)?.find(result => typeof result === 'string')
+					?? context.sketchStates.get(badSketch.id)?.parameterSolveError;
+				block(feature, `${badSketch.name}: ${error}`);
+				continue;
+			}
+		}
+		if (feature.kind === 'union') {
+			const { kind, id, target, source } = feature;
+			steps.push({ kind, id, target, source });
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'combine') {
+			const { kind, id, target, tools, operation, offset, keepTools } = feature;
+			steps.push({ kind, id, target, tools, operation, offset, keepTools });
+			await acceptFeature(feature, operation === 'intersect');
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'draft') {
+			steps.push(draftStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'move') {
+			steps.push(moveStep(feature));
+			await acceptFeature(feature, feature.object === 'bodies' && feature.createCopy && feature.bodies.length > 1);
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'remove') {
+			steps.push(removeStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'shell') {
+			steps.push(shellStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'pull') {
+			if (feature.kind === 'fillet') {
+				const { kind, id, edges, parameters, tangentChain, cornerType } = feature;
+				steps.push({ kind, id, edges, parameters, tangentChain, cornerType: cornerType ?? 'rolling_ball' });
+			} else if (feature.kind === 'chamfer') {
+				const { kind, id, edges, parameters, tangentChain, cornerType } = feature;
+				steps.push({ kind, id, edges, parameters, tangentChain, cornerType: cornerType ?? 'miter' });
+			} else {
+				const { kind, id, faces, distance } = feature;
+				steps.push({ kind, id, faces, distance });
+			}
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'primitive') {
+			const { kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target } = feature;
+			steps.push({ kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target });
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		const sources = feature.kind === 'pipe' ? [] : profileSources(feature);
+		if (!sources.length && feature.kind !== 'pipe') {
+			if (validateGeometry) {
+				block(feature, `Operation ${feature.id}: Choose at least one profile or face.`);
+				continue features;
+			}
+			incomplete = `Operation ${feature.id}: Choose at least one profile or face.`;
+			break;
+		}
+		if (feature.kind === 'loft') {
+			if (sources.length < 2) {
+				if (validateGeometry) {
+					block(feature, `Operation ${feature.id}: Choose at least two profiles to loft.`);
+					continue features;
+				}
+				incomplete = `Operation ${feature.id}: Choose at least two profiles to loft.`;
+				break;
+			}
+			const loftProfiles: LoftProfileStep[] = [];
+			const solvedSketches = new Map<number, { state: SketchState; plane: ProfilePlane | undefined }>();
+			let failed = false;
+			let blockedHere = false;
+			for (const src of sources) {
+				if (src.kind === 'face') {
+					try {
+						await context.projectFace(src.face, steps);
+						if (!context.isCurrent()) return;
+					} catch (error) {
+						if (!context.isCurrent()) return;
+						const message = error instanceof Error ? error.message : String(error);
+						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+							block(feature, message);
+							blockedHere = true;
+							break;
+						}
+						incomplete = `Operation ${feature.id}: ${message}`;
+						failed = true;
+						break;
+					}
+					loftProfiles.push({ kind: 'face', face: src.face });
+					continue;
+				}
+				const sketch = project.sketches.find(entry => entry.id === src.sketch);
+				if (!sketch) return;
+				const solved = solvedSketches.get(sketch.id);
+				let state = solved?.state ?? context.sketchStates.get(sketch.id);
+				let plane = solved?.plane ?? sketch.plane;
+				if (!state) return;
+				if (!solved && (sketch.support || sketch.links.length)) {
+					if (!resolvingProjection) {
+						resolvingProjection = true;
+						context.preparing('projection');
+					}
+					const support = sketch.support;
+					if (!support) {
+						incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
+						failed = true;
+						break;
+					}
+					let projected: FaceProjection;
+					try {
+						projected = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+						if (!context.isCurrent()) return;
+					} catch (error) {
+						if (!context.isCurrent()) return;
+						const message = error instanceof Error ? error.message : String(error);
+						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+							block(feature, message);
+							blockedHere = true;
+							break;
+						}
+						incomplete = `${sketch.name}: ${message}`;
+						failed = true;
+						break;
+					}
+					applied.set(sketch.id, { support, projection: projected });
+					plane = projected.frame;
+					try {
+						state = await context.solveProjection(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
+						if (!context.isCurrent()) return;
+						if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
+							context.setSketchState(sketch.id, state);
+							sketch.snapshot = state.snapshot;
+						}
+					} catch (error) {
+						if (!context.isCurrent()) return;
+						incomplete = `${sketch.name}: ${error instanceof Error ? error.message : String(error)}`;
+						failed = true;
+						break;
+					}
+				}
+				if (state.projectionError) {
+					incomplete = `${sketch.name}: ${state.projectionError}`;
+					failed = true;
+					break;
+				}
+				solvedSketches.set(sketch.id, { state, plane });
+				const region = resolvedRegion(state, src.region);
+				if (!region) {
+					incomplete = `Choose a closed profile for ${sketch.name}.`;
+					failed = true;
+					break;
+				}
+				loftProfiles.push({
+					kind: 'sketch',
+					support: null,
+					plane,
+					profile: region.profile,
+				});
+			}
+			if (blockedHere) continue;
+			if (failed) {
+				if (!validateGeometry) break;
+				block(feature, incomplete ?? 'The feature inputs are unavailable.');
+				incomplete = undefined;
+				continue;
+			}
+			steps.push({
+				kind: 'loft',
+				id: feature.id,
+				profiles: loftProfiles,
+				operation: feature.operation,
+				target: feature.target,
+			});
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		let anchorSupport: FaceKey | null = null;
+		let anchorPlane: ProfilePlane | undefined;
+		let anchorFrame: SketchPlane | undefined;
+		const profiles: Profile[] = [];
+		const faces: FaceKey[] = [];
+		const sidesMap = new Map<string, NamedSide>();
+		const profileSides: NamedSide[][] = [];
+		let failed = false;
+		let blockedHere = false;
+
+		const axisRef = feature.kind === 'revolution' ? feature.axis : undefined;
+		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef;
+		const sweepPathSketches = feature.kind === 'sweep' || feature.kind === 'pipe'
+			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
+				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))
+			: [];
+		const inputs = axisRef?.kind === 'line'
+			? [...sources, { kind: 'axisSketch' as const, sketch: axisRef.sketch, line: axisRef.line }]
+			: [...sources, ...sweepPathSketches];
+		const solvedSketches = new Map<number, { state: SketchState; frame: SketchPlane }>();
+		for (const src of inputs) {
+			if (src.kind === 'face') {
+				if (!anchorFrame) {
+					try {
+						const projected = await context.projectFace(src.face, steps);
+						if (!context.isCurrent()) return;
+						anchorFrame = projected.frame;
+						anchorSupport = src.face;
+					} catch (error) {
+						if (!context.isCurrent()) return;
+						const message = error instanceof Error ? error.message : String(error);
+						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+							block(feature, message);
+							blockedHere = true;
+							break;
+						}
+						incomplete = `Operation ${feature.id}: ${message}`;
+						failed = true;
+						break;
+					}
+				}
+				faces.push(src.face);
+				continue;
+			}
+
+			const sketch = project.sketches.find(entry => entry.id === src.sketch);
+			if (!sketch) return;
+			const solved = solvedSketches.get(sketch.id);
+			let state = solved?.state ?? context.sketchStates.get(sketch.id);
+			if (!state) return;
+			let sketchFrame: SketchPlane;
+			if (solved) {
+				sketchFrame = solved.frame;
+			} else if (sketch.support || sketch.links.length) {
+				if (!resolvingProjection) {
+					resolvingProjection = true;
+					context.preparing('projection');
+				}
+				const support = sketch.support;
+				if (!support) {
+					incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
+					failed = true;
+					break;
+				}
+				let projected: FaceProjection;
+				try {
+					projected = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+					if (!context.isCurrent()) return;
+				} catch (error) {
+					if (!context.isCurrent()) return;
+					const message = error instanceof Error ? error.message : String(error);
+					if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+						block(feature, message);
+						blockedHere = true;
+						break;
+					}
+					incomplete = `${sketch.name}: ${message}`;
+					failed = true;
+					break;
+				}
+				applied.set(sketch.id, { support, projection: projected });
+				sketchFrame = projected.frame;
+				try {
+					state = await context.solveProjection(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
+					if (!context.isCurrent()) return;
+					if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
+						context.setSketchState(sketch.id, state);
+						sketch.snapshot = state.snapshot;
+					}
+				} catch (error) {
+					if (!context.isCurrent()) return;
+					incomplete = `${sketch.name}: ${error instanceof Error ? error.message : String(error)}`;
+					failed = true;
+					break;
+				}
+			} else {
+				const placement = sketch.plane ?? defaultPlane;
+				sketchFrame = 'axis' in placement ? datumFrame(placement) : placement;
+			}
+			if (state.projectionError) {
+				incomplete = `${sketch.name}: ${state.projectionError}`;
+				failed = true;
+				break;
+			}
+			solvedSketches.set(sketch.id, { state, frame: sketchFrame });
+			if (src.kind === 'pathSketch') continue;
+			if (src.kind === 'axisSketch') {
+				const line = sketchAxis(state, src.line, applied.get(sketch.id)?.projection);
+				if (!line) {
+					incomplete = `The Revolve axis line in ${sketch.name} is unavailable.`;
+					failed = true;
+					break;
+				}
+				axis = { kind: 'line', a: sketchPoint(sketchFrame, line[0]), b: sketchPoint(sketchFrame, line[1]) };
+				continue;
+			}
+			const region = resolvedRegion(state, src.region);
+			if (!region) {
+				incomplete = `Choose a closed profile for ${sketch.name}.`;
+				failed = true;
+				break;
+			}
+			if (!anchorFrame) {
+				anchorFrame = sketchFrame;
+				anchorPlane = sketchFrame;
+			} else if (!coplanarPlanes(sketchFrame, anchorFrame)) {
+				incomplete = `Operation ${feature.id}: All selected profiles must lie on the same plane.`;
+				failed = true;
+				break;
+			}
+			profiles.push(reprojectProfile(region.profile, sketchFrame, anchorFrame));
+			if (feature.kind === 'revolution') {
+				const { origin, x_dir: x, y_dir: y } = anchorFrame;
+				const projected = (point: typeof region.sides[number]['a']): typeof point => {
+					const world = sketchPoint(sketchFrame, point);
+					const coordinate = (direction: typeof x) => direction.reduce((sum, component, i) => sum + component * (world[i] - origin[i]), 0);
+					return [coordinate(x), coordinate(y)];
+				};
+				profileSides.push(region.sides.map(({ id, a, b }) => ({ id: `${sketch.id}:${id}`, a: projected(a), b: projected(b) })));
+			} else if (sketchFrame === anchorFrame) {
+				for (const side of region.sides) sidesMap.set(side.id, side);
+			}
+		}
+		if (blockedHere) continue;
+		if (failed) {
+			if (!validateGeometry) break;
+			block(feature, incomplete ?? 'The feature inputs are unavailable.');
+			incomplete = undefined;
+			continue;
+		}
+		const inputsForStep = {
+			id: feature.id, support: anchorSupport, plane: anchorPlane, target: feature.target, profiles, faces,
+		};
+		if (feature.kind === 'revolution') {
+			const angles = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2);
+			if (!axis || !angles) {
+				if (validateGeometry) {
+					block(feature, `Operation ${feature.id}: Choose an axis and valid angles.`);
+					continue features;
+				}
+				incomplete = `Operation ${feature.id}: Choose an axis and valid angles.`;
+				break;
+			}
+			steps.push({ ...inputsForStep, ...angles, kind: 'revolution', axis, profileSides, operation: feature.operation });
+		} else if (feature.kind === 'sweep' || feature.kind === 'pipe') {
+			const { pathSteps } = resolveSweepPath(project.sketches, feature.path, feature.chainSelection,
+				sketch => !sketch.support || chain.solids.has(sketch.support.feature),
+				sketch => {
+					const solved = solvedSketches.get(sketch.id);
+					const projection = applied.get(sketch.id)?.projection;
+					if (solved) return { state: solved.state, plane: solved.frame, projection };
+					const state = context.sketchStates.get(sketch.id);
+					const placement = sketch.plane ?? defaultPlane;
+					const plane = sketch.support ? projection?.frame : 'axis' in placement ? datumFrame(placement) : placement;
+					return state && plane ? { state, plane, projection } : undefined;
+				});
+			if (!pathSteps.length) {
+				const message = `Operation ${feature.id}: The ${feature.kind === 'pipe' ? 'Pipe' : 'Sweep'} path is unavailable.`;
+				if (validateGeometry) {
+					block(feature, message);
+					continue features;
+				}
+				incomplete = message;
+				break;
+			}
+			const { id, operation, target, chainSelection } = feature;
+			if (feature.kind === 'pipe') {
+				const { diameter, wall } = feature;
+				steps.push({ kind: 'pipe', id, operation, target, path: pathSteps, chainSelection, diameter, wall });
+			} else {
+				steps.push({
+					...inputsForStep, kind: 'sweep', path: pathSteps, chainSelection,
+					orientation: feature.orientation, twist: feature.twist, endScale: feature.endScale, operation,
+				});
+			}
+		} else {
+			steps.push({
+				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
+				taperAngle: feature.taperAngle ?? 0, reverse: feature.reverse, profile: null, sides: [...sidesMap.values()],
+				direction: feature.direction, depth2: feature.depth2, taperAngle2: feature.taperAngle2, offset: feature.offset,
+			});
+
+		}
+		await acceptFeature(feature, feature.kind === 'extrusion' && feature.operation === 'new' && sources.length > 1);
+		if (!context.isCurrent()) return;
+		if (incomplete) break;
+	}
+	return { blocked, incomplete, resolvingProjection, resolvingSplitBodies };
+}
