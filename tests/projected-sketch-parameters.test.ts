@@ -4,13 +4,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import initModel, { rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
-import { getGeometryKernel, setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
+import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument, isFixedReferenceId } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { SketchLine, SketchPoint } from '../vendor/svg-sketcher/src/model/types.ts';
 import type { SketchSnapshot } from '../vendor/svg-sketcher/src/model/history.ts';
-import { getAllGeoCurves, type GeoCurve } from '../vendor/svg-sketcher/src/math/intersection.ts';
-import { calculateOffsetGeometry, commitOffsetToSketch, toggleOrExtendChain, type OffsetChain } from '../vendor/svg-sketcher/src/math/offset.ts';
+import { calculateOffsetGeometry, commitOffsetToSketch, toggleOrExtendChain } from '../vendor/svg-sketcher/src/math/offset.ts';
 import {
 	CoincidentConstraint,
 	DistanceConstraint,
@@ -21,17 +20,18 @@ import {
 	SymmetryConstraint,
 	VerticalConstraint,
 } from '../vendor/svg-sketcher/src/solver/constraints/index.ts';
+import { sketchState } from '../integration/sketcher-bridge.ts';
 import {
 	projectionGeometry,
 	solveLinkedSketch,
 } from '../integration/sketcher-projection.ts';
+import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
 import { resolvedRegion, sketchAxis, type RegionRef } from '../frontend/src/project.ts';
-import { sketchPoint, type FaceProjection } from '../frontend/src/modelProtocol.ts';
-import type { Coordinates, Loop, ProjectedEdge, Region, Segment, SketchState } from '../frontend/src/sketchProtocol.ts';
+import { sketchPoint, type EdgeKey, type FaceProjection } from '../frontend/src/modelProtocol.ts';
+import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';
 
 const root = process.cwd();
-const tau = Math.PI * 2;
 const xyPlane = {
 	origin: [0, 0, 0] as [number, number, number],
 	x_dir: [1, 0, 0] as [number, number, number],
@@ -45,111 +45,6 @@ async function ensureKernels(): Promise<void> {
 	await initSketcher({ module_or_path: readFileSync(resolve(root, 'dist/sketcher/kernel/sketcher_wasm_bg.wasm')) });
 	setGeometryKernel(createWasmGeometryKernel(sketcherBindings as never));
 	initialized = true;
-}
-
-const coords = ({ x, y }: { x: number; y: number }): Coordinates => [x, y];
-
-function reverseSegment(segment: Segment): Segment {
-	switch (segment.type) {
-		case 'line':
-			return { type: 'line', a: segment.b, b: segment.a };
-		case 'arc':
-			return { ...segment, start: segment.start + segment.sweep, sweep: -segment.sweep };
-		case 'conic':
-			return { ...segment, a: segment.b, b: segment.a };
-		case 'cubic':
-			return { type: 'cubic', p0: segment.p3, p1: segment.p2, p2: segment.p1, p3: segment.p0 };
-	}
-}
-
-function readLoop(commands: Float64Array, points: readonly { x: number; y: number }[], outer: boolean, circles: readonly GeoCurve[]): Loop {
-	let offset = 1;
-	const nextPoint = () => ({ x: commands[offset++], y: commands[offset++] });
-	let from = nextPoint();
-	const segs: Segment[] = [];
-	while (offset < commands.length) {
-		const tag = commands[offset++];
-		if (tag === 4) break;
-		if (tag === 1) {
-			const to = nextPoint();
-			segs.push({ type: 'line', a: coords(from), b: coords(to) });
-			from = to;
-		} else if (tag === 3) {
-			const rx = commands[offset++];
-			offset += 2; // ry, rotation
-			const large = commands[offset++] === 1;
-			const clockwise = commands[offset++] === 1;
-			const to = nextPoint();
-			const dx = to.x - from.x;
-			const dy = to.y - from.y;
-			const chord = Math.hypot(dx, dy);
-			const sign = clockwise === large ? 1 : -1;
-			const height = Math.sqrt(Math.max(0, rx * rx - chord * chord / 4));
-			const estimate = {
-				x: (from.x + to.x) / 2 - sign * height * dy / chord,
-				y: (from.y + to.y) / 2 + sign * height * dx / chord,
-			};
-			const source = circles.find(c =>
-				(c.type === 'circle' || c.type === 'arc')
-				&& Math.abs(c.radius - rx) <= 1e-6
-				&& Math.hypot(c.center.x - estimate.x, c.center.y - estimate.y) < 1e-3);
-			assert.ok(source && (source.type === 'circle' || source.type === 'arc'));
-			const start = Math.atan2(from.y - source.center.y, from.x - source.center.x);
-			const end = Math.atan2(to.y - source.center.y, to.x - source.center.x);
-			const sweep = clockwise ? -((start - end + tau) % tau) : (end - start + tau) % tau;
-			segs.push({ type: 'arc', center: coords(source.center), radius: source.radius, start, sweep });
-			from = to;
-		}
-	}
-	const signedArea = points.reduce((area, a, i) => {
-		const b = points[(i + 1) % points.length];
-		return area + a.x * b.y - a.y * b.x;
-	}, 0);
-	const oriented = (signedArea > 0) === outer ? segs : segs.reverse().map(reverseSegment);
-	return { segs: oriented };
-}
-
-function buildSketchState(sketch: SketchDocument, projected: readonly GeoCurve[] = []): SketchState {
-	const authored = getAllGeoCurves(sketch);
-	const local = authored.filter(curve => !curve.isConstruction);
-	const solid = projected.filter(curve => !curve.isConstruction);
-	const curves = [...local, ...solid];
-	const lines = curves.filter(curve => curve.type === 'segment');
-	const circles = curves.filter(curve => curve.type === 'circle' || curve.type === 'arc');
-	const regions: Region[] = [];
-	for (const region of getGeometryKernel().findRegions(curves)) {
-		const [outer, ...holes] = region.rings.map(({ commands, points }, i) => readLoop(commands, points, i === 0, circles));
-		const types = (loop: Loop) => loop.segs.map(seg => seg.type).sort().join(',');
-		const signature = [types(outer), ...holes.map(types).sort()].join('|');
-		const sides = lines
-			.filter(line => [outer, ...holes].some(loop => loop.segs.some(seg => {
-				if (seg.type !== 'line') return false;
-				const dx = line.p2.x - line.p1.x;
-				const dy = line.p2.y - line.p1.y;
-				const len = Math.hypot(dx, dy);
-				if (!len) return false;
-				const near = ([x, y]: Coordinates) => {
-					const along = ((x - line.p1.x) * dx + (y - line.p1.y) * dy) / len;
-					return along >= -1e-5 && along <= len + 1e-5
-						&& Math.abs((x - line.p1.x) * dy - (y - line.p1.y) * dx) / len <= 1e-5;
-				};
-				return near(seg.a) && near(seg.b);
-			})))
-			.map(line => ({ id: line.id, a: coords(line.p1), b: coords(line.p2) }));
-		regions.push({ profile: { outer, holes }, area: region.area, signature, sides });
-	}
-	const drawn = solid.length && local.length ? getGeometryKernel().findRegions(local).map(r => r.area) : [];
-	const priority = (area: number) => Number(drawn.some(value => Math.abs(value - area) < 1e-5));
-	regions.sort((a, b) => priority(b.area) - priority(a.area) || b.area - a.area);
-	const snapshot = sketch.takeSnapshot();
-	delete snapshot.parameters;
-	const drawing = {
-		paths: authored.flatMap(curve => curve.type === 'segment'
-			? [{ id: curve.id, lineId: curve.id, construction: Boolean(curve.isConstruction), points: [coords(curve.p1), coords(curve.p2)] }]
-			: []),
-		points: [],
-	};
-	return { snapshot, drawing, regions, skippedRegions: 0, hasProjectionConstraints: projected.length > 0 };
 }
 
 function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {
@@ -193,7 +88,7 @@ function buildHalfRevolution(sketch1Snapshot: SketchSnapshot, axisLineId: string
 	const values = parameterGraph([{ name: 'r', expression: String(r) }, { name: 'w', expression: String(w) }]).values;
 	const doc1 = new SketchDocument();
 	doc1.restoreSnapshot(withParameters(sketch1Snapshot, values));
-	const state1 = buildSketchState(doc1);
+	const state1 = sketchState(doc1);
 	const reg1 = resolvedRegion(state1, { signature: 'line,line,line,line', area: r * w, center: [r / 2, w / 2], index: 0 });
 	assert.ok(reg1, `Sketch 1 region missing for r=${r}, w=${w}`);
 	const axis = sketchAxis(state1, axisLineId);
@@ -219,7 +114,11 @@ function buildHalfRevolution(sketch1Snapshot: SketchSnapshot, axisLineId: string
 	return { sketch1Snapshot: state1.snapshot as SketchSnapshot, revStep, projection, values };
 }
 
-function createProjectedFaceSketch(edges: readonly ProjectedEdge[], r: number, w: number): { snapshot: SketchSnapshot; rimRef: RegionRef } {
+function createProjectedFaceSketch(edges: readonly ProjectedEdge[], r: number, w: number): {
+	snapshot: SketchSnapshot;
+	rimRef: RegionRef;
+	circleRefs: [RegionRef, RegionRef];
+} {
 	const projected = projectionGeometry(edges, []);
 	const doc = new SketchDocument();
 	doc.setFixedReferences(projected.primitives);
@@ -271,12 +170,22 @@ function createProjectedFaceSketch(edges: readonly ProjectedEdge[], r: number, w
 	assert.ok(commitOffsetToSketch(doc, chain, geom, 'one_side', 1, 1, flip));
 
 	doc.solve();
-	const state = buildSketchState(doc, projected.curves);
+	const state = sketchState(doc, projected.curves);
 	const rim = state.regions.find(region => region.signature === 'line,line,line,line|line,line,line,line');
 	assert.ok(rim, 'Expected 1mm rim region in Sketch 2');
+	const circleRegions = state.regions.filter(region => region.signature === 'arc,arc' || region.signature === 'arc');
+	assert.equal(circleRegions.length, 2, 'Expected 2 circular regions in Sketch 2');
+	const toRef = (region: Region): RegionRef => ({
+		signature: region.signature,
+		area: region.area,
+		...(region.boundary ? { boundary: region.boundary } : {}),
+		center: profileCentroid2D(region.profile),
+		index: state.regions.indexOf(region),
+	});
 	return {
 		snapshot: state.snapshot as SketchSnapshot,
-		rimRef: { signature: rim.signature, area: rim.area, center: [r, -w / 2], index: state.regions.indexOf(rim) },
+		rimRef: toRef(rim),
+		circleRefs: [toRef(circleRegions[0]), toRef(circleRegions[1])],
 	};
 }
 
@@ -307,7 +216,7 @@ function verifySketch2AndJoin2(
 	assert.ok(hasPoint(1, -w + 1), `Expected inner corner (1, ${-w + 1})`);
 	assert.ok(hasPoint(2 * r - 1, -w + 1), `Expected inner corner (${2 * r - 1}, ${-w + 1})`);
 
-	const state2 = buildSketchState(doc2, projected.curves);
+	const state2 = sketchState(doc2, projected.curves);
 	const rim = resolvedRegion(state2, rimRef);
 	assert.ok(rim, `Join 2 rim region missing for r=${r}, w=${w}`);
 	const expectedRimArea = 2 * r * w - (2 * r - 2) * (w - 2);
@@ -348,4 +257,135 @@ test('half-revolution face sketch and join survive r and w parameter changes', a
 		sketch1 = next.sketch1Snapshot;
 		sketch2 = verifySketch2AndJoin2(sketch2, next.revStep, next.projection, next.values, rimRef, r, w);
 	}
+});
+
+test('multi-circle cut retains both holes when r jumps from 25 to 40 and 60', async () => {
+	await ensureKernels();
+	const base = createParametricBaseSketch(25, 25);
+	let sketch1 = base.snapshot;
+	const initial = buildHalfRevolution(sketch1, base.axisLineId, 25, 25);
+	sketch1 = initial.sketch1Snapshot;
+	const { snapshot: initialSketch2, rimRef, circleRefs } = createProjectedFaceSketch(initial.projection.edges, 25, 25);
+	assert.equal(circleRefs[0].boundary !== circleRefs[1].boundary, true, 'Expected distinct boundary IDs for the two circles');
+
+	// Verify both fresh boundary-bearing refs and hydrated refs (saved without boundary, hydrated at r=25).
+	const hydratedRefs: RegionRef[] = circleRefs.map(({ boundary: _omitted, ...rest }) => ({ ...rest }));
+	const runStep = (
+		snapshot: SketchSnapshot,
+		revStep: unknown,
+		projection: FaceProjection,
+		values: Map<string, number>,
+		refs: RegionRef[],
+		r: number,
+		w: number,
+	): SketchSnapshot => {
+		const projected = projectionGeometry(projection.edges, []);
+		const doc2 = solveLinkedSketch(withParameters(snapshot, values), [], projection.edges, projected);
+		const state2 = sketchState(doc2, projected.curves);
+		const rim = resolvedRegion(state2, rimRef);
+		assert.ok(rim, `Rim missing for r=${r}, w=${w}`);
+		const cutRegions = refs.map(ref => {
+			const region = resolvedRegion(state2, ref);
+			assert.ok(region, `Circle region missing for r=${r}, w=${w}`);
+			if (!ref.boundary && region.boundary) ref.boundary = region.boundary;
+			return region;
+		});
+		assert.notEqual(cutRegions[0], cutRegions[1], `Both cut refs collapsed to the same circle at r=${r}, w=${w}`);
+		const centers = cutRegions.map(region => profileCentroid2D(region.profile)[0]).sort((a, b) => a - b);
+		assert.ok(Math.abs(centers[0] - 0.5 * r) < 1e-2, `Expected left cut at x=${0.5 * r}, got ${centers[0]}`);
+		assert.ok(Math.abs(centers[1] - 1.5 * r) < 1e-2, `Expected right cut at x=${1.5 * r}, got ${centers[1]}`);
+
+		const joinStep = {
+			kind: 'extrusion',
+			id: 4,
+			support: null,
+			plane: projection.frame,
+			profile: null,
+			profiles: [rim.profile],
+			faces: [],
+			depth: 1,
+			taperAngle: 0,
+			operation: 'join',
+			target: 2,
+			reverse: false,
+			sides: [],
+		};
+		const cutStep = {
+			kind: 'extrusion',
+			id: 5,
+			support: null,
+			plane: projection.frame,
+			profile: null,
+			profiles: cutRegions.map(region => region.profile),
+			faces: [],
+			depth: 31,
+			taperAngle: 0,
+			operation: 'cut',
+			target: 2,
+			reverse: false,
+			sides: [],
+			circularSides: cutRegions.flatMap(region => region.circularSides ?? []),
+		};
+		const part = rebuild_part(JSON.stringify([revStep, joinStep, cutStep]));
+		assert.equal(part.failure(), undefined, `Cut 3 failed for r=${r}, w=${w}: ${part.failure()}`);
+		const bodies = JSON.parse(part.bodies()) as Array<{
+			faceAxes: Array<{ origin: [number, number, number]; direction: [number, number, number]; planar: boolean } | null>;
+			edges: Array<EdgeKey | null>;
+		}>;
+		const holeAxes = bodies[0].faceAxes.filter(axis => axis && !axis.planar && Math.abs(axis.direction[2]) > 0.99);
+		assert.equal(holeAxes.length, 2, `Expected 2 cylindrical cut walls at r=${r}, w=${w}, found ${holeAxes.length}`);
+		const holeXs = holeAxes.map(axis => axis!.origin[0]).sort((a, b) => a - b);
+		assert.ok(Math.abs(holeXs[0] - 0.5 * r) < 1e-2 && Math.abs(holeXs[1] - 1.5 * r) < 1e-2, `Unexpected hole X coords at r=${r}: ${holeXs}`);
+		const cutWallRoles = new Set(
+			bodies[0].edges.flatMap(edge => (edge && 'faces' in edge ? edge.faces : []))
+				.filter(face => face.feature === 5 && face.role.startsWith('side:'))
+				.map(face => face.role),
+		);
+		assert.deepEqual([...cutWallRoles].sort(), ['side:Circle-1', 'side:Circle-2']);
+		part.free();
+		return state2.snapshot as SketchSnapshot;
+	};
+
+	let sketch2A = runStep(initialSketch2, initial.revStep, initial.projection, initial.values, circleRefs, 25, 25);
+	let sketch2B = runStep(initialSketch2, initial.revStep, initial.projection, initial.values, hydratedRefs, 25, 25);
+	for (const [r, w] of [[40, 25], [60, 25], [18, 25]]) {
+		const next = buildHalfRevolution(sketch1, base.axisLineId, r, w);
+		sketch1 = next.sketch1Snapshot;
+		sketch2A = runStep(sketch2A, next.revStep, next.projection, next.values, circleRefs, r, w);
+		sketch2B = runStep(sketch2B, next.revStep, next.projection, next.values, hydratedRefs, r, w);
+	}
+});
+
+test('sketchState derives exact boundary and circularSides from kernel curveIds including split splines', async () => {
+	await ensureKernels();
+	const doc = new SketchDocument();
+	let splineId = '';
+	let lineId = '';
+	let circleId = '';
+	doc.withDeferredSolve(() => {
+		// Spline arch closed by a horizontal chord, split vertically by a line, plus an interior circle.
+		const p0 = doc.addPoint({ x: 0, y: 0 });
+		const p1 = doc.addPoint({ x: 10, y: 12 });
+		const p2 = doc.addPoint({ x: 20, y: 0 });
+		const spline = doc.addFitSpline([p0.id, p1.id, p2.id]);
+		splineId = spline.id;
+		const baseLine = doc.addLine(p0.id, p2.id);
+		const pMidBot = doc.addPoint({ x: 10, y: -2 });
+		const pMidTop = doc.addPoint({ x: 10, y: 16 });
+		const splitter = doc.addLine(pMidBot.id, pMidTop.id);
+		lineId = splitter.id;
+		const pc = doc.addPoint({ x: 5, y: 3 });
+		const circle = doc.addCircle(pc.id, 1.5);
+		circleId = circle.id;
+		assert.ok(baseLine.id);
+	});
+	doc.solve();
+	const state = sketchState(doc);
+	const circleRegion = state.regions.find(region => region.boundary === circleId);
+	assert.ok(circleRegion, `Expected circle region with boundary=${circleId}`);
+	assert.equal(circleRegion.circularSides?.length, 1);
+	assert.equal(circleRegion.circularSides?.[0].id, circleId);
+	const splitSplineRegions = state.regions.filter(region =>
+		region.boundary?.includes(splineId) && region.boundary.includes(lineId));
+	assert.equal(splitSplineRegions.length, 2, 'Expected both halves of split spline arch to carry exact spline & splitter curve IDs');
 });

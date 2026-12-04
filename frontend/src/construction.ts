@@ -367,11 +367,12 @@ function readPlaneInput(value: unknown): PlaneInput {
 	if (input.kind === 'sketch') {
 		const id = readId(input.id);
 		if (input.region === undefined) return { kind: 'sketch', id };
-		const { signature, area } = readObject(input.region);
-		if (typeof signature !== 'string' || typeof area !== 'number' || !Number.isFinite(area) || area <= 0) {
+		const { signature, area, boundary } = readObject(input.region);
+		if (typeof signature !== 'string' || typeof area !== 'number' || !Number.isFinite(area) || area <= 0
+			|| (boundary !== undefined && (typeof boundary !== 'string' || !boundary))) {
 			throw new Error('Invalid construction sketch region.');
 		}
-		return { kind: 'sketch', id, region: { signature, area } };
+		return { kind: 'sketch', id, region: { signature, area, ...(boundary ? { boundary } : {}) } };
 	}
 	if (input.kind === 'datum' && (input.axis === 'XY' || input.axis === 'XZ' || input.axis === 'YZ')) return { kind: 'datum', axis: input.axis };
 	if (input.kind === 'face') return { kind: 'face', face: readFace(input.face) };

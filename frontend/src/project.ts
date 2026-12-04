@@ -13,6 +13,7 @@ import type { ModelCameraState } from './camera';
 export interface RegionRef {
 	signature: string;
 	area: number;
+	boundary?: string;
 	center?: Coordinates;
 	index?: number;
 }
@@ -486,7 +487,10 @@ function region(value: unknown): RegionRef | null {
 	if (typeof data.signature !== 'string' || typeof data.area !== 'number' || !Number.isFinite(data.area)) {
 		throw new Error('Invalid sketch profile reference.');
 	}
-	const { center, index } = data;
+	const { boundary, center, index } = data;
+	if (boundary !== undefined && (typeof boundary !== 'string' || !boundary)) {
+		throw new Error('Invalid sketch profile boundary.');
+	}
 	if (center !== undefined && (!Array.isArray(center) || center.length !== 2
 		|| !center.every(value => typeof value === 'number' && Number.isFinite(value)))) {
 		throw new Error('Invalid sketch profile center.');
@@ -496,6 +500,7 @@ function region(value: unknown): RegionRef | null {
 	}
 	return {
 		signature: data.signature, area: data.area,
+		...(boundary === undefined ? {} : { boundary }),
 		...(center === undefined ? {} : { center: [center[0], center[1]] }),
 		...(index === undefined ? {} : { index }),
 	};
@@ -1193,24 +1198,17 @@ function canonicalRegionSignature(signature: string): string {
 	return [outer, ...holes.sort()].join('|');
 }
 
-export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {
-	if (!state) return undefined;
-	if (ref === null) return state.regions[0];
-	let matching = state.regions.filter(region => region.signature === ref.signature);
-	if (!matching.length) {
-		const canonical = canonicalRegionSignature(ref.signature);
-		matching = state.regions.filter(region => region.signature === canonical);
-	}
-	if (matching.length === 1) return matching[0];
+function disambiguateRegions(state: SketchState, candidates: Region[], ref: RegionRef): Region | undefined {
+	let matching = candidates;
 	if (ref.center && matching.length > 1) {
 		// Regions with the same boundary types and area can still be far apart.
 		const [x, y] = ref.center;
-		const candidates = matching.map(region => {
+		const scored = matching.map(region => {
 			const [cx, cy] = profileCentroid2D(region.profile);
 			return { region, distance: Math.hypot(x - cx, y - cy) };
 		});
-		const closest = Math.min(...candidates.map(candidate => candidate.distance));
-		matching = candidates.filter(candidate => candidate.distance - closest < 1e-6).map(candidate => candidate.region);
+		const closest = Math.min(...scored.map(candidate => candidate.distance));
+		matching = scored.filter(candidate => candidate.distance - closest < 1e-6).map(candidate => candidate.region);
 		if (matching.length === 1) return matching[0];
 	}
 	// Prefer an exact saved area before considering approximate matches.
@@ -1219,4 +1217,21 @@ export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | 
 	if (best.length === 1) return best[0];
 	const indexed = ref.index === undefined ? undefined : state.regions[ref.index];
 	return indexed && best.includes(indexed) ? indexed : undefined;
+}
+
+export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {
+	if (!state) return undefined;
+	if (ref === null) return state.regions[0];
+	if (ref.boundary) {
+		const byBoundary = state.regions.filter(region => region.boundary === ref.boundary);
+		if (byBoundary.length === 1) return byBoundary[0];
+		if (byBoundary.length > 1) return disambiguateRegions(state, byBoundary, ref);
+	}
+	let matching = state.regions.filter(region => region.signature === ref.signature);
+	if (!matching.length) {
+		const canonical = canonicalRegionSignature(ref.signature);
+		matching = state.regions.filter(region => region.signature === canonical);
+	}
+	if (matching.length === 1) return matching[0];
+	return disambiguateRegions(state, matching, ref);
 }

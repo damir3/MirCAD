@@ -1235,7 +1235,9 @@ export function createViewport(
 			const ref = { kind: 'sketch', id: data.id } as const;
 			if (pickingPlane) {
 				const region = data.regions?.find(region => region.index === sketch.profile?.regionIndex);
-				const reference = region ? { ...ref, region: { signature: region.signature, area: region.area } } : ref;
+				const reference = region
+					? { ...ref, region: { signature: region.signature, area: region.area, ...(region.boundary ? { boundary: region.boundary } : {}) } }
+					: ref;
 				return { input: reference, profile: sketch.profile };
 			}
 			if (snap) {

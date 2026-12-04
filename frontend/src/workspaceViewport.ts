@@ -82,6 +82,7 @@ export class WorkspaceViewport {
 		if (!cached) {
 			cached = state.projectionError ? [] : state.regions.map((region, index) => ({
 				index, profile: region.profile, area: region.area, signature: region.signature,
+				...(region.boundary ? { boundary: region.boundary } : {}),
 			}));
 			this.regions.set(state, cached);
 		}

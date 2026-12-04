@@ -9,13 +9,18 @@ case "$target" in
     *) target=$root/$target ;;
 esac
 sketcher_source=${SVG_SKETCHER_SOURCE:-vendor/svg-sketcher}
-sketcher_rev=$(git -C "$sketcher_source" rev-parse --verify HEAD)
 mkdir -p build
 staged=$(mktemp -d "$root/build/sketcher.XXXXXX")
 trap 'rm -rf "$staged"' EXIT
-git -C "$sketcher_source" archive --output "$staged/source.tar" "$sketcher_rev"
-tar -xf "$staged/source.tar" -C "$staged"
-rm "$staged/source.tar"
+tar -C "$sketcher_source" \
+    --exclude=.git \
+    --exclude=.codegraph \
+    --exclude=target \
+    --exclude=node_modules \
+    --exclude=dist \
+    --exclude=dist-bench \
+    --exclude=public/kernel \
+    -cf - . | tar -C "$staged" -xf -
 cp integration/sketcher-entry.ts "$staged/src/main.ts"
 cp integration/sketcher-bridge.ts "$staged/src/mircad-embed.ts"
 cp integration/mircad-header.css "$staged/src/mircad-header.css"

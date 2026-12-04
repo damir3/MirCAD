@@ -1,6 +1,6 @@
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
-import type { Coordinates, FaceKey, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
+import type { Coordinates, FaceKey, NamedCircle, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
 
@@ -385,6 +385,7 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	operation: Operation;
 	reverse: boolean;
 	sides: NamedSide[];
+	circularSides?: NamedCircle[];
 };
 
 export interface ExtrusionTargets {
@@ -660,6 +661,7 @@ export interface DisplayRegion {
 	profile: Profile;
 	area: number;
 	signature: string;
+	boundary?: string;
 }
 
 export interface DisplaySketch {

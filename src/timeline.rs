@@ -258,6 +258,8 @@ pub struct ExtrusionStep {
     pub reverse: bool,
     #[serde(default)]
     pub sides: Vec<Side>,
+    #[serde(default)]
+    pub circular_sides: Vec<CircularSide>,
 }
 
 #[derive(Deserialize)]
@@ -461,6 +463,13 @@ pub struct Side {
     id: String,
     a: Vec2,
     b: Vec2,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct CircularSide {
+    id: String,
+    center: Vec2,
+    radius: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -1247,7 +1256,11 @@ impl Part {
 
     fn extrude(&self, step: ExtrusionStep) -> Result<Vec<ModelBody>, String> {
         let (id, operation, target) = (step.id, step.operation, step.target);
-        let (tool, candidates) = self.extrusion_tool(step)?;
+        let circular_sides = step.circular_sides.clone();
+        let tapered = step.taper_angle.abs() > 1e-9
+            || (matches!(step.extents.direction, ExtrudeDirection::Two)
+                && step.extents.taper_angle2.abs() > 1e-9);
+        let (tool, candidates, plane) = self.extrusion_tool(step)?;
         if matches!(operation, Operation::New)
             && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
         {
@@ -1262,18 +1275,20 @@ impl Part {
                         .collect::<Vec<_>>();
                     let mut body = finish_body(body_id, solid, None, id, &named)?;
                     body.name_generated_faces(id, true)?;
+                    body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
                     Ok(body)
                 })
                 .collect();
         }
-        self.finish_feature(id, operation, target, tool, &candidates)
-            .map(|body| vec![body])
+        let mut body = self.finish_feature(id, operation, target, tool, &candidates)?;
+        body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
+        Ok(vec![body])
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn extrusion_targets(&self, step: ExtrusionStep) -> Result<(&'static str, Vec<BodyId>), String> {
         let prefer_cut = matches!(step.operation, Operation::Cut);
-        let (tool, _) = self.extrusion_tool(step)?;
+        let (tool, _, _) = self.extrusion_tool(step)?;
         let mut joins = Vec::new();
         let mut cuts = Vec::new();
         for body in &self.bodies {
@@ -1307,7 +1322,7 @@ impl Part {
         })
     }
 
-    fn extrusion_tool(&self, step: ExtrusionStep) -> Result<(Body, Vec<(String, Plane)>), String> {
+    fn extrusion_tool(&self, step: ExtrusionStep) -> Result<(Body, Vec<(String, Plane)>, Plane), String> {
         let (depth2, taper_angle2) = match step.extents.direction {
             ExtrudeDirection::One => (0.0, 0.0),
             ExtrudeDirection::Two => (step.extents.depth2, step.extents.taper_angle2),
@@ -1374,13 +1389,14 @@ impl Part {
             ..plane
         };
         let sign = if negative { -1.0 } else { 1.0 };
-        build_extrusion(
+        let (tool, candidates) = build_extrusion(
             plane,
             &profiles,
             &sides,
             [sign * step.depth, -sign * depth2],
             [step.taper_angle, taper_angle2],
-        )
+        )?;
+        Ok((tool, candidates, plane))
     }
 
     fn profile_plane(
@@ -2412,6 +2428,115 @@ impl ModelBody {
                 self.edge_faces[index] = Some(FaceKey {
                     feature,
                     role: side.role.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn name_extrusion_circles(
+        &mut self,
+        feature: u32,
+        plane: Plane,
+        circles: &[CircularSide],
+        tapered: bool,
+    ) -> Result<(), String> {
+        if circles.is_empty() {
+            return Ok(());
+        }
+        let Some(axis) = unit(cross(plane.x, plane.y)) else {
+            return Ok(());
+        };
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read extruded circular faces"))?;
+        let tolerance = record.tolerance.max(1e-5);
+        for (index, face) in record.faces.iter().enumerate() {
+            let Some(_) = self.face_axes[index]
+                .as_ref()
+                .filter(|entry| entry.key.feature == feature && !entry.planar)
+            else {
+                continue;
+            };
+            let surface_sample: Option<(Vec3, Option<f64>)> = match &face.surface {
+                Surface::Cylinder { frame, radius } => {
+                    let normal = cross(frame.x_axis.into(), frame.y_axis.into());
+                    (magnitude(cross(axis, normal)) < 1e-5)
+                        .then_some((Vec3::from(frame.origin), Some(*radius)))
+                }
+                Surface::Cone { frame, .. } => {
+                    let normal = cross(frame.x_axis.into(), frame.y_axis.into());
+                    (magnitude(cross(axis, normal)) < 1e-5)
+                        .then_some((Vec3::from(frame.origin), None))
+                }
+                _ => None,
+            };
+            let edge_circles: Vec<(Vec3, f64)> = if matches!(surface_sample, Some((_, Some(_)))) {
+                Vec::new()
+            } else {
+                face.loops
+                    .iter()
+                    .filter_map(|ring| match ring {
+                        Loop::Edges { edges } => Some(edges.as_slice()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter_map(|link| match &record.edges[link.edge as usize].curve {
+                        Curve::Circle { frame, radius } => {
+                            let normal = cross(frame.x_axis.into(), frame.y_axis.into());
+                            (magnitude(cross(axis, normal)) < 1e-5)
+                                .then_some((Vec3::from(frame.origin), *radius))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if surface_sample.is_none() && edge_circles.is_empty() {
+                continue;
+            }
+            let mut matches = circles.iter().filter(|circle| {
+                let world_center =
+                    plane.origin + plane.x * circle.center.x + plane.y * circle.center.y;
+                if let Some((origin, radius)) = surface_sample {
+                    if magnitude(cross(axis, origin - world_center)) > tolerance {
+                        return false;
+                    }
+                    if let Some(r) = radius {
+                        return (r - circle.radius).abs() <= tolerance;
+                    }
+                }
+                if !edge_circles.is_empty() {
+                    if !edge_circles.iter().all(|(origin, radius)| {
+                        magnitude(cross(axis, *origin - world_center)) <= tolerance
+                            && (tapered || (*radius - circle.radius).abs() <= tolerance)
+                    }) {
+                        return false;
+                    }
+                    if tapered {
+                        let start_circles: Vec<_> = edge_circles
+                            .iter()
+                            .filter(|(origin, _)| {
+                                dot(axis, *origin - plane.origin).abs() <= tolerance
+                            })
+                            .collect();
+                        if !start_circles.is_empty()
+                            && !start_circles
+                                .iter()
+                                .all(|(_, radius)| (*radius - circle.radius).abs() <= tolerance)
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                surface_sample.is_some()
+            });
+            if let (Some(circle), None) = (matches.next(), matches.next()) {
+                self.edge_faces[index] = Some(FaceKey {
+                    feature,
+                    role: format!("side:{}", circle.id),
                 });
             }
         }
@@ -6197,6 +6322,7 @@ mod tests {
                     target: None,
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 });
                 let join = Step::Extrusion(ExtrusionStep {
                     id: 2,
@@ -6212,6 +6338,7 @@ mod tests {
                     target: Some(1),
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 });
                 let part = Part::build(vec![base, join]).unwrap();
                 let solid = &part.body(1).unwrap().solid;
@@ -6257,6 +6384,7 @@ mod tests {
                         a: Vec2::ZERO,
                         b: Vec2::new(60.0, 0.0),
                     }],
+                    circular_sides: vec![],
                 },
                 ExtrusionStep {
                     id: 2,
@@ -6272,6 +6400,7 @@ mod tests {
                     target: Some(1),
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 },
                 ExtrusionStep {
                     id: 3,
@@ -6287,6 +6416,7 @@ mod tests {
                     target: Some(1),
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 },
             ];
             let part = Part::build(steps.into_iter().map(Step::Extrusion).collect()).unwrap();
@@ -6341,6 +6471,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         };
         let cut = ExtrusionStep {
             id: 2,
@@ -6359,6 +6490,7 @@ mod tests {
             target: Some(1),
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         };
         let (part, failure) = Part::replay(vec![Step::Extrusion(base), Step::Extrusion(cut)]);
         assert!(failure.unwrap().contains("supporting face"));
@@ -6387,6 +6519,7 @@ mod tests {
                     a: Vec2::new(width, 0.0),
                     b: Vec2::new(width, 40.0),
                 }],
+                circular_sides: vec![],
             })])
             .unwrap();
             let projection = part
@@ -6452,6 +6585,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         let edges = part
@@ -6496,6 +6630,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })
     }
 
@@ -6514,6 +6649,7 @@ mod tests {
             target: Some(target),
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })
     }
 
@@ -6854,6 +6990,7 @@ mod tests {
                 target: Some(2),
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
         ])
         .unwrap();
@@ -6887,6 +7024,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         let expected_outward = 5.0 / 3.0 * (400.0 + 900.0 + 600.0);
@@ -6907,6 +7045,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         let expected_inward = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
@@ -7010,6 +7149,7 @@ mod tests {
                 target: None,
                 reverse,
                 sides: profile_line_sides(&profile),
+                circular_sides: vec![],
             })])
             .unwrap_or_else(|err| panic!("Taper {taper_angle}: {err}"));
             let solid = &part.body(1).unwrap().solid;
@@ -7058,6 +7198,7 @@ mod tests {
                 target: Some(1),
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
         ])
         .unwrap();
@@ -7107,6 +7248,7 @@ mod tests {
                 target: Some(1),
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
         ])
         .unwrap();
@@ -7155,6 +7297,7 @@ mod tests {
                 target: None,
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             })])
             .unwrap();
             let d = depth * taper_angle.to_radians().tan();
@@ -7189,6 +7332,7 @@ mod tests {
                 target: None,
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             })])
             .unwrap();
             let d = depth * taper_angle.to_radians().tan();
@@ -7224,6 +7368,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         let top_side = 20.0 - 2.0 * 10.0 * 10.0_f64.to_radians().tan();
@@ -7254,6 +7399,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         assert_eq!(merged.bodies.len(), 1);
@@ -8083,6 +8229,7 @@ mod tests {
                 target: Some(1),
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
         ])
         .unwrap();
@@ -8109,6 +8256,7 @@ mod tests {
                 target: Some(1),
                 reverse: true,
                 sides: vec![],
+                circular_sides: vec![],
             }),
         ])
         .unwrap();
@@ -8574,6 +8722,7 @@ mod tests {
                     target: Some(1),
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 }),
             ])
             .unwrap();
@@ -9058,6 +9207,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         });
         let cbase = Part::build(vec![cone_step]).unwrap();
         let cbody = cbase.body(1).unwrap();
@@ -9106,6 +9256,7 @@ mod tests {
                 target: None,
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
             Step::Pull(PullStep {
                 id: 2,
@@ -9150,6 +9301,7 @@ mod tests {
                 target: None,
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             })
         };
 
@@ -9237,6 +9389,7 @@ mod tests {
             target: None,
             reverse: false,
             sides: vec![],
+            circular_sides: vec![],
         })])
         .unwrap();
         let body = base.body(1).unwrap();
@@ -9275,6 +9428,7 @@ mod tests {
                 target: None,
                 reverse: false,
                 sides: vec![],
+                circular_sides: vec![],
             }),
             Step::Move(MoveStep {
                 id: 2,
@@ -9399,6 +9553,7 @@ mod tests {
                     target: Some(2),
                     reverse: false,
                     sides: vec![],
+                    circular_sides: vec![],
                 }),
             ])
             .unwrap();
@@ -9452,5 +9607,117 @@ mod tests {
         let key_b = circle_key(&build(80.0, 24.0, 8.0));
         assert_eq!(key_a, key_b);
         assert!(!key_a.starts_with("boundary:"));
+    }
+
+    #[test]
+    fn extruded_circular_side_key_survives_dimension_and_topology_changes() {
+        let build = |width: f64, holes: &[(f64, f64, f64, &str)]| {
+            let mut profile = rectangle(0.0, 0.0, width, 40.0);
+            let mut circular_sides = Vec::new();
+            for &(cx, cy, r, id) in holes {
+                profile.holes.push(Loop2 {
+                    segs: vec![Seg2::Arc {
+                        center: Vec2::new(cx, cy),
+                        radius: r,
+                        start: 0.0,
+                        sweep: -std::f64::consts::TAU,
+                    }],
+                });
+                circular_sides.push(CircularSide {
+                    id: id.into(),
+                    center: Vec2::new(cx, cy),
+                    radius: r,
+                });
+            }
+            let Step::Extrusion(mut step) = new_solid(1, profile.clone(), 12.0) else {
+                unreachable!()
+            };
+            step.sides = profile_line_sides(&profile);
+            step.circular_sides = circular_sides;
+            Part::build(vec![Step::Extrusion(step)]).unwrap()
+        };
+        let end = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let arc_keys = |part: &Part| -> Vec<String> {
+            let mut keys: Vec<_> = part
+                .projection(&end)
+                .unwrap()
+                .into_iter()
+                .filter(|edge| {
+                    edge.segments
+                        .iter()
+                        .any(|seg| matches!(seg, Seg2::Arc { .. }))
+                })
+                .map(|edge| edge.key)
+                .collect();
+            keys.sort();
+            keys
+        };
+
+        let one_hole = build(60.0, &[(18.0, 20.0, 5.0, "Circle-1")]);
+        assert_eq!(arc_keys(&one_hole), vec!["edge:face:1:side:Circle-1"]);
+
+        // Change dimensions AND add a second hole (topology changes completely).
+        let two_holes = build(
+            90.0,
+            &[(24.0, 20.0, 8.0, "Circle-1"), (66.0, 20.0, 6.0, "Circle-2")],
+        );
+        assert_eq!(
+            arc_keys(&two_holes),
+            vec!["edge:face:1:side:Circle-1", "edge:face:1:side:Circle-2"]
+        );
+
+        // Verify Cut extrusion also names its circular walls and survives adding a second cut hole.
+        let build_cut = |holes: &[(f64, f64, f64, &str)]| {
+            let base = new_solid(1, rectangle(0.0, 0.0, 80.0, 40.0), 12.0);
+            let profiles: Vec<Region2> = holes
+                .iter()
+                .map(|&(cx, cy, r, _)| Region2 {
+                    outer: Loop2::circle(Vec2::new(cx, cy), r),
+                    holes: vec![],
+                })
+                .collect();
+            let circular_sides: Vec<CircularSide> = holes
+                .iter()
+                .map(|&(cx, cy, r, id)| CircularSide {
+                    id: id.into(),
+                    center: Vec2::new(cx, cy),
+                    radius: r,
+                })
+                .collect();
+            let cut = Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: Some(end.clone()),
+                plane: None,
+                profile: None,
+                profiles,
+                faces: vec![],
+                depth: 12.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::Cut,
+                target: Some(1),
+                reverse: false,
+                sides: vec![],
+                circular_sides,
+            });
+            Part::build(vec![base, cut]).unwrap()
+        };
+        assert_eq!(
+            arc_keys(&build_cut(&[(20.0, 20.0, 5.0, "CutCircle-1")])),
+            vec!["edge:face:2:side:CutCircle-1"]
+        );
+        assert_eq!(
+            arc_keys(&build_cut(&[
+                (20.0, 20.0, 6.0, "CutCircle-1"),
+                (60.0, 20.0, 7.0, "CutCircle-2"),
+            ])),
+            vec![
+                "edge:face:2:side:CutCircle-1",
+                "edge:face:2:side:CutCircle-2",
+            ]
+        );
     }
 }

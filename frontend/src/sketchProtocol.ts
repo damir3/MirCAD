@@ -55,11 +55,19 @@ export interface NamedSide {
 	b: Coordinates;
 }
 
+export interface NamedCircle {
+	id: string;
+	center: Coordinates;
+	radius: number;
+}
+
 export interface Region {
 	profile: Profile;
 	area: number;
 	signature: string;
+	boundary?: string;
 	sides: NamedSide[];
+	circularSides?: NamedCircle[];
 }
 
 export interface SketchPath {

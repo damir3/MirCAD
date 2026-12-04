@@ -76,6 +76,7 @@ export class ProfileSelectionController {
 			? (this.workspace.tool === 'loft' ? [0] : Array.from(state.regions.keys()))
 			: [selection];
 		for (const regionIndex of indices) {
+			if (this.profileSelection.some(item => item.kind === 'profile' && item.sketchId === sketchId && item.regionIndex === regionIndex)) continue;
 			this.profileSelection.push({ kind: 'profile', sketchId, regionIndex, plane, region: state.regions[regionIndex] });
 		}
 		if (wasEmpty) {
@@ -156,7 +157,13 @@ export class ProfileSelectionController {
 	}
 
 	regionReference({ region, regionIndex }: Extract<ProfileSelectionItem, { kind: 'profile' }>): RegionRef {
-		return { signature: region.signature, area: region.area, center: profileCentroid2D(region.profile), index: regionIndex };
+		return {
+			signature: region.signature,
+			area: region.area,
+			...(region.boundary ? { boundary: region.boundary } : {}),
+			center: profileCentroid2D(region.profile),
+			index: regionIndex,
+		};
 	}
 
 	selectedProfileSources(): ProfileSourceRef[] {
@@ -230,13 +237,16 @@ export class ProfileSelectionController {
 				const region = resolvedRegion(state, src.region);
 				const plane = sketch ? this.workspace.sketchPlaneFrame(sketch) : undefined;
 				if (sketch && state && region && plane) {
-					resolved.push({
-						kind: 'profile',
-						sketchId: sketch.id,
-						regionIndex: state.regions.indexOf(region),
-						plane,
-						region,
-					});
+					const regionIndex = state.regions.indexOf(region);
+					if (!resolved.some(item => item.kind === 'profile' && item.sketchId === sketch.id && item.regionIndex === regionIndex)) {
+						resolved.push({
+							kind: 'profile',
+							sketchId: sketch.id,
+							regionIndex,
+							plane,
+							region,
+						});
+					}
 				}
 			} else {
 				try {

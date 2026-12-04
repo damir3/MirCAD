@@ -6,7 +6,7 @@ import { datumFrame, defaultPlane, draftStep, moveStep, removeStep, resolveSweep
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project } from './project';
-import type { NamedSide, PointLink, Profile, ProjectedEdge, SketchState } from './sketchProtocol';
+import type { NamedCircle, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
 
 export type Placement = { support: FaceKey; projection: FaceProjection };
 
@@ -183,6 +183,8 @@ export async function prepareModelSteps(
 			continue;
 		}
 		const sources = feature.kind === 'pipe' ? [] : profileSources(feature);
+		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep'
+			? profileSources(saved) : [];
 		if (!sources.length && feature.kind !== 'pipe') {
 			if (validateGeometry) {
 				block(feature, `Operation ${feature.id}: Choose at least one profile or face.`);
@@ -204,7 +206,7 @@ export async function prepareModelSteps(
 			const solvedSketches = new Map<number, { state: SketchState; plane: ProfilePlane | undefined }>();
 			let failed = false;
 			let blockedHere = false;
-			for (const src of sources) {
+			for (const [sourceIndex, src] of sources.entries()) {
 				if (src.kind === 'face') {
 					try {
 						await context.projectFace(src.face, steps);
@@ -285,6 +287,13 @@ export async function prepareModelSteps(
 					failed = true;
 					break;
 				}
+				if (region.boundary) {
+					if (src.region && !src.region.boundary) src.region.boundary = region.boundary;
+					const savedSrc = savedSources[sourceIndex];
+					if (savedSrc?.kind === 'sketch' && savedSrc.region && !savedSrc.region.boundary) {
+						savedSrc.region.boundary = region.boundary;
+					}
+				}
 				loftProfiles.push({
 					kind: 'sketch',
 					support: null,
@@ -316,6 +325,7 @@ export async function prepareModelSteps(
 		const profiles: Profile[] = [];
 		const faces: FaceKey[] = [];
 		const sidesMap = new Map<string, NamedSide>();
+		const circularSidesMap = new Map<string, NamedCircle>();
 		const profileSides: NamedSide[][] = [];
 		let failed = false;
 		let blockedHere = false;
@@ -330,7 +340,8 @@ export async function prepareModelSteps(
 			? [...sources, { kind: 'axisSketch' as const, sketch: axisRef.sketch, line: axisRef.line }]
 			: [...sources, ...sweepPathSketches];
 		const solvedSketches = new Map<number, { state: SketchState; frame: SketchPlane }>();
-		for (const src of inputs) {
+		const seenRegions = new Set<Region>();
+		for (const [sourceIndex, src] of inputs.entries()) {
 			if (src.kind === 'face') {
 				if (!anchorFrame) {
 					try {
@@ -432,6 +443,15 @@ export async function prepareModelSteps(
 				failed = true;
 				break;
 			}
+			if (region.boundary) {
+				if (src.region && !src.region.boundary) src.region.boundary = region.boundary;
+				const savedSrc = savedSources[sourceIndex];
+				if (savedSrc?.kind === 'sketch' && savedSrc.region && !savedSrc.region.boundary) {
+					savedSrc.region.boundary = region.boundary;
+				}
+			}
+			if (seenRegions.has(region)) continue;
+			seenRegions.add(region);
 			if (!anchorFrame) {
 				anchorFrame = sketchFrame;
 				anchorPlane = sketchFrame;
@@ -451,6 +471,7 @@ export async function prepareModelSteps(
 				profileSides.push(region.sides.map(({ id, a, b }) => ({ id: `${sketch.id}:${id}`, a: projected(a), b: projected(b) })));
 			} else if (sketchFrame === anchorFrame) {
 				for (const side of region.sides) sidesMap.set(side.id, side);
+				for (const circle of region.circularSides ?? []) circularSidesMap.set(circle.id, circle);
 			}
 		}
 		if (blockedHere) continue;
@@ -509,6 +530,7 @@ export async function prepareModelSteps(
 			steps.push({
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
 				taperAngle: feature.taperAngle ?? 0, reverse: feature.reverse, profile: null, sides: [...sidesMap.values()],
+				...(circularSidesMap.size ? { circularSides: [...circularSidesMap.values()] } : {}),
 				direction: feature.direction, depth2: feature.depth2, taperAngle2: feature.taperAngle2, offset: feature.offset,
 			});
 

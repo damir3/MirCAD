@@ -1,6 +1,6 @@
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +40,10 @@ try {
 				plugin.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({ contents: '', loader: 'js' }));
 				plugin.onResolve({ filter: /^\.\// }, args => {
 					if (!args.importer.startsWith(integration + sep)) return null;
-					const target = integrationImports.get(args.path) ?? resolve(sketcher, `${args.path}.ts`);
+					const mapped = integrationImports.get(args.path);
+					if (mapped) return { path: mapped };
+					const base = resolve(sketcher, args.path);
+					const target = existsSync(`${base}.ts`) ? `${base}.ts` : resolve(base, 'index.ts');
 					return { path: target };
 				});
 			},

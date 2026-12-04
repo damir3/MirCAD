@@ -7,10 +7,10 @@ import { getGeometryKernel } from './kernel';
 import { pointsAtCurveParameters } from './math/curvePath';
 import { getAllGeoCurves } from './math/intersection';
 import { isQueryableCurve } from './math/queries';
-import type { GeoArc, GeoCircle, GeoCurve, GeoSegment } from './math/intersection';
+import type { GeoArc, GeoCircle, GeoCurve } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import { SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
+import { SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -32,31 +32,13 @@ function arc(
 	a: Point2,
 	b: Point2,
 	radius: number,
-	large: boolean,
 	clockwise: boolean,
-	circles: readonly (GeoArc | GeoCircle)[],
+	source: GeoArc | GeoCircle,
 ): Segment {
 	const dx = b.x - a.x;
 	const dy = b.y - a.y;
 	const chord = Math.hypot(dx, dy);
 	if (chord === 0 || radius <= 0 || chord > 2 * radius + 1e-5) throw new Error('Invalid circular boundary');
-
-	// The boundary commands carry SVG sweep flags and Y-up endpoints. Use the flags
-	// to identify the original circle and keep its exact center and radius.
-	const sign = clockwise === large ? 1 : -1;
-	const height = Math.sqrt(Math.max(0, radius * radius - chord * chord / 4));
-	const estimate = { x: (a.x + b.x) / 2 - sign * height * dy / chord,
-		y: (a.y + b.y) / 2 + sign * height * dx / chord };
-	let best = Math.max(1e-4, radius * 1e-6);
-	let source: GeoArc | GeoCircle | undefined;
-	for (const circle of circles) {
-		const error = Math.hypot(circle.center.x - estimate.x, circle.center.y - estimate.y);
-		if (Math.abs(circle.radius - radius) <= 1e-8 && error < best) {
-			best = error;
-			source = circle;
-		}
-	}
-	if (!source) throw new Error('The source circle or arc is ambiguous');
 	const { center } = source;
 	const start = Math.atan2(a.y - center.y, a.x - center.x);
 	const end = Math.atan2(b.y - center.y, b.x - center.x);
@@ -133,15 +115,18 @@ function readLoop(
 	commands: Float64Array,
 	points: readonly Point2[],
 	outer: boolean,
-	circles: readonly (GeoArc | GeoCircle)[],
+	curveIds: readonly string[],
+	curveById: ReadonlyMap<string, GeoCurve>,
 ): Loop {
 	let offset = 1;
+	let commandIndex = 0;
 	const point = () => ({ x: commands[offset++], y: commands[offset++] });
 	let from = point();
 	const segs: Segment[] = [];
 	while (offset < commands.length) {
 		const tag = commands[offset++];
 		if (tag === 4) break;
+		const curveId = curveIds[commandIndex++];
 		if (tag === 1) {
 			const to = point();
 			segs.push({ type: 'line', a: coordinates(from), b: coordinates(to) });
@@ -160,10 +145,11 @@ function readLoop(
 			const large = commands[offset++] === 1;
 			const clockwise = commands[offset++] === 1;
 			const to = point();
-			if (Math.abs(rx - ry) > 1e-8) {
-				segs.push(...ellipticalArc(from, to, rx, ry, rotation, large, clockwise));
+			const source = curveById.get(curveId);
+			if (Math.abs(rx - ry) <= 1e-8 && source && (source.type === 'circle' || source.type === 'arc')) {
+				segs.push(arc(from, to, rx, clockwise, source));
 			} else {
-				segs.push(arc(from, to, rx, large, clockwise, circles));
+				segs.push(...ellipticalArc(from, to, rx, ry, rotation, large, clockwise));
 			}
 			from = to;
 		} else {
@@ -178,29 +164,28 @@ function readLoop(
 	return { segs: mergeCircularArcs(oriented) };
 }
 
-function findSides(loops: Loop[], lines: GeoSegment[]): NamedSide[] {
+function ringBoundary(curveIds: readonly string[]): string {
+	return [...new Set(curveIds)].sort().join(',');
+}
+
+function collectRegionSources(
+	rings: readonly { curveIds: readonly string[] }[],
+	curveById: ReadonlyMap<string, GeoCurve>,
+): { sides: NamedSide[]; circularSides: NamedCircle[] } {
 	const sides = new Map<string, NamedSide>();
-	for (const { segs } of loops) {
-		for (const segment of segs) {
-			if (segment.type !== 'line') continue;
-			const matches = lines.filter(({ p1, p2 }) => {
-				const dx = p2.x - p1.x, dy = p2.y - p1.y;
-				const length = Math.hypot(dx, dy);
-				if (length === 0) return false;
-				const near = ([x, y]: Coordinates) => {
-					const along = ((x - p1.x) * dx + (y - p1.y) * dy) / length;
-					return along >= -1e-5 && along <= length + 1e-5
-						&& Math.abs((x - p1.x) * dy - (y - p1.y) * dx) / length <= 1e-5;
-				};
-				return near(segment.a) && near(segment.b);
-			});
-			if (matches.length === 1) {
-				const { id, p1, p2 } = matches[0];
-				sides.set(id, { id, a: coordinates(p1), b: coordinates(p2) });
+	const circularSides = new Map<string, NamedCircle>();
+	for (const ring of rings) {
+		for (const id of ring.curveIds) {
+			const curve = curveById.get(id);
+			if (!curve) continue;
+			if (curve.type === 'segment') {
+				sides.set(id, { id, a: coordinates(curve.p1), b: coordinates(curve.p2) });
+			} else if (curve.type === 'circle' || curve.type === 'arc') {
+				circularSides.set(id, { id, center: coordinates(curve.center), radius: curve.radius });
 			}
 		}
 	}
-	return [...sides.values()];
+	return { sides: [...sides.values()], circularSides: [...circularSides.values()] };
 }
 
 function geoCurveToSegments(curve: GeoCurve): Segment[] {
@@ -288,22 +273,33 @@ function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): 
 	})) };
 }
 
-function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): SketchState {
+export function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []): SketchState {
 	const authored = getAllGeoCurves(sketch);
 	const local = authored.filter(curve => !curve.isConstruction);
 	const solid = projected.filter(curve => !curve.isConstruction);
 	const curves = [...local, ...solid];
-	const lines = curves.filter(curve => curve.type === 'segment');
-	const circles = curves.filter(curve => curve.type === 'circle' || curve.type === 'arc');
+	const curveById = new Map(curves.map(curve => [curve.id, curve]));
 	const regions: SketchState['regions'] = [];
 	let skippedRegions = 0;
 	for (const region of getGeometryKernel().findRegions(curves)) {
 		try {
-			const [outer, ...holes] = region.rings.map(({ commands, points }, i) =>
-				readLoop(commands, points, i === 0, circles));
+			const [outer, ...holes] = region.rings.map(({ commands, points, curveIds }, i) =>
+				readLoop(commands, points, i === 0, curveIds, curveById));
 			const types = (loop: Loop) => loop.segs.map(segment => segment.type).sort().join(',');
 			const signature = [types(outer), ...holes.map(types).sort()].join('|');
-			regions.push({ profile: { outer, holes }, area: region.area, signature, sides: findSides([outer, ...holes], lines) });
+			const boundary = [
+				ringBoundary(region.rings[0].curveIds),
+				...region.rings.slice(1).map(ring => ringBoundary(ring.curveIds)).sort(),
+			].join('|');
+			const { sides, circularSides } = collectRegionSources(region.rings, curveById);
+			regions.push({
+				profile: { outer, holes },
+				area: region.area,
+				signature,
+				...(boundary ? { boundary } : {}),
+				sides,
+				...(circularSides.length ? { circularSides } : {}),
+			});
 		} catch {
 			skippedRegions++;
 		}
