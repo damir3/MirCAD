@@ -1,5 +1,5 @@
 import './mircad-header.css';
-import { createProjectionControls, projectionGeometry, solveLinkedSketch } from './mircad-projection';
+import { createProjectionControls, projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
 import type { SketcherApp } from './app';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
@@ -488,10 +488,14 @@ export function connectMirCAD({
 		if (request?.type === 'mircad:resolve-projection') {
 			try {
 				const projected = projectionGeometry(request.edges, request.constructionEdges);
-				const solved = solveLinkedSketch(withParameters(request.snapshot as SketchSnapshot, request.parameters), request.links, request.edges, projected);
+				const snapshot = withParameters(request.snapshot as SketchSnapshot, request.parameters);
+				const reattached = request.reattach && reattachSketchReferences(snapshot, request.links, request.edges, projected);
+				const solved = solveLinkedSketch(reattached ? reattached.snapshot : snapshot,
+					reattached ? reattached.links : request.links, request.edges, projected);
 				const state = sketchState(solved, projected.curves);
 				if (state.projectionError) throw new Error(state.projectionError);
-				send({ type: 'sketcher:projection-solved', request: request.request, state });
+				const reattachment = reattached ? { links: reattached.links, missingReferences: reattached.missingReferences } : undefined;
+				send({ type: 'sketcher:projection-solved', request: request.request, state, reattachment });
 			} catch (error) {
 				send({ type: 'sketcher:projection-error', request: request.request,
 					message: error instanceof Error ? error.message : String(error) });

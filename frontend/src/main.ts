@@ -11,7 +11,7 @@ import { ParametersDialog } from './parametersDialog';
 import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
-import type { Coordinates, EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState, SketchViewport } from './sketchProtocol';
+import type { Coordinates, EditorEvent, EditorRequest, NamedSide, PointLink, Profile, ProjectedEdge, ProjectionResolution, Region, SketchState, SketchViewport } from './sketchProtocol';
 import type { BodyPick, BodySummary, ChamferCornerType, ChamferFrame, ChamferParameters, CombineOperation, CombineStep, DatumAxis, DatumPlane, DisplayRegion, DisplaySketch, DraftFrame, DraftNeutralPlane, DraftStep, EdgePick, FaceKey, FacePick, FaceProjection, FilletCornerType, FilletParameters, LoftProfileStep, LoftStep, ModelMesh, ModelRequest, ModelResult, ModelStep, MoveObject, MoveStep, MoveType,
 	Operation, Point3, ProfilePlane, PullFrame, RemovePick, RemoveStep, RevolutionStep, RevolveAxis, RevolveOperation, ShellDirection, ShellPreviewBody, ShellSide, ShellStep, SketchPlane, SketchSupport, SweepOrientation, SweepPathStep, SweepStep, WorldCurveCandidate } from './modelProtocol';
 import { bodyOwner, defaultBodyName, defaultShellThickness, expandSketchTangentChain, faceAxisSegment, hasMoveMotion, maxShellThickness, sameEdge, sameEdgePick, sameFacePick, sameRemovePick, sketchCurveWorldEndpoints, sketchCurves, sketchPoint, splitBodyOwner, validChamferParameters, validDraftAngle, validFilletParameters, validMoveVector, validPullDistance, validShellThickness } from './modelProtocol';
@@ -255,6 +255,7 @@ const notice = element('view-notice');
 const themeButton = button('theme');
 const extrudeTool = button('extrude-tool');
 const newSketchSettings = element('new-sketch-settings');
+const sketchPlaneTitle = element('sketch-plane-title');
 const extrusionSettings = element<HTMLFormElement>('extrusion');
 const reattach = button('reattach');
 const open = button('open');
@@ -445,9 +446,10 @@ let builtSteps: ModelStep[] = [];
 let splitBodiesByFeature = new Map<number, number[]>();
 const projectionRequests = new Map<number, { resolve: (projection: FaceProjection) => void; reject: (error: Error) => void }>();
 const bodyIdRequests = new Map<number, { resolve: (bodies: number[]) => void; reject: (error: Error) => void }>();
-const projectedStateRequests = new Map<number, { resolve: (state: SketchState) => void; reject: (error: Error) => void }>();
+const projectedStateRequests = new Map<number, { resolve: (result: ProjectionResolution) => void; reject: (error: Error) => void }>();
 const history = new ProjectHistory();
 let sketchEdit: { id: number; before: HistoryEntry; changed: boolean } | undefined;
+let sketchPlaneEdit: SketchFeature | undefined;
 let sketchMode: 'model' | 'preparing' | 'sketch' = 'model';
 let pendingSketchEntry: { session: number; sketchId: number; fitRequest?: number } | undefined;
 let sketchView: SketchViewport | undefined;
@@ -1268,12 +1270,16 @@ function askBodyIds(steps: ModelStep[], validate?: number): Promise<number[]> {
 	});
 }
 
-function askProjectedState(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState> {
+function resolveProjectedSketch(input: Omit<Extract<EditorRequest, { type: 'mircad:resolve-projection' }>, 'type' | 'request' | 'parameters'>): Promise<ProjectionResolution> {
 	return new Promise((resolve, reject) => {
 		const request = ++requestId;
 		projectedStateRequests.set(request, { resolve, reject });
-		editorSend({ type: 'mircad:resolve-projection', request, snapshot, links, edges, constructionEdges, parameters: parameterValues });
+		editorSend({ type: 'mircad:resolve-projection', request, ...input, parameters: parameterValues });
 	});
+}
+
+async function askProjectedState(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState> {
+	return (await resolveProjectedSketch({ snapshot, links, edges, constructionEdges })).state;
 }
 
 async function showProjection(sketch: SketchFeature): Promise<void> {
@@ -1537,6 +1543,7 @@ function featureSelected(feature: Feature): boolean {
 }
 
 function editingFeatureId(): number | undefined {
+	if (tool === 'sketch' && sketchPlaneEdit) return project.features[sketchFeatureIndex(sketchPlaneEdit.id)]?.id;
 	if (tool === 'extrude') return extrudeFeatureId;
 	if (tool === 'revolve') return revolveFeatureId;
 	if (tool === 'loft') return loftFeatureId;
@@ -2500,6 +2507,14 @@ function openTreeContextMenu(
 			},
 			{
 				kind: 'action',
+				id: 'change-sketch-plane',
+				label: 'Change Sketch Plane',
+				icon: mircadIcons.plane,
+				disabled: sketch.snapshot === undefined || !view,
+				onSelect: () => beginNewSketch(sketch),
+			},
+			{
+				kind: 'action',
 				id: 'rename',
 				label: 'Rename',
 				icon: mircadIcons.rename,
@@ -3166,8 +3181,10 @@ function updateInspector(rebuildFeatures = true): void {
 	loftSettings.hidden = !lofting;
 	sweepSettings.hidden = !sweeping;
 	const extruding = tool === 'extrude';
-	const creating = tool === 'sketch';
-	newSketchSettings.hidden = !creating;
+	const pickingSketchPlane = tool === 'sketch';
+	if (!pickingSketchPlane) sketchPlaneEdit = undefined;
+	newSketchSettings.hidden = !pickingSketchPlane || Boolean(opening);
+	sketchPlaneTitle.textContent = sketchPlaneEdit ? `Change Plane of ${sketchPlaneEdit.name}` : 'New Sketch';
 	extrusionSettings.hidden = !extruding;
 	const count = profileSelection.length;
 	extrudeProfilesStatus.textContent = count ? `${count} selected` : 'Select';
@@ -3187,7 +3204,7 @@ function updateInspector(rebuildFeatures = true): void {
 	syncExtrudeOperation();
 	updateExtrudeButton();
 	updateHistoryButtons();
-	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [removeTool, removing], [combineTool, combining], [newSketch, creating]] as const) {
+	for (const [control, pressed] of [[extrudeTool, extruding], [revolveTool, revolving], [loftTool, lofting], [sweepTool, sweeping], [filletTool, filleting], [chamferTool, chamfering], [pullTool, pulling], [shellTool, shelling], [draftTool, drafting], [moveTool, moving], [removeTool, removing], [combineTool, combining], [newSketch, pickingSketchPlane && !sketchPlaneEdit]] as const) {
 		control.classList.toggle('active', pressed);
 		control.setAttribute('aria-pressed', String(pressed));
 	}
@@ -3196,7 +3213,7 @@ function updateInspector(rebuildFeatures = true): void {
 		: moveEdit?.object === 'faces' ? 'moveFace' : 'moveBody';
 	const primitivePickMode: ViewportPickMode = primitiveDraft?.kind === 'pipe' ? 'sweepPath'
 		: primitiveDraft?.pickingProfile ? 'sketch' : 'construction';
-	const pickMode: ViewportPickMode = opening ? 'none' : primitiveDraft ? primitivePickMode : removing ? 'remove' : constructing ? 'construction' : creating ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
+	const pickMode: ViewportPickMode = opening ? 'none' : primitiveDraft ? primitivePickMode : removing ? 'remove' : constructing ? 'construction' : pickingSketchPlane ? 'sketch' : extruding ? 'extrude' : lofting ? 'loft' : sweeping ? (pickingSweepPath ? 'sweepPath' : 'sweep') : revolving ? (pickingAxis ? 'axis' : 'revolve') : (filleting || chamfering) ? 'edge' : pulling ? 'pull' : shelling ? 'shell' : drafting ? (draftEdit?.pickingPlane ? 'draftPlane' : 'draft') : moving ? movePickMode : combining ? 'combine' : 'select';
 	const sketchId = selectedSketch();
 	if (sketchId === undefined) {
 		selectedRegions = undefined;
@@ -3292,20 +3309,24 @@ function pickSketchTarget(target: SketchPickTarget): void {
 		return;
 	}
 	if (tool !== 'sketch' || !editorReady || opening) return;
+	const place = (support: FaceKey | null, plane?: ProfilePlane) => {
+		if (sketchPlaneEdit) void changeSketchPlane(sketchPlaneEdit, support, plane);
+		else addSketch(support, plane);
+	};
 	if (target.kind === 'plane') {
 		const axis = target.axis;
-		addSketch(null, axis === 'XZ' ? { axis, offset: 0, z_up: true } : { axis, offset: 0 });
+		place(null, axis === 'XZ' ? { axis, offset: 0, z_up: true } : { axis, offset: 0 });
 		return;
 	}
 	if (target.kind === 'construction') {
 		const geometry = constructionResolver().item(target.id)?.geometry;
-		if (geometry?.kind === 'plane') addSketch(null, geometry.plane);
+		if (geometry?.kind === 'plane') place(null, geometry.plane);
 		else show('The construction plane is unavailable.', true);
 		return;
 	}
 	const body = bodies.find(entry => entry.id === target.pick.body);
 	const key = planarFaceKey(body, target.pick.face);
-	if (key) addSketch(key);
+	if (key) place(key);
 	else show('Select an origin plane, construction plane or planar face.', true);
 }
 
@@ -7476,17 +7497,81 @@ function addSketch(support: FaceKey | null, plane?: ProfilePlane): void {
 	enterSketchMode(sketch);
 }
 
-function beginNewSketch(): void {
-	if (!editorReady || opening) return;
+async function changeSketchPlane(sketch: SketchFeature, support: FaceKey | null, plane?: ProfilePlane): Promise<void> {
+	if (opening || confirmDialog.open || sketch.snapshot === undefined) return;
+	const samePlacement = support ? sameFace(sketch.support, support)
+		: !sketch.support && JSON.stringify(sketch.plane ?? defaultPlane) === JSON.stringify(plane);
+	if (samePlacement) {
+		show(`${sketch.name} is already on that plane.`);
+		return;
+	}
+	const sequence = ++profileRequestSeq;
+	const build = buildSequence;
+	const activeTool = tool;
+	const snapshot = sketch.snapshot;
+	const isCurrent = () => sequence === profileRequestSeq && build === buildSequence && tool === activeTool
+		&& !opening && currentSketch() === sketch && sketch.snapshot === snapshot;
+	try {
+		let projection: FaceProjection | undefined;
+		if (support) {
+			await activeRebuild;
+			if (!isCurrent()) return;
+			const steps = sketchProjectionSteps(sketch.id, builtSteps);
+			if (preparedSequence !== buildSequence || !steps.some(step => step.id === support.feature)) {
+				throw new Error('Select a planar face available before the first operation that uses this sketch.');
+			}
+			projection = await askProjection(support, steps);
+			if (!isCurrent()) return;
+		}
+		const edges = projection?.edges ?? [];
+		const constructionEdges = sketch.constructionEdges.filter(key => edges.some(edge => edge.key === key));
+		const { state, reattachment } = await resolveProjectedSketch({
+			snapshot, links: sketch.links, edges, constructionEdges, reattach: true,
+		});
+		if (!isCurrent() || !reattachment) return;
+		if (reattachment.missingReferences.length) {
+			const choice = await confirmDialog.ask({
+				title: 'Change sketch plane?',
+				message: `Some projected geometry used by ${sketch.name} is unavailable on the new plane.`,
+				details: { heading: 'Changing the plane will remove these constraints or links.', items: reattachment.missingReferences },
+				buttons: [{ id: 'cancel', label: 'Cancel', autofocus: true }, { id: 'change', label: 'Change Plane' }],
+				cancelValue: 'cancel',
+			});
+			if (choice !== 'change' || !isCurrent()) return;
+		}
+		const before = checkpoint();
+		sketch.support = support;
+		sketch.plane = plane;
+		sketch.snapshot = state.snapshot;
+		sketch.links = reattachment.links;
+		sketch.constructionEdges = constructionEdges;
+		states.set(sketch.id, state);
+		if (support && projection) placements.set(sketch.id, { support, projection });
+		else placements.delete(sketch.id);
+		history.record(before);
+		show(`Changed the plane of ${sketch.name}.`);
+		chooseSketch(sketch.id, 'all');
+		if (build === buildSequence && project.features.length) activeRebuild = rebuild();
+	} catch (error) {
+		if (isCurrent()) show(error instanceof Error ? error.message : String(error), true);
+	}
+}
+
+function beginNewSketch(sketch?: SketchFeature): void {
+	if (!editorReady || opening || sketchMode !== 'model') return;
 	profileRequestSeq++;
 	tool = 'sketch';
+	sketchPlaneEdit = sketch;
+	if (sketch) currentId = sketch.id;
 	sceneSelection = [];
+	selectedEdges = [];
 	selectedFeatureId = undefined;
 	currentUnion = undefined;
 	extrudeFeatureId = undefined;
 	profileSelection = [];
 	updateInspector();
-	show('Select an origin plane, construction plane or planar face.');
+	show(sketch ? `Select an origin plane, construction plane or planar face for ${sketch.name}.`
+		: 'Select an origin plane, construction plane or planar face.');
 }
 
 function setDocumentName(name = untitledDocumentName): void {
@@ -7676,7 +7761,7 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 		case 'sketcher:projection-error': {
 			const pending = projectedStateRequests.get(data.request);
 			projectedStateRequests.delete(data.request);
-			if (data.type === 'sketcher:projection-solved') pending?.resolve(data.state);
+			if (data.type === 'sketcher:projection-solved') pending?.resolve(data);
 			else pending?.reject(new Error(data.message));
 			break;
 		}
@@ -8707,13 +8792,7 @@ extrudeClearProfiles.onclick = () => {
 };
 reattach.onclick = () => {
 	const sketch = currentSketch(), key = pickedFace();
-	if (!sketch || !key || opening || sameFace(sketch.support, key)) return;
-	const before = checkpoint();
-	sketch.support = key;
-	delete sketch.plane;
-	history.record(before);
-	chooseSketch(sketch.id);
-	rebuild();
+	if (sketch && key) void changeSketchPlane(sketch, key);
 };
 newDocument.onclick = () => void replacePart();
 

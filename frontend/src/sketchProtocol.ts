@@ -85,6 +85,11 @@ export interface SketchState {
 	parameterSolveError?: string;
 }
 
+export interface ProjectionResolution {
+	state: SketchState;
+	reattachment?: { links: PointLink[]; missingReferences: string[] };
+}
+
 export interface ViewRect {
 	x: number;
 	y: number;
@@ -105,7 +110,7 @@ export type EditorRequest =
 	| { type: 'mircad:restore'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }
-	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number> }
+	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number>; reattach?: true }
 	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string }
 	| { type: 'mircad:fit'; session?: number; request?: number }
 	| { type: 'mircad:name'; name: string }
@@ -113,7 +118,7 @@ export type EditorRequest =
 	| { type: 'mircad:theme'; themeId: string };
 
 export type EditorEvent =
-	| { type: 'sketcher:projection-solved'; request: number; state: SketchState }
+	| ({ type: 'sketcher:projection-solved'; request: number } & ProjectionResolution)
 	| { type: 'sketcher:projection-error'; request: number; message: string }
 	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }

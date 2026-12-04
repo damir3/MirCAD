@@ -3,7 +3,7 @@ import { Vec2 } from './math/vector';
 import type { GeoCurve } from './math/intersection';
 import type { Viewport } from './canvas/viewport';
 import type { SketchSnapshot } from './model/history';
-import { SketchDocument, FIXED_REFERENCE_PREFIX } from './model/sketch';
+import { SketchDocument, FIXED_REFERENCE_PREFIX, isFixedReferenceId } from './model/sketch';
 import { SketchArc, SketchCircle, SketchLine, SketchPoint, SketchSpline, type ISketchPrimitive } from './model/types';
 import type { SnapReferences } from './canvas/snapping';
 import type { Coordinates, FaceKey, PointLink, ProjectedEdge, ProjectedLine } from './mircad-protocol';
@@ -19,6 +19,34 @@ function edgeFrame(line: ProjectedLine): { length: number; x: number; y: number 
 	const dx = line.b[0] - line.a[0], dy = line.b[1] - line.a[1];
 	const length = Math.hypot(dx, dy);
 	return { length, x: dx / length, y: dy / length };
+}
+
+export function reattachSketchReferences(
+	snapshot: SketchSnapshot,
+	links: PointLink[],
+	edges: ProjectedEdge[],
+	projected: ProjectionGeometry,
+) {
+	const available = new Set(projected.primitives.map(primitive => primitive.id));
+	const missingReferences: string[] = [];
+	const constraints = snapshot.constraints.filter(constraint => {
+		if (!constraint.entityIds.some(id => isFixedReferenceId(id) && !available.has(id))) return true;
+		missingReferences.push(`${constraint.name} (${constraint.id})`);
+		return false;
+	});
+	const detachedPoints = new Map<string, boolean>();
+	const retainedLinks = links.filter(link => {
+		const line = findLine(edges, link.edge);
+		if (line && link.along <= edgeFrame(line).length + 1e-6) return true;
+		detachedPoints.set(link.point, link.wasFixed);
+		missingReferences.push(`Projected edge link (${link.point})`);
+		return false;
+	});
+	const points = snapshot.points.map(point => {
+		const fixed = detachedPoints.get(point.id);
+		return fixed === undefined ? point : { ...point, fixed };
+	});
+	return { snapshot: { ...snapshot, constraints, points }, links: retainedLinks, missingReferences };
 }
 
 export function solveLinkedSketch(

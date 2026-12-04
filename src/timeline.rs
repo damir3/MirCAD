@@ -10,6 +10,7 @@ use solidcore_ops::prism::{
     planar_edges, planar_regions_boolean, region_area,
 };
 use solidcore_ops::spline_projection::split_spline;
+use solidcore_ops::stitch::merge_faces;
 use solidcore_ops::sweep::controlled::{
     ControlledSweep, Orientation as ControlledOrientation, Piece as ControlledPiece,
     RailFit as ControlledRailFit, sweep_controlled,
@@ -1525,7 +1526,10 @@ impl Part {
             }
             union_all(solids).map_err(at("Combine revolved profiles"))
         };
-        let tool = build_tool(start_plane)?;
+        let mut tool = build_tool(start_plane)?;
+        if step.sweep_angle == 180.0 {
+            tool = merge_half_revolution_caps(tool, start_plane)?;
+        }
         let mut candidates = Vec::new();
         if !full_turn {
             candidates.push(("start".into(), start_plane));
@@ -1903,6 +1907,33 @@ struct RevolvedCylinder {
     role: String,
     radius: f64,
     span: [f64; 2],
+}
+
+fn merge_half_revolution_caps(body: Body, plane: Plane) -> Result<Body, String> {
+    let (record, order) = body.to_record().map_err(at("Read revolution caps"))?;
+    let cap_faces: Vec<_> = record
+        .faces
+        .iter()
+        .map(|face| lies_on_plane(&record, &face.surface, &plane))
+        .collect();
+    // At 180°, the caps can share an edge when the profile has a boundary on the axis.
+    let keep: Vec<_> = record
+        .edges
+        .iter()
+        .enumerate()
+        .filter_map(|(index, edge)| match edge.uses.as_slice() {
+            [a, b]
+                if a.face != b.face && cap_faces[a.face as usize] && cap_faces[b.face as usize] =>
+            {
+                None
+            }
+            _ => Some(index),
+        })
+        .collect();
+    if keep.len() == record.edges.len() {
+        return Ok(body);
+    }
+    merge_faces(body, &order, &keep).map_err(at("Merge revolution caps"))
 }
 
 impl ModelBody {
@@ -5690,6 +5721,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn half_revolution_merges_the_caps_along_the_axis() {
+        for start in [0.0, -45.0] {
+            let mut step = revolution(rectangle(0.0, 0.0, 25.0, 25.0), start, 180.0);
+            step.axis = RevolutionAxis::Line {
+                a: Vec3::new(25.0, 0.0, 0.0),
+                b: Vec3::new(25.0, 25.0, 0.0),
+            };
+            let part = Part::build(vec![Step::Revolution(step)]).unwrap();
+            let body = part.body(2).unwrap();
+            let (record, _) = body.solid.body.to_record().unwrap();
+            assert_eq!(record.faces.len(), 4);
+
+            let key = FaceKey {
+                feature: 2,
+                role: "start".into(),
+            };
+            let projection = part.face_projection(&key).unwrap();
+            let area = region_area(&projection.region.unwrap()).unwrap().value;
+            assert!((area - 1250.0).abs() < 1e-7);
+            let expected_volume = std::f64::consts::PI * 25.0_f64.powi(3) / 2.0;
+            assert!((body.solid.volume().unwrap() - expected_volume).abs() < 1e-3);
+            assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn half_revolution_keeps_disjoint_caps() {
+        let part = Part::build(vec![Step::Revolution(revolution(
+            rectangle(2.0, 0.0, 4.0, 8.0),
+            0.0,
+            180.0,
+        ))])
+        .unwrap();
+        let (record, _) = part.body(2).unwrap().solid.body.to_record().unwrap();
+        let caps = record
+            .faces
+            .iter()
+            .filter(|face| lies_on_plane(&record, &face.surface, &Plane::XY))
+            .count();
+        assert_eq!(caps, 2);
     }
 
     #[test]
