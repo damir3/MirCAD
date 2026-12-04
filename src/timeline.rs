@@ -1540,12 +1540,16 @@ impl Part {
         }
         let cap_x = cross(axis, cross(start_plane.x, start_plane.y));
         let cap_y = cross(axis, cap_x);
-        let mut cylinders = Vec::new();
+        let mut revolved_sides = Vec::new();
         let mut radial_faces = Vec::new();
         for (index, profile) in profiles.iter().enumerate() {
             for side in profile_line_sides(profile) {
-                let direction = plane.x * (side.b.x - side.a.x) + plane.y * (side.b.y - side.a.y);
-                let point = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
+                let p0 = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
+                let p1 = plane.origin + plane.x * side.b.x + plane.y * side.b.y;
+                let direction = p1 - p0;
+                let Some(tangent) = unit(direction) else {
+                    continue;
+                };
                 let mut named = source_sides[index]
                     .iter()
                     .filter(|entry| same_line_segment(entry, &side));
@@ -1556,37 +1560,35 @@ impl Part {
                     }
                     _ => None,
                 };
-                if unit(direction).is_some_and(|tangent| magnitude(cross(axis, tangent)) < 1e-7) {
-                    let radius = magnitude(cross(axis, point - origin));
-                    if radius > 1e-7 {
-                        if let Some(role) = &role {
-                            cylinders.push(RevolvedCylinder {
-                                role: format!("revolve:{role}"),
-                                radius,
-                                span: [
-                                    dot(axis, point - origin),
-                                    dot(axis, point + direction - origin),
-                                ],
-                            });
-                        }
+                let h0 = dot(axis, p0 - origin);
+                let h1 = dot(axis, p1 - origin);
+                if dot(axis, tangent).abs() <= 1e-5 {
+                    let frame = Plane {
+                        origin: origin + axis * (0.5 * (h0 + h1)),
+                        x: cap_x,
+                        y: cap_y,
+                    };
+                    if let Some(role) = role {
+                        radial_faces.push((format!("revolve-cap:{role}"), frame));
                     }
-                }
-                if dot(axis, direction).abs() > 1e-7 {
+                    if !candidates
+                        .iter()
+                        .any(|(_, prior)| coplanar_planes(*prior, frame))
+                    {
+                        candidates.push((format!("radial:{index}:{}", side.id), frame));
+                    }
                     continue;
                 }
-                let frame = Plane {
-                    origin: origin + axis * dot(axis, point - origin),
-                    x: cap_x,
-                    y: cap_y,
-                };
-                if let Some(role) = role {
-                    radial_faces.push((format!("revolve-cap:{role}"), frame));
-                }
-                if !candidates
-                    .iter()
-                    .any(|(_, prior)| coplanar_planes(*prior, frame))
-                {
-                    candidates.push((format!("radial:{index}:{}", side.id), frame));
+                let r0 = magnitude(cross(axis, p0 - origin));
+                let r1 = magnitude(cross(axis, p1 - origin));
+                if r0.max(r1) > 1e-7 {
+                    if let Some(role) = role {
+                        revolved_sides.push(RevolvedSide {
+                            role: format!("revolve:{role}"),
+                            radii: [r0, r1],
+                            span: [h0, h1],
+                        });
+                    }
                 }
             }
         }
@@ -1600,7 +1602,7 @@ impl Part {
             let alternate = rotate_plane(plane, origin, axis, start + std::f64::consts::FRAC_PI_2);
             build_tool(alternate).and_then(finish).or(Err(error))
         })?;
-        body.name_revolution_faces(step.id, origin, axis, &cylinders, &radial_faces)?;
+        body.name_revolution_faces(step.id, origin, axis, &revolved_sides, &radial_faces)?;
         Ok(body)
     }
 
@@ -1903,9 +1905,9 @@ impl Part {
     }
 }
 
-struct RevolvedCylinder {
+struct RevolvedSide {
     role: String,
-    radius: f64,
+    radii: [f64; 2],
     span: [f64; 2],
 }
 
@@ -2336,10 +2338,10 @@ impl ModelBody {
         feature: u32,
         origin: Vec3,
         axis: Vec3,
-        cylinders: &[RevolvedCylinder],
+        sides: &[RevolvedSide],
         radial_faces: &[(String, Plane)],
     ) -> Result<(), String> {
-        if cylinders.is_empty() {
+        if sides.is_empty() && radial_faces.is_empty() {
             return Ok(());
         }
         let (record, _) = self
@@ -2347,7 +2349,7 @@ impl ModelBody {
             .body
             .to_record()
             .map_err(at("Read revolved edges"))?;
-        let tolerance = record.tolerance.max(1e-7);
+        let tolerance = record.tolerance.max(1e-5);
         for (index, face) in record.faces.iter().enumerate() {
             let Some(entry) = self.face_axes[index]
                 .as_ref()
@@ -2379,7 +2381,7 @@ impl ModelBody {
                         let center = Vec3::from(frame.origin) - origin;
                         let normal = cross(frame.x_axis.into(), frame.y_axis.into());
                         (magnitude(cross(axis, center)) <= tolerance
-                            && magnitude(cross(axis, normal)) < 1e-7)
+                            && magnitude(cross(axis, normal)) < 1e-5)
                             .then_some((*radius, dot(axis, center)))
                     }
                     _ => None,
@@ -2388,19 +2390,28 @@ impl ModelBody {
             if circles.is_empty() {
                 continue;
             }
-            let mut matches = cylinders.iter().filter(|cylinder| {
-                let [low, high] = cylinder.span;
-                let (min, max) = (low.min(high), low.max(high));
+            let mut matches = sides.iter().filter(|side| {
+                let [h0, h1] = side.span;
+                let [r0, r1] = side.radii;
+                let (min_h, max_h) = (h0.min(h1), h0.max(h1));
+                let dh = h1 - h0;
                 circles.iter().all(|(r, h)| {
-                    (r - cylinder.radius).abs() <= tolerance
-                        && *h >= min - tolerance
-                        && *h <= max + tolerance
+                    if *h < min_h - tolerance || *h > max_h + tolerance {
+                        return false;
+                    }
+                    let expected_r = if dh.abs() > 1e-9 {
+                        let t = ((*h - h0) / dh).clamp(0.0, 1.0);
+                        r0 + (r1 - r0) * t
+                    } else {
+                        0.5 * (r0 + r1)
+                    };
+                    (*r - expected_r).abs() <= tolerance
                 })
             });
-            if let (Some(cylinder), None) = (matches.next(), matches.next()) {
+            if let (Some(side), None) = (matches.next(), matches.next()) {
                 self.edge_faces[index] = Some(FaceKey {
                     feature,
-                    role: cylinder.role.clone(),
+                    role: side.role.clone(),
                 });
             }
         }
@@ -2617,8 +2628,9 @@ impl ModelBody {
             .collect();
         let exact = planar_edges(&self.solid.body, &order, &frame, &indices)
             .map_err(at("Project boundary curves"))?;
+        let edge_keys = self.edge_keys(&record);
         let mut result = Vec::new();
-        for (edge_id, pieces) in indices.into_iter().zip(exact.pieces) {
+        for (&edge_id, pieces) in indices.iter().zip(exact.pieces) {
             let edge = &record.edges[edge_id];
             let world_vertices = edge
                 .vertices
@@ -2700,8 +2712,8 @@ impl ModelBody {
         for line in result.iter().filter_map(|edge| edge.line.as_ref()) {
             *counts.entry(line.neighbour.clone()).or_insert(0) += 1;
         }
-        let mut occurrences = HashMap::new();
-        for edge in &mut result {
+        let mut base_keys: Vec<String> = Vec::with_capacity(result.len());
+        for (&edge_id, edge) in indices.iter().zip(&mut result) {
             if edge
                 .line
                 .as_ref()
@@ -2709,17 +2721,64 @@ impl ModelBody {
             {
                 edge.line = None;
             }
-            let base = edge.line.as_ref().map_or_else(
-                || geometry_key(&edge.segments),
-                |line| format!("face:{}:{}", line.neighbour.feature, line.neighbour.role),
-            );
-            let occurrence = occurrences.entry(base.clone()).or_insert(0);
-            *occurrence += 1;
-            edge.key = if *occurrence == 1 {
-                base
+            if let Some(line) = edge.line.as_ref() {
+                base_keys.push(format!(
+                    "face:{}:{}",
+                    line.neighbour.feature, line.neighbour.role
+                ));
+                continue;
+            }
+            if edge.segments.len() == 1 {
+                if let Seg2::Line { a, b } = edge.segments[0] {
+                    let swap = if (a.y - b.y).abs() > 1e-6 {
+                        a.y > b.y
+                    } else {
+                        a.x > b.x
+                    };
+                    if swap {
+                        edge.segments[0] = Seg2::Line { a: b, b: a };
+                    }
+                }
+            }
+            let mut others = record.edges[edge_id]
+                .uses
+                .iter()
+                .filter(|usage| usage.face as usize != index);
+            let named_neighbour = others
+                .next()
+                .filter(|_| others.next().is_none())
+                .and_then(|usage| {
+                    let face_idx = usage.face as usize;
+                    self.edge_faces[face_idx]
+                        .as_ref()
+                        .or_else(|| self.faces[face_idx].as_ref().map(|face| &face.key))
+                });
+            let stable = if let Some(neighbour) = named_neighbour {
+                format!("edge:face:{}:{}", neighbour.feature, neighbour.role)
             } else {
-                format!("{base}:{occurrence}")
+                edge_keys
+                    .get(edge_id)
+                    .and_then(Option::as_ref)
+                    .map(projected_edge_key)
+                    .unwrap_or_else(|| geometry_key(&edge.segments))
             };
+            base_keys.push(stable);
+        }
+        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+        for (pos, base) in base_keys.iter().enumerate() {
+            groups.entry(base.clone()).or_default().push(pos);
+        }
+        for (base, mut group) in groups {
+            if group.len() > 1 {
+                group.sort_by_key(|&pos| projected_edge_sort_key(&result[pos]));
+            }
+            for (rank, pos) in group.into_iter().enumerate() {
+                result[pos].key = if rank == 0 {
+                    base.clone()
+                } else {
+                    format!("{base}:{}", rank + 1)
+                };
+            }
         }
         Ok(result)
     }
@@ -3535,6 +3594,53 @@ fn editable_segments(piece: PlanarPiece) -> Option<Vec<Seg2>> {
                 .collect()
         }
         _ => None,
+    }
+}
+
+fn projected_edge_sort_key(edge: &ProjectedEdge) -> [i64; 6] {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    let mut count = 0usize;
+    let mut push = |x: f64, y: f64| {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+        sum_x += x;
+        sum_y += y;
+        count += 1;
+    };
+    let pts: &[[f64; 2]] = if edge.points.is_empty() {
+        &edge.vertices
+    } else {
+        &edge.points
+    };
+    for &[x, y] in pts {
+        push(x, y);
+    }
+    let (mx, my) = if count > 0 {
+        (sum_x / count as f64, sum_y / count as f64)
+    } else {
+        (0.0, 0.0)
+    };
+    let q = |v: f64| (v * 1e4).round() as i64;
+    [q(mx), q(my), q(min_x), q(min_y), q(max_x), q(max_y)]
+}
+
+fn projected_edge_key(edge_key: &EdgeKey) -> String {
+    match edge_key {
+        EdgeKey::Faces { faces: [a, b] } => {
+            format!("edge:faces:{}:{}:{}:{}", a.feature, a.role, b.feature, b.role)
+        }
+        EdgeKey::Topology {
+            feature,
+            signature,
+            index,
+        } => format!("edge:topo:{feature}:{signature}:{index}"),
     }
 }
 
@@ -5039,9 +5145,9 @@ fn lies_on_plane(record: &Brep, surface: &Surface, candidate: &Plane) -> bool {
     let Some(normal) = unit(cross(u, v)) else {
         return false;
     };
-    let tol = record.tolerance.max(1e-7);
+    let tol = record.tolerance.max(1e-5);
     let candidate_normal = cross(candidate.x, candidate.y);
-    dot(normal, candidate_normal).abs() > 1.0 - 1e-9
+    dot(normal, candidate_normal).abs() > 1.0 - 1e-8
         && dot(normal, candidate.origin - origin).abs() <= tol
 }
 
@@ -9187,5 +9293,164 @@ mod tests {
         .unwrap();
         let vol = tilted.body(1).unwrap().solid.volume().unwrap();
         assert!((vol - 1700.0).abs() < 1e-2, "expected ~1700, got {vol}");
+    }
+
+    #[test]
+    fn half_revolution_projected_boundary_keys_and_orientations_survive_dimension_changes() {
+        let support = FaceKey {
+            feature: 2,
+            role: "start".into(),
+        };
+        let build_revolve = |r: f64, w: f64, dx1: f64, dx2: f64, dx3: f64, dx4: f64| {
+            let p1 = Vec2::new(dx1, 0.0);
+            let p2 = Vec2::new(r + dx2, 0.0);
+            let p3 = Vec2::new(r + dx3, w);
+            let p4 = Vec2::new(dx4, w);
+            let profile = Region2 {
+                outer: Loop2::polygon(&[p1, p2, p3, p4]),
+                holes: vec![],
+            };
+            let mut step = revolution(profile, 0.0, 180.0);
+            step.axis = RevolutionAxis::Line {
+                a: Vec3::new(p2.x, p2.y, 0.0),
+                b: Vec3::new(p3.x, p3.y, 0.0),
+            };
+            step.profile_sides = vec![vec![
+                Side { id: "1:Line-1".into(), a: p1, b: p2 },
+                Side { id: "1:Line-2".into(), a: p2, b: p3 },
+                Side { id: "1:Line-3".into(), a: p3, b: p4 },
+                Side { id: "1:Line-4".into(), a: p4, b: p1 },
+            ]];
+            Step::Revolution(step)
+        };
+        let edge_map = |edges: &[ProjectedEdge]| -> std::collections::BTreeMap<String, [f64; 2]> {
+            edges
+                .iter()
+                .map(|edge| {
+                    let (a, b) = if let Some(line) = &edge.line {
+                        (Vec2::from(line.a), Vec2::from(line.b))
+                    } else {
+                        let Seg2::Line { a, b } = edge.segments[0] else {
+                            panic!("expected line segment");
+                        };
+                        (a, b)
+                    };
+                    let d = b - a;
+                    let len = (d.x * d.x + d.y * d.y).sqrt();
+                    (edge.key.clone(), [d.x / len, d.y / len])
+                })
+                .collect()
+        };
+
+        // Include solver-like 1e-8 coordinate noise that can make the cylindrical wall a slight cone
+        // and rotate merge_faces loop order across rebuilds.
+        let baseline = Part::build(vec![build_revolve(
+            25.0, 25.0, -4.7e-8, -1.2e-7, -1.1e-7, -8.8e-8,
+        )])
+        .unwrap();
+        let base_proj = baseline.face_projection(&support).unwrap();
+        assert_eq!(base_proj.edges.len(), 4);
+        let base_map = edge_map(&base_proj.edges);
+        assert!(base_map.contains_key("face:2:radial:0:seg:0:0"));
+        assert!(base_map.contains_key("face:2:radial:0:seg:0:2"));
+        assert!(base_map.contains_key("edge:face:2:revolve:1:Line-4"));
+        assert!(base_map.contains_key("edge:face:2:revolve:1:Line-4:2"));
+
+        for (r, w, noise) in [
+            (25.0, 25.0, [0.0, 0.0, 0.0, 0.0]),
+            (35.0, 25.0, [0.0, -2.5e-7, -2.3e-7, 0.0]),
+            (25.0, 40.0, [0.0, 2.5e-7, 2.3e-7, 0.0]),
+            (18.0, 18.0, [0.0, 1.7e-7, 1.6e-7, 0.0]),
+            (50.0, 10.0, [0.0, -1.0e-6, -5.0e-7, -1.0e-6]),
+            (20.0, 30.0, [0.0, 7.4e-7, 6.9e-7, 1.0e-6]),
+        ] {
+            let [dx1, dx2, dx3, dx4] = noise;
+            let part = Part::build(vec![build_revolve(r, w, dx1, dx2, dx3, dx4)]).unwrap();
+            let proj = part.face_projection(&support).unwrap();
+            let current = edge_map(&proj.edges);
+            let base_keys: Vec<_> = base_map.keys().collect();
+            let cur_keys: Vec<_> = current.keys().collect();
+            assert_eq!(cur_keys, base_keys, "keys changed for r={r}, w={w}");
+            for (key, expected_dir) in &base_map {
+                let dir = current[key];
+                assert!(
+                    (dir[0] - expected_dir[0]).abs() < 1e-5
+                        && (dir[1] - expected_dir[1]).abs() < 1e-5,
+                    "edge {key} flipped orientation for r={r}, w={w}: {dir:?} vs {expected_dir:?}"
+                );
+            }
+            // Verify joining the 1mm inward offset rim succeeds after resizing.
+            let mut rim = rectangle(0.0, -w, 2.0 * r, w);
+            rim.holes
+                .push(reverse_loop(rectangle(1.0, -w + 1.0, 2.0 * r - 2.0, w - 2.0).outer));
+            let joined = Part::build(vec![
+                build_revolve(r, w, dx1, dx2, dx3, dx4),
+                Step::Extrusion(ExtrusionStep {
+                    id: 4,
+                    support: None,
+                    plane: Some(ProfilePlane::Frame(proj.frame)),
+                    profile: None,
+                    profiles: vec![rim],
+                    faces: vec![],
+                    depth: 1.0,
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
+                    operation: Operation::Join,
+                    target: Some(2),
+                    reverse: false,
+                    sides: vec![],
+                }),
+            ])
+            .unwrap();
+            let rev_vol = std::f64::consts::PI * r * r * w / 2.0;
+            let rim_vol = 2.0 * r * w - (2.0 * r - 2.0) * (w - 2.0);
+            let actual = joined.body(2).unwrap().solid.volume().unwrap();
+            assert!(
+                (actual - (rev_vol + rim_vol)).abs() < 1e-2,
+                "r={r}, w={w}: expected {}, got {actual}",
+                rev_vol + rim_vol
+            );
+        }
+    }
+
+    #[test]
+    fn projected_circular_hole_key_survives_dimension_changes() {
+        let build = |width: f64, hole_x: f64, hole_r: f64| {
+            let mut profile = rectangle(0.0, 0.0, width, 40.0);
+            profile.holes.push(Loop2 {
+                segs: vec![Seg2::Arc {
+                    center: Vec2::new(hole_x, 20.0),
+                    radius: hole_r,
+                    start: 0.0,
+                    sweep: -std::f64::consts::TAU,
+                }],
+            });
+            let Step::Extrusion(mut step) = new_solid(1, profile.clone(), 12.0) else {
+                unreachable!()
+            };
+            step.sides = profile_line_sides(&profile);
+            Part::build(vec![Step::Extrusion(step)]).unwrap()
+        };
+        let end = FaceKey {
+            feature: 1,
+            role: "end".into(),
+        };
+        let circle_key = |part: &Part| {
+            let edge = part
+                .projection(&end)
+                .unwrap()
+                .into_iter()
+                .find(|edge| {
+                    edge.segments
+                        .iter()
+                        .any(|seg| matches!(seg, Seg2::Arc { .. }))
+                })
+                .expect("circular hole edge");
+            edge.key
+        };
+        let key_a = circle_key(&build(60.0, 18.0, 5.0));
+        let key_b = circle_key(&build(80.0, 24.0, 8.0));
+        assert_eq!(key_a, key_b);
+        assert!(!key_a.starts_with("boundary:"));
     }
 }

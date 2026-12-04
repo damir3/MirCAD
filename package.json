@@ -8,6 +8,7 @@
     "build:kernel": "sh scripts/build-probe.sh",
     "build:app": "tsc -p frontend && vite build frontend --outDir ../dist --emptyOutDir",
     "build:sketcher": "sh scripts/build-embedded-sketcher.sh",
+    "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc -p frontend"
   },
   "dependencies": {
