@@ -1248,6 +1248,14 @@ function askProjection(support: FaceKey, steps: ModelStep[]): Promise<FaceProjec
 	});
 }
 
+function sketchProjectionSteps(sketchId: number, steps: ModelStep[]): ModelStep[] {
+	const firstUse = sketchFeatureIndex(sketchId);
+	if (firstUse < 0) return steps;
+	// The first consuming feature marks the sketch's position in the timeline.
+	const earlier = new Set(project.features.slice(0, firstUse).map(feature => feature.id));
+	return steps.filter(step => earlier.has(step.id));
+}
+
 function askBodyIds(steps: ModelStep[], validate?: number): Promise<number[]> {
 	return new Promise((resolve, reject) => {
 		const request = ++requestId;
@@ -1267,9 +1275,6 @@ function askProjectedState(snapshot: unknown, links: PointLink[], edges: Project
 async function showProjection(sketch: SketchFeature): Promise<void> {
 	const session = editorSession;
 	const selected = () => session === editorSession && sketch.id === loadedId && sketchMode !== 'model';
-	const featureIndex = sketchFeatureIndex(sketch.id);
-	const earlier = featureIndex < 0 ? null : new Set(project.features.slice(0, featureIndex).map(feature => feature.id));
-	const steps = earlier ? builtSteps.filter(step => earlier.has(step.id)) : builtSteps;
 	if (!sketch.support) {
 		editorSend({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
 		requestSketchEntryFit(session, sketch.id);
@@ -1280,13 +1285,13 @@ async function showProjection(sketch: SketchFeature): Promise<void> {
 	let positioned = false;
 	try {
 		const support = sketch.support;
-		const projected = await askProjection(support, steps);
+		const projected = await askProjection(support, sketchProjectionSteps(sketch.id, builtSteps));
 		if (!selected() || !sameFace(sketch.support, support)) return;
 		edges = projected.edges;
 		placements.set(sketch.id, { support, projection: projected });
 		positioned = true;
 		updateSketchViewport();
-		if (featureIndex < 0 && sketch.links.length) {
+		if (sketchFeatureIndex(sketch.id) < 0 && sketch.links.length) {
 			const state = await askProjectedState(sketch.snapshot, sketch.links, edges, sketch.constructionEdges);
 			if (!selected()) return;
 			if (JSON.stringify(sketch.snapshot) !== JSON.stringify(state.snapshot)) {
@@ -3907,11 +3912,9 @@ function syncRevolve(immediatePreview = false): void {
 	const first = profileSelection[0];
 	let step: RevolutionStep | undefined;
 	if (first && axis && angles) {
-		const sketchId = first.kind === 'profile' ? first.sketchId : undefined;
-		const anchor = project.sketches.find(sketch => sketch.id === sketchId);
-		const support = first.kind === 'face' ? first.face : anchor?.support ?? null;
 		step = {
-			kind: 'revolution', id: revolveFeatureId ?? newId(), support, plane: support ? undefined : anchor?.plane,
+			kind: 'revolution', id: revolveFeatureId ?? newId(),
+			support: first.kind === 'face' ? first.face : null, plane: first.kind === 'profile' ? first.plane : undefined,
 			profiles: profileSelection.flatMap(item => item.kind === 'profile'
 				? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
 			faces: profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
@@ -4222,8 +4225,8 @@ function syncLoft(immediatePreview = false): void {
 				}
 				loftProfiles.push({
 					kind: 'sketch',
-					support: sketch.support,
-					plane: sketch.support ? undefined : sketch.plane,
+					support: null,
+					plane: item.plane,
 					profile: item.region.profile,
 				});
 			}
@@ -4693,6 +4696,7 @@ function collectWorldSketchCurves(
 			candidates.push({
 				sketchId: sketch.id,
 				curveId: entry.id,
+				plane,
 				segments: entry.segments,
 				points3D: entry.points.map(point => sketchPoint(plane, point)),
 				...ends,
@@ -4803,10 +4807,7 @@ function resolveSweepPath(
 		return match ? [match] : [];
 	});
 	const pathSteps: SweepPathStep[] = [
-		...curves.flatMap((curve): SweepPathStep[] => {
-			const sketch = project.sketches.find(entry => entry.id === curve.sketchId);
-			return sketch ? [{ kind: 'sketch', support: sketch.support, plane: sketch.support ? undefined : sketch.plane, segments: curve.segments }] : [];
-		}),
+		...curves.map(({ plane, segments }): SweepPathStep => ({ kind: 'sketch', support: null, plane, segments })),
 		...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
 	];
 	return { curves, edgePicks, pathSteps };
@@ -4909,15 +4910,12 @@ function syncSweep(immediatePreview = false): void {
 	const first = profileSelection[0];
 	let step: SweepStep | undefined;
 	if (first && (resolvedSketchCurves.length || edgePicks.length) && twistValid && scaleValid) {
-		const sketchId = first.kind === 'profile' ? first.sketchId : undefined;
-		const anchor = project.sketches.find(sketch => sketch.id === sketchId);
-		const support = first.kind === 'face' ? first.face : anchor?.support ?? null;
 		if (pathSteps.length) {
 			step = {
 				kind: 'sweep',
 				id: sweepFeatureId ?? newId(),
-				support,
-				plane: support ? undefined : anchor?.plane,
+				support: first.kind === 'face' ? first.face : null,
+				plane: first.kind === 'profile' ? first.plane : undefined,
 				profiles: profileSelection.flatMap(item => item.kind === 'profile'
 					? [reprojectProfile(item.region.profile, item.plane, first.plane)] : []),
 				faces: profileSelection.flatMap(item => item.kind === 'face' ? [item.face] : []),
@@ -6957,7 +6955,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 					if (sketch?.support && chain.solids.has(sketch.support.feature)) {
 						try {
 							const support = sketch.support;
-							const projection = await askProjection(support, steps);
+							const projection = await askProjection(support, sketchProjectionSteps(sketch.id, steps));
 							if (sequence !== buildSequence) return;
 							applied.set(sketch.id, { support, projection });
 						} catch {
@@ -7064,7 +7062,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 				break;
 			}
 			const loftProfiles: LoftProfileStep[] = [];
-			const solvedSketches = new Map<number, SketchState>();
+			const solvedSketches = new Map<number, { state: SketchState; plane: ProfilePlane | undefined }>();
 			let failed = false;
 			let blockedHere = false;
 			for (const src of sources) {
@@ -7089,9 +7087,11 @@ async function rebuild(appended?: Feature): Promise<void> {
 				}
 				const sketch = project.sketches.find(entry => entry.id === src.sketch);
 				if (!sketch) return;
-				let state = solvedSketches.get(sketch.id) ?? states.get(sketch.id);
+				const solved = solvedSketches.get(sketch.id);
+				let state = solved?.state ?? states.get(sketch.id);
+				let plane = solved?.plane ?? sketch.plane;
 				if (!state) return;
-				if (!solvedSketches.has(sketch.id) && (sketch.support || sketch.links.length)) {
+				if (!solved && (sketch.support || sketch.links.length)) {
 					if (!resolvingProjection) {
 						resolvingProjection = true;
 						exportStep.disabled = true;
@@ -7105,7 +7105,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 					}
 					let projected: FaceProjection;
 					try {
-						projected = await askProjection(support, steps);
+						projected = await askProjection(support, sketchProjectionSteps(sketch.id, steps));
 						if (sequence !== buildSequence) return;
 					} catch (error) {
 						if (sequence !== buildSequence) return;
@@ -7120,6 +7120,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 						break;
 					}
 					applied.set(sketch.id, { support, projection: projected });
+					plane = projected.frame;
 					try {
 						state = await askProjectedState(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
 						if (sequence !== buildSequence) return;
@@ -7139,7 +7140,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 					failed = true;
 					break;
 				}
-				solvedSketches.set(sketch.id, state);
+				solvedSketches.set(sketch.id, { state, plane });
 				const region = resolvedRegion(state, src.region);
 				if (!region) {
 					incomplete = `Choose a closed profile for ${sketch.name}.`;
@@ -7148,8 +7149,8 @@ async function rebuild(appended?: Feature): Promise<void> {
 				}
 				loftProfiles.push({
 					kind: 'sketch',
-					support: sketch.support,
-					plane: sketch.support ? undefined : sketch.plane,
+					support: null,
+					plane,
 					profile: region.profile,
 				});
 			}
@@ -7238,7 +7239,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 				}
 				let projected: FaceProjection;
 				try {
-					projected = await askProjection(support, steps);
+					projected = await askProjection(support, sketchProjectionSteps(sketch.id, steps));
 					if (sequence !== buildSequence) return;
 				} catch (error) {
 					if (sequence !== buildSequence) return;
@@ -7296,8 +7297,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			}
 			if (!anchorFrame) {
 				anchorFrame = sketchFrame;
-				anchorSupport = sketch.support;
-				anchorPlane = sketch.support ? undefined : sketch.plane;
+				anchorPlane = sketchFrame;
 			} else if (!coplanarPlanes(sketchFrame, anchorFrame)) {
 				incomplete = `Operation ${feature.id}: All selected profiles must lie on the same plane.`;
 				failed = true;

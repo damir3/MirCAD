@@ -525,6 +525,7 @@ function segmentEnds2D(seg: Segment): { start: Coordinates; startTan: [number, n
 export interface WorldCurveCandidate {
 	sketchId: number;
 	curveId: string;
+	plane: SketchPlane;
 	segments: Segment[];
 	points3D: Point3[];
 	start: Vector3;
