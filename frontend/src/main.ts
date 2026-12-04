@@ -670,10 +670,14 @@ const sketchFeatureIndex = (sketch: number | undefined) => sketch === undefined 
 	: project.features.findIndex(feature => hasSketchInputs(feature) && featureSketchIds(feature).has(sketch));
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(feature => feature.id === id);
 const selectedBody = () => bodies.find(body => body.id === primaryScenePick()?.body);
-const pickedFace = () => {
-	const face = primaryScenePick()?.face;
-	return face === undefined ? undefined : selectedBody()?.faces[face]?.key;
-};
+const pickedFace = () => planarFaceKey(selectedBody(), primaryScenePick()?.face);
+
+function planarFaceKey(body: BodySummary | undefined, face: number | undefined): FaceKey | undefined {
+	if (!body || face === undefined) return;
+	const axis = body.faceAxes[face];
+	return body.faces[face]?.key ?? (axis?.planar ? axis.key : undefined);
+}
+
 const newId = () => Math.max(0, ...project.sketches.map(sketch => sketch.id), ...project.features.map(feature => feature.id), ...project.construction.map(item => item.id)) + 1;
 const bodyName = (id: number) => project.bodyNames?.[id] ?? defaultBodyName(id);
 
@@ -3300,7 +3304,7 @@ function pickSketchTarget(target: SketchPickTarget): void {
 		return;
 	}
 	const body = bodies.find(entry => entry.id === target.pick.body);
-	const key = target.pick.face === undefined ? undefined : body?.faces[target.pick.face]?.key;
+	const key = planarFaceKey(body, target.pick.face);
 	if (key) addSketch(key);
 	else show('Select an origin plane, construction plane or planar face.', true);
 }
@@ -3374,8 +3378,8 @@ function addSketchProfiles(sketchId: number, selection: SketchRegionSelection): 
 	}
 	if (wasEmpty) {
 		const support = sketch.support;
-		const owner = support && bodies.find(body => body.faces.some(face => face && sameFace(face.key, support)));
-		setDefaultsForFirstSketchProfilePick(owner?.id);
+		const owner = support ? findBodyPickForFace(support) : undefined;
+		setDefaultsForFirstSketchProfilePick(owner?.body);
 	}
 	return true;
 }
@@ -3395,9 +3399,7 @@ async function pickProfileTarget(target: ModelPickTarget): Promise<void> {
 	}
 
 	const body = bodies.find(entry => entry.id === target.pick.body);
-	const axis = target.pick.face === undefined ? undefined : body?.faceAxes[target.pick.face];
-	const key = target.pick.face === undefined ? undefined
-		: body?.faces[target.pick.face]?.key ?? (axis?.planar ? axis.key : undefined);
+	const key = planarFaceKey(body, target.pick.face);
 	if (!body || !key) {
 		show('Select a sketch profile or a planar face.', true);
 		return;
@@ -6719,10 +6721,7 @@ function beginNewExtrude(): void {
 
 function findBodyPickForFace(key: FaceKey): BodyPick | undefined {
 	for (const body of bodies) {
-		const faceIndex = body.faces.findIndex((face, index) => {
-			const axis = body.faceAxes[index];
-			return sameFace(face?.key ?? (axis?.planar ? axis.key : null), key);
-		});
+		const faceIndex = body.faces.findIndex((_, index) => sameFace(planarFaceKey(body, index) ?? null, key));
 		if (faceIndex >= 0) return { body: body.id, face: faceIndex };
 	}
 	return undefined;

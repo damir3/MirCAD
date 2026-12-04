@@ -323,7 +323,7 @@ export function createViewport(
 		edgeFaces: readonly number[][];
 		snapPoints: Map<number, ReturnType<typeof bodySnapPoints>>;
 		straightEdges: readonly ([Point3, Point3] | null)[];
-		sketchableFaces: ReadonlySet<number>;
+		namedPlanarFaces: ReadonlySet<number>;
 		faceKeys: DisplayBody['faceKeys'];
 		faceAxes: readonly (FaceAxis | null)[];
 		edgeKeys: readonly (EdgeKey | null)[];
@@ -1420,11 +1420,11 @@ export function createViewport(
 			if (label) return { kind: 'plane', axis: label };
 			const id = constructionGizmo.pick(x, y, 'plane', excludedConstruction, 0);
 			if (id !== undefined) return { kind: 'construction', id };
-			const axis = pickOriginPlaneAt(x, y);
-			if (axis) return { kind: 'plane', axis };
 		}
 		const pick = pickAt(x, y);
-		if (pick && isSketchableFace(pick)) return { kind: 'face', pick };
+		if (pick && isPlanarFace(pick)) return { kind: 'face', pick };
+		const axis = !preferFace ? pickOriginPlaneAt(x, y) : undefined;
+		return axis ? { kind: 'plane', axis } : undefined;
 	}
 
 	function pickAt(x: number, y: number): BodyPick | undefined {
@@ -1478,14 +1478,10 @@ export function createViewport(
 		return face === undefined ? undefined : { body: target.body, face };
 	}
 
-	function isSketchableFace(pick: BodyPick | undefined): boolean {
-		return pick?.face !== undefined && Boolean(models.get(pick.body)?.sketchableFaces.has(pick.face));
-	}
-
 	function isPlanarFace(pick: BodyPick | undefined): boolean {
 		if (pick?.face === undefined) return false;
 		const model = models.get(pick.body);
-		return Boolean(model?.sketchableFaces.has(pick.face) || model?.faceAxes[pick.face]?.planar);
+		return Boolean(model?.namedPlanarFaces.has(pick.face) || model?.faceAxes[pick.face]?.planar);
 	}
 
 	function paintOverlays(overlay: typeof hoverOverlay, picks: readonly BodyPick[], transform?: Matrix4): boolean {
@@ -2659,11 +2655,11 @@ export function createViewport(
 				if (group) group.push(triangle * 3);
 				else faceTriangles.set(face, [triangle * 3]);
 			});
-			const sketchableFaces = new Set<number>();
+			const namedPlanarFaces = new Set<number>();
 			faces.forEach((face, index) => {
-				if (face) sketchableFaces.add(index);
+				if (face) namedPlanarFaces.add(index);
 			});
-			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), straightEdges, sketchableFaces, faceKeys, faceAxes, edgeKeys });
+			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), straightEdges, namedPlanarFaces, faceKeys, faceAxes, edgeKeys });
 			scene.add(surface, edges);
 		}
 		syncSelection();
@@ -2890,8 +2886,7 @@ export function createViewport(
 		if (mode !== 'sweepPath') hoveredSweepCurve = undefined;
 		if (mode === 'none' || mode === 'edge' || mode === 'sweepPath') hovered = undefined;
 		syncEdgeHighlights();
-		if (mode === 'sketch' && !isSketchableFace(hovered)) hovered = undefined;
-		if ((mode === 'extrude' || mode === 'revolve' || mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
+		if ((mode === 'sketch' || mode === 'extrude' || mode === 'revolve' || mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
 		syncOriginPlaneStyles();
 		syncSelection();
 		syncCursor();
