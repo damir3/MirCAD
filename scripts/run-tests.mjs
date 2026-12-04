@@ -1,8 +1,8 @@
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -38,6 +38,14 @@ try {
 			setup(plugin) {
 				plugin.onResolve({ filter: /\.css$/ }, () => ({ path: 'empty.css', namespace: 'empty-css' }));
 				plugin.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({ contents: '', loader: 'js' }));
+				plugin.onResolve({ filter: /\.svg\?raw$/ }, args => ({
+					path: resolve(dirname(args.importer), args.path.replace(/\?raw$/, '')),
+					namespace: 'raw-svg',
+				}));
+				plugin.onLoad({ filter: /.*/, namespace: 'raw-svg' }, args => ({
+					contents: readFileSync(args.path, 'utf8'),
+					loader: 'text',
+				}));
 				plugin.onResolve({ filter: /^\.\// }, args => {
 					if (!args.importer.startsWith(integration + sep)) return null;
 					const mapped = integrationImports.get(args.path);

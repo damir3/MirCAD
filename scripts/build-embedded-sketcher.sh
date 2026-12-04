@@ -25,7 +25,6 @@ cp integration/sketcher-entry.ts "$staged/src/main.ts"
 cp integration/sketcher-bridge.ts "$staged/src/mircad-embed.ts"
 cp integration/mircad-header.css "$staged/src/mircad-header.css"
 cp integration/sketcher-projection.ts "$staged/src/mircad-projection.ts"
-cp integration/mircad-projection.css "$staged/src/mircad-projection.css"
 cp frontend/public/favicon.svg "$staged/public/mircad.svg"
 cp frontend/src/sketchProtocol.ts "$staged/src/mircad-protocol.ts"
 

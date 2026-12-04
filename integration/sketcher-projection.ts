@@ -1,14 +1,11 @@
-import './mircad-projection.css';
 import { Vec2 } from './math/vector';
 import type { GeoCurve } from './math/intersection';
-import type { Viewport } from './canvas/viewport';
 import type { SketchSnapshot } from './model/history';
 import { SketchDocument, FIXED_REFERENCE_PREFIX, isFixedReferenceId } from './model/sketch';
 import { SketchArc, SketchCircle, SketchLine, SketchPoint, SketchSpline, type ISketchPrimitive } from './model/types';
 import type { SnapReferences } from './canvas/snapping';
 import type { Coordinates, FaceKey, PointLink, ProjectedEdge, ProjectedLine } from './mircad-protocol';
 
-const svgNamespace = 'http://www.w3.org/2000/svg';
 const sameFace = (a: FaceKey, b: FaceKey) => a.feature === b.feature && a.role === b.role;
 
 function findLine(edges: ProjectedEdge[], reference: FaceKey): ProjectedLine | undefined {
@@ -192,74 +189,4 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 		edgeCurves.set(edge.key, ids);
 	}
 	return { vertices, curves, edgeCurves, primitives };
-}
-
-export function createProjectionControls(
-	sketch: SketchDocument,
-	svg: SVGSVGElement,
-	viewport: Viewport,
-	getHoveredId: () => string | null,
-) {
-	const layer = document.createElementNS(svgNamespace, 'svg');
-	layer.classList.add('mircad-projection-outline');
-	layer.setAttribute('aria-hidden', 'true');
-	svg.parentElement!.append(layer);
-
-	let visible = false;
-	let edges: ProjectedEdge[] = [];
-	let construction = new Set<string>();
-	let geometry: ProjectionGeometry | undefined;
-
-	function render(): void {
-		if (!visible && !layer.childElementCount) return;
-		layer.replaceChildren();
-		if (!visible) return;
-		const hovered = getHoveredId();
-		const { lineIds, arcIds, circleIds, splineIds, pointIds } = sketch.selection;
-		for (const edge of edges) {
-			if (edge.points.length < 2) continue;
-			const points = edge.points.map(([x, y]) => viewport.worldToScreen({ x, y }));
-			const path = document.createElementNS(svgNamespace, 'polyline');
-			path.setAttribute('points', points.map(({ x, y }) => `${x},${y}`).join(' '));
-			path.classList.add('mircad-projected-edge');
-			path.classList.toggle('construction', construction.has(edge.key));
-			const selected = geometry?.edgeCurves.get(edge.key)?.some(id =>
-				id === hovered || lineIds.has(id) || arcIds.has(id) || circleIds.has(id) || splineIds.has(id));
-			path.classList.toggle('highlighted', Boolean(selected));
-			path.dataset.edge = edge.key;
-			layer.append(path);
-		}
-		for (const vertex of geometry?.vertices ?? []) {
-			const { x, y } = viewport.worldToScreen(vertex);
-			const dot = document.createElementNS(svgNamespace, 'circle');
-			dot.classList.add('mircad-projected-vertex');
-			dot.classList.toggle('highlighted', pointIds.has(vertex.id) || vertex.id === hovered);
-			dot.setAttribute('cx', String(x));
-			dot.setAttribute('cy', String(y));
-			dot.setAttribute('r', '2.5');
-			layer.append(dot);
-		}
-	}
-
-	let frame = 0;
-	function scheduleRender(): void {
-		if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
-	}
-	new MutationObserver(scheduleRender).observe(svg, { childList: true, subtree: true, attributes: true });
-	svg.addEventListener('mousemove', scheduleRender);
-	svg.addEventListener('mouseleave', scheduleRender);
-
-	function show(supported: boolean, projection: ProjectedEdge[], types: string[]): void {
-		visible = supported;
-		edges = projection;
-		construction = new Set(types);
-		render();
-	}
-
-	function setGeometry(next: ProjectionGeometry): void {
-		geometry = next;
-		render();
-	}
-
-	return { show, setGeometry };
 }

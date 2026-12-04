@@ -1,5 +1,5 @@
 import './mircad-header.css';
-import { createProjectionControls, projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
+import { projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
 import type { SketcherApp } from './app';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
@@ -340,7 +340,7 @@ export function reportGridVisibility(visible: boolean): void {
 }
 
 export function connectMirCAD({
-	sketch, fit, setSketchName, canvas: svg, viewport, redraw, setGridVisible, setReferenceGeometry, getHoveredId,
+	sketch, fit, setSketchName, canvas: svg, viewport, redraw, setGridVisible, setReferenceGeometry,
 }: SketcherApp): void {
 	if (parent === window) return;
 	const send = (data: EditorEvent) => parent.postMessage(data, location.origin);
@@ -438,7 +438,6 @@ export function connectMirCAD({
 		geometry = projectionGeometry(boundary, types);
 		sketch.setFixedReferences(geometry.primitives);
 		setReferenceGeometry(geometry);
-		projection.setGeometry(geometry);
 		const wasRestoring = restoring;
 		restoring = true;
 		try {
@@ -448,7 +447,6 @@ export function connectMirCAD({
 		}
 		redraw();
 	}
-	const projection = createProjectionControls(sketch, svg, viewport, getHoveredId);
 
 	function publish(replaced: boolean, edited = false, parametersApplied = false): void {
 		if (session === undefined) return;
@@ -472,8 +470,7 @@ export function connectMirCAD({
 				const edited = Boolean(timer);
 				clearTimeout(timer);
 				timer = 0;
-				boundary = request.edges;
-				projection.show(request.supported, boundary, request.constructionEdges);
+				boundary = request.supported ? request.edges : [];
 				setTypes(request.constructionEdges);
 				if (boundary.length) scheduleFit();
 				publish(false, edited);
@@ -584,7 +581,6 @@ export function connectMirCAD({
 			sketch.clearHistory();
 			session = request.session;
 			boundary = [];
-			projection.show(false, [], []);
 			setTypes([]);
 			publish(true);
 			scheduleFit();
