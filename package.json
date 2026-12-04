@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "sh scripts/build-probe.sh && npm run build:app && npm run build:sketcher && node scripts/cache-offline.mjs",
+    "dev": "vite frontend",
+    "build": "npm run build:kernel && npm run build:app && npm run build:sketcher && node scripts/cache-offline.mjs",
+    "build:kernel": "sh scripts/build-probe.sh",
     "build:app": "tsc -p frontend && vite build frontend --outDir ../dist --emptyOutDir",
     "build:sketcher": "sh scripts/build-embedded-sketcher.sh",
     "typecheck": "tsc -p frontend"

@@ -949,10 +949,6 @@
   flex: 1;
 }
 
-.mircad-example {
-  align-self: flex-start;
-}
-
 .mircad-viewport {
   position: absolute;
   inset: 0;

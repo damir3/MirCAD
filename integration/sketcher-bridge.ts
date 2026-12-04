@@ -337,14 +337,6 @@ function projectionConstraintError(sketch: SketchDocument): string | undefined {
 	}
 }
 
-function addExample(sketch: SketchDocument): void {
-	const points = [[0, 0], [60, 0], [60, 40], [0, 40]].map(([x, y]) => sketch.addPoint({ x, y }, true));
-	points.forEach((p, i) => sketch.addLine(p.id, points[(i + 1) % points.length].id));
-	const centre = sketch.addPoint({ x: 18, y: 20 }, true);
-	const circle = sketch.addCircle(centre.id, 5);
-	sketch.addRadiusConstraint(circle.id, 5, 'diameter');
-}
-
 export function reportGridVisibility(visible: boolean): void {
 	if (parent === window) return;
 	const event: EditorEvent = { type: 'sketcher:grid', visible };
@@ -588,7 +580,6 @@ export function connectMirCAD({
 			} else {
 				sketch.restoreSnapshot(withParameters({ points: [], lines: [], circles: [], arcs: [],
 					ellipses: [], ellipticalArcs: [], splines: [], constraints: [], idCounter: 0 }, request.parameters));
-				if (request.example) addExample(sketch);
 			}
 			sketch.clearHistory();
 			session = request.session;

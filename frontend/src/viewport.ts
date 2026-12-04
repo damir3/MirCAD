@@ -41,7 +41,6 @@ export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primit
 type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace';
 
 export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'moveBody' | 'moveFace' | 'movePoint' | 'remove' | 'combine' | 'construction';
-export type ViewportFraming = 'fit' | 'adjust' | 'preserve';
 export type SketchPickTarget =
 	| { kind: 'plane'; axis: DatumAxis }
 	| { kind: 'construction'; id: number }
@@ -208,7 +207,6 @@ export function createViewport(
 	const transitionPerspCamera = new PerspectiveCamera(PERSPECTIVE_FOV, 1, DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
 	let sketchView: { id: number; plane: SketchPlane; viewBox: ViewRect } | undefined;
 	let sketchTransition: {
-		direction: 'enter' | 'leave';
 		target: SketchTransitionTarget;
 		modelFrame: CameraTransitionFrame;
 		sketchFrame: CameraTransitionFrame;
@@ -1766,6 +1764,10 @@ export function createViewport(
 	}
 
 	host.addEventListener('pointerdown', event => {
+		if (sketchTransition) {
+			event.stopPropagation();
+			return;
+		}
 		cancelCameraAnimation();
 		if (!event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
@@ -1997,6 +1999,7 @@ export function createViewport(
 	}
 
 	function setSketchView(next: typeof sketchView): void {
+		if (next === sketchView) return;
 		const entering = next && !sketchView;
 		cancelSketchTransition(false);
 		sketchView = next;
@@ -2155,23 +2158,21 @@ export function createViewport(
 	}
 
 	function ensureCameraClipRange(): void {
-		const extent = sceneExtent();
-		const requiredFar = extent * 100;
-		if (camera instanceof OrthographicCamera) {
-			const offset = camera.position.clone().sub(controls.target);
-			const distance = offset.length();
-			const minDistance = extent * 4;
-			if (distance < minDistance && distance > 1e-6) {
-				camera.position.copy(controls.target).addScaledVector(offset.divideScalar(distance), minDistance);
-				controls.update();
-			}
-			const targetFar = Math.max(requiredFar, Math.max(distance, minDistance) * 4);
-			if (camera.far < targetFar) {
-				camera.far = targetFar;
-				camera.updateProjectionMatrix();
-			}
-		} else if (camera.far < requiredFar) {
-			camera.far = requiredFar;
+		const bounds = contentBounds();
+		if (bounds.isEmpty()) return;
+		const extent = bounds.getSize(new Vector3()).length();
+		const padding = Math.max(1e-6, extent / 1000);
+		camera.updateMatrixWorld();
+		bounds.applyMatrix4(camera.matrixWorldInverse);
+		const retreat = camera instanceof OrthographicCamera ? Math.max(0, bounds.max.z + camera.near + padding) : 0;
+		if (retreat) {
+			// Moving along the orthographic view axis preserves the projected center and scale.
+			camera.position.addScaledVector(camera.getWorldDirection(new Vector3()), -retreat);
+			camera.updateMatrixWorld();
+		}
+		const far = Math.max(camera.far, extent * 100, -bounds.min.z + retreat + padding);
+		if (far !== camera.far) {
+			camera.far = far;
 			camera.updateProjectionMatrix();
 		}
 	}
@@ -2226,18 +2227,18 @@ export function createViewport(
 		sketchTransition = undefined;
 		if (current.frame !== undefined) cancelAnimationFrame(current.frame);
 		transitionCamera = undefined;
-		if (current.direction === 'enter') controls.enabled = true;
+		controls.enabled = true;
 		current.resolve?.(completed);
 	}
 
-	function cancelCameraAnimation(preserveSketchTransition = false): void {
-		if (!preserveSketchTransition) cancelSketchTransition(false);
+	function cancelCameraAnimation(): void {
 		if (cameraFrame === undefined) return;
 		cancelAnimationFrame(cameraFrame);
 		cameraFrame = undefined;
 	}
 
 	function enterSketchTransition(target: SketchTransitionTarget): Promise<boolean> {
+		cancelSketchTransition(false);
 		cancelCameraAnimation();
 		clearHover();
 		const rect = hostRect();
@@ -2248,7 +2249,6 @@ export function createViewport(
 		const startedAt = performance.now();
 		return new Promise<boolean>(resolve => {
 			const transition = {
-				direction: 'enter' as const,
 				target,
 				modelFrame,
 				sketchFrame,
@@ -2273,6 +2273,7 @@ export function createViewport(
 	}
 
 	function leaveSketchTransition(target: SketchTransitionTarget): void {
+		cancelSketchTransition(false);
 		cancelCameraAnimation();
 		sketchView = undefined;
 		navigationCube.setVisible(true);
@@ -2286,9 +2287,9 @@ export function createViewport(
 		syncCameraAspect(rect.width / rect.height);
 		const modelFrame = captureModelCameraFrame(camera, controls.target, framingPlaneZ);
 		const sketchFrame = captureSketchCameraFrame(target.plane, target.viewBox, target.sketchRect, rect);
+		controls.enabled = false;
 		const startedAt = performance.now();
 		const transition = {
-			direction: 'leave' as const,
 			target,
 			modelFrame,
 			sketchFrame,
@@ -2321,6 +2322,7 @@ export function createViewport(
 			const progress = Math.min(1, Math.max(0, (now - startedAt) / CAMERA_ANIMATION_DURATION));
 			updateFrame(easeInOut(progress, 3));
 			cameraFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
+			if (cameraFrame === undefined) ensureCameraClipRange();
 			render();
 			if (cameraFrame === undefined) scheduleHover();
 		};
@@ -2328,6 +2330,7 @@ export function createViewport(
 	}
 
 	function orientCamera(direction: Vector3): void {
+		if (sketchTransition) return;
 		animateCamera(interpolateCameraOrbit(camera, controls.target, direction));
 	}
 
@@ -2345,33 +2348,25 @@ export function createViewport(
 		render();
 	}
 
-	function framePositions(positions: FitPositions[], animate: boolean, direction?: Vector3): boolean {
+	function framePositions(positions: FitPositions[], direction?: Vector3): boolean {
 		if (!positions.length) return false;
-		const destination = animate ? camera.clone() : camera;
+		const destination = camera.clone();
 		if (direction) interpolateCameraOrbit(destination, controls.target, direction)(1);
 		const fit = fitCamera(destination, controls.target, viewportAspect(), positions, contentBounds());
 		if (!fit) return false;
-		if (animate) {
-			const orbit = direction ? { target: controls.target, planeZ: framingPlaneZ } : undefined;
-			const updateFrame = interpolateCameraFit(camera, destination, fit.target, fit.planeZ, orbit);
-			const startTarget = controls.target.clone();
-			const startDepth = framingPlaneZ;
-			animateCamera(t => {
-				controls.target.lerpVectors(startTarget, fit.target, t);
-				updateFrame(t, viewportAspect());
-				framingPlaneZ = (1 - t) * startDepth + t * fit.planeZ;
-			});
-		} else {
-			cancelCameraAnimation();
-			controls.target.copy(fit.target);
-			framingPlaneZ = fit.planeZ;
-			render();
-			scheduleHover();
-		}
+		const orbit = direction ? { target: controls.target, planeZ: framingPlaneZ } : undefined;
+		const updateFrame = interpolateCameraFit(camera, destination, fit.target, fit.planeZ, orbit);
+		const startTarget = controls.target.clone();
+		const startDepth = framingPlaneZ;
+		animateCamera(t => {
+			controls.target.lerpVectors(startTarget, fit.target, t);
+			updateFrame(t, viewportAspect());
+			framingPlaneZ = (1 - t) * startDepth + t * fit.planeZ;
+		});
 		return true;
 	}
 
-	function fitScene(animate = false, direction?: Vector3): boolean {
+	function fitScene(direction?: Vector3): boolean {
 		const positions: FitPositions[] = [];
 		for (const { surface } of models.values()) appendFitPositions(positions, surface);
 		for (const sketch of sketches.values()) {
@@ -2379,10 +2374,11 @@ export function createViewport(
 		}
 		const constructed = constructionGizmo.fitPoints(false);
 		if (constructed.length) positions.push(new BufferAttribute(new Float32Array(constructed.flat()), 3));
-		return framePositions(positions, animate, direction);
+		return framePositions(positions, direction);
 	}
 
 	function fit(featureBodies: readonly number[] = [], direction?: Vector3): void {
+		if (sketchTransition) return;
 		const positions: FitPositions[] = [];
 		appendFitPositions(positions, selectedOverlay.surface);
 		appendFitPositions(positions, selectedEdgeLine);
@@ -2409,11 +2405,11 @@ export function createViewport(
 				if (body) appendFitPositions(positions, body.surface);
 			}
 		}
-		if (!framePositions(positions, true, direction) && !fitScene(true, direction) && direction) orientCamera(direction);
+		if (!framePositions(positions, direction) && !fitScene(direction) && direction) orientCamera(direction);
 	}
 
 	function setProjection(next: CameraProjection): void {
-		if (next === projection) return;
+		if (sketchTransition || next === projection) return;
 		cancelCameraAnimation();
 		const aspect = viewportAspect();
 		const extent = sceneExtent();
@@ -2467,11 +2463,12 @@ export function createViewport(
 	}
 
 	function restoreCamera(state: ModelCameraState): void {
+		cancelSketchTransition(false);
 		cancelCameraAnimation();
 		const aspect = viewportAspect();
 		projection = state.projection;
 		camera = projection === 'orthographic' ? orthographicCamera : perspectiveCamera;
-		camera.position.fromArray(state.position);
+		camera.position.set(...state.position);
 		camera.zoom = state.zoom;
 		camera.near = state.near;
 		camera.far = state.far;
@@ -2481,7 +2478,7 @@ export function createViewport(
 			setPerspectiveFrustum(perspectiveCamera, aspect, ...state.center);
 		}
 		framingPlaneZ = state.framingPlaneZ;
-		controls.target.fromArray(state.target);
+		controls.target.set(...state.target);
 		controls.object = camera;
 		controls.update();
 		render();
@@ -2489,6 +2486,7 @@ export function createViewport(
 	}
 
 	function resetCamera(): void {
+		cancelSketchTransition(false);
 		cancelCameraAnimation();
 		const aspect = viewportAspect();
 		const halfTanFov = Math.tan(Math.PI * PERSPECTIVE_FOV / 360);
@@ -2631,16 +2629,14 @@ export function createViewport(
 		if (rerender && hadHeld) render();
 	}
 
-	function clear(preserveCamera = false): void {
-		if (!preserveCamera) cancelCameraAnimation();
+	function clear(): void {
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels();
 		render();
 	}
 
-	function update(bodies: DisplayBody[], framing: ViewportFraming): void {
-		if (framing !== 'preserve') cancelCameraAnimation(framing === 'adjust');
+	function update(bodies: DisplayBody[]): void {
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
@@ -2672,11 +2668,8 @@ export function createViewport(
 		}
 		syncSelection();
 		syncEdgeHighlights();
-		if (framing === 'fit') fitScene();
-		else {
-			if (framing === 'adjust' && !sketchTransition) ensureCameraClipRange();
-			render();
-		}
+		ensureCameraClipRange();
+		render();
 		scheduleHover();
 	}
 
@@ -2767,8 +2760,7 @@ export function createViewport(
 		return { data, group, lines, construction, points, profiles, axisLines, curves, snapPoints: sketchSnapPoints(data, centers) };
 	}
 
-	function updateSketches(drawings: DisplaySketch[], preserveCamera: boolean): void {
-		const wasEmpty = !models.size && contentBounds().isEmpty();
+	function updateSketches(drawings: DisplaySketch[]): void {
 		const live = new Set(drawings.map(drawing => drawing.id));
 		let changed = false;
 		for (const [id, view] of sketches) {
@@ -2789,9 +2781,8 @@ export function createViewport(
 		if (!changed) return;
 		syncVisibility();
 		syncSelection();
-		const firstGeometry = wasEmpty && !contentBounds().isEmpty();
-		if (firstGeometry && !preserveCamera) fitScene();
-		else render();
+		ensureCameraClipRange();
+		render();
 	}
 
 	function syncVisibility(): void {
@@ -2810,6 +2801,7 @@ export function createViewport(
 		syncVisibility();
 		syncFaceHighlights();
 		syncEdgeHighlights();
+		ensureCameraClipRange();
 		render();
 		scheduleHover();
 	}
@@ -3466,5 +3458,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, fitScene, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, faceCenter, bodyCenter, sketchCenter, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

@@ -101,7 +101,7 @@ export interface SketchViewport {
 export const SKETCH_EXPRESSION_FIELDS = ['expression', 'distance1Expression', 'distance2Expression', 'totalAngleExpression'] as const;
 
 export type EditorRequest =
-	| { type: 'mircad:reset'; session: number; example: boolean; parameters: Map<string, number> }
+	| { type: 'mircad:reset'; session: number; parameters: Map<string, number> }
 	| { type: 'mircad:restore'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }

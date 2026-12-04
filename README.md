@@ -4,7 +4,7 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. St
 
 ## Live Demo
 
-[Open MirCAD online](https://damir3.github.io/MirCAD/) and click **Load Example** to explore a model with an editable sketch.
+[Open MirCAD online](https://damir3.github.io/MirCAD/).
 
 ## Features
 
@@ -18,18 +18,26 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. St
 
 ## Try it locally
 
-Install Node.js with npm, Rust with `rustup`, and Python 3. From the repository root, initialize the sketch editor submodule and build the app.
+Install Node.js with npm and Rust with `rustup`. From the repository root, initialize the sketch editor submodule and start Vite.
 
 ```sh
 git submodule update --init --recursive
 npm ci
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.105 --locked
+npm run dev
+```
+
+Open [MirCAD on localhost](http://127.0.0.1:5174). To make a part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
+
+Vite serves the 3D app and its embedded sketch editor from source. It applies CSS updates, reloads the page for TypeScript and HTML changes, and rebuilds the corresponding WebAssembly module after Rust changes. In browser DevTools, use **Sources** to set breakpoints in the original TypeScript, including `frontend/src/modelWorker.ts` under the modeling worker. The development server runs without the offline service worker.
+
+To test the production build and its offline cache, serve `dist/` on a separate port with Python 3.
+
+```sh
 npm run build
 python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```
-
-Open [MirCAD on localhost](http://127.0.0.1:4173) and click **Load Example** to explore a model with an editable sketch. To make your own part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
 
 When **Available offline** appears, the browser has cached the app, the sketch editor, and both WebAssembly modules. You can reopen MirCAD at the same address while offline.
 
@@ -39,7 +47,7 @@ The TypeScript frontend uses Three.js for the 3D viewport. The Solidcore geometr
 
 - `npm run typecheck` checks the frontend TypeScript.
 - `cargo test --locked` runs the Rust modeling tests.
-- `sh scripts/build-probe.sh` builds the standalone kernel probe. Serve `web/` to run it in a browser.
+- `npm run build:kernel` builds the 3D kernel and standalone probe. Serve `web/` to run the probe in a browser.
 
 To build with another compatible SVG Sketcher revision, set `SVG_SKETCHER_SOURCE` to a checkout of that revision before running `npm run build`.
 

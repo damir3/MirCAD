@@ -28,7 +28,7 @@ import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionI
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu, type ContextMenuEntry } from './contextMenu';
-import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type ConstructionViewportInput, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportFraming, type ViewportPickMode } from './viewport';
+import { createViewport, type AxisPick, type AxisPickSource, type CameraProjection, type ConstructionSelection, type ConstructionViewportInput, type SelectionMode, type ModelPickTarget, type ModelSelectionTarget, type PullGizmoState, type SketchPickTarget, type SketchRegionSelection, type SketchTransitionTarget, type SweepPathPick, type ToolPreviewKind, type TransformGizmoState, type ViewportPickMode } from './viewport';
 
 function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
@@ -241,7 +241,6 @@ const revolveOperation = select('revolve-operation');
 const revolveTarget = select('revolve-target');
 const newSketch = button('new');
 const newDocument = button('new-document');
-const sample = button('sample');
 const save = button('save');
 const exportStep = button('export');
 const fileInput = input('file');
@@ -447,7 +446,6 @@ let splitBodiesByFeature = new Map<number, number[]>();
 const projectionRequests = new Map<number, { resolve: (projection: FaceProjection) => void; reject: (error: Error) => void }>();
 const bodyIdRequests = new Map<number, { resolve: (bodies: number[]) => void; reject: (error: Error) => void }>();
 const projectedStateRequests = new Map<number, { resolve: (state: SketchState) => void; reject: (error: Error) => void }>();
-let modelFraming: ViewportFraming = 'fit';
 const history = new ProjectHistory();
 let sketchEdit: { id: number; before: HistoryEntry; changed: boolean } | undefined;
 let sketchMode: 'model' | 'preparing' | 'sketch' = 'model';
@@ -734,10 +732,6 @@ function selectedSketch(): number | undefined {
 	return tool === 'select' && !sceneSelection.length && !currentUnion ? currentId : undefined;
 }
 
-function viewportFraming(): ViewportFraming {
-	return opening?.restore ? 'preserve' : modelFraming;
-}
-
 function updateSketchViewport(): void {
 	if (!view) return;
 	syncSketchView();
@@ -750,7 +744,7 @@ function updateSketchViewport(): void {
 			regions: displayRegions(state), projection, constructionEdges: sketch.constructionEdges,
 		}] : [];
 	});
-	view.updateSketches(drawings, viewportFraming() === 'preserve');
+	view.updateSketches(drawings);
 }
 
 function syncViewportVisibility(): void {
@@ -2245,7 +2239,7 @@ function deleteProjectItems(deletion: DeletionPlan, name: string): void {
 	syncViewportBodyMaterials();
 	if (bodies.some(body => deletion.bodies.has(body.id))) {
 		bodies = bodies.filter(body => !deletion.bodies.has(body.id));
-		view?.update(bodies, 'adjust');
+		view?.update(bodies);
 	}
 	history.record(before);
 	chooseSketch(currentSketch()?.id);
@@ -3137,7 +3131,7 @@ function updateInspector(rebuildFeatures = true): void {
 		control.setAttribute('aria-pressed', String(pressed));
 	}
 	const sketch = currentSketch();
-	for (const control of [newSketch, newDocument, sample, open, parametersButton]) control.disabled = !editorReady || Boolean(opening);
+	for (const control of [newSketch, newDocument, open, parametersButton]) control.disabled = !editorReady || Boolean(opening);
 	extrudeTool.disabled = revolveTool.disabled = loftTool.disabled = sweepTool.disabled = filletTool.disabled = chamferTool.disabled = pullTool.disabled = shellTool.disabled = draftTool.disabled = moveTool.disabled = !editorReady || Boolean(opening);
 	combineTool.disabled = !editorReady || Boolean(opening) || (!combining && (bodies.length < 2 || solidRevision !== revision));
 	const revolving = tool === 'revolve';
@@ -6868,9 +6862,8 @@ function invalidate(): void {
 	updateInspector();
 }
 
-function clearModel(nextFraming?: ViewportFraming): void {
+function clearModel(): void {
 	previewHold = false;
-	modelFraming = nextFraming ?? modelFraming;
 	buildSequence++;
 	builtSteps = [];
 	splitBodiesByFeature.clear();
@@ -6880,10 +6873,9 @@ function clearModel(nextFraming?: ViewportFraming): void {
 	bodies = [];
 	rolledBackFeatureId = undefined;
 	invalidate();
-	view?.clear(viewportFraming() === 'preserve');
+	view?.clear();
 	workerSend({ type: 'clear' });
 	lastRequest = '';
-	modelFraming = nextFraming ?? 'fit';
 }
 
 async function rebuild(appended?: Feature): Promise<void> {
@@ -7405,7 +7397,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			solidRevision = undefined;
 			exportStep.disabled = true;
 			lastRequest = '';
-			view?.clear(viewportFraming() === 'preserve');
+			view?.clear();
 			workerSend({ type: 'clear' });
 			updateInspector();
 			return;
@@ -7419,7 +7411,7 @@ async function rebuild(appended?: Feature): Promise<void> {
 			exportStep.disabled = true;
 			lastRequest = '';
 			syncExtrudedSketchVisibility([]);
-			view?.clear(viewportFraming() === 'preserve');
+			view?.clear();
 			workerSend({ type: 'clear' });
 			updateInspector();
 			refreshConstruction();
@@ -7470,23 +7462,19 @@ async function rebuild(appended?: Feature): Promise<void> {
 	workerSend({ type: 'rebuild', revision, baseRevision, steps, drafts, incomplete });
 }
 
-function addSketch(support: FaceKey | null, plane?: ProfilePlane, example = false): void {
+function addSketch(support: FaceKey | null, plane?: ProfilePlane): void {
 	const id = newId();
-	if (!example) sketchEdit = { id, before: checkpoint(), changed: true };
+	sketchEdit = { id, before: checkpoint(), changed: true };
 	const sketch: SketchFeature = {
 		id, name: `Sketch ${project.sketches.length + 1}`, support, plane,
 		snapshot: undefined, links: [], constructionEdges: [],
 	};
 	project.sketches.push(sketch);
-	if (example) project.features.push({
-		kind: 'extrusion', id: newId(), sketch: sketch.id, operation: 'new', target: null,
-		depth: 12, reverse: false, region: null,
-	});
 	chooseSketch(sketch.id);
 	loadedId = sketch.id;
-	loadEditorDocument({ type: 'mircad:reset', session: ++editorSession, example, parameters: parameterValues });
+	loadEditorDocument({ type: 'mircad:reset', session: ++editorSession, parameters: parameterValues });
 	editorSend({ type: 'mircad:name', name: sketch.name });
-	if (!example) enterSketchMode(sketch);
+	enterSketchMode(sketch);
 }
 
 function beginNewSketch(): void {
@@ -7599,9 +7587,9 @@ async function confirmUnsavedChanges(action: string): Promise<boolean> {
 	return choice === 'discard';
 }
 
-async function replacePart(example: boolean, ask = true): Promise<void> {
+async function replacePart(): Promise<void> {
 	if (!editorReady || opening || saving) return;
-	if (ask && !(await confirmUnsavedChanges(example ? 'loading the example' : 'creating a new document'))) return;
+	if (!(await confirmUnsavedChanges('creating a new document'))) return;
 	if (!editorReady || opening || saving) return;
 	treeContextMenu.close(false);
 	finishInlineRename(false, false);
@@ -7620,10 +7608,9 @@ async function replacePart(example: boolean, ask = true): Promise<void> {
 	currentId = undefined;
 	currentUnion = undefined;
 	opening = undefined;
-	clearModel('fit');
+	clearModel();
 	view?.resetCamera();
-	if (example) addSketch(null, undefined, true);
-	else beginNewSketch();
+	beginNewSketch();
 }
 
 frame.addEventListener('sketcher:view', event => {
@@ -7639,10 +7626,10 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 		case 'sketcher:ready':
 			editorReady = true;
 			sketcherHasCurves = Boolean(data.curves);
-			for (const control of [newSketch, newDocument, sample, open]) control.disabled = false;
 			editorSend({ type: 'mircad:theme', themeId: getTheme().id });
 			editorSend({ type: 'mircad:grid', visible: gridToggle.isVisible() });
-			void replacePart(true, false);
+			updateInspector();
+			show('Ready.');
 			break;
 		case 'sketcher:show-parameters':
 			if (sketchMode === 'sketch' && data.session === editorSession) showParameters();
@@ -7752,23 +7739,17 @@ window.addEventListener('message', ({ origin, source, data }: MessageEvent<Edito
 				if (sketch && !sketch.support) sketch.snapshot = state.snapshot;
 			}
 			if (!project.features.length) syncExtrudedSketchVisibility([]);
-			const savedCamera = scene?.camera;
-			clearModel(restore || savedCamera ? 'preserve' : 'fit');
-			if (!restore && !savedCamera) view?.resetCamera();
+			clearModel();
 			const candidate = restore?.entry.sketch;
 			const restoredSketch = project.sketches.some(sketch => sketch.id === candidate) ? candidate : project.sketches.at(-1)?.id;
 			chooseSketch(restoredSketch);
 			mode('model');
-			if (savedCamera) {
-				view?.restoreCamera(savedCamera);
+			if (view && !restore && scene?.camera) {
+				view.restoreCamera(scene.camera);
 				updateProjectionButton();
 			}
 			if (project.features.length) rebuild();
-			else {
-				if (!restore && !savedCamera) view?.fitScene();
-				modelFraming = 'fit';
-				show('Part opened.');
-			}
+			else show('Part opened.');
 			break;
 		}
 		case 'sketcher:resolve-error':
@@ -7926,9 +7907,8 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			lastRequest = '';
 			bodies = [];
 			sceneSelection = [];
-			view?.clear(viewportFraming() === 'preserve');
+			view?.clear();
 			updateInspector();
-			modelFraming = 'fit';
 			showBuildTime();
 		} else {
 			exportStep.disabled = false;
@@ -7954,9 +7934,8 @@ worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 		}
 		updateInspector();
 		previewHold = false;
-		view?.update(data.bodies, viewportFraming());
+		view?.update(data.bodies);
 		refreshConstruction();
-		modelFraming = 'adjust';
 		if (!rolledBack) {
 			showBuildTime();
 			show(data.failure ?? timelineStatusMessage() ?? (bodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
@@ -8737,8 +8716,7 @@ reattach.onclick = () => {
 	chooseSketch(sketch.id);
 	rebuild();
 };
-newDocument.onclick = () => void replacePart(false);
-sample.onclick = () => void replacePart(true);
+newDocument.onclick = () => void replacePart();
 
 bodyMaterialPreset.onchange = () => {
 	const value = bodyMaterialPreset.value;
@@ -8955,7 +8933,7 @@ exportStep.onclick = () => {
 let sketcherHasCurves = false;
 frame.src = './sketcher/';
 
-if ('serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 	navigator.serviceWorker.addEventListener('controllerchange', () => {
 		if (!saving && !sketcherHasCurves && sketchMode === 'model' && !history.dirty) {
 			editorReady = false;
