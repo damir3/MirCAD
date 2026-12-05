@@ -18,6 +18,7 @@ import type { DraftController } from './draftController';
 import type { MirrorController } from './mirrorController';
 import type { MoveController } from './moveController';
 import type { RectangularPatternController } from './rectangularPatternController';
+import type { CircularPatternController } from './circularPatternController';
 import type { CombineController } from './combineController';
 import type { SketchSession } from './sketchSession';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
@@ -101,6 +102,7 @@ export interface WorkspaceBindings {
 	readonly number: Intl.NumberFormat;
 	readonly parametersOpen: () => boolean;
 	readonly patternToolController: RectangularPatternController;
+	readonly circularPatternToolController: CircularPatternController;
 	readonly pickedFace: () => FaceKey | undefined;
 	readonly pickingAxis: boolean;
 	readonly pickingSweepPath: boolean;
@@ -180,7 +182,7 @@ export interface WorkspaceBindings {
 	readonly timeline: TimelineController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

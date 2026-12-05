@@ -35,6 +35,7 @@ import shell from './assets/icons/shell.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
 
+import circularPattern from '../../vendor/svg-sketcher/src/assets/icons/circular-pattern.svg?raw';
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
 import github from '../../vendor/svg-sketcher/src/assets/icons/github.svg?raw';
@@ -75,6 +76,7 @@ export const mircadIcons = {
 	draft,
 	mirror,
 	rectangularPattern,
+	circularPattern,
 	move,
 	remove,
 	shell,

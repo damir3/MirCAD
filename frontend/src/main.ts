@@ -30,6 +30,7 @@ import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { MoveController } from './moveController';
 import { RectangularPatternController } from './rectangularPatternController';
+import { CircularPatternController } from './circularPatternController';
 import { CombineController } from './combineController';
 import { SketchSession } from './sketchSession';
 import { ModelBuildCoordinator } from './modelBuildCoordinator';
@@ -313,6 +314,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
 	if (feature.kind === 'rectangular_pattern') return `Rectangular Pattern ${index + 1}`;
+	if (feature.kind === 'circular_pattern') return `Circular Pattern ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
@@ -446,6 +448,7 @@ const workspace: WorkspaceBindings = {
 	get number() { return number; },
 	parametersOpen: () => projectParameters.isOpen,
 	get patternToolController() { return patternToolController; },
+	get circularPatternToolController() { return circularPatternToolController; },
 	pickedFace: (...args) => selection.pickedFace(...args),
 	get pickingAxis() { return revolution.pickingAxis; },
 	get pickingSweepPath() { return sweeping.pickingSweepPath; },
@@ -578,6 +581,7 @@ const shellToolController = new ShellController(workspace);
 const draftToolController = new DraftController(workspace);
 const mirrorToolController = new MirrorController(workspace);
 const patternToolController = new RectangularPatternController(workspace);
+const circularPatternToolController = new CircularPatternController(workspace);
 const moveToolController = new MoveController(workspace);
 const inspector = new InspectorView({
 	documentActions: [newDocument, open, parametersButton],
@@ -625,10 +629,21 @@ try {
 		(...args) => workspaceViewport.fit(...args),
 		{
 			spacing: (axis, spacing, commit) => patternToolController.handleSpacingDrag(axis, spacing, commit),
-			toggleSuppression: copyIndex => patternToolController.toggleSuppression(copyIndex),
-			pickFace: pick => patternToolController.pickPatternFace(pick),
-			pickConstruction: id => patternToolController.pickPatternConstruction(id),
+			toggleSuppression: copyIndex => {
+				if (selection.tool === 'circularPattern') circularPatternToolController.toggleSuppression(copyIndex);
+				else patternToolController.toggleSuppression(copyIndex);
+			},
+			pickFace: pick => {
+				if (selection.tool === 'circularPattern') circularPatternToolController.pickFace(pick);
+				else patternToolController.pickPatternFace(pick);
+			},
+			pickConstruction: id => {
+				if (selection.tool === 'circularPattern') circularPatternToolController.pickConstruction(id);
+				else patternToolController.pickPatternConstruction(id);
+			},
 			pickAxis: target => patternToolController.pickPatternAxis(target),
+			pickCircularAxis: target => circularPatternToolController.pickAxis(target),
+			circularAngle: (angle, commit) => circularPatternToolController.handleAngleDrag(angle, commit),
 		},
 	);
 } catch {
@@ -699,6 +714,10 @@ modelWorker.connect(data => {
 		patternToolController.receivePatternPreview(data);
 		return;
 	}
+	if (data.type === 'circular-pattern-preview') {
+		circularPatternToolController.receiveCircularPatternPreview(data);
+		return;
+	}
 	if (data.type === 'fillet-preview') {
 		edgeTools.receiveFilletPreview(data);
 		return;
@@ -758,6 +777,7 @@ modelWorker.connect(data => {
 	draftToolController.workerFailed();
 	mirrorToolController.workerFailed();
 	patternToolController.workerFailed();
+	circularPatternToolController.workerFailed();
 	shellToolController.workerFailed();
 	combine.workerFailed();
 	edgeTools.workerFailed();
@@ -810,6 +830,7 @@ bindWorkspaceKeyboard({
 		draft: () => button('cancel-draft').click(),
 		mirror: () => mirrorToolController.cancelMirror(),
 		pattern: () => patternToolController.cancelPattern(),
+		circularPattern: () => circularPatternToolController.cancelCircularPattern(),
 		remove: () => removeToolController.removeCancel.click(),
 		move: () => moveToolController.cancelPickOrMove(),
 	},
@@ -821,6 +842,7 @@ bindWorkspaceKeyboard({
 		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
 		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
 		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
+		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },
 		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
 		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
 		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },

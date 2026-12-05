@@ -1,7 +1,7 @@
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featureSketchIds, hasSketchInputs } from './project';
-import type { Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
+import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -45,8 +45,8 @@ export function moveStep(feature: MoveFeature): MoveStep {
 }
 
 export function mirrorStep(feature: MirrorFeature): MirrorStep {
-	const { kind, id, bodies, plane, operation } = feature;
-	return { kind, id, bodies, plane, operation };
+	const { kind, id, bodies, plane, operation, target } = feature;
+	return { kind, id, bodies, plane, operation, ...(target != null ? { target } : {}) };
 }
 
 export function rectangularPatternStep(feature: RectangularPatternFeature): RectangularPatternStep {
@@ -54,7 +54,7 @@ export function rectangularPatternStep(feature: RectangularPatternFeature): Rect
 		kind, id, object, bodies, faces, axis1, axis2,
 		direction1, quantity1, spacing1,
 		direction2, quantity2, spacing2,
-		suppression, suppressedIndices, operation,
+		suppression, suppressedIndices, operation, target,
 	} = feature;
 	return {
 		kind, id, object, bodies, faces,
@@ -63,6 +63,21 @@ export function rectangularPatternStep(feature: RectangularPatternFeature): Rect
 		direction1, quantity1, spacing1,
 		direction2, quantity2, spacing2,
 		suppression, suppressedIndices, operation,
+		...(target != null ? { target } : {}),
+	};
+}
+
+export function circularPatternStep(feature: CircularPatternFeature): CircularPatternStep {
+	const {
+		kind, id, object, bodies, faces, features, axis,
+		distribution, totalAngle, quantity,
+		suppression, suppressedIndices, operation, target,
+	} = feature;
+	return {
+		kind, id, object, bodies, faces, features, axis,
+		distribution, totalAngle, quantity,
+		suppression, suppressedIndices, operation,
+		...(target != null ? { target } : {}),
 	};
 }
 

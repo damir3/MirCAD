@@ -14,7 +14,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'history' | 'modelBuild' | 'newId' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -169,7 +169,9 @@ export class ConstructionController {
 		}
 		const patternSelected = this.workspace.tool === 'pattern'
 			? new Set(this.workspace.patternToolController.selectedConstructionIds())
-			: undefined;
+			: this.workspace.tool === 'circularPattern'
+				? new Set(this.workspace.circularPatternToolController.selectedConstructionIds())
+				: undefined;
 		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
 			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)) return [];
 			const result = resolver.item(item.id);
@@ -179,6 +181,8 @@ export class ConstructionController {
 		}) : [];
 		if (this.workspace.tool === 'pattern') {
 			items.push(...this.workspace.patternToolController.previewConstructionItems());
+		} else if (this.workspace.tool === 'circularPattern') {
+			items.push(...this.workspace.circularPatternToolController.previewConstructionItems());
 		}
 		const result = draft && resolver.evaluate(draft);
 		const spec = draft && constructionModes[draft.mode];

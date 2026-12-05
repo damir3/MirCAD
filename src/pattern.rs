@@ -5,7 +5,7 @@ use solidcore::blend::feature_executive::{FeatureExecutive, RebuildBrepType};
 use solidcore::topology::brep::p2::is_manifold_solid;
 use solidcore::FaceId;
 use solidcore_convert::brep::{to_kernel, to_record};
-use solidcore_ops::affine;
+use solidcore_ops::affine::{self, Matrix};
 use solidcore_ops::boolean::{BooleanOp, boolean, union_copies};
 use solidcore_ops::history::{History, Made, recorded_into};
 use solidcore_ops::{Body, Error, Order};
@@ -13,7 +13,7 @@ use solidcore_record::Vec3;
 use solidcore_record::brep::Brep as Record;
 
 use crate::model::{at, new_kernel};
-use crate::timeline::{BodyId, EdgeKey, FacePick, Operation, cross, dot, unit};
+use crate::timeline::{BodyId, EdgeKey, FaceKey, FacePick, Operation, cross, dot, unit};
 
 const MAX_QUANTITY: u32 = 100;
 const MAX_SPACING: f64 = 1e6;
@@ -97,6 +97,8 @@ pub struct RectangularPatternStep {
     pub suppressed_indices: Vec<u32>,
     #[serde(default = "default_operation")]
     pub operation: Operation,
+    #[serde(default)]
+    pub target: Option<BodyId>,
 }
 
 fn default_direction() -> PatternDirection {
@@ -142,6 +144,169 @@ pub(crate) fn perpendicular_axis(u1: Vec3) -> Vec3 {
     }
     let reference = if u1.z.abs() < 0.9 { z } else { x };
     unit(cross(reference, u1)).unwrap_or(y)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CircularPatternObject {
+    Bodies,
+    Faces,
+    Features,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CircularDistribution {
+    Full,
+    Partial,
+    Symmetric,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CircularAxis {
+    Global {
+        axis: GlobalAxis,
+    },
+    Edge {
+        body: BodyId,
+        edge: EdgeKey,
+    },
+    Face {
+        body: BodyId,
+        face: FaceKey,
+    },
+    Line {
+        origin: [f64; 3],
+        direction: [f64; 3],
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircularPatternStep {
+    pub id: u32,
+    pub object: CircularPatternObject,
+    #[serde(default)]
+    pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    #[serde(default)]
+    pub features: Vec<u32>,
+    pub axis: CircularAxis,
+    #[serde(default = "default_circular_distribution")]
+    pub distribution: CircularDistribution,
+    #[serde(default = "default_total_angle")]
+    pub total_angle: f64,
+    #[serde(default = "default_quantity")]
+    pub quantity: u32,
+    #[serde(default)]
+    pub suppression: bool,
+    #[serde(default)]
+    pub suppressed_indices: Vec<u32>,
+    #[serde(default = "default_operation")]
+    pub operation: Operation,
+    #[serde(default)]
+    pub target: Option<BodyId>,
+}
+
+fn default_circular_distribution() -> CircularDistribution {
+    CircularDistribution::Full
+}
+
+fn default_total_angle() -> f64 {
+    180.0
+}
+
+pub(crate) fn compute_circular_angle_deg(
+    k: u32,
+    quantity: u32,
+    distribution: CircularDistribution,
+    total_angle: f64,
+) -> f64 {
+    let n = quantity.max(2);
+    match distribution {
+        CircularDistribution::Full => f64::from(k) * 360.0 / f64::from(n),
+        CircularDistribution::Partial => f64::from(k) * (total_angle / f64::from(n - 1)),
+        CircularDistribution::Symmetric => {
+            let step = total_angle / f64::from(n - 1);
+            if k % 2 == 1 {
+                f64::from(k.div_ceil(2)) * step
+            } else {
+                -f64::from(k / 2) * step
+            }
+        }
+    }
+}
+
+pub(crate) fn circular_pattern_transforms(
+    step: &CircularPatternStep,
+    origin: [f64; 3],
+    direction: [f64; 3],
+) -> Result<Vec<Matrix>, String> {
+    if step.quantity < 2 || step.quantity > MAX_QUANTITY {
+        return Err("Circular pattern quantity must be between 2 and 100.".into());
+    }
+    if !matches!(step.distribution, CircularDistribution::Full)
+        && (!step.total_angle.is_finite()
+            || step.total_angle.abs() < 1e-3
+            || step.total_angle.abs() > 360.0)
+    {
+        return Err("Enter a non-zero total angle between -360° and 360°.".into());
+    }
+    let suppressed: HashSet<u32> = if step.suppression {
+        step.suppressed_indices.iter().copied().collect()
+    } else {
+        HashSet::new()
+    };
+    let is_boolean_bodies = step.object == CircularPatternObject::Bodies
+        && !matches!(step.operation, Operation::New);
+    let include_origin =
+        is_boolean_bodies && step.target.is_some_and(|t| !step.bodies.contains(&t));
+    let deduplicate = is_boolean_bodies;
+    let mut copy_covers_origin = false;
+    let mut angles_deg = Vec::new();
+    for k in 1..step.quantity {
+        let angle_deg =
+            compute_circular_angle_deg(k, step.quantity, step.distribution, step.total_angle);
+        let norm = angle_deg.rem_euclid(360.0);
+        if norm < 1e-4 || (360.0 - norm) < 1e-4 {
+            copy_covers_origin = true;
+        }
+        if suppressed.contains(&k) {
+            continue;
+        }
+        angles_deg.push(angle_deg);
+    }
+    if angles_deg.is_empty() {
+        return Err("All circular pattern copies are suppressed.".into());
+    }
+    if include_origin && !copy_covers_origin {
+        angles_deg.insert(0, 0.0);
+    }
+    let mut seen_norm: Vec<f64> = Vec::new();
+    let mut transforms = Vec::new();
+    for angle_deg in angles_deg {
+        if deduplicate {
+            let norm = angle_deg.rem_euclid(360.0);
+            let norm = if (360.0 - norm) < 1e-4 { 0.0 } else { norm };
+            if seen_norm.iter().any(|&a| {
+                let d = (a - norm).abs();
+                d < 1e-4 || (360.0 - d).abs() < 1e-4
+            }) {
+                continue;
+            }
+            seen_norm.push(norm);
+        }
+        let matrix = if angle_deg.abs() < 1e-9 {
+            affine::translation([0.0, 0.0, 0.0]).map_err(at("Circular pattern rotation"))?
+        } else {
+            affine::rotation(origin, direction, angle_deg.to_radians())
+                .map_err(at("Circular pattern rotation"))?
+        };
+        transforms.push(matrix);
+    }
+    Ok(transforms)
 }
 
 pub(crate) fn pattern_offsets(
@@ -196,6 +361,12 @@ pub(crate) fn pattern_offsets(
     }
     if offsets.is_empty() {
         return Err("Enter a non-zero spacing to create pattern copies.".into());
+    }
+    let include_origin = step.object == PatternObject::Bodies
+        && !matches!(step.operation, Operation::New)
+        && step.target.is_some_and(|t| !step.bodies.contains(&t));
+    if include_origin {
+        offsets.insert(0, [0.0, 0.0, 0.0]);
     }
     Ok(offsets)
 }
@@ -311,12 +482,12 @@ fn extract_face_feature(
     Err("The selected faces could not be extracted as a patternable boss, pocket, or hole.".into())
 }
 
-pub(crate) fn pattern_faces_on_body(
+pub(crate) fn pattern_faces_on_body_with_transforms(
     base: &Body,
     record: &Record,
     order: &Order,
     indices: &[usize],
-    offsets: &[[f64; 3]],
+    transforms: &[Matrix],
 ) -> Result<(Body, History), String> {
     if indices.len() == record.faces.len() {
         return Err("Switch Object Type to Bodies to pattern the entire body.".into());
@@ -329,11 +500,10 @@ pub(crate) fn pattern_faces_on_body(
 
     let (result, history) = recorded_into(base, order, Made::Plain, || {
         let mut current = base.copy()?;
-        for offset in offsets {
-            let matrix = affine::translation(*offset)?;
+        for matrix in transforms {
             for feature in &features {
                 let copy = feature.tool.copy()?;
-                copy.transform(&matrix)?;
+                copy.transform(matrix)?;
                 current = if feature.additive {
                     union_copies(&current, &copy)?.ok_or(Error::Empty)?
                 } else {
@@ -346,4 +516,18 @@ pub(crate) fn pattern_faces_on_body(
     .map_err(at("Pattern faces"))?;
 
     Ok((result, history))
+}
+
+pub(crate) fn pattern_faces_on_body(
+    base: &Body,
+    record: &Record,
+    order: &Order,
+    indices: &[usize],
+    offsets: &[[f64; 3]],
+) -> Result<(Body, History), String> {
+    let mut transforms = Vec::with_capacity(offsets.len());
+    for offset in offsets {
+        transforms.push(affine::translation(*offset).map_err(at("Pattern translation"))?);
+    }
+    pattern_faces_on_body_with_transforms(base, record, order, indices, &transforms)
 }

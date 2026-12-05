@@ -824,6 +824,37 @@
   font-size: 11px;
 }
 
+.mircad-segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  overflow: hidden;
+  background-color: var(--bg-surface-elevated);
+}
+
+.mircad-seg-btn {
+  border: none;
+  background: transparent;
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.mircad-seg-btn:hover:not(.active) {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.mircad-seg-btn.active {
+  background-color: var(--cad-blue);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
 .mircad-clear-btn {
   display: inline-flex;
   flex: none;

@@ -134,7 +134,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -152,10 +152,12 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					send({ type: 'extrusion-targets', request, result });
 					return;
 				}
-				if (data.type === 'mirror-preview' || data.type === 'pattern-preview') {
+				if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') {
 					const preview = data.type === 'mirror-preview'
 						? part.preview_mirror(JSON.stringify(data.step))
-						: part.preview_pattern(JSON.stringify(data.step));
+						: data.type === 'pattern-preview'
+							? part.preview_pattern(JSON.stringify(data.step))
+							: part.preview_circular_pattern(JSON.stringify(data.step));
 					try {
 						const transfer: Transferable[] = [];
 						const bodies = Array.from(preview.body_ids(), rawId => {
@@ -181,7 +183,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
-			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
@@ -467,7 +469,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'remove';
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'remove';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);

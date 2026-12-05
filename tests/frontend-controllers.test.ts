@@ -4,7 +4,7 @@ import { BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Scene, Vecto
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
-import { computePatternInstances, perpendicularPatternAxis } from '../frontend/src/modelProtocol';
+import { computeCircularPatternInstances, computePatternInstances, perpendicularPatternAxis } from '../frontend/src/modelProtocol';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
@@ -283,6 +283,75 @@ test('rectangular pattern computes offsets, serializes, resolves expressions, an
 	assert.equal(projectBodyName(oneAxis, splitId(2, 1)), 'Body 1-2');
 	assert.equal(projectBodyName(oneAxis, splitId(3, 0)), 'Body 1-1');
 	assert.equal(projectBodyName(oneAxis, splitId(3, 1)), 'Body 1-2');
+});
+
+test('circular pattern computes angles, serializes, names bodies, and plans deletions', () => {
+	assert.ok(mircadIcons.circularPattern.includes('<svg'));
+
+	const full = computeCircularPatternInstances({
+		distribution: 'full', totalAngle: 180, quantity: 4, suppression: false, suppressedIndices: [],
+	});
+	assert.deepEqual(full.map(i => i.angleDeg), [90, 180, 270]);
+
+	const partial = computeCircularPatternInstances({
+		distribution: 'partial', totalAngle: 180, quantity: 4, suppression: false, suppressedIndices: [],
+	});
+	assert.deepEqual(partial.map(i => i.angleDeg), [60, 120, 180]);
+
+	const symmetric = computeCircularPatternInstances({
+		distribution: 'symmetric', totalAngle: 180, quantity: 5, suppression: true, suppressedIndices: [2],
+	});
+	assert.deepEqual(symmetric.map(i => [i.copyIndex, i.angleDeg, i.suppressed]), [
+		[1, 45, false],
+		[2, -45, true],
+		[3, 90, false],
+		[4, -90, false],
+	]);
+
+	const project = emptyProject();
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [20, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 6, width: 6, height: 6 },
+		},
+		{
+			kind: 'circular_pattern', id: 2, object: 'bodies', bodies: [1], faces: [], features: [],
+			axis: { kind: 'global', axis: 'Z' },
+			distribution: 'symmetric', totalAngle: 180, quantity: 4,
+			suppression: true, suppressedIndices: [2], operation: 'new',
+			expressions: { 'circular-pattern-angle': 'span', 'circular-pattern-quantity': 'count' },
+		},
+		{
+			kind: 'circular_pattern', id: 3, object: 'features', bodies: [], faces: [], features: [1],
+			axis: { kind: 'global', axis: 'Z' },
+			distribution: 'full', totalAngle: 180, quantity: 3,
+			suppression: false, suppressedIndices: [], operation: 'new',
+		},
+	);
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 3);
+	const cpat = loaded.features[1];
+	assert.equal(cpat.kind, 'circular_pattern');
+	const params = new Map([['span', 120], ['count', 4]]);
+	const resolved = resolveFeature(cpat, params);
+	assert.equal(resolved.error, undefined);
+	assert.equal(resolved.feature.kind === 'circular_pattern' && resolved.feature.totalAngle, 120);
+
+	// Naming skips suppressed copyIndex 2 -> active copyIndices: 1, 3.
+	const splitId = (owner: number, index: number) => index === 0 ? owner : 2 ** 32 + owner * 2 ** 20 + index - 1;
+	assert.equal(projectBodyName(loaded, splitId(2, 0), params), 'Body 1-1');
+	assert.equal(projectBodyName(loaded, splitId(2, 1), params), 'Body 1-3');
+	loaded.bodyNames = { 1: 'Spoke' };
+	assert.equal(projectBodyName(loaded, splitId(2, 0), params), 'Spoke-1');
+
+	const chain = new FeatureChain();
+	chain.add(loaded.features[0]);
+	assert.equal(chain.missingInput(loaded.features[1]), undefined);
+	const splitBody = splitId(2, 1);
+	chain.add(loaded.features[1], [splitBody]);
+	assert.equal(chain.missingInput(loaded.features[2]), undefined);
+	const deletion = planDeletion(loaded, { kind: 'feature', id: 1 }, new Map([[2, [splitBody]]]));
+	assert.deepEqual([...(deletion?.features ?? [])], [1, 2, 3]);
 });
 
 test('pending pattern copies translate only the selected faces and keep source body geometry alive', () => {

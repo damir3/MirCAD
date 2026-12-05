@@ -5,7 +5,8 @@ import { VIEWPORT_STYLES } from './styles';
 export type PatternGhostRequest = {
 	kind: 'pending';
 	operation?: Operation;
-	offsets: readonly Point3[];
+	offsets?: readonly Point3[];
+	matrices?: readonly Matrix4[];
 } & ({ bodies: readonly number[] } | { faces: readonly BodyPick[] });
 
 type FaceMesh = Pick<ModelMesh, 'indices' | 'positions'>;
@@ -36,10 +37,16 @@ export class PatternGhosts {
 	private readonly copies: { body: number; mesh: InstancedMesh; ownsGeometry: boolean }[] = [];
 
 	constructor(scene: Scene, request: PatternGhostRequest, source: (body: number) => PatternGhostSource | undefined, material: MeshBasicMaterial) {
+		const count = request.matrices?.length ?? request.offsets?.length ?? 0;
+		if (!count) return;
 		const translation = new Matrix4();
 		const add = (body: number, geometry: BufferGeometry, ownsGeometry: boolean) => {
-			const mesh = new InstancedMesh(geometry, material, request.offsets.length);
-			request.offsets.forEach((offset, index) => mesh.setMatrixAt(index, translation.makeTranslation(...offset)));
+			const mesh = new InstancedMesh(geometry, material, count);
+			if (request.matrices) {
+				request.matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+			} else if (request.offsets) {
+				request.offsets.forEach((offset, index) => mesh.setMatrixAt(index, translation.makeTranslation(...offset)));
+			}
 			mesh.instanceMatrix.needsUpdate = true;
 			mesh.frustumCulled = false;
 			mesh.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;

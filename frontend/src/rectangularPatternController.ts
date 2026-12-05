@@ -17,7 +17,7 @@ import type { PatternAxisPick, PatternCheckboxItem } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
+	| 'bodyName' | 'bodyOptions' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
 	| 'documents' | 'fieldNumber' | 'hasEdge' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature'
 	| 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq'
 	| 'profileSelection' | 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions'
@@ -136,6 +136,8 @@ export class RectangularPatternController {
 	private readonly patternSuppressionBadge = element('pattern-suppression-badge');
 	private readonly patternOperationRow = element('pattern-operation-row');
 	private readonly patternOperation = select('pattern-operation');
+	private readonly patternTargetRow = element('pattern-target-row');
+	private readonly patternTarget = select('pattern-target');
 	private readonly patternStatus = element('pattern-preview-status');
 	readonly patternButton = button('pattern');
 	readonly missingPatternReference = 'A pattern face or axis edge is missing or ambiguous. Select it again.';
@@ -149,6 +151,7 @@ export class RectangularPatternController {
 		axes: PatternAxis[];
 		suppressedIndices: Set<number>;
 		pickSlot: PatternPickSlot;
+		target?: number | null;
 	} | undefined;
 
 	private preview: {
@@ -204,6 +207,10 @@ export class RectangularPatternController {
 		for (const control of [this.patternDirection1, this.patternDirection2, this.patternOperation]) {
 			control.onchange = () => this.syncPattern(true);
 		}
+		this.patternTarget.onchange = () => {
+			if (this.patternEdit) this.patternEdit.target = this.patternTarget.value ? Number(this.patternTarget.value) : null;
+			this.syncPattern(true);
+		};
 		for (const control of [this.patternQuantity1, this.patternSpacing1, this.patternQuantity2, this.patternSpacing2]) {
 			control.oninput = () => this.syncPattern(false);
 			control.onchange = () => this.syncPattern(true);
@@ -265,6 +272,7 @@ export class RectangularPatternController {
 			axes: initialAxes,
 			suppressedIndices: new Set(feature?.suppressedIndices ?? []),
 			pickSlot: !feature && hasPreselected ? 'axes' : 'objects',
+			target: feature?.target,
 		};
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;
@@ -506,10 +514,12 @@ export class RectangularPatternController {
 			this.previewConstruction = [];
 			this.syncKernelPreview(undefined, false);
 			this.workspace.view?.setPatternGizmos(undefined, undefined);
-			this.workspace.view?.setPatternCheckboxes([]);
-			this.workspace.view?.setPatternFaces([]);
-			this.workspace.view?.setPatternAxes([], false);
-			if (!this.workspace.previewHold) this.workspace.view?.setPatternPreview();
+			if (this.workspace.tool !== 'circularPattern') {
+				this.workspace.view?.setPatternCheckboxes([]);
+				this.workspace.view?.setPatternFaces([]);
+				this.workspace.view?.setPatternAxes([], false);
+				if (!this.workspace.previewHold) this.workspace.view?.setPatternPreview();
+			}
 			return;
 		}
 
@@ -519,7 +529,8 @@ export class RectangularPatternController {
 		const isConstruction = edit.object === 'construction';
 
 		this.patternOperationRow.hidden = !isBodies;
-		const availableBodies = new Set(this.workspace.modelBuild.bodies.map(body => body.id));
+		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
+		const availableBodies = new Set(candidates);
 		const resolvedFaces = isFaces ? this.workspace.resolveFacePicks(edit.faces) : [];
 		this.workspace.view?.setPatternFaces(resolvedFaces);
 		this.workspace.view?.setPatternAxes(
@@ -552,6 +563,16 @@ export class RectangularPatternController {
 		const spacing2 = this.workspace.fieldNumber(this.patternSpacing2);
 		const suppression = this.patternSuppression.checked;
 		const operation = (isBodies ? this.patternOperation.value : 'new') as Operation;
+		const targetRequired = isBodies && operation !== 'new';
+		const targetCandidates = candidates.filter(id => !edit.bodies.includes(id));
+		const showTarget = targetRequired && targetCandidates.length > 0;
+		this.patternTargetRow.hidden = !showTarget;
+		const preferredTarget = edit.target != null && targetCandidates.includes(edit.target)
+			? edit.target : targetCandidates[0];
+		if (showTarget) {
+			this.workspace.bodyOptions(this.patternTarget, targetCandidates, preferredTarget, 'Choose a target');
+		}
+		const target = showTarget && this.patternTarget.value ? Number(this.patternTarget.value) : null;
 
 		const validParams = validPatternQuantity(quantity1) && validPatternQuantity(quantity2)
 			&& validPatternSpacing(spacing1) && validPatternSpacing(spacing2);
@@ -614,7 +635,7 @@ export class RectangularPatternController {
 		this.patternSuppressionBadge.hidden = !this.patternSuppressionBadge.textContent;
 
 		// Update previews by object type & operation.
-		const canBuild = ready && !missingObject && !missingAxis && hasObjects && validParams && activeInstances.length > 0;
+		const canBuild = ready && !missingObject && !missingAxis && hasObjects && validParams && activeInstances.length > 0 && (!showTarget || target !== null);
 		const needsKernelPreview = canBuild && ((isBodies && operation !== 'new') || isFaces);
 		let constructionChanged = false;
 
@@ -680,13 +701,16 @@ export class RectangularPatternController {
 					suppression,
 					suppressedIndices: suppression ? [...edit.suppressedIndices].sort((a, b) => a - b) : [],
 					operation,
+					...(target !== null ? { target } : {}),
 				};
 				if (this.syncKernelPreview(step, immediate) && !this.workspace.previewHold) {
+					const includeOrigin = isBodies && operation !== 'new' && target !== null && !edit.bodies.includes(target);
+					const copyOffsets = activeInstances.map(item => item.offset);
 					this.workspace.view?.setPatternPreview({
 						kind: 'pending',
 						operation: isBodies ? operation : undefined,
 						...(isBodies ? { bodies: edit.bodies } : { faces: resolvedFaces }),
-						offsets: activeInstances.map(item => item.offset),
+						offsets: includeOrigin ? [[0, 0, 0], ...copyOffsets] : copyOffsets,
 					});
 				}
 			} else {
@@ -803,6 +827,8 @@ export class RectangularPatternController {
 
 		const previous = edit.feature;
 		const operation = (edit.object === 'bodies' ? this.patternOperation.value : 'new') as Operation;
+		const target = edit.object === 'bodies' && operation !== 'new' && !this.patternTargetRow.hidden && this.patternTarget.value
+			? Number(this.patternTarget.value) : null;
 		const step: RectangularPatternStep = {
 			kind: 'rectangular_pattern',
 			id: previous?.id ?? this.workspace.newId(),
@@ -820,6 +846,7 @@ export class RectangularPatternController {
 			suppression,
 			suppressedIndices,
 			operation,
+			...(target !== null ? { target } : {}),
 		};
 		const updated: Feature = { ...step, name: previous?.name, suppressed: previous?.suppressed };
 		this.workspace.saveFeatureExpressions(updated);

@@ -179,6 +179,7 @@ export interface MirrorStep {
 	bodies: number[];
 	plane: MirrorPlane;
 	operation: MirrorOperation;
+	target?: number | null;
 }
 
 export interface MirrorPreviewBody {
@@ -213,6 +214,7 @@ export interface RectangularPatternStep {
 	suppression: boolean;
 	suppressedIndices: number[];
 	operation: Operation;
+	target?: number | null;
 }
 
 export const maxPatternQuantity = 100;
@@ -293,6 +295,83 @@ export function computePatternInstances(
 				suppressed: Boolean(suppressed?.has(copyIndex)),
 			});
 		}
+	}
+	return instances;
+}
+
+export type CircularPatternObject = 'bodies' | 'faces' | 'features';
+export type CircularPatternObjectType = CircularPatternObject | 'construction';
+export type CircularDistribution = 'full' | 'partial' | 'symmetric';
+
+export type CircularAxis =
+	| { kind: 'global'; axis: GlobalAxis }
+	| { kind: 'edge'; body: number; edge: EdgeKey }
+	| { kind: 'face'; body: number; face: FaceKey }
+	| { kind: 'line'; origin: Point3; direction: Point3; name?: string };
+
+export interface CircularPatternStep {
+	kind: 'circular_pattern';
+	id: number;
+	object: CircularPatternObject;
+	bodies: number[];
+	faces: FacePick[];
+	features: number[];
+	axis: CircularAxis;
+	distribution: CircularDistribution;
+	totalAngle: number;
+	quantity: number;
+	suppression: boolean;
+	suppressedIndices: number[];
+	operation: Operation;
+	target?: number | null;
+}
+
+export function validCircularQuantity(value: number): boolean {
+	return Number.isInteger(value) && value >= 2 && value <= maxPatternQuantity;
+}
+
+export function validCircularTotalAngle(value: number): boolean {
+	return Number.isFinite(value) && Math.abs(value) >= 1e-3 && Math.abs(value) <= 360;
+}
+
+export function computeCircularAngleDeg(
+	k: number,
+	quantity: number,
+	distribution: CircularDistribution,
+	totalAngle: number,
+): number {
+	const n = Math.max(2, Math.round(quantity));
+	if (distribution === 'full') return (k * 360) / n;
+	if (distribution === 'partial') return k * (totalAngle / (n - 1));
+	const step = totalAngle / (n - 1);
+	return k % 2 === 1 ? ((k + 1) / 2) * step : -(k / 2) * step;
+}
+
+export interface CircularPatternInstance {
+	copyIndex: number;
+	angleDeg: number;
+	angleRad: number;
+	suppressed: boolean;
+}
+
+export function computeCircularPatternInstances(params: {
+	distribution: CircularDistribution;
+	totalAngle: number;
+	quantity: number;
+	suppression: boolean;
+	suppressedIndices: readonly number[];
+}): CircularPatternInstance[] {
+	const quantity = Math.max(2, Math.min(maxPatternQuantity, Math.floor(params.quantity)));
+	const suppressed = params.suppression ? new Set(params.suppressedIndices) : undefined;
+	const instances: CircularPatternInstance[] = [];
+	for (let k = 1; k < quantity; k++) {
+		const angleDeg = computeCircularAngleDeg(k, quantity, params.distribution, params.totalAngle);
+		instances.push({
+			copyIndex: k,
+			angleDeg,
+			angleRad: (angleDeg * Math.PI) / 180,
+			suppressed: Boolean(suppressed?.has(k)),
+		});
 	}
 	return instances;
 }
@@ -540,6 +619,7 @@ export type ModelStep =
 	| MoveStep
 	| MirrorStep
 	| RectangularPatternStep
+	| CircularPatternStep
 	| RemoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -816,6 +896,7 @@ export type ModelRequest =
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
+	| { type: 'circular-pattern-preview'; request: number; steps: ModelStep[]; step: CircularPatternStep }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
@@ -847,6 +928,7 @@ export type ModelResult =
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
+	| { type: 'circular-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }

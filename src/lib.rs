@@ -26,7 +26,8 @@ pub use mirror::{MirrorOperation, MirrorPlane, MirrorStep};
 pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
 pub use pattern::{
-    GlobalAxis, PatternAxis, PatternDirection, PatternObject, RectangularPatternStep,
+    CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, GlobalAxis,
+    PatternAxis, PatternDirection, PatternObject, RectangularPatternStep,
 };
 pub use primitive::{CoilSection, CoilType, PipeStep, PrimitiveShape, PrimitiveStep};
 pub use probe::{KernelProbe, run_probe};
@@ -221,6 +222,24 @@ mod browser {
             part.bodies = self
                 .part()?
                 .rectangular_pattern(&step)
+                .map_err(js_error)?
+                .into_bodies();
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn preview_circular_pattern(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::CircularPatternStep = serde_json::from_str(step)
+                .map_err(model::at("Read Circular Pattern"))
+                .map_err(js_error)?;
+            let mut part = Part::default();
+            part.bodies = self
+                .part()?
+                .circular_pattern(&step)
                 .map_err(js_error)?
                 .into_bodies();
             Ok(Model {

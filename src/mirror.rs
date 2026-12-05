@@ -24,6 +24,8 @@ pub struct MirrorStep {
     pub bodies: Vec<BodyId>,
     pub plane: MirrorPlane,
     pub operation: MirrorOperation,
+    #[serde(default)]
+    pub target: Option<BodyId>,
 }
 
 pub(crate) fn reflection_matrix(origin: Vec3, normal: Vec3) -> Result<Matrix, String> {

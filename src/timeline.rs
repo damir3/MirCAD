@@ -29,9 +29,9 @@ use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer
 use crate::draft::DraftFrame;
 use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
-use crate::mirror::{
-    self as mirror_tool, MirrorOperation, MirrorPlane, MirrorStep, mirror_body_geometry,
-};
+use crate::mirror::{self as mirror_tool, MirrorPlane, MirrorStep, mirror_body_geometry};
+#[cfg(test)]
+use crate::mirror::MirrorOperation;
 use crate::model::{Solid, at, write_step};
 use crate::move_copy::{
     self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, has_motion,
@@ -40,8 +40,9 @@ use crate::move_copy::{
 #[cfg(test)]
 use crate::pattern as pattern_tool;
 use crate::pattern::{
-    GlobalAxis, PatternAxis, PatternObject, RectangularPatternStep, pattern_faces_on_body,
-    pattern_offsets, perpendicular_axis,
+    CircularAxis, CircularPatternObject, CircularPatternStep, GlobalAxis, PatternAxis,
+    PatternObject, RectangularPatternStep, circular_pattern_transforms, pattern_faces_on_body,
+    pattern_faces_on_body_with_transforms, pattern_offsets, perpendicular_axis,
 };
 use crate::primitive::{self, PipeStep, PrimitiveStep};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
@@ -439,6 +440,8 @@ pub enum Step {
     Mirror(MirrorStep),
     #[serde(rename = "rectangular_pattern")]
     RectangularPattern(RectangularPatternStep),
+    #[serde(rename = "circular_pattern")]
+    CircularPattern(CircularPatternStep),
     Remove(RemoveStep),
     Combine(CombineStep),
     Union {
@@ -465,6 +468,7 @@ impl Step {
             Self::Move(step) => step.id,
             Self::Mirror(step) => step.id,
             Self::RectangularPattern(step) => step.id,
+            Self::CircularPattern(step) => step.id,
             Self::Remove(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
@@ -835,15 +839,41 @@ impl Part {
             let source = self.body(body_id)?;
             mirrored.push((body_id, source.mirror_body(step.id, index, &matrix)?));
         }
-        match step.operation {
-            MirrorOperation::New => Ok(MirrorResult {
+        self.apply_boolean_copies(step.id, step.operation, step.target, mirrored, "Mirrored body")
+    }
+
+    fn apply_boolean_copies(
+        &self,
+        step_id: u32,
+        operation: Operation,
+        explicit_target: Option<BodyId>,
+        copies: Vec<(BodyId, ModelBody)>,
+        copy_noun: &str,
+    ) -> Result<MirrorResult, String> {
+        match operation {
+            Operation::New => Ok(MirrorResult {
                 updated: Vec::new(),
-                created: mirrored.into_iter().map(|(_, body)| body).collect(),
+                created: copies.into_iter().map(|(_, body)| body).collect(),
             }),
-            MirrorOperation::Join => {
+            Operation::Join => {
                 let mut updated = std::collections::BTreeMap::<BodyId, ModelBody>::new();
-                for (source_id, copy) in mirrored {
-                    let target_id = {
+                for (source_id, copy) in copies {
+                    let target_id = if let Some(explicit) = explicit_target {
+                        let target_body = updated
+                            .get(&explicit)
+                            .unwrap_or(self.body(explicit)?);
+                        if !copy
+                            .solid
+                            .body
+                            .meets(&target_body.solid.body, EXTRUDE_TOLERANCE)
+                            .map_err(at("Check join contact"))?
+                        {
+                            return Err(format!(
+                                "{copy_noun} does not touch the target body to join. Use New Body instead."
+                            ));
+                        }
+                        explicit
+                    } else {
                         let source_body = updated
                             .get(&source_id)
                             .unwrap_or_else(|| self.body(source_id).unwrap());
@@ -851,7 +881,7 @@ impl Part {
                             .solid
                             .body
                             .meets(&source_body.solid.body, EXTRUDE_TOLERANCE)
-                            .map_err(at("Check mirror contact"))?
+                            .map_err(at("Check join contact"))?
                         {
                             source_id
                         } else {
@@ -865,7 +895,7 @@ impl Part {
                                     .solid
                                     .body
                                     .meets(&candidate.solid.body, EXTRUDE_TOLERANCE)
-                                    .map_err(at("Check mirror contact"))?
+                                    .map_err(at("Check join contact"))?
                                 {
                                     touching.push(body.id);
                                 }
@@ -873,16 +903,14 @@ impl Part {
                             match touching.as_slice() {
                                 [single] => *single,
                                 [] => {
-                                    return Err(
-                                        "Mirrored body does not touch an existing body to join. Use New Body instead."
-                                            .into(),
-                                    );
+                                    return Err(format!(
+                                        "{copy_noun} does not touch an existing body to join. Use New Body instead."
+                                    ));
                                 }
                                 _ => {
-                                    return Err(
-                                        "Mirrored body touches multiple bodies. Use New Body and Combine instead."
-                                            .into(),
-                                    );
+                                    return Err(format!(
+                                        "{copy_noun} touches multiple bodies. Choose a Target Body or use New Body."
+                                    ));
                                 }
                             }
                         }
@@ -890,9 +918,14 @@ impl Part {
                     let target = updated
                         .get(&target_id)
                         .unwrap_or_else(|| self.body(target_id).unwrap());
-                    let mut joined =
-                        target.combine_bodies(step.id, &[&copy], BooleanOp::Union, 0.0, false)?;
-                    joined.name_generated_faces(step.id, false)?;
+                    let mut joined = target.combine_bodies(
+                        step_id,
+                        &[&copy],
+                        BooleanOp::Union,
+                        0.0,
+                        false,
+                    )?;
+                    joined.name_generated_faces(step_id, false)?;
                     updated.insert(target_id, joined);
                 }
                 Ok(MirrorResult {
@@ -900,37 +933,73 @@ impl Part {
                     created: Vec::new(),
                 })
             }
-            MirrorOperation::Cut | MirrorOperation::Intersect => {
+            Operation::Cut | Operation::Intersect => {
                 let mut tools_by_target =
                     std::collections::BTreeMap::<BodyId, Vec<usize>>::new();
-                for (tool_index, (_, copy)) in mirrored.iter().enumerate() {
-                    let mut matched = false;
-                    for body in &self.bodies {
-                        let base = &body.solid.body;
+                if let Some(explicit) = explicit_target {
+                    let target_body = self.body(explicit)?;
+                    let base = &target_body.solid.body;
+                    for (tool_index, (_, copy)) in copies.iter().enumerate() {
                         if !base
                             .meets(&copy.solid.body, EXTRUDE_TOLERANCE)
-                            .map_err(at("Check mirror contact"))?
+                            .map_err(at("Check boolean contact"))?
                         {
                             continue;
                         }
                         if boolean(
-                            base.copy().map_err(at("Copy mirror target"))?,
-                            copy.solid.body.copy().map_err(at("Copy mirrored body"))?,
+                            base.copy().map_err(at("Copy boolean target"))?,
+                            copy.solid.body.copy().map_err(at("Copy boolean tool"))?,
                             BooleanOp::Intersect,
                         )
-                        .map_err(at("Check mirror intersection"))?
+                        .map_err(at("Check boolean intersection"))?
                         .is_some()
                         {
-                            tools_by_target.entry(body.id).or_default().push(tool_index);
-                            matched = true;
+                            tools_by_target
+                                .entry(explicit)
+                                .or_default()
+                                .push(tool_index);
                         }
                     }
-                    if !matched {
-                        return Err(if matches!(step.operation, MirrorOperation::Cut) {
-                            "Mirrored body does not intersect an existing body to cut.".into()
+                    if !tools_by_target.contains_key(&explicit) {
+                        return Err(if matches!(operation, Operation::Cut) {
+                            format!("{copy_noun} does not intersect the target body to cut.")
                         } else {
-                            "Mirrored body does not intersect an existing body.".into()
+                            format!("{copy_noun} does not intersect the target body.")
                         });
+                    }
+                } else {
+                    for (tool_index, (_, copy)) in copies.iter().enumerate() {
+                        let mut matched = false;
+                        for body in &self.bodies {
+                            let base = &body.solid.body;
+                            if !base
+                                .meets(&copy.solid.body, EXTRUDE_TOLERANCE)
+                                .map_err(at("Check boolean contact"))?
+                            {
+                                continue;
+                            }
+                            if boolean(
+                                base.copy().map_err(at("Copy boolean target"))?,
+                                copy.solid.body.copy().map_err(at("Copy boolean tool"))?,
+                                BooleanOp::Intersect,
+                            )
+                            .map_err(at("Check boolean intersection"))?
+                            .is_some()
+                            {
+                                tools_by_target
+                                    .entry(body.id)
+                                    .or_default()
+                                    .push(tool_index);
+                                matched = true;
+                            }
+                        }
+                        if !matched {
+                            return Err(if matches!(operation, Operation::Cut) {
+                                format!("{copy_noun} does not intersect an existing body to cut.")
+                            } else {
+                                format!("{copy_noun} does not intersect an existing body.")
+                            });
+                        }
                     }
                 }
                 let mut updated = Vec::new();
@@ -939,24 +1008,25 @@ impl Part {
                 for (target_id, tool_indices) in tools_by_target {
                     let target = self.body(target_id)?;
                     let tools: Vec<&ModelBody> =
-                        tool_indices.iter().map(|&idx| &mirrored[idx].1).collect();
-                    if matches!(step.operation, MirrorOperation::Cut) {
+                        tool_indices.iter().map(|&idx| &copies[idx].1).collect();
+                    if matches!(operation, Operation::Cut) {
                         let mut cut = target.combine_bodies(
-                            step.id,
+                            step_id,
                             &tools,
                             BooleanOp::Subtract,
                             0.0,
                             false,
                         )?;
-                        cut.name_generated_faces(step.id, false)?;
+                        cut.name_generated_faces(step_id, false)?;
                         updated.push(cut);
                     } else {
-                        let mut pieces = target.intersect_bodies(step.id, &tools)?.into_iter();
+                        let mut pieces =
+                            target.intersect_bodies(step_id, &tools)?.into_iter();
                         if let Some(primary) = pieces.next() {
                             updated.push(primary);
                         }
                         for mut extra in pieces {
-                            extra.id = split_body_id(target.id, step.id, next_split_index);
+                            extra.id = split_body_id(target.id, step_id, next_split_index);
                             next_split_index += 1;
                             created.push(extra);
                         }
@@ -996,6 +1066,91 @@ impl Part {
         }
     }
 
+    fn resolve_circular_axis(&self, axis: &CircularAxis) -> Result<([f64; 3], [f64; 3]), String> {
+        match axis {
+            CircularAxis::Global { axis } => {
+                let d = axis.direction();
+                Ok(([0.0, 0.0, 0.0], [d.x, d.y, d.z]))
+            }
+            CircularAxis::Edge { body, edge } => {
+                let target = self.body(*body)?;
+                let (record, _) = target
+                    .solid
+                    .body
+                    .to_record()
+                    .map_err(at("Read pattern axis edge"))?;
+                let index = target
+                    .edge_keys(&record)
+                    .iter()
+                    .position(|key| key.as_ref() == Some(edge))
+                    .ok_or(MISSING_PATTERN_REFERENCE)?;
+                let [a, b] = straight_edge_points(&record, &record.edges[index])
+                    .ok_or("Choose a straight edge for the pattern axis.")?;
+                let d = unit(b - a)
+                    .ok_or_else(|| String::from("Pattern axis edge has zero length."))?;
+                Ok(([a.x, a.y, a.z], [d.x, d.y, d.z]))
+            }
+            CircularAxis::Face { body, face } => {
+                let target = self.body(*body)?;
+                let (record, _) = target
+                    .solid
+                    .body
+                    .to_record()
+                    .map_err(at("Read pattern axis face"))?;
+                let index = target
+                    .face_keys()
+                    .iter()
+                    .position(|key| key.as_ref() == Some(face))
+                    .ok_or(MISSING_PATTERN_REFERENCE)?;
+                let (role, origin, dir) = surface_axis(&record, &record.faces[index])
+                    .ok_or("Choose a cylindrical or conical face for the pattern axis.")?;
+                if role == "planar" {
+                    return Err("Choose a cylindrical or conical face for the pattern axis.".into());
+                }
+                let d = unit(dir)
+                    .ok_or_else(|| String::from("Pattern axis direction cannot be zero."))?;
+                Ok(([origin.x, origin.y, origin.z], [d.x, d.y, d.z]))
+            }
+            CircularAxis::Line { origin, direction } => {
+                if !origin.iter().all(|v| v.is_finite()) || !direction.iter().all(|v| v.is_finite())
+                {
+                    return Err("Pattern axis must be finite.".into());
+                }
+                let d = unit(Vec3::from(*direction))
+                    .ok_or_else(|| String::from("Pattern axis direction cannot be zero."))?;
+                Ok((*origin, [d.x, d.y, d.z]))
+            }
+        }
+    }
+
+    fn apply_body_pattern_transforms(
+        &self,
+        step_id: u32,
+        bodies: &[BodyId],
+        operation: Operation,
+        target: Option<BodyId>,
+        transforms: &[solidcore_ops::affine::Matrix],
+    ) -> Result<MirrorResult, String> {
+        if bodies.is_empty() {
+            return Err("Select at least one body to pattern.".into());
+        }
+        let mut seen = HashSet::new();
+        if !bodies.iter().all(|id| seen.insert(*id)) {
+            return Err("A body can only be selected once.".into());
+        }
+        let mut copies = Vec::with_capacity(bodies.len() * transforms.len());
+        let mut copy_index = 0usize;
+        for matrix in transforms {
+            for &body_id in bodies {
+                let source = self.body(body_id)?;
+                let moved = source.move_body(step_id, Some(copy_index), matrix, true)?;
+                copies.push((body_id, moved));
+                copy_index += 1;
+            }
+        }
+        self.apply_boolean_copies(step_id, operation, target, copies, "Pattern copy")
+    }
+
     pub(crate) fn rectangular_pattern(
         &self,
         step: &RectangularPatternStep,
@@ -1011,167 +1166,20 @@ impl Part {
         let offsets = pattern_offsets(step, u1, u2)?;
         match step.object {
             PatternObject::Bodies => {
-                if step.bodies.is_empty() {
-                    return Err("Select at least one body to pattern.".into());
-                }
-                let mut seen = HashSet::new();
-                if !step.bodies.iter().all(|id| seen.insert(*id)) {
-                    return Err("A body can only be selected once.".into());
-                }
-                let mut copies = Vec::with_capacity(step.bodies.len() * offsets.len());
-                let mut copy_index = 0usize;
+                let mut transforms = Vec::with_capacity(offsets.len());
                 for &offset in &offsets {
-                    let matrix = solidcore_ops::affine::translation(offset)
-                        .map_err(at("Pattern translation"))?;
-                    for &body_id in &step.bodies {
-                        let source = self.body(body_id)?;
-                        let moved =
-                            source.move_body(step.id, Some(copy_index), &matrix, true)?;
-                        copies.push((body_id, moved));
-                        copy_index += 1;
-                    }
+                    transforms.push(
+                        solidcore_ops::affine::translation(offset)
+                            .map_err(at("Pattern translation"))?,
+                    );
                 }
-                match step.operation {
-                    Operation::New => Ok(MirrorResult {
-                        updated: Vec::new(),
-                        created: copies.into_iter().map(|(_, body)| body).collect(),
-                    }),
-                    Operation::Join => {
-                        let mut updated =
-                            std::collections::BTreeMap::<BodyId, ModelBody>::new();
-                        for (source_id, copy) in copies {
-                            let target_id = {
-                                let source_body = updated
-                                    .get(&source_id)
-                                    .unwrap_or_else(|| self.body(source_id).unwrap());
-                                if copy
-                                    .solid
-                                    .body
-                                    .meets(&source_body.solid.body, EXTRUDE_TOLERANCE)
-                                    .map_err(at("Check pattern contact"))?
-                                {
-                                    source_id
-                                } else {
-                                    let mut touching = Vec::new();
-                                    for body in &self.bodies {
-                                        if body.id == source_id {
-                                            continue;
-                                        }
-                                        let candidate = updated.get(&body.id).unwrap_or(body);
-                                        if copy
-                                            .solid
-                                            .body
-                                            .meets(&candidate.solid.body, EXTRUDE_TOLERANCE)
-                                            .map_err(at("Check pattern contact"))?
-                                        {
-                                            touching.push(body.id);
-                                        }
-                                    }
-                                    match touching.as_slice() {
-                                        [single] => *single,
-                                        [] => {
-                                            return Err(
-                                                "Pattern copy does not touch an existing body to join. Use New Body instead."
-                                                    .into(),
-                                            );
-                                        }
-                                        _ => {
-                                            return Err(
-                                                "Pattern copy touches multiple bodies. Use New Body and Combine instead."
-                                                    .into(),
-                                            );
-                                        }
-                                    }
-                                }
-                            };
-                            let target = updated
-                                .get(&target_id)
-                                .unwrap_or_else(|| self.body(target_id).unwrap());
-                            let mut joined = target.combine_bodies(
-                                step.id,
-                                &[&copy],
-                                BooleanOp::Union,
-                                0.0,
-                                false,
-                            )?;
-                            joined.name_generated_faces(step.id, false)?;
-                            updated.insert(target_id, joined);
-                        }
-                        Ok(MirrorResult {
-                            updated: updated.into_values().collect(),
-                            created: Vec::new(),
-                        })
-                    }
-                    Operation::Cut | Operation::Intersect => {
-                        let mut tools_by_target =
-                            std::collections::BTreeMap::<BodyId, Vec<usize>>::new();
-                        for (tool_index, (_, copy)) in copies.iter().enumerate() {
-                            let mut matched = false;
-                            for body in &self.bodies {
-                                let base = &body.solid.body;
-                                if !base
-                                    .meets(&copy.solid.body, EXTRUDE_TOLERANCE)
-                                    .map_err(at("Check pattern contact"))?
-                                {
-                                    continue;
-                                }
-                                if boolean(
-                                    base.copy().map_err(at("Copy pattern target"))?,
-                                    copy.solid.body.copy().map_err(at("Copy pattern tool"))?,
-                                    BooleanOp::Intersect,
-                                )
-                                .map_err(at("Check pattern intersection"))?
-                                .is_some()
-                                {
-                                    tools_by_target
-                                        .entry(body.id)
-                                        .or_default()
-                                        .push(tool_index);
-                                    matched = true;
-                                }
-                            }
-                            if !matched {
-                                return Err(if matches!(step.operation, Operation::Cut) {
-                                    "Pattern copy does not intersect an existing body to cut."
-                                        .into()
-                                } else {
-                                    "Pattern copy does not intersect an existing body.".into()
-                                });
-                            }
-                        }
-                        let mut updated = Vec::new();
-                        let mut created = Vec::new();
-                        let mut next_split_index = 1usize;
-                        for (target_id, tool_indices) in tools_by_target {
-                            let target = self.body(target_id)?;
-                            let tools: Vec<&ModelBody> =
-                                tool_indices.iter().map(|&idx| &copies[idx].1).collect();
-                            if matches!(step.operation, Operation::Cut) {
-                                let mut cut = target.combine_bodies(
-                                    step.id,
-                                    &tools,
-                                    BooleanOp::Subtract,
-                                    0.0,
-                                    false,
-                                )?;
-                                cut.name_generated_faces(step.id, false)?;
-                                updated.push(cut);
-                            } else {
-                                let mut pieces =
-                                    target.intersect_bodies(step.id, &tools)?.into_iter();
-                                if let Some(primary) = pieces.next() {
-                                    updated.push(primary);
-                                }
-                                for mut extra in pieces {
-                                    extra.id = split_body_id(target.id, step.id, next_split_index);
-                                    next_split_index += 1;
-                                    created.push(extra);
-                                }
-                            }
-                        }
-                        Ok(MirrorResult { updated, created })
-                    }
-                }
+                self.apply_body_pattern_transforms(
+                    step.id,
+                    &step.bodies,
+                    step.operation,
+                    step.target,
+                    &transforms,
+                )
             }
             PatternObject::Faces => {
                 if step.faces.is_empty() {
@@ -1212,6 +1220,126 @@ impl Part {
                     updated,
                     created: Vec::new(),
                 })
+            }
+        }
+    }
+
+    pub(crate) fn circular_pattern(
+        &self,
+        step: &CircularPatternStep,
+    ) -> Result<MirrorResult, String> {
+        let (origin, direction) = self.resolve_circular_axis(&step.axis)?;
+        let transforms = circular_pattern_transforms(step, origin, direction)?;
+        match step.object {
+            CircularPatternObject::Bodies => self.apply_body_pattern_transforms(
+                step.id,
+                &step.bodies,
+                step.operation,
+                step.target,
+                &transforms,
+            ),
+            CircularPatternObject::Faces => {
+                if step.faces.is_empty() {
+                    return Err("Select faces to pattern.".into());
+                }
+                let mut groups = std::collections::BTreeMap::<BodyId, Vec<&FaceKey>>::new();
+                for pick in &step.faces {
+                    let faces = groups.entry(pick.body).or_default();
+                    if faces.contains(&&pick.face) {
+                        return Err("A face can only be selected once.".into());
+                    }
+                    faces.push(&pick.face);
+                }
+                let mut updated = Vec::with_capacity(groups.len());
+                for (id, face_keys) in groups {
+                    let source = self.body(id)?;
+                    let base = &source.solid.body;
+                    let (record, order) = base
+                        .to_record()
+                        .map_err(at("Read pattern face target"))?;
+                    let keys = source.face_keys();
+                    let mut indices = Vec::with_capacity(face_keys.len());
+                    for face in face_keys {
+                        let index = keys
+                            .iter()
+                            .position(|key| key.as_ref() == Some(face))
+                            .ok_or(MISSING_PATTERN_REFERENCE)?;
+                        indices.push(index);
+                    }
+                    let (body, history) = pattern_faces_on_body_with_transforms(
+                        base,
+                        &record,
+                        &order,
+                        &indices,
+                        &transforms,
+                    )?;
+                    let mut built =
+                        finish_body(source.id, body, Some((source, &history)), step.id, &[])?;
+                    built.name_generated_faces(step.id, false)?;
+                    updated.push(built);
+                }
+                Ok(MirrorResult {
+                    updated,
+                    created: Vec::new(),
+                })
+            }
+            CircularPatternObject::Features => {
+                if step.features.is_empty() {
+                    return Err("Select features to pattern.".into());
+                }
+                let feature_set: HashSet<u32> = step.features.iter().copied().collect();
+                let mut updated = Vec::new();
+                let mut whole_bodies = Vec::new();
+                for source in &self.bodies {
+                    let keys = source.face_keys();
+                    let indices: Vec<usize> = keys
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, key)| {
+                            key.as_ref()
+                                .filter(|face| feature_set.contains(&face.feature))
+                                .map(|_| index)
+                        })
+                        .collect();
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    let base = &source.solid.body;
+                    let (record, order) = base
+                        .to_record()
+                        .map_err(at("Read pattern feature target"))?;
+                    if indices.len() == record.faces.len() {
+                        whole_bodies.push(source.id);
+                        continue;
+                    }
+                    let (body, history) = pattern_faces_on_body_with_transforms(
+                        base,
+                        &record,
+                        &order,
+                        &indices,
+                        &transforms,
+                    )?;
+                    let mut built =
+                        finish_body(source.id, body, Some((source, &history)), step.id, &[])?;
+                    built.name_generated_faces(step.id, false)?;
+                    updated.push(built);
+                }
+                let mut created = Vec::new();
+                if !whole_bodies.is_empty() {
+                    let body_result = self.apply_body_pattern_transforms(
+                        step.id,
+                        &whole_bodies,
+                        Operation::New,
+                        None,
+                        &transforms,
+                    )?;
+                    updated.extend(body_result.updated);
+                    created.extend(body_result.created);
+                }
+                if updated.is_empty() && created.is_empty() {
+                    return Err(MISSING_PATTERN_REFERENCE.into());
+                }
+                Ok(MirrorResult { updated, created })
             }
         }
     }
@@ -1659,6 +1787,25 @@ impl Part {
                 Err(error) => return Err(error),
             },
             Step::RectangularPattern(step) => match self.rectangular_pattern(&step) {
+                Ok(result) => {
+                    for replaced in result.updated {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == replaced.id)
+                            .unwrap();
+                        *target = replaced;
+                    }
+                    self.bodies.extend(result.created);
+                    return Ok(());
+                }
+                Err(error) if error == MISSING_PATTERN_REFERENCE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
+            Step::CircularPattern(step) => match self.circular_pattern(&step) {
                 Ok(result) => {
                     for replaced in result.updated {
                         let target = self
@@ -10334,6 +10481,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::New,
+            target: None,
         });
         let part = Part::build(vec![base, mirror]).unwrap();
         assert_eq!(part.bodies.len(), 2);
@@ -10380,6 +10528,7 @@ mod tests {
                 face: plus_x_face,
             },
             operation: MirrorOperation::Join,
+            target: None,
         });
         let part = Part::build(vec![base2, mirror]).unwrap();
         assert_eq!(part.bodies.len(), 1);
@@ -10406,6 +10555,7 @@ mod tests {
                 }),
             },
             operation: MirrorOperation::New,
+            target: None,
         });
         let part = Part::build(vec![b1, b2, mirror]).unwrap();
         assert_eq!(part.bodies.len(), 4);
@@ -10425,6 +10575,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::Join,
+            target: None,
         });
         let err = Part::build(vec![b1, fail]).err().expect("should fail");
         assert!(err.contains("does not touch"), "unexpected error: {err}");
@@ -10459,6 +10610,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::Join,
+            target: None,
         });
         let part = Part::build(vec![plate, lug, mirror]).unwrap();
         assert_eq!(part.bodies.len(), 2);
@@ -10482,6 +10634,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::New,
+            target: None,
         });
         let part = Part::build(vec![base, mirror_new]).unwrap();
         let copy = part.body(2).unwrap();
@@ -10497,6 +10650,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::Join,
+            target: None,
         });
         let part = Part::build(vec![overlapping, mirror_join]).unwrap();
         assert_eq!(part.bodies.len(), 1);
@@ -10517,6 +10671,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::Cut,
+            target: None,
         });
         let cut_part = Part::build(vec![base_cut, mirror_cut]).unwrap();
         assert_eq!(cut_part.bodies.len(), 1);
@@ -10534,6 +10689,7 @@ mod tests {
                 axis: DatumAxis::Yz,
             },
             operation: MirrorOperation::Intersect,
+            target: None,
         });
         let int_part = Part::build(vec![base_int, mirror_int]).unwrap();
         assert_eq!(int_part.bodies.len(), 1);
@@ -10563,6 +10719,7 @@ mod tests {
                     axis: DatumAxis::Yz,
                 },
                 operation: MirrorOperation::Cut,
+                target: Some(1),
             }),
         ])
         .unwrap();
@@ -10582,6 +10739,7 @@ mod tests {
                     axis: DatumAxis::Yz,
                 },
                 operation: MirrorOperation::Cut,
+                target: Some(1),
             }),
         ])
         .err()
@@ -10611,6 +10769,7 @@ mod tests {
             suppression: false,
             suppressed_indices: vec![],
             operation: Operation::New,
+            target: None,
         });
         let part = Part::build(vec![base, pat_1d]).unwrap();
         // Original + 2 copies = 3 bodies total.
@@ -10638,6 +10797,7 @@ mod tests {
             suppression: true,
             suppressed_indices: vec![2 * 1000 + 1], // suppress (i=2, j=1) => (-15, +20)
             operation: Operation::New,
+            target: None,
         });
         let part2 = Part::build(vec![base2, pat_2d]).unwrap();
         assert_eq!(part2.bodies.len(), 5);
@@ -10672,6 +10832,7 @@ mod tests {
             suppression: false,
             suppressed_indices: vec![],
             operation: Operation::Join,
+            target: Some(1),
         });
         let joined = Part::build(vec![brick, pat_join]).unwrap();
         assert_eq!(joined.bodies.len(), 1);
@@ -10681,32 +10842,80 @@ mod tests {
         assert!((joined.body(1).unwrap().solid.volume().unwrap() - 3000.0).abs() < 1e-2);
 
         // Cut patterned pins out of a plate: plate [0..60, 0..20, 0..10], pin [5..10, 5..15, 0..10]
-        // Pattern pin along X spacing=20 qty=3 -> cuts pockets at [25..30] and [45..50] from plate.
-        let plate = new_solid(1, rectangle(0.0, 0.0, 60.0, 20.0), 10.0);
-        let pin = new_solid(2, rectangle(5.0, 5.0, 5.0, 10.0), 10.0);
-        let pat_cut = Step::RectangularPattern(RectangularPatternStep {
-            id: 3,
-            object: PatternObject::Bodies,
-            bodies: vec![2],
-            faces: vec![],
-            axis1: Some(PatternAxis::Global {
-                axis: GlobalAxis::X,
-            }),
-            axis2: None,
-            direction1: pattern_tool::PatternDirection::OneDirection,
-            quantity1: 3,
-            spacing1: 20.0,
-            direction2: pattern_tool::PatternDirection::OneDirection,
-            quantity2: 1,
-            spacing2: 0.0,
-            suppression: false,
-            suppressed_indices: vec![],
-            operation: Operation::Cut,
-        });
-        let cut_part = Part::build(vec![plate, pin, pat_cut]).unwrap();
+        // Pattern pin along X spacing=20 qty=3 -> cuts all 3 pockets at [5..10], [25..30], and [45..50] from plate.
+        let make_plate = || new_solid(1, rectangle(0.0, 0.0, 60.0, 20.0), 10.0);
+        let make_pin = || new_solid(2, rectangle(5.0, 5.0, 5.0, 10.0), 10.0);
+        let run_on_plate = |operation| {
+            Part::build(vec![
+                make_plate(),
+                make_pin(),
+                Step::RectangularPattern(RectangularPatternStep {
+                    id: 3,
+                    object: PatternObject::Bodies,
+                    bodies: vec![2],
+                    faces: vec![],
+                    axis1: Some(PatternAxis::Global {
+                        axis: GlobalAxis::X,
+                    }),
+                    axis2: None,
+                    direction1: pattern_tool::PatternDirection::OneDirection,
+                    quantity1: 3,
+                    spacing1: 20.0,
+                    direction2: pattern_tool::PatternDirection::OneDirection,
+                    quantity2: 1,
+                    spacing2: 0.0,
+                    suppression: false,
+                    suppressed_indices: vec![],
+                    operation,
+                    target: Some(1),
+                }),
+            ])
+            .unwrap()
+        };
+        let cut_part = run_on_plate(Operation::Cut);
         assert_eq!(cut_part.bodies.len(), 2);
-        // Plate volume: 12000 - 2 * 500 = 11000
-        assert!((cut_part.body(1).unwrap().solid.volume().unwrap() - 11000.0).abs() < 1e-1);
+        // Plate volume: 12000 - 3 * 500 = 10500
+        assert!((cut_part.body(1).unwrap().solid.volume().unwrap() - 10500.0).abs() < 1e-1);
+
+        let intersect_part = run_on_plate(Operation::Intersect);
+        // 3 intersected pieces + original pin body (id 2).
+        assert_eq!(intersect_part.bodies.len(), 4);
+        let intersect_vol: f64 = intersect_part
+            .bodies
+            .iter()
+            .filter(|b| b.id != 2)
+            .map(|b| b.solid.volume().unwrap())
+            .sum();
+        assert!((intersect_vol - 1500.0).abs() < 1e-1);
+
+        // Join protruding pins onto the plate: tall pin z=[0..20] adds 500 per pin above the plate.
+        let tall_pin = new_solid(2, rectangle(5.0, 5.0, 5.0, 10.0), 20.0);
+        let join_part = Part::build(vec![
+            make_plate(),
+            tall_pin,
+            Step::RectangularPattern(RectangularPatternStep {
+                id: 3,
+                object: PatternObject::Bodies,
+                bodies: vec![2],
+                faces: vec![],
+                axis1: Some(PatternAxis::Global {
+                    axis: GlobalAxis::X,
+                }),
+                axis2: None,
+                direction1: pattern_tool::PatternDirection::OneDirection,
+                quantity1: 3,
+                spacing1: 20.0,
+                direction2: pattern_tool::PatternDirection::OneDirection,
+                quantity2: 1,
+                spacing2: 0.0,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::Join,
+                target: Some(1),
+            }),
+        ])
+        .unwrap();
+        assert!((join_part.body(1).unwrap().solid.volume().unwrap() - 13500.0).abs() < 1e-1);
     }
 
     #[test]
@@ -10757,6 +10966,7 @@ mod tests {
                 suppression: false,
                 suppressed_indices: vec![],
                 operation: Operation::New,
+                target: None,
             }),
         ])
         .unwrap();
@@ -10860,6 +11070,7 @@ mod tests {
                 suppression: false,
                 suppressed_indices: vec![],
                 operation: Operation::New,
+                target: None,
             }),
         ])
         .unwrap();
@@ -10868,6 +11079,299 @@ mod tests {
             (vol_three_bosses - (vol_one_boss + 2.0 * boss_vol)).abs() < 1.0,
             "expected {}, got {vol_three_bosses}",
             vol_one_boss + 2.0 * boss_vol
+        );
+    }
+
+    #[test]
+    fn circular_pattern_bodies_full_partial_symmetric_and_suppression() {
+        let off_center_box = new_solid(1, rectangle(17.0, -3.0, 6.0, 6.0), 6.0);
+
+        // Full 360° with quantity 4 -> 3 copies at 90°, 180°, 270° around Z.
+        let full = Part::build(vec![
+            off_center_box,
+            Step::CircularPattern(CircularPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                axis: CircularAxis::Global {
+                    axis: GlobalAxis::Z,
+                },
+                distribution: pattern_tool::CircularDistribution::Full,
+                total_angle: 180.0,
+                quantity: 4,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(full.bodies.len(), 4);
+        let b90 = full.body(2).unwrap().solid.body.bounds().unwrap();
+        assert!((b90.0[0] + 3.0).abs() < 1e-2 && (b90.0[1] - 17.0).abs() < 1e-2);
+        let b180 = full
+            .body(split_body_id(2, 2, 1))
+            .unwrap()
+            .solid
+            .body
+            .bounds()
+            .unwrap();
+        assert!((b180.0[0] + 23.0).abs() < 1e-2 && (b180.0[1] + 3.0).abs() < 1e-2);
+
+        // Symmetric 180° with quantity 3 and k=2 suppressed -> only +90° copy remains.
+        let off_center_box2 = new_solid(1, rectangle(17.0, -3.0, 6.0, 6.0), 6.0);
+        let sym = Part::build(vec![
+            off_center_box2,
+            Step::CircularPattern(CircularPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                axis: CircularAxis::Global {
+                    axis: GlobalAxis::Z,
+                },
+                distribution: pattern_tool::CircularDistribution::Symmetric,
+                total_angle: 180.0,
+                quantity: 3,
+                suppression: true,
+                suppressed_indices: vec![2],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(sym.bodies.len(), 2);
+        let kept = sym.body(2).unwrap().solid.body.bounds().unwrap();
+        assert!((kept.0[1] - 17.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn circular_pattern_features_and_cylindrical_axis() {
+        let make_disk = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2::circle(Vec2::new(0.0, 0.0), 30.0),
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        let make_hole = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: Some(FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                }),
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2::circle(Vec2::new(18.0, 0.0), 3.0),
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::Cut,
+                target: Some(1),
+                reverse: false,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        let base_part = Part::build(vec![make_disk(), make_hole()]).unwrap();
+        let vol_one_hole = base_part.body(1).unwrap().solid.volume().unwrap();
+        let disk_cyl_face = base_part
+            .body(1)
+            .unwrap()
+            .face_keys()
+            .into_iter()
+            .flatten()
+            .find(|key| key.feature == 1 && key.role != "start" && key.role != "end")
+            .unwrap();
+        let hole_vol = std::f64::consts::PI * 9.0 * 10.0;
+
+        let patterned = Part::build(vec![
+            make_disk(),
+            make_hole(),
+            Step::CircularPattern(CircularPatternStep {
+                id: 3,
+                object: CircularPatternObject::Features,
+                bodies: vec![],
+                faces: vec![],
+                features: vec![2],
+                axis: CircularAxis::Face {
+                    body: 1,
+                    face: disk_cyl_face,
+                },
+                distribution: pattern_tool::CircularDistribution::Full,
+                total_angle: 180.0,
+                quantity: 4,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        let vol_four_holes = patterned.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (vol_four_holes - (vol_one_hole - 3.0 * hole_vol)).abs() < 2.0,
+            "expected {}, got {vol_four_holes}",
+            vol_one_hole - 3.0 * hole_vol
+        );
+    }
+
+    #[test]
+    fn circular_pattern_boolean_operations_include_origin_on_separate_target() {
+        let make_disk = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2::circle(Vec2::new(0.0, 0.0), 30.0),
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        // A tall pin overlapping the disk (z: 0..10) and protruding above (z: 10..20).
+        let make_pin = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 2,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2::circle(Vec2::new(18.0, 0.0), 3.0),
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 20.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        let base = Part::build(vec![make_disk(), make_pin()]).unwrap();
+        let disk_vol = base.body(1).unwrap().solid.volume().unwrap();
+        let pin_half_vol = std::f64::consts::PI * 9.0 * 10.0;
+
+        let run = |distribution, total_angle, quantity, operation| {
+            Part::build(vec![
+                make_disk(),
+                make_pin(),
+                Step::CircularPattern(CircularPatternStep {
+                    id: 3,
+                    object: CircularPatternObject::Bodies,
+                    bodies: vec![2],
+                    faces: vec![],
+                    features: vec![],
+                    axis: CircularAxis::Global {
+                        axis: GlobalAxis::Z,
+                    },
+                    distribution,
+                    total_angle,
+                    quantity,
+                    suppression: false,
+                    suppressed_indices: vec![],
+                    operation,
+                    target: Some(1),
+                }),
+            ])
+            .unwrap()
+        };
+
+        let full_cut = run(pattern_tool::CircularDistribution::Full, 180.0, 4, Operation::Cut);
+        let full_cut_vol = full_cut.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (full_cut_vol - (disk_vol - 4.0 * pin_half_vol)).abs() < 2.0,
+            "full cut expected {}, got {full_cut_vol}",
+            disk_vol - 4.0 * pin_half_vol
+        );
+
+        let full_join = run(pattern_tool::CircularDistribution::Full, 180.0, 4, Operation::Join);
+        let full_join_vol = full_join.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (full_join_vol - (disk_vol + 4.0 * pin_half_vol)).abs() < 2.0,
+            "full join expected {}, got {full_join_vol}",
+            disk_vol + 4.0 * pin_half_vol
+        );
+
+        let full_intersect = run(
+            pattern_tool::CircularDistribution::Full,
+            180.0,
+            4,
+            Operation::Intersect,
+        );
+        // 4 intersected pieces + original pin body (id 2).
+        assert_eq!(full_intersect.bodies.len(), 5);
+        let intersect_vol: f64 = full_intersect
+            .bodies
+            .iter()
+            .filter(|b| b.id != 2)
+            .map(|b| b.solid.volume().unwrap())
+            .sum();
+        assert!(
+            (intersect_vol - 4.0 * pin_half_vol).abs() < 2.0,
+            "full intersect expected {}, got {intersect_vol}",
+            4.0 * pin_half_vol
+        );
+
+        let partial_360_cut = run(
+            pattern_tool::CircularDistribution::Partial,
+            360.0,
+            4,
+            Operation::Cut,
+        );
+        let partial_360_vol = partial_360_cut.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (partial_360_vol - (disk_vol - 3.0 * pin_half_vol)).abs() < 2.0,
+            "partial 360 cut expected {}, got {partial_360_vol}",
+            disk_vol - 3.0 * pin_half_vol
+        );
+
+        let sym_360_cut = run(
+            pattern_tool::CircularDistribution::Symmetric,
+            360.0,
+            3,
+            Operation::Cut,
+        );
+        let sym_360_vol = sym_360_cut.body(1).unwrap().solid.volume().unwrap();
+        assert!(
+            (sym_360_vol - (disk_vol - 2.0 * pin_half_vol)).abs() < 2.0,
+            "symmetric 360 cut expected {}, got {sym_360_vol}",
+            disk_vol - 2.0 * pin_half_vol
         );
     }
 }

@@ -6,7 +6,7 @@ import { button, element, select } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
+	| 'bodyName' | 'bodyOptions' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
 	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId' | 'show' | 'sketchSession'
@@ -21,6 +21,8 @@ export class MirrorController {
 	private readonly mirrorPickPlane = button('mirror-pick-plane');
 	private readonly mirrorClearPlane = button('mirror-clear-plane');
 	private readonly mirrorOperation = select('mirror-operation');
+	private readonly mirrorTargetRow = element('mirror-target-row');
+	private readonly mirrorTarget = select('mirror-target');
 	private readonly mirrorStatus = element('mirror-preview-status');
 	readonly mirrorButton = button('mirror');
 	readonly missingMirrorPlane = 'The mirror plane face is missing or ambiguous. Select it again.';
@@ -30,6 +32,7 @@ export class MirrorController {
 		bodies: number[];
 		plane?: MirrorPlane;
 		pickingPlane: boolean;
+		target?: number | null;
 	} | undefined;
 
 	private mirrorPreview: {
@@ -68,6 +71,10 @@ export class MirrorController {
 			this.workspace.updateInspector(false);
 		};
 		this.mirrorOperation.onchange = () => this.syncMirror();
+		this.mirrorTarget.onchange = () => {
+			if (this.mirrorEdit) this.mirrorEdit.target = this.mirrorTarget.value ? Number(this.mirrorTarget.value) : null;
+			this.syncMirror();
+		};
 		this.mirrorSettings.onsubmit = event => {
 			event.preventDefault();
 			this.applyMirror();
@@ -85,6 +92,7 @@ export class MirrorController {
 			bodies: feature ? [...feature.bodies] : preselected,
 			plane: feature?.plane,
 			pickingPlane: !feature && preselected.length > 0,
+			target: feature?.target,
 		};
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;
@@ -199,11 +207,22 @@ export class MirrorController {
 		}
 
 		const ready = this.baseReady();
-		const available = new Set(this.workspace.modelBuild.bodies.map(body => body.id));
+		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
+		const available = new Set(candidates);
 		const missingBody = ready && edit.bodies.some(id => !available.has(id));
 		const missingPlane = ready && plane?.kind === 'face' && !this.workspace.hasFace(plane);
 		const operation = this.mirrorOperation.value as MirrorOperation;
-		const canPreview = ready && !missingBody && !missingPlane && edit.bodies.length > 0 && plane !== undefined;
+		const targetRequired = operation !== 'new';
+		const targetCandidates = candidates.filter(id => !edit.bodies.includes(id));
+		const showTarget = targetRequired && targetCandidates.length > 0;
+		this.mirrorTargetRow.hidden = !showTarget;
+		const preferredTarget = edit.target != null && targetCandidates.includes(edit.target)
+			? edit.target : targetCandidates[0];
+		if (showTarget) {
+			this.workspace.bodyOptions(this.mirrorTarget, targetCandidates, preferredTarget, 'Choose a target');
+		}
+		const target = showTarget && this.mirrorTarget.value ? Number(this.mirrorTarget.value) : null;
+		const canPreview = ready && !missingBody && !missingPlane && edit.bodies.length > 0 && plane !== undefined && (!showTarget || target !== null);
 
 		this.syncPreview(canPreview ? {
 			kind: 'mirror',
@@ -211,6 +230,7 @@ export class MirrorController {
 			bodies: edit.bodies,
 			plane,
 			operation,
+			...(target !== null ? { target } : {}),
 		} : undefined);
 
 		this.mirrorPickObjects.textContent = edit.bodies.length === 1

@@ -1,7 +1,7 @@
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
-import { bodyOwner, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, splitBodyIndex, validChamferParameters, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPatternQuantity, validPatternSpacing, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
+import { bodyOwner, computeCircularPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, splitBodyIndex, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPatternQuantity, validPatternSpacing, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
-import { revolutionAngles, type Feature, type Project, type RectangularPatternFeature } from './project';
+import { revolutionAngles, type CircularPatternFeature, type Feature, type Project, type RectangularPatternFeature } from './project';
 
 interface NumericInput {
 	id: string;
@@ -80,6 +80,10 @@ function featureInputs(feature: Feature): NumericInput[] {
 			{ id: 'pattern-quantity-2', assign: value => { feature.quantity2 = Math.round(value); }, min: 1, max: maxPatternQuantity },
 			scalar('pattern-spacing-2', feature, 'spacing2', -maxPatternSpacing, maxPatternSpacing),
 		];
+		case 'circular_pattern': return [
+			{ id: 'circular-pattern-quantity', assign: value => { feature.quantity = Math.round(value); }, min: 2, max: maxPatternQuantity },
+			...(feature.distribution !== 'full' ? [scalar('circular-pattern-angle', feature, 'totalAngle', -360, 360)] : []),
+		];
 		case 'pull': return [scalar('pull-distance', feature, 'distance')];
 		case 'shell': return [
 			...(feature.direction !== 'outside' ? [scalar('shell-inside-thickness', feature, 'insideThickness')] : []),
@@ -148,6 +152,12 @@ function invalidDimensions(feature: Feature): string | undefined {
 				return 'Invalid pattern quantity or spacing.';
 			}
 			break;
+		case 'circular_pattern':
+			if (!validCircularQuantity(feature.quantity)
+				|| (feature.distribution !== 'full' && !validCircularTotalAngle(feature.totalAngle))) {
+				return 'Invalid circular pattern quantity or angle.';
+			}
+			break;
 	}
 }
 
@@ -187,11 +197,31 @@ export function projectDefaultBodyName(
 	seen.add(id);
 	const ownerId = bodyOwner(id);
 	const saved = project.features.find(
-		(feature): feature is RectangularPatternFeature =>
-			feature.kind === 'rectangular_pattern' && feature.id === ownerId,
+		(feature): feature is RectangularPatternFeature | CircularPatternFeature =>
+			(feature.kind === 'rectangular_pattern' || feature.kind === 'circular_pattern') && feature.id === ownerId,
 	);
 	if (!saved) return defaultBodyName(id);
 	const resolved = resolveFeature(saved, parameterValues).feature;
+	if (resolved.kind === 'circular_pattern') {
+		if (resolved.object !== 'bodies' || resolved.operation !== 'new' || !resolved.bodies.length) {
+			return defaultBodyName(id);
+		}
+		const flatIndex = splitBodyIndex(id);
+		const instanceIndex = Math.floor(flatIndex / resolved.bodies.length);
+		const bodyIndex = flatIndex % resolved.bodies.length;
+		const sourceId = resolved.bodies[bodyIndex];
+		const activeInstances = computeCircularPatternInstances({
+			distribution: resolved.distribution,
+			totalAngle: resolved.totalAngle,
+			quantity: resolved.quantity,
+			suppression: resolved.suppression,
+			suppressedIndices: resolved.suppressedIndices,
+		}).filter(item => !item.suppressed);
+		const instance = activeInstances[instanceIndex];
+		if (!instance) return defaultBodyName(id);
+		const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, seen);
+		return `${base}-${instance.copyIndex}`;
+	}
 	if (resolved.kind !== 'rectangular_pattern' || resolved.object !== 'bodies'
 		|| resolved.operation !== 'new' || !resolved.bodies.length) {
 		return defaultBodyName(id);

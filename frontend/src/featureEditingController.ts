@@ -4,7 +4,7 @@ import { button, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyOptions' | 'checkpoint' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
+	| 'bodyOptions' | 'checkpoint' | 'circularPatternToolController' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
@@ -60,6 +60,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'draft') return this.workspace.draftToolController.draftEdit?.feature?.id;
 		if (this.workspace.tool === 'mirror') return this.workspace.mirrorToolController.mirrorEdit?.feature?.id;
 		if (this.workspace.tool === 'pattern') return this.workspace.patternToolController.patternEdit?.feature?.id;
+		if (this.workspace.tool === 'circularPattern') return this.workspace.circularPatternToolController.circularEdit?.feature?.id;
 		if (this.workspace.tool === 'move') return this.workspace.moveToolController.moveEdit?.feature?.id;
 		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
 		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
@@ -82,6 +83,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'draft') return this.workspace.tool === 'draft' && this.workspace.draftToolController.draftEdit?.feature === feature;
 		if (feature.kind === 'mirror') return this.workspace.tool === 'mirror' && this.workspace.mirrorToolController.mirrorEdit?.feature === feature;
 		if (feature.kind === 'rectangular_pattern') return this.workspace.tool === 'pattern' && this.workspace.patternToolController.patternEdit?.feature === feature;
+		if (feature.kind === 'circular_pattern') return this.workspace.tool === 'circularPattern' && this.workspace.circularPatternToolController.circularEdit?.feature === feature;
 		if (feature.kind === 'move') return this.workspace.tool === 'move' && this.workspace.moveToolController.moveEdit?.feature === feature;
 		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
 		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
@@ -122,6 +124,8 @@ export class FeatureEditingController {
 			this.workspace.mirrorToolController.beginMirror(feature);
 		} else if (feature.kind === 'rectangular_pattern') {
 			this.workspace.patternToolController.beginPattern(feature);
+		} else if (feature.kind === 'circular_pattern') {
+			this.workspace.circularPatternToolController.beginCircularPattern(feature);
 		} else if (feature.kind === 'move') {
 			this.workspace.moveToolController.beginMove(feature);
 		} else if (feature.kind === 'remove') {
