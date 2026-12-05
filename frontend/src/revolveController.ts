@@ -353,7 +353,7 @@ export class RevolveController {
 				direction: parameters.direction,
 				angle: Number.isFinite(parameters.angle) ? parameters.angle : 0,
 				angle2: Number.isFinite(parameters.angle2) ? parameters.angle2 : 0,
-				isCut: this.revolveOperation.value === 'cut',
+				operation: this.revolveOperation.value as RevolveOperation,
 				previewBlocked: this.revolvePreviewFailed,
 			});
 		} else {
@@ -409,7 +409,7 @@ export class RevolveController {
 		if (this.workspace.tool !== 'revolve' || data.request !== this.previewRequest || this.workspace.documents.isOpening) return;
 		this.revolvePreviewReady = Boolean(data.mesh);
 		this.revolvePreviewFailed = Boolean(data.failure);
-		this.workspace.view?.setRevolvePreview(data.mesh);
+		this.workspace.view?.setRevolvePreview(data.mesh, this.revolveOperation.value as RevolveOperation);
 		if (this.revolvePreviewFailed) this.syncRevolve();
 		this.updateRevolveButton();
 		if (data.failure) this.workspace.show(data.failure, true);

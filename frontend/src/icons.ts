@@ -40,6 +40,7 @@ import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
 import github from '../../vendor/svg-sketcher/src/assets/icons/github.svg?raw';
 import mirror from '../../vendor/svg-sketcher/src/assets/icons/mirror.svg?raw';
 import open from '../../vendor/svg-sketcher/src/assets/icons/open.svg?raw';
+import rectangularPattern from '../../vendor/svg-sketcher/src/assets/icons/rectangular-pattern.svg?raw';
 import sketch from '../../vendor/svg-sketcher/src/assets/icons/rectangle.svg?raw';
 import redo from '../../vendor/svg-sketcher/src/assets/icons/redo.svg?raw';
 import select from '../../vendor/svg-sketcher/src/assets/icons/select.svg?raw';
@@ -73,6 +74,7 @@ export const mircadIcons = {
 	hole,
 	draft,
 	mirror,
+	rectangularPattern,
 	move,
 	remove,
 	shell,

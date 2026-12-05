@@ -96,7 +96,7 @@ export class ExtrusionController {
 			taperAngle: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.taperAngle) || 0)),
 			taperAngle2: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.extrudeTaper2) || 0)),
 			offset: this.workspace.fieldNumber(this.extrudeOffset) || 0,
-			isCut: this.operation.value === 'cut',
+			operation: this.operation.value as Operation,
 			selectedProfiles,
 			selectedFaces,
 		});

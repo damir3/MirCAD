@@ -1,7 +1,7 @@
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featureSketchIds, hasSketchInputs } from './project';
-import type { Project, DraftFeature, MirrorFeature, MoveFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
+import type { Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -47,6 +47,23 @@ export function moveStep(feature: MoveFeature): MoveStep {
 export function mirrorStep(feature: MirrorFeature): MirrorStep {
 	const { kind, id, bodies, plane, operation } = feature;
 	return { kind, id, bodies, plane, operation };
+}
+
+export function rectangularPatternStep(feature: RectangularPatternFeature): RectangularPatternStep {
+	const {
+		kind, id, object, bodies, faces, axis1, axis2,
+		direction1, quantity1, spacing1,
+		direction2, quantity2, spacing2,
+		suppression, suppressedIndices, operation,
+	} = feature;
+	return {
+		kind, id, object, bodies, faces,
+		...(axis1 ? { axis1 } : {}),
+		...(axis2 ? { axis2 } : {}),
+		direction1, quantity1, spacing1,
+		direction2, quantity2, spacing2,
+		suppression, suppressedIndices, operation,
+	};
 }
 
 function collectWorldSketchCurves(

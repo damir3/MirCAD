@@ -753,17 +753,17 @@
 }
 
 #model-shell .tree-item[data-combine-tool] {
-  --combine-tool-color: var(--cad-green);
+  --combine-tool-color: var(--op-join, var(--cad-green));
   background-color: color-mix(in srgb, var(--combine-tool-color) 19%, transparent);
   border-color: color-mix(in srgb, var(--combine-tool-color) 52%, transparent);
 }
 
 #model-shell .tree-item[data-combine-tool="cut"] {
-  --combine-tool-color: var(--cad-red);
+  --combine-tool-color: var(--op-cut, var(--cad-red));
 }
 
 #model-shell .tree-item[data-combine-tool="intersect"] {
-  --combine-tool-color: #d6aa1d;
+  --combine-tool-color: var(--op-intersect, #e5b312);
 }
 
 .mircad-hint {
@@ -811,6 +811,17 @@
 
 .mircad-profile-picker:has(.mircad-pick-btn[aria-pressed="true"]) {
   border-color: var(--cad-blue);
+}
+
+.mircad-suppression-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mircad-suppression-control .mircad-hint {
+  margin: 0;
+  font-size: 11px;
 }
 
 .mircad-clear-btn {
@@ -1162,6 +1173,10 @@
   stroke: var(--gizmo-cut, var(--cad-red));
 }
 
+.mircad-revolve-gizmo.is-intersect .mircad-revolve-center {
+  stroke: var(--gizmo-intersect, var(--op-intersect));
+}
+
 .mircad-taper-track {
   fill: none;
   stroke: var(--gizmo-track-color, var(--text-muted));
@@ -1192,6 +1207,11 @@
   stroke: var(--gizmo-cut, var(--cad-red));
 }
 
+.mircad-extrude-gizmo.is-intersect .mircad-taper-sweep,
+.mircad-revolve-gizmo.is-intersect .mircad-taper-sweep {
+  stroke: var(--gizmo-intersect, var(--op-intersect));
+}
+
 .mircad-taper-radial {
   stroke: var(--gizmo-accent, var(--cad-blue));
   stroke-width: var(--gizmo-radial-width, 1.25);
@@ -1202,6 +1222,11 @@
 .mircad-extrude-gizmo.is-cut .mircad-taper-radial,
 .mircad-revolve-gizmo.is-cut .mircad-taper-radial {
   stroke: var(--gizmo-cut, var(--cad-red));
+}
+
+.mircad-extrude-gizmo.is-intersect .mircad-taper-radial,
+.mircad-revolve-gizmo.is-intersect .mircad-taper-radial {
+  stroke: var(--gizmo-intersect, var(--op-intersect));
 }
 
 .mircad-taper-tick {
@@ -1231,6 +1256,11 @@
 .mircad-extrude-gizmo.is-cut .mircad-taper-tick.active,
 .mircad-revolve-gizmo.is-cut .mircad-taper-tick.active {
   stroke: var(--gizmo-cut, var(--cad-red));
+}
+
+.mircad-extrude-gizmo.is-intersect .mircad-taper-tick.active,
+.mircad-revolve-gizmo.is-intersect .mircad-taper-tick.active {
+  stroke: var(--gizmo-intersect, var(--op-intersect));
 }
 
 .mircad-taper-handle-hit {
@@ -1266,6 +1296,16 @@
 .mircad-extrude-gizmo.is-cut .mircad-taper-handle.active,
 .mircad-revolve-gizmo.is-cut .mircad-taper-handle.active {
   fill: var(--gizmo-cut-soft, var(--cad-red-soft));
+}
+
+.mircad-extrude-gizmo.is-intersect .mircad-taper-handle,
+.mircad-revolve-gizmo.is-intersect .mircad-taper-handle {
+  stroke: var(--gizmo-intersect, var(--op-intersect));
+}
+
+.mircad-extrude-gizmo.is-intersect .mircad-taper-handle.active,
+.mircad-revolve-gizmo.is-intersect .mircad-taper-handle.active {
+  fill: var(--gizmo-intersect-soft, var(--cad-amber-soft));
 }
 
 .mircad-gizmo-pill rect {

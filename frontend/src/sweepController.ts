@@ -213,7 +213,7 @@ export class SweepController {
 	syncSweep(immediatePreview = false): void {
 		const active = this.workspace.tool === 'sweep' && !this.workspace.documents.isOpening;
 		if (!active) {
-			if ((this.sweepPreviewKey || this.sweepPreviewMesh) && !this.workspace.previewHold) this.workspace.view?.setSweepPreview(undefined, false);
+			if ((this.sweepPreviewKey || this.sweepPreviewMesh) && !this.workspace.previewHold) this.workspace.view?.setSweepPreview(undefined);
 			if (this.sweepSelectionActive) {
 				this.workspace.view?.setSweepSelection([], [], [], [], []);
 				this.sweepSelectionActive = false;
@@ -308,7 +308,7 @@ export class SweepController {
 			window.clearTimeout(this.sweepPreviewTimer);
 			this.sweepPreviewTimer = undefined;
 			this.pendingSweepPreview = undefined;
-			this.workspace.view?.setSweepPreview(undefined, this.sweepOperation.value === 'cut');
+			this.workspace.view?.setSweepPreview(undefined, this.sweepOperation.value as Operation);
 			if (step) {
 				const payload = { request, steps, step };
 				if (this.sweepPreviewInFlight) {
@@ -323,7 +323,7 @@ export class SweepController {
 				}
 			}
 		} else {
-			if (this.sweepPreviewMesh) this.workspace.view?.setSweepPreview(this.sweepPreviewMesh, this.sweepOperation.value === 'cut');
+			if (this.sweepPreviewMesh) this.workspace.view?.setSweepPreview(this.sweepPreviewMesh, this.sweepOperation.value as Operation);
 			if (immediatePreview && this.pendingSweepPreview && !this.sweepPreviewInFlight) {
 				window.clearTimeout(this.sweepPreviewTimer);
 				this.dispatchSweepPreview(this.pendingSweepPreview);
@@ -382,7 +382,7 @@ export class SweepController {
 		if (this.workspace.tool !== 'sweep' || data.request !== this.sweepPreviewRequest || this.workspace.documents.isOpening) return;
 		this.sweepPreviewReady = Boolean(data.mesh);
 		this.sweepPreviewMesh = data.mesh;
-		this.workspace.view?.setSweepPreview(data.mesh, this.sweepOperation.value === 'cut');
+		this.workspace.view?.setSweepPreview(data.mesh, this.sweepOperation.value as Operation);
 		this.updateSweepButton();
 		if (data.failure) this.workspace.show(data.failure, true);
 		else this.workspace.showProfileHint();

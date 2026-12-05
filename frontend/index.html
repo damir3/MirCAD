@@ -66,6 +66,8 @@
                 title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
               <button id="mirror-tool" class="tool-btn" type="button" data-icon="mirror"
                 title="Mirror" aria-label="Mirror" aria-pressed="false" disabled></button>
+              <button id="pattern-tool" class="tool-btn" type="button" data-icon="rectangularPattern"
+                title="Rectangular Pattern" aria-label="Rectangular Pattern" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -866,6 +868,96 @@
               <div class="mircad-inspector-actions">
                 <button id="mirror" class="btn-header primary" type="submit" disabled>Mirror</button>
                 <button id="cancel-mirror" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="pattern-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="rectangularPattern"></span>Rectangular Pattern</h2>
+              <label class="inspector-param-row" for="pattern-object">
+                <span class="inspector-param-label">Object Type</span>
+                <select id="pattern-object" class="mircad-field">
+                  <option value="bodies">Bodies</option>
+                  <option value="faces">Faces</option>
+                  <option value="construction">Construction Geometry</option>
+                </select>
+              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Objects</span>
+                <span class="mircad-profile-picker">
+                  <button id="pattern-pick-objects" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select objects to pattern" aria-pressed="false">Select bodies</button>
+                  <button id="pattern-clear-objects" class="mircad-clear-btn" type="button"
+                    title="Clear objects" aria-label="Clear pattern objects" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Axes</span>
+                <span class="mircad-profile-picker">
+                  <button id="pattern-pick-axes" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-pressed="false">Select axes</button>
+                  <button id="pattern-clear-axes" class="mircad-clear-btn" type="button"
+                    title="Clear axes" aria-label="Clear pattern axes" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="pattern-quantity-1">Quantity 1</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="pattern-quantity-1" class="mircad-field" type="number" min="1" max="100" step="1" data-numeric-step="1" value="3" required>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="pattern-quantity-2">Quantity 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="pattern-quantity-2" class="mircad-field" type="number" min="1" max="100" step="1" data-numeric-step="1" value="3" required>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="pattern-spacing-1">Spacing 1</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="pattern-spacing-1" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="pattern-spacing-2">Spacing 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="pattern-spacing-2" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="pattern-direction-1">
+                <span class="inspector-param-label">Direction 1</span>
+                <select id="pattern-direction-1" class="mircad-field">
+                  <option value="one_direction">One Direction</option>
+                  <option value="symmetric">Symmetric</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="pattern-direction-2">
+                <span class="inspector-param-label">Direction 2</span>
+                <select id="pattern-direction-2" class="mircad-field">
+                  <option value="one_direction">One Direction</option>
+                  <option value="symmetric">Symmetric</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="pattern-suppression">
+                <span class="inspector-param-label">Suppression</span>
+                <span class="mircad-suppression-control">
+                  <input id="pattern-suppression" type="checkbox">
+                  <span id="pattern-suppression-badge" class="mircad-hint" hidden></span>
+                </span>
+              </label>
+              <label id="pattern-operation-row" class="inspector-param-row" for="pattern-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="pattern-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <p id="pattern-preview-status" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
+                <button id="cancel-pattern" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="remove-settings" class="inspector-card" hidden>

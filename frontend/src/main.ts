@@ -29,6 +29,7 @@ import { ShellController } from './shellController';
 import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { MoveController } from './moveController';
+import { RectangularPatternController } from './rectangularPatternController';
 import { CombineController } from './combineController';
 import { SketchSession } from './sketchSession';
 import { ModelBuildCoordinator } from './modelBuildCoordinator';
@@ -42,13 +43,12 @@ import { setupGridToggle } from '../../vendor/svg-sketcher/src/ui/gridToggle';
 import { constructionModes } from './construction';
 import { getTheme, initTheme, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { controlExpression, featureInputIds } from './featureParameters';
+import { controlExpression, featureInputIds, projectBodyName, projectDefaultBodyName } from './featureParameters';
 import { type Expressions } from './parameters';
 import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import type { ModelStep, Point3 } from './modelProtocol';
-import { defaultBodyName } from './modelProtocol';
 import type { Feature } from './project';
 import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
@@ -300,7 +300,8 @@ const sketchFeatureIndex = (id: number | undefined) => findSketchFeatureIndex(do
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : documents.project.features.findIndex(feature => feature.id === id);
 
 const newId = () => Math.max(0, ...documents.project.sketches.map(sketch => sketch.id), ...documents.project.features.map(feature => feature.id), ...documents.project.construction.map(item => item.id)) + 1;
-const bodyName = (id: number) => documents.project.bodyNames?.[id] ?? defaultBodyName(id);
+const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.project, id, documents.parameterValues);
+const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues);
 
 function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'union') return `Union ${index + 1}`;
@@ -311,6 +312,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
+	if (feature.kind === 'rectangular_pattern') return `Rectangular Pattern ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
@@ -383,6 +385,7 @@ const workspace: WorkspaceBindings = {
 	beginNewSketch: (...args) => sketchCommands.beginNewSketch(...args),
 	get bodyMaterials() { return bodyMaterials; },
 	get bodyName() { return bodyName; },
+	get defaultBodyName() { return defaultBodyNameFor; },
 	bodyOptions,
 	canReferenceProfileFeature: (...args) => profiles.canReferenceProfileFeature(...args),
 	checkpoint,
@@ -442,6 +445,7 @@ const workspace: WorkspaceBindings = {
 	normalizeTimelineMarker: (...args) => timeline.normalizeTimelineMarker(...args),
 	get number() { return number; },
 	parametersOpen: () => projectParameters.isOpen,
+	get patternToolController() { return patternToolController; },
 	pickedFace: (...args) => selection.pickedFace(...args),
 	get pickingAxis() { return revolution.pickingAxis; },
 	get pickingSweepPath() { return sweeping.pickingSweepPath; },
@@ -573,6 +577,7 @@ const pullToolController = new PullController(workspace);
 const shellToolController = new ShellController(workspace);
 const draftToolController = new DraftController(workspace);
 const mirrorToolController = new MirrorController(workspace);
+const patternToolController = new RectangularPatternController(workspace);
 const moveToolController = new MoveController(workspace);
 const inspector = new InspectorView({
 	documentActions: [newDocument, open, parametersButton],
@@ -618,6 +623,13 @@ try {
 		moveToolController.pickMoveBody.bind(moveToolController),
 		moveToolController.pickMovePoint.bind(moveToolController),
 		(...args) => workspaceViewport.fit(...args),
+		{
+			spacing: (axis, spacing, commit) => patternToolController.handleSpacingDrag(axis, spacing, commit),
+			toggleSuppression: copyIndex => patternToolController.toggleSuppression(copyIndex),
+			pickFace: pick => patternToolController.pickPatternFace(pick),
+			pickConstruction: id => patternToolController.pickPatternConstruction(id),
+			pickAxis: target => patternToolController.pickPatternAxis(target),
+		},
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -683,6 +695,10 @@ modelWorker.connect(data => {
 		mirrorToolController.receiveMirrorPreview(data);
 		return;
 	}
+	if (data.type === 'pattern-preview') {
+		patternToolController.receivePatternPreview(data);
+		return;
+	}
 	if (data.type === 'fillet-preview') {
 		edgeTools.receiveFilletPreview(data);
 		return;
@@ -741,6 +757,7 @@ modelWorker.connect(data => {
 	extrusion.workerFailed();
 	draftToolController.workerFailed();
 	mirrorToolController.workerFailed();
+	patternToolController.workerFailed();
 	shellToolController.workerFailed();
 	combine.workerFailed();
 	edgeTools.workerFailed();
@@ -792,6 +809,7 @@ bindWorkspaceKeyboard({
 		shell: () => button('cancel-shell').click(),
 		draft: () => button('cancel-draft').click(),
 		mirror: () => mirrorToolController.cancelMirror(),
+		pattern: () => patternToolController.cancelPattern(),
 		remove: () => removeToolController.removeCancel.click(),
 		move: () => moveToolController.cancelPickOrMove(),
 	},
@@ -802,6 +820,7 @@ bindWorkspaceKeyboard({
 		pull: { available: () => !pullToolController.pullButton.disabled, run: () => pullToolController.applyPull() },
 		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
 		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
+		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
 		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
 		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
 		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Scene, Vector3 } from 'three';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
+import { computePatternInstances, perpendicularPatternAxis } from '../frontend/src/modelProtocol';
+import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
+import { PatternGhosts } from '../frontend/src/patternGhosts';
 import { dimensionId } from '../frontend/src/primitives';
 import { emptyProject, FeatureChain, planDeletion, readProject } from '../frontend/src/project';
 import { mircadIcons } from '../frontend/src/icons';
@@ -190,4 +194,134 @@ test('mirror features round-trip through project serialization, track dependenci
 	const deleteMirrorBody = planDeletion(loaded, { kind: 'body', id: 3 }, splitMap);
 	assert.deepEqual([...(deleteMirrorBody?.features ?? [])], [3, 4]);
 	assert.deepEqual([...(deleteMirrorBody?.bodies ?? [])], [3, splitBody]);
+});
+
+test('rectangular pattern computes offsets, serializes, resolves expressions, and plans deletions', () => {
+	assert.ok(mircadIcons.rectangularPattern.includes('<svg'));
+	assert.deepEqual(perpendicularPatternAxis([1, 0, 0]), [0, 1, 0]);
+	assert.deepEqual(perpendicularPatternAxis([0, 1, 0]), [0, 0, 1]);
+	assert.deepEqual(perpendicularPatternAxis([0, 0, 1]), [1, 0, 0]);
+
+	// spacing2 = 0 collapses quantity2 to 1; symmetric order is 0, +s, -s.
+	const instances = computePatternInstances([1, 0, 0], [0, 1, 0], {
+		direction1: 'symmetric', quantity1: 3, spacing1: 15,
+		direction2: 'one_direction', quantity2: 4, spacing2: 0,
+		suppression: true, suppressedIndices: [2000],
+	});
+	assert.equal(instances.length, 2);
+	assert.deepEqual(instances[0], { copyIndex: 1000, i: 1, j: 0, offset: [15, 0, 0], suppressed: false });
+	assert.deepEqual(instances[1], { copyIndex: 2000, i: 2, j: 0, offset: [-15, 0, 0], suppressed: true });
+
+	const project = emptyProject();
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'rectangular_pattern', id: 2, object: 'bodies', bodies: [1], faces: [],
+			axis1: { kind: 'global', axis: 'X' },
+			direction1: 'symmetric', quantity1: 3, spacing1: 20,
+			direction2: 'one_direction', quantity2: 2, spacing2: 15,
+			suppression: true, suppressedIndices: [1001], operation: 'new',
+			expressions: { 'pattern-spacing-1': 'step', 'pattern-quantity-1': 'count' },
+		},
+	);
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 2);
+	const pattern = loaded.features[1];
+	assert.equal(pattern.kind, 'rectangular_pattern');
+	const resolved = resolveFeature(pattern, new Map([['step', 25], ['count', 4]]));
+	assert.equal(resolved.error, undefined);
+	assert.equal(resolved.feature.kind === 'rectangular_pattern' && resolved.feature.spacing1, 25);
+	assert.equal(resolved.feature.kind === 'rectangular_pattern' && resolved.feature.quantity1, 4);
+
+	const splitBody = 2 ** 32 + 2 * 2 ** 20;
+	const chain = new FeatureChain();
+	chain.add(loaded.features[0]);
+	assert.equal(chain.missingInput(loaded.features[1]), undefined);
+	chain.add(loaded.features[1], [splitBody]);
+	assert.ok(chain.bodies.has(2));
+	assert.ok(chain.bodies.has(splitBody));
+
+	const deletion = planDeletion(loaded, { kind: 'body', id: 1 }, new Map([[2, [splitBody]]]));
+	assert.deepEqual([...(deletion?.features ?? [])], [1, 2]);
+	assert.deepEqual([...(deletion?.bodies ?? [])], [1, 2, splitBody]);
+
+	// 2D pattern names new bodies as <source>-n1-n2 (0-based, honoring suppression, expressions, and custom source names).
+	const splitId = (owner: number, index: number) => index === 0 ? owner : 2 ** 32 + owner * 2 ** 20 + index - 1;
+	const params = new Map([['step', 25], ['count', 3]]);
+	// quantity1=3, quantity2=2, suppressedIndices=[1001] -> active instances: (0,1), (1,0), (2,0), (2,1).
+	assert.equal(projectBodyName(loaded, splitId(2, 0), params), 'Body 1-0-1');
+	assert.equal(projectBodyName(loaded, splitId(2, 1), params), 'Body 1-1-0');
+	assert.equal(projectBodyName(loaded, splitId(2, 2), params), 'Body 1-2-0');
+	assert.equal(projectBodyName(loaded, splitId(2, 3), params), 'Body 1-2-1');
+	loaded.bodyNames = { 1: 'Pin' };
+	assert.equal(projectBodyName(loaded, splitId(2, 1), params), 'Pin-1-0');
+
+	// 1D pattern omits the axis whose effective quantity is 1.
+	const oneAxis = emptyProject();
+	oneAxis.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'rectangular_pattern', id: 2, object: 'bodies', bodies: [1], faces: [],
+			direction1: 'one_direction', quantity1: 3, spacing1: 15,
+			direction2: 'one_direction', quantity2: 3, spacing2: 0,
+			suppression: false, suppressedIndices: [], operation: 'new',
+		},
+		{
+			kind: 'rectangular_pattern', id: 3, object: 'bodies', bodies: [1], faces: [],
+			direction1: 'one_direction', quantity1: 1, spacing1: 15,
+			direction2: 'one_direction', quantity2: 3, spacing2: 12,
+			suppression: false, suppressedIndices: [], operation: 'new',
+		},
+	);
+	assert.equal(projectBodyName(oneAxis, splitId(2, 0)), 'Body 1-1');
+	assert.equal(projectBodyName(oneAxis, splitId(2, 1)), 'Body 1-2');
+	assert.equal(projectBodyName(oneAxis, splitId(3, 0)), 'Body 1-1');
+	assert.equal(projectBodyName(oneAxis, splitId(3, 1)), 'Body 1-2');
+});
+
+test('pending pattern copies translate only the selected faces and keep source body geometry alive', () => {
+	const scene = new Scene();
+	const material = new MeshBasicMaterial();
+	const sourceGeometry = new BufferGeometry();
+	const source = (body: number) => body === 1 ? {
+		surface: { geometry: sourceGeometry },
+		mesh: {
+			positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+			indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+		},
+		faceTriangles: new Map([[0, [0]], [1, [3]]]),
+	} : undefined;
+	const faces = new PatternGhosts(scene, {
+		kind: 'pending', faces: [{ body: 1, face: 1 }], offsets: [[5, 0, 0], [0, 10, 0]],
+	}, source, material);
+	const [faceCopies] = scene.children;
+	assert.ok(faceCopies instanceof InstancedMesh);
+	assert.equal(faceCopies.count, 2);
+	assert.deepEqual(Array.from(faceCopies.geometry.getAttribute('position').array), [0, 0, 0, 0, 1, 0, 0, 0, 1]);
+	const matrix = new Matrix4();
+	faceCopies.getMatrixAt(1, matrix);
+	assert.deepEqual(new Vector3().setFromMatrixPosition(matrix).toArray(), [0, 10, 0]);
+	faces.updateVisibility(true, () => false);
+	assert.equal(faceCopies.visible, false);
+	let faceDisposed = false;
+	faceCopies.geometry.addEventListener('dispose', () => { faceDisposed = true; });
+	faces.dispose();
+	assert.equal(faceDisposed, true);
+	assert.equal(scene.children.length, 0);
+
+	const bodies = new PatternGhosts(scene, { kind: 'pending', bodies: [1], offsets: [[5, 0, 0]] }, source, material);
+	const [bodyCopies] = scene.children;
+	assert.ok(bodyCopies instanceof InstancedMesh);
+	assert.equal(bodyCopies.geometry, sourceGeometry);
+	let sourceDisposed = false;
+	sourceGeometry.addEventListener('dispose', () => { sourceDisposed = true; });
+	bodies.dispose();
+	assert.equal(sourceDisposed, false);
+	assert.equal(scene.children.length, 0);
 });

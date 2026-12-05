@@ -17,7 +17,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'construction' | 'currentId' | 'currentUnion' | 'deleteProjectItems' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName'
 	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell'
-	| 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'primitives' | 'pullToolController'
+	| 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'patternToolController' | 'primitives' | 'pullToolController'
 	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'sceneSelection' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedFeatureId' | 'selectedSketch' | 'setTimelineMarkerCount' | 'shellToolController'
 	| 'sidebarTreePane' | 'sketchSession' | 'sweeping' | 'timelineActiveCount' | 'toggleFeatureSuppression'
@@ -114,7 +114,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
+		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'rectangularPattern' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -250,6 +250,10 @@ export class ProjectTreeController {
 		this.workspace.updateUnion();
 		this.workspace.combine.sync();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
+		for (const body of this.workspace.modelBuild.bodies) {
+			const label = this.bodyTree.querySelector<HTMLElement>(`[data-body="${body.id}"] .tree-name`);
+			if (label) label.textContent = this.workspace.bodyName(body.id);
+		}
 		this.workspace.documents.project.features.forEach(feature => {
 			if ((feature.kind !== 'union' && feature.kind !== 'combine') || feature.target !== bodyId) return;
 			if (feature.suppressed || this.workspace.modelBuild.blockedFeatures.has(feature.id)) return;
@@ -835,7 +839,7 @@ export class ProjectTreeController {
 			const selected = this.featureSelected(saved);
 			const blocked = this.workspace.modelBuild.blockedFeatures.get(feature.id)
 				?? (this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id)
-					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
+					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'rectangular_pattern' ? this.workspace.patternToolController.missingPatternReference : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
 					: undefined);
 			const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 			let entry: { item: HTMLDivElement; main: HTMLButtonElement };
@@ -859,6 +863,12 @@ export class ProjectTreeController {
 					: 'New Body';
 				const detail = `${planeLabel} · ${opLabel}`;
 				entry = this.treeItem(label, 'mirror', selected, status ?? detail);
+				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
+			} else if (feature.kind === 'rectangular_pattern') {
+				const q1 = Math.abs(feature.spacing1) < 1e-9 ? 1 : feature.quantity1;
+				const q2 = Math.abs(feature.spacing2) < 1e-9 ? 1 : feature.quantity2;
+				const detail = q2 > 1 ? `${q1}×${q2}` : `${q1}`;
+				entry = this.treeItem(label, 'rectangularPattern', selected, status ?? detail);
 				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
 			} else if (feature.kind === 'move') {
 				const dist = Math.hypot(...feature.translation);

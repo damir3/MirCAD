@@ -154,7 +154,9 @@ export class WorkspaceViewport {
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 					: feature.kind === 'mirror'
 						? (feature.operation === 'new' ? [feature.id] : feature.bodies)
-						: feature.kind === 'remove' ? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
+						: feature.kind === 'rectangular_pattern'
+							? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
+							: feature.kind === 'remove' ? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
 					: [feature.target ?? feature.id]);
 		for (const id of this.model.splitBodiesByFeature.get(feature.id) ?? []) results.add(id);
 		const stepIndex = this.model.builtSteps.findIndex(step => step.id === feature.id);

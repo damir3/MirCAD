@@ -6,11 +6,11 @@ import {
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { cameraDirectionFrom, worldPerPixelAt, type ViewportCamera } from './camera';
-import type { Point3, SketchPlane } from './modelProtocol';
+import type { Operation, Point3, SketchPlane } from './modelProtocol';
 import { revolutionAngles, type RevolveDirection } from './project';
 import type { Profile } from './sketchProtocol';
 import { loopToPoints2D, profilesCentroid2D } from './extrudeGizmo';
-import { resolveColor, VIEWPORT_STYLES } from './styles';
+import { operationColor, resolveColor, VIEWPORT_STYLES } from './styles';
 
 export const REVOLVE_TICK_ANGLES = [
 	0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180,
@@ -34,7 +34,7 @@ export interface RevolveGizmoState {
 	direction: RevolveDirection;
 	angle: number;
 	angle2: number;
-	isCut: boolean;
+	operation: Operation;
 	previewBlocked?: boolean;
 }
 
@@ -347,7 +347,7 @@ export function createRevolveGizmo(
 	let previewSignature = '';
 	let currentRadius3D = 1;
 	let previewHeld = false;
-	let heldIsCut = false;
+	let heldOperation: Operation = 'new';
 	const hoveredSide: Record<1 | 2, boolean> = { 1: false, 2: false };
 
 	// Instant 60 FPS 3D Revolve Preview mesh (fill + feature edges, matching extrudeGizmo)
@@ -431,15 +431,15 @@ export function createRevolveGizmo(
 	const tempVec = new Vector3();
 
 	function applyPreviewColors(theme: Theme): void {
-		const isCut = previewHeld ? heldIsCut : Boolean(state?.isCut);
-		if (previewHeld && !isCut) {
+		const operation = previewHeld ? heldOperation : state?.operation;
+		if (previewHeld && operation !== 'cut' && operation !== 'intersect') {
 			previewFillMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 			previewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 			previewEdgeMaterial.opacity = VIEWPORT_STYLES.body.edges.opacity;
 			return;
 		}
 		const style = VIEWPORT_STYLES.previews.revolve;
-		const color = resolveColor(isCut ? style.cutColor : style.color, theme);
+		const color = resolveColor(operationColor(operation, style.color), theme);
 		previewFillMaterial.color.set(color);
 		previewEdgeMaterial.color.set(color);
 		previewEdgeMaterial.opacity = style.edgeOpacity;
@@ -780,7 +780,8 @@ export function createRevolveGizmo(
 			}
 		}
 
-		svg.classList.toggle('is-cut', state.isCut);
+		svg.classList.toggle('is-cut', state.operation === 'cut');
+		svg.classList.toggle('is-intersect', state.operation === 'intersect');
 		svg.style.display = '';
 	}
 
@@ -1032,7 +1033,7 @@ export function createRevolveGizmo(
 	function holdPreview(): void {
 		if (!previewGroup.visible) return;
 		previewHeld = true;
-		heldIsCut = Boolean(state?.isCut);
+		heldOperation = state?.operation ?? 'new';
 		if (currentTheme) applyPreviewColors(currentTheme);
 	}
 

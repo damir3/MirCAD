@@ -6,9 +6,9 @@ import {
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import type { ViewportCamera } from './camera';
-import type { BodyPick, ExtrudeDirection, SketchPlane } from './modelProtocol';
+import type { BodyPick, ExtrudeDirection, Operation, SketchPlane } from './modelProtocol';
 import type { Coordinates, Loop, Profile } from './sketchProtocol';
-import { resolveColor, VIEWPORT_STYLES } from './styles';
+import { operationColor, resolveColor, VIEWPORT_STYLES } from './styles';
 import type { TransformGizmoState } from './transformGizmo';
 
 export const TAPER_SNAP_ANGLES = [-75, -60, -45, -30, -22.5, -15, 0, 15, 22.5, 30, 45, 60, 75] as const;
@@ -26,7 +26,7 @@ export interface ExtrudeGizmoState {
 	taperAngle: number;
 	taperAngle2: number;
 	offset: number;
-	isCut: boolean;
+	operation: Operation;
 	selectedProfiles: readonly { sketchId: number; regionIndex: number }[];
 	selectedFaces: readonly BodyPick[];
 }
@@ -391,7 +391,7 @@ export function createExtrudeGizmo(
 	const normal3D = new Vector3(0, 0, 1);
 	let taperDrag: { side: ExtrudeSide; pointerId: number; target: SVGElement } | undefined;
 	let previewHeld = false;
-	let heldIsCut = false;
+	let heldOperation: Operation = 'new';
 
 	// 3D Preview mesh
 	const previewFillMaterial = new MeshPhysicalMaterial({
@@ -440,15 +440,15 @@ export function createExtrudeGizmo(
 	}
 
 	function applyPreviewColors(theme: Theme): void {
-		const isCut = previewHeld ? heldIsCut : Boolean(state?.isCut);
-		if (previewHeld && !isCut) {
+		const operation = previewHeld ? heldOperation : state?.operation;
+		if (previewHeld && operation !== 'cut' && operation !== 'intersect') {
 			previewFillMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 			previewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 			previewEdgeMaterial.opacity = VIEWPORT_STYLES.body.edges.opacity;
 			return;
 		}
 		const previewStyle = VIEWPORT_STYLES.previews.extrude;
-		const previewColor = resolveColor(isCut ? previewStyle.cutColor : previewStyle.color, theme);
+		const previewColor = resolveColor(operationColor(operation, previewStyle.color), theme);
 		previewFillMaterial.color.set(previewColor);
 		previewEdgeMaterial.color.set(previewColor);
 		previewEdgeMaterial.opacity = previewStyle.edgeOpacity;
@@ -659,7 +659,8 @@ export function createExtrudeGizmo(
 		const up = first && second && first.y > second.y ? 1 : -1;
 		taper1.render(first, up);
 		taper2.render(second, -up);
-		svg.classList.toggle('is-cut', state.isCut);
+		svg.classList.toggle('is-cut', state.operation === 'cut');
+		svg.classList.toggle('is-intersect', state.operation === 'intersect');
 	}
 
 	function distanceHandle(side: ExtrudeSide): TransformGizmoState | undefined {
@@ -676,7 +677,7 @@ export function createExtrudeGizmo(
 			translatePlanes: [],
 			rotateAxes: [],
 			axisLabels: ['', '', state.direction === 'two' ? `${side} ·` : ''],
-			axisColors: { z: state.isCut ? VIEWPORT_STYLES.gizmos.arrow.cutColor : VIEWPORT_STYLES.gizmos.arrow.color },
+			axisColors: { z: operationColor(state.operation, VIEWPORT_STYLES.gizmos.arrow.color) },
 			flipNegativeAxes: side === 1,
 			arrowAnchor: 'tail',
 		};
@@ -713,7 +714,7 @@ export function createExtrudeGizmo(
 	function holdPreview(): void {
 		if (!previewGroup.visible) return;
 		previewHeld = true;
-		heldIsCut = Boolean(state?.isCut);
+		heldOperation = state?.operation ?? 'new';
 		if (currentTheme) applyPreviewColors(currentTheme);
 	}
 

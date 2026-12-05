@@ -1,9 +1,8 @@
-import { defaultBodyName } from './modelProtocol';
 import type { DeletionPlan, ProjectItem } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'sketchVisibilityOverrides' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'chooseSketch' | 'construction' | 'currentSketch' | 'defaultFeatureName'
+	| 'sketchVisibilityOverrides' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'chooseSketch' | 'construction' | 'currentSketch' | 'defaultBodyName' | 'defaultFeatureName'
 	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'show'
 	| 'sidebarTreePane' | 'sketchSession' | 'timeline' | 'updateHistoryButtons' | 'visibility'
 >;
@@ -50,7 +49,7 @@ export class ProjectCommands {
 		}
 		if (!this.workspace.modelBuild.bodies.some(body => body.id === target.id) || next === this.workspace.bodyName(target.id)) return;
 		const before = this.workspace.checkpoint();
-		if (next === defaultBodyName(target.id)) {
+		if (next === this.workspace.defaultBodyName(target.id)) {
 			if (this.workspace.documents.project.bodyNames) {
 				delete this.workspace.documents.project.bodyNames[target.id];
 				if (!Object.keys(this.workspace.documents.project.bodyNames).length) delete this.workspace.documents.project.bodyNames;

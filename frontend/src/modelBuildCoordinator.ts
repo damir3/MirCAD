@@ -161,9 +161,9 @@ export class ModelBuildCoordinator {
 			if (!data.failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
 				this.display.syncSketchVisibility(this.steps);
 			}
-			this.display.refresh();
 			this.display.releasePreview();
 			this.display.showBodies(data.bodies);
+			this.display.refresh();
 			this.display.refreshConstruction();
 			if (!rolledBack) {
 				this.showBuildTime();

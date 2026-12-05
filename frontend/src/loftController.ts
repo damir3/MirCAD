@@ -231,7 +231,7 @@ export class LoftController {
 	syncLoft(immediatePreview = false): void {
 		const active = this.workspace.tool === 'loft' && !this.workspace.documents.isOpening;
 		if (!active) {
-			if ((this.loftPreviewKey || this.loftPreviewMesh) && !this.workspace.previewHold) this.workspace.view?.setLoftPreview(undefined, false);
+			if ((this.loftPreviewKey || this.loftPreviewMesh) && !this.workspace.previewHold) this.workspace.view?.setLoftPreview(undefined);
 			if (this.loftSelectionActive) {
 				this.workspace.view?.setLoftSelection([], []);
 				this.loftSelectionActive = false;
@@ -304,7 +304,7 @@ export class LoftController {
 			window.clearTimeout(this.loftPreviewTimer);
 			this.loftPreviewTimer = undefined;
 			this.pendingLoftPreview = undefined;
-			this.workspace.view?.setLoftPreview(undefined, this.loftOperation.value === 'cut');
+			this.workspace.view?.setLoftPreview(undefined, this.loftOperation.value as RevolveOperation);
 			if (step) {
 				const payload = { request, steps, step };
 				if (this.loftPreviewInFlight) {
@@ -319,7 +319,7 @@ export class LoftController {
 				}
 			}
 		} else {
-			if (this.loftPreviewMesh) this.workspace.view?.setLoftPreview(this.loftPreviewMesh, this.loftOperation.value === 'cut');
+			if (this.loftPreviewMesh) this.workspace.view?.setLoftPreview(this.loftPreviewMesh, this.loftOperation.value as RevolveOperation);
 			if (immediatePreview && this.pendingLoftPreview && !this.loftPreviewInFlight) {
 				window.clearTimeout(this.loftPreviewTimer);
 				this.dispatchLoftPreview(this.pendingLoftPreview);
@@ -368,7 +368,7 @@ export class LoftController {
 		if (this.workspace.tool !== 'loft' || data.request !== this.loftPreviewRequest || this.workspace.documents.isOpening) return;
 		this.loftPreviewReady = Boolean(data.mesh);
 		this.loftPreviewMesh = data.mesh;
-		this.workspace.view?.setLoftPreview(data.mesh, this.loftOperation.value === 'cut');
+		this.workspace.view?.setLoftPreview(data.mesh, this.loftOperation.value as RevolveOperation);
 		this.updateLoftButton();
 		if (data.failure) this.workspace.show(data.failure, true);
 		else this.workspace.showProfileHint();

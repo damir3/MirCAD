@@ -18,6 +18,11 @@ export function splitBodyOwner(id: number): number | undefined {
 	return owner > 0 && owner < splitBodyBase ? owner : undefined;
 }
 
+export function splitBodyIndex(id: number): number {
+	const owner = splitBodyOwner(id);
+	return owner === undefined ? 0 : (id - splitBodyBase) % splitBodyStride + 1;
+}
+
 export function bodyOwner(id: number): number {
 	return splitBodyOwner(id) ?? id;
 }
@@ -179,6 +184,117 @@ export interface MirrorStep {
 export interface MirrorPreviewBody {
 	id: number;
 	mesh: ModelMesh;
+}
+
+export type PatternObject = 'bodies' | 'faces';
+export type PatternObjectType = PatternObject | 'construction';
+export type PatternDirection = 'one_direction' | 'symmetric';
+export type GlobalAxis = 'X' | 'Y' | 'Z';
+
+export type PatternAxis =
+	| { kind: 'global'; axis: GlobalAxis }
+	| ({ kind: 'edge' } & EdgePick)
+	| { kind: 'direction'; direction: Point3; name?: string };
+
+export interface RectangularPatternStep {
+	kind: 'rectangular_pattern';
+	id: number;
+	object: PatternObject;
+	bodies: number[];
+	faces: FacePick[];
+	axis1?: PatternAxis;
+	axis2?: PatternAxis;
+	direction1: PatternDirection;
+	quantity1: number;
+	spacing1: number;
+	direction2: PatternDirection;
+	quantity2: number;
+	spacing2: number;
+	suppression: boolean;
+	suppressedIndices: number[];
+	operation: Operation;
+}
+
+export const maxPatternQuantity = 100;
+export const maxPatternSpacing = 1e6;
+
+export function validPatternQuantity(value: number): boolean {
+	return Number.isInteger(value) && value >= 1 && value <= maxPatternQuantity;
+}
+
+export function validPatternSpacing(value: number): boolean {
+	return Number.isFinite(value) && Math.abs(value) <= maxPatternSpacing;
+}
+
+export function computePatternAxisOffset(index: number, spacing: number, direction: PatternDirection): number {
+	if (index === 0) return 0;
+	if (direction === 'one_direction') return index * spacing;
+	return index % 2 === 1 ? Math.ceil(index / 2) * spacing : -(index / 2) * spacing;
+}
+
+export function globalAxisDirection(axis: GlobalAxis): Point3 {
+	return axis === 'X' ? [1, 0, 0] : axis === 'Y' ? [0, 1, 0] : [0, 0, 1];
+}
+
+export function perpendicularPatternAxis(u1: Point3): Point3 {
+	const [x, y, z] = u1;
+	if (Math.abs(x) > 1 - 1e-6) return [0, 1, 0];
+	if (Math.abs(y) > 1 - 1e-6) return [0, 0, 1];
+	if (Math.abs(z) > 1 - 1e-6) return [1, 0, 0];
+	const [rx, ry, rz] = Math.abs(z) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+	const cx = ry * z - rz * y;
+	const cy = rz * x - rx * z;
+	const cz = rx * y - ry * x;
+	const len = Math.hypot(cx, cy, cz);
+	return len > 1e-12 ? [cx / len, cy / len, cz / len] : [0, 1, 0];
+}
+
+export interface PatternInstance {
+	copyIndex: number;
+	i: number;
+	j: number;
+	offset: Point3;
+	suppressed: boolean;
+}
+
+export function computePatternInstances(
+	u1: Point3,
+	u2: Point3,
+	params: {
+		direction1: PatternDirection;
+		quantity1: number;
+		spacing1: number;
+		direction2: PatternDirection;
+		quantity2: number;
+		spacing2: number;
+		suppression: boolean;
+		suppressedIndices: readonly number[];
+	},
+): PatternInstance[] {
+	const q1 = Math.abs(params.spacing1) < 1e-9 ? 1 : Math.max(1, Math.min(maxPatternQuantity, Math.floor(params.quantity1)));
+	const q2 = Math.abs(params.spacing2) < 1e-9 ? 1 : Math.max(1, Math.min(maxPatternQuantity, Math.floor(params.quantity2)));
+	const suppressed = params.suppression ? new Set(params.suppressedIndices) : undefined;
+	const instances: PatternInstance[] = [];
+	for (let i = 0; i < q1; i++) {
+		for (let j = 0; j < q2; j++) {
+			if (i === 0 && j === 0) continue;
+			const copyIndex = i * 1000 + j;
+			const o1 = computePatternAxisOffset(i, params.spacing1, params.direction1);
+			const o2 = computePatternAxisOffset(j, params.spacing2, params.direction2);
+			instances.push({
+				copyIndex,
+				i,
+				j,
+				offset: [
+					u1[0] * o1 + u2[0] * o2,
+					u1[1] * o1 + u2[1] * o2,
+					u1[2] * o1 + u2[2] * o2,
+				],
+				suppressed: Boolean(suppressed?.has(copyIndex)),
+			});
+		}
+	}
+	return instances;
 }
 
 export interface MoveStep {
@@ -423,6 +539,7 @@ export type ModelStep =
 	| DraftStep
 	| MoveStep
 	| MirrorStep
+	| RectangularPatternStep
 	| RemoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -698,6 +815,7 @@ export type ModelRequest =
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
+	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
@@ -728,6 +846,7 @@ export type ModelResult =
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
+	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }

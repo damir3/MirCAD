@@ -17,6 +17,7 @@ import type { ShellController } from './shellController';
 import type { DraftController } from './draftController';
 import type { MirrorController } from './mirrorController';
 import type { MoveController } from './moveController';
+import type { RectangularPatternController } from './rectangularPatternController';
 import type { CombineController } from './combineController';
 import type { SketchSession } from './sketchSession';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
@@ -42,6 +43,7 @@ export interface WorkspaceBindings {
 	readonly beginNewSketch: (sketch?: SketchFeature) => void;
 	readonly bodyMaterials: BodyMaterialController;
 	readonly bodyName: (id: number) => string;
+	readonly defaultBodyName: (id: number) => string;
 	readonly bodyOptions: (control: HTMLSelectElement, ids: number[], selected: number | null | undefined, prompt: string) => void;
 	readonly canReferenceProfileFeature: (featureId: number) => boolean;
 	readonly checkpoint: () => HistoryEntry;
@@ -98,6 +100,7 @@ export interface WorkspaceBindings {
 	readonly normalizeTimelineMarker: () => void;
 	readonly number: Intl.NumberFormat;
 	readonly parametersOpen: () => boolean;
+	readonly patternToolController: RectangularPatternController;
 	readonly pickedFace: () => FaceKey | undefined;
 	readonly pickingAxis: boolean;
 	readonly pickingSweepPath: boolean;
@@ -177,7 +180,7 @@ export interface WorkspaceBindings {
 	readonly timeline: TimelineController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

@@ -1,5 +1,5 @@
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import type { DatumAxis } from './modelProtocol';
+import type { DatumAxis, GlobalAxis, Operation } from './modelProtocol';
 
 export type ColorValue = string | ((theme: Theme) => string);
 
@@ -28,6 +28,15 @@ export function resolveNumber(spec: ThemedNumber, theme: Theme): number {
 		: spec;
 }
 
+const OPERATION_COLORS = {
+	default: (t: Theme) => t.canvas.primary,
+	join: (t: Theme) => t.ui['cad-green'],
+	cut: (t: Theme) => t.ui['cad-red'],
+	cutSoft: (t: Theme) => t.ui['cad-red-soft'],
+	intersect: { light: '#e5b312', dark: '#ffd52e' },
+	intersectSoft: (t: Theme) => t.ui['cad-amber-soft'],
+} as const satisfies Record<string, ThemedColor>;
+
 /**
  * Centralized 3D rendering colors, opacities, and styles for MirCAD.
  *
@@ -37,6 +46,8 @@ export function resolveNumber(spec: ThemedNumber, theme: Theme): number {
  *  - a function of the active theme (`(theme) => theme.canvas.primary`).
  */
 export const VIEWPORT_STYLES = {
+	operations: OPERATION_COLORS,
+
 	fallbackLights: {
 		directional: {
 			color: '#ffffff',
@@ -198,6 +209,33 @@ export const VIEWPORT_STYLES = {
 		},
 	},
 
+	originAxes: {
+		sizePx: 200,
+		renderOrder: 22,
+		colors: {
+			X: (t: Theme) => t.ui['cad-red'],
+			Y: (t: Theme) => t.ui['cad-green'],
+			Z: (t: Theme) => t.ui['cad-blue'],
+		} satisfies Record<GlobalAxis, ThemedColor>,
+		linewidth: {
+			idle: 2.5,
+			hover: 4,
+			selected: 4.5,
+		},
+		opacity: {
+			idle: 0.82,
+			hover: 1,
+			selected: 1,
+		},
+		label: {
+			opacity: {
+				idle: 0.88,
+				hover: 1,
+				selected: 1,
+			},
+		},
+	},
+
 	renderOrder: {
 		faceOverlay: 1,
 		bodyEdges: 2,
@@ -221,26 +259,26 @@ export const VIEWPORT_STYLES = {
 
 	previews: {
 		extrude: {
-			color: (t: Theme) => t.canvas.primary,
-			cutColor: (t: Theme) => t.ui['cad-red'],
+			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
 			edgeThresholdAngle: 24,
 		},
 		revolve: {
-			color: (t: Theme) => t.canvas.primary,
-			cutColor: (t: Theme) => t.ui['cad-red'],
+			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
 			edgeThresholdAngle: 24,
 		},
 		loft: {
-			color: (t: Theme) => t.canvas.primary,
-			cutColor: (t: Theme) => t.ui['cad-red'],
+			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
 		},
 		sweep: {
-			color: (t: Theme) => t.canvas.primary,
-			cutColor: (t: Theme) => t.ui['cad-red'],
+			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
+		},
+		patternPending: {
+			color: (t: Theme) => t.ui['cad-blue'],
+			opacity: 0.35,
 		},
 		edgeTool: {
 			/** Boundary edge style for active Fillet and Chamfer previews. */
@@ -252,8 +290,9 @@ export const VIEWPORT_STYLES = {
 
 	gizmos: {
 		arrow: {
-			color: (t: Theme) => t.canvas.primary,
-			cutColor: (t: Theme) => t.ui['cad-red'],
+			color: OPERATION_COLORS.default,
+			cutColor: OPERATION_COLORS.cut,
+			intersectColor: OPERATION_COLORS.intersect,
 			activeColor: (t: Theme) => t.canvas.selected,
 			outlineColor: { light: '#000000', dark: '#ffffff' },
 			outlineWidthPx: 1,
@@ -300,8 +339,10 @@ export const VIEWPORT_STYLES = {
 		svg: {
 			accentColor: (t: Theme) => t.ui['cad-blue'],
 			accentSoftColor: (t: Theme) => t.ui['cad-blue-soft'],
-			cutColor: (t: Theme) => t.ui['cad-red'],
-			cutSoftColor: (t: Theme) => t.ui['cad-red-soft'],
+			cutColor: OPERATION_COLORS.cut,
+			cutSoftColor: OPERATION_COLORS.cutSoft,
+			intersectColor: OPERATION_COLORS.intersect,
+			intersectSoftColor: OPERATION_COLORS.intersectSoft,
 			trackColor: (t: Theme) => t.ui['text-muted'],
 			trackWidth: 1.5,
 			trackOpacity: 0.7,
@@ -339,8 +380,18 @@ export const VIEWPORT_STYLES = {
 	},
 } as const;
 
+export function operationColor(
+	operation: Operation | undefined,
+	fallback: ThemedColor = VIEWPORT_STYLES.operations.default,
+): ThemedColor {
+	if (operation === 'cut') return VIEWPORT_STYLES.operations.cut;
+	if (operation === 'intersect') return VIEWPORT_STYLES.operations.intersect;
+	return fallback;
+}
+
 export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
 	const { axisOverlay, svg } = VIEWPORT_STYLES.gizmos;
+	const { operations } = VIEWPORT_STYLES;
 	const vars: Record<string, string> = {
 		'--gizmo-axis-stroke': resolveColor(axisOverlay.stroke, theme),
 		'--gizmo-axis-width': String(axisOverlay.strokeWidth),
@@ -349,6 +400,8 @@ export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
 		'--gizmo-accent-soft': resolveColor(svg.accentSoftColor, theme),
 		'--gizmo-cut': resolveColor(svg.cutColor, theme),
 		'--gizmo-cut-soft': resolveColor(svg.cutSoftColor, theme),
+		'--gizmo-intersect': resolveColor(svg.intersectColor, theme),
+		'--gizmo-intersect-soft': resolveColor(svg.intersectSoftColor, theme),
 		'--gizmo-track-color': resolveColor(svg.trackColor, theme),
 		'--gizmo-track-width': String(svg.trackWidth),
 		'--gizmo-track-opacity': String(svg.trackOpacity),
@@ -385,5 +438,11 @@ export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
 	};
 	for (const [key, value] of Object.entries(vars)) {
 		host.style.setProperty(key, value);
+	}
+	const root = host.ownerDocument?.documentElement;
+	if (root) {
+		root.style.setProperty('--op-join', resolveColor(operations.join, theme));
+		root.style.setProperty('--op-cut', resolveColor(operations.cut, theme));
+		root.style.setProperty('--op-intersect', resolveColor(operations.intersect, theme));
 	}
 }

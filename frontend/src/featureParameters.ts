@@ -1,7 +1,7 @@
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
-import { hasMoveMotion, validChamferParameters, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
+import { bodyOwner, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, splitBodyIndex, validChamferParameters, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPatternQuantity, validPatternSpacing, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
-import { revolutionAngles, type Feature } from './project';
+import { revolutionAngles, type Feature, type Project, type RectangularPatternFeature } from './project';
 
 interface NumericInput {
 	id: string;
@@ -74,6 +74,12 @@ function featureInputs(feature: Feature): NumericInput[] {
 			}
 		}
 		case 'draft': return [scalar('draft-angle', feature, 'angle')];
+		case 'rectangular_pattern': return [
+			{ id: 'pattern-quantity-1', assign: value => { feature.quantity1 = Math.round(value); }, min: 1, max: maxPatternQuantity },
+			scalar('pattern-spacing-1', feature, 'spacing1', -maxPatternSpacing, maxPatternSpacing),
+			{ id: 'pattern-quantity-2', assign: value => { feature.quantity2 = Math.round(value); }, min: 1, max: maxPatternQuantity },
+			scalar('pattern-spacing-2', feature, 'spacing2', -maxPatternSpacing, maxPatternSpacing),
+		];
 		case 'pull': return [scalar('pull-distance', feature, 'distance')];
 		case 'shell': return [
 			...(feature.direction !== 'outside' ? [scalar('shell-inside-thickness', feature, 'insideThickness')] : []),
@@ -136,6 +142,12 @@ function invalidDimensions(feature: Feature): string | undefined {
 			if (!validMoveVector(feature.translation, 1e6) || !validMoveVector(feature.rotation, 36_000)
 				|| !hasMoveMotion(feature.translation, feature.rotation)) return 'Invalid move transform.';
 			break;
+		case 'rectangular_pattern':
+			if (!validPatternQuantity(feature.quantity1) || !validPatternQuantity(feature.quantity2)
+				|| !validPatternSpacing(feature.spacing1) || !validPatternSpacing(feature.spacing2)) {
+				return 'Invalid pattern quantity or spacing.';
+			}
+			break;
 	}
 }
 
@@ -155,12 +167,66 @@ export function resolveFeature(feature: Feature, values: ReadonlyMap<string, num
 		try {
 			field.assign(validateNumber(numericValue(expression, values), field.min, field.max));
 		} catch (error) {
-			const label = document.getElementById(field.id)?.closest('.inspector-param-row')?.querySelector('.inspector-param-label')?.textContent ?? field.id;
+			const label = (typeof document !== 'undefined'
+				? document.getElementById(field.id)?.closest('.inspector-param-row')?.querySelector('.inspector-param-label')?.textContent
+				: undefined) ?? field.id;
 			return { feature, error: `${label} (${expression}): ${errorMessage(error)}` };
 		}
 	}
 	const error = invalidDimensions(resolved);
 	return error ? { feature, error } : { feature: resolved };
+}
+
+export function projectDefaultBodyName(
+	project: Project,
+	id: number,
+	parameterValues: ReadonlyMap<string, number> = new Map(),
+	seen = new Set<number>(),
+): string {
+	if (seen.has(id)) return defaultBodyName(id);
+	seen.add(id);
+	const ownerId = bodyOwner(id);
+	const saved = project.features.find(
+		(feature): feature is RectangularPatternFeature =>
+			feature.kind === 'rectangular_pattern' && feature.id === ownerId,
+	);
+	if (!saved) return defaultBodyName(id);
+	const resolved = resolveFeature(saved, parameterValues).feature;
+	if (resolved.kind !== 'rectangular_pattern' || resolved.object !== 'bodies'
+		|| resolved.operation !== 'new' || !resolved.bodies.length) {
+		return defaultBodyName(id);
+	}
+	const flatIndex = splitBodyIndex(id);
+	const instanceIndex = Math.floor(flatIndex / resolved.bodies.length);
+	const bodyIndex = flatIndex % resolved.bodies.length;
+	const sourceId = resolved.bodies[bodyIndex];
+	const q1 = Math.abs(resolved.spacing1) < 1e-9 ? 1 : Math.round(resolved.quantity1);
+	const q2 = Math.abs(resolved.spacing2) < 1e-9 ? 1 : Math.round(resolved.quantity2);
+	const activeInstances = computePatternInstances([1, 0, 0], [0, 1, 0], {
+		direction1: resolved.direction1,
+		quantity1: resolved.quantity1,
+		spacing1: resolved.spacing1,
+		direction2: resolved.direction2,
+		quantity2: resolved.quantity2,
+		spacing2: resolved.spacing2,
+		suppression: resolved.suppression,
+		suppressedIndices: resolved.suppressedIndices,
+	}).filter(item => !item.suppressed);
+	const instance = activeInstances[instanceIndex];
+	if (!instance) return defaultBodyName(id);
+	const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, seen);
+	const suffix = q1 > 1 && q2 > 1 ? `-${instance.i}-${instance.j}`
+		: q1 > 1 ? `-${instance.i}`
+		: `-${instance.j}`;
+	return `${base}${suffix}`;
+}
+
+export function projectBodyName(
+	project: Project,
+	id: number,
+	parameterValues: ReadonlyMap<string, number> = new Map(),
+): string {
+	return project.bodyNames?.[id] ?? projectDefaultBodyName(project, id, parameterValues);
 }
 
 export function numericFieldValue(field: HTMLInputElement, values: ReadonlyMap<string, number>): number {

@@ -8,12 +8,13 @@ import type { FaceKey, Point3 } from './modelProtocol';
 import { sketchPoint } from './modelProtocol';
 import { VIEWPORT_STYLES } from './styles';
 import { resolvedRegion, sketchAxis } from './project';
+import type { ConstructionDisplay } from './constructionGizmo';
 import { type ConstructionSelection } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'history' | 'modelBuild' | 'newId' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'history' | 'modelBuild' | 'newId' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -166,12 +167,19 @@ export class ConstructionController {
 				}
 			}
 		}
-		const items = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
+		const patternSelected = this.workspace.tool === 'pattern'
+			? new Set(this.workspace.patternToolController.selectedConstructionIds())
+			: undefined;
+		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
 			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)) return [];
 			const result = resolver.item(item.id);
-			return result ? [{ id: item.id, name: item.name, geometry: result.geometry, selected: item.id === this.selectedConstructionId,
+			return result ? [{ id: item.id, name: item.name, geometry: result.geometry,
+				selected: item.id === this.selectedConstructionId || Boolean(patternSelected?.has(item.id)),
 				reference: selected.some(input => input.kind === 'construction' && input.id === item.id) }] : [];
 		}) : [];
+		if (this.workspace.tool === 'pattern') {
+			items.push(...this.workspace.patternToolController.previewConstructionItems());
+		}
 		const result = draft && resolver.evaluate(draft);
 		const spec = draft && constructionModes[draft.mode];
 		const pickMode = draft && constructionPickMode(draft.mode, draft.inputs.length);
@@ -257,10 +265,10 @@ export class ConstructionController {
 					axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
 					arrowAnchor: 'tail',
 				});
-			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude') {
+			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern') {
 				this.workspace.view?.setTransformGizmo(undefined);
 			}
-		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude') {
+		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern') {
 			this.workspace.view?.setTransformGizmo(undefined);
 		}
 	}

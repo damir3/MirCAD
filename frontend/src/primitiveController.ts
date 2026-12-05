@@ -533,7 +533,7 @@ export class PrimitiveController {
 			this.primitivePreviewWanted = undefined;
 			this.primitivePreviewReady = Boolean(data.mesh);
 			this.primitiveDraft.previewError = data.failure;
-			this.workspace.view?.setPrimitivePreview(data.mesh, wanted.step.operation === 'cut');
+			this.workspace.view?.setPrimitivePreview(data.mesh, wanted.step.operation);
 			this.syncPrimitive();
 		}
 		this.dispatchPrimitivePreview();
