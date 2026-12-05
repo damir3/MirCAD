@@ -15,7 +15,7 @@ interface KeyboardActions {
 	blocked(): boolean;
 	opening(): boolean;
 	showParameters(): void;
-	constructionMode(event: KeyboardEvent): void;
+	modeShortcuts: ToolActions<(index: number) => boolean>;
 	restoreHistory(direction: HistoryDirection): void;
 	rename(): void;
 	treeKeydown(event: KeyboardEvent): boolean;
@@ -36,7 +36,10 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			return;
 		}
 		if (event.altKey) {
-			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) actions.constructionMode(event);
+			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+				const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
+				if (digit && actions.modeShortcuts[actions.tool()]?.(Number(digit[1]) - 1)) event.preventDefault();
+			}
 			return;
 		}
 		const escape = event.key === 'Escape' && !actions.opening() ? actions.escapeBeforeEditing[actions.tool()] : undefined;

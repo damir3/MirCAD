@@ -97,8 +97,8 @@ export class WorkspaceRefreshController {
 					available: available && (combining || (this.workspace.modelBuild.bodies.length >= 2 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 			],
 			shortcuts: [
-				...this.workspace.primitives.primitiveTools.map(({ kind, control }) => ({
-					button: control, active: this.workspace.primitives.primitiveDraft?.kind === kind, available: available && Boolean(this.workspace.view),
+				...this.workspace.primitives.primitiveTools.map(({ control, isActive }) => ({
+					button: control, active: isActive(), available: available && Boolean(this.workspace.view),
 				})),
 				...this.workspace.construction.constructionToolButtons.map((button, index) => ({
 					button, active: constructing && constructionKind === this.workspace.construction.constructionTools[index], available: available && Boolean(this.workspace.view),

@@ -799,14 +799,16 @@ bindWorkspaceKeyboard({
 		|| confirmDialog.open || projectParameters.isOpen || treeContextMenu.isOpen,
 	opening: () => documents.isOpening,
 	showParameters: () => projectParameters.showParameters(),
-	constructionMode: event => {
-		if (selection.tool !== 'construct' || !construction.constructionDraft) return;
-		const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
-		const kind = constructionModes[construction.constructionDraft.mode].kind;
-		const mode = digit && construction.constructionModeIds.filter(id => constructionModes[id].kind === kind)[Number(digit[1]) - 1];
-		if (!mode) return;
-		event.preventDefault();
-		construction.switchConstructionMode(mode, construction.constructionModeButtons.contains(document.activeElement));
+	modeShortcuts: {
+		construct: index => {
+			if (!construction.constructionDraft) return false;
+			const kind = constructionModes[construction.constructionDraft.mode].kind;
+			const mode = construction.constructionModeIds.filter(id => constructionModes[id].kind === kind)[index];
+			if (!mode) return false;
+			construction.switchConstructionMode(mode, construction.constructionModeButtons.contains(document.activeElement));
+			return true;
+		},
+		primitive: index => primitives.selectCylinderMode(index),
 	},
 	restoreHistory,
 	rename: () => projectTree.startInlineRename(),

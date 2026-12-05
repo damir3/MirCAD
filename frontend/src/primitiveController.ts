@@ -30,6 +30,9 @@ type SolidPrimitiveFeature = (PrimitiveFeature | PipeFeature) & Pick<Feature, 'e
 
 type PrimitiveModelStep = Extract<ModelStep, { kind: 'primitive' | 'pipe' }>;
 
+const cylinderModes = ['cylinder', 'cone'] as const;
+type CylinderMode = typeof cylinderModes[number];
+
 export type PrimitiveDraft = {
 	kind: PrimitiveTool;
 	feature?: SolidPrimitiveFeature;
@@ -61,7 +64,9 @@ export class PrimitiveController {
 	private readonly primitivePointY = input('primitive-point-y');
 	private readonly primitivePointZ = input('primitive-point-z');
 	private readonly primitivePointOffset = input('primitive-point-offset');
-	readonly primitiveTools = (Object.keys(primitiveNames) as PrimitiveTool[]).map(kind => {
+	private cylinderMode: CylinderMode = 'cylinder';
+	private readonly cylinderModeButtons = cylinderModes.map(mode => ({ mode, control: button(`primitive-mode-${mode}`) }));
+	readonly primitiveTools = (Object.keys(primitiveNames) as PrimitiveTool[]).filter(kind => kind !== 'cone').map(kind => {
 		const control = document.createElement('button');
 		control.type = 'button';
 		control.className = 'tool-btn';
@@ -69,9 +74,10 @@ export class PrimitiveController {
 		control.title = primitiveNames[kind];
 		control.setAttribute('aria-label', primitiveNames[kind]);
 		control.innerHTML = mircadIcons[kind];
-		control.onclick = () => this.beginPrimitive(kind);
+		const currentKind = () => kind === 'cylinder' ? this.cylinderMode : kind;
+		control.onclick = () => this.beginPrimitive(currentKind());
 		element('primitive-tools').append(control);
-		return { kind, control };
+		return { control, isActive: () => this.primitiveDraft?.kind === currentKind() };
 	});
 	private readonly dimensionFields = (Object.keys(primitiveDimensions) as PrimitiveDimension[]).map(key => {
 		const [caption, unit] = primitiveDimensions[key];
@@ -112,6 +118,9 @@ export class PrimitiveController {
 	constructor(private readonly workspace: Workspace) {
 		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections]] as const) {
 			control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
+		}
+		for (const [index, { control }] of this.cylinderModeButtons.entries()) {
+			control.onclick = () => this.selectCylinderMode(index);
 		}
 		this.primitiveSettings.onsubmit = event => { event.preventDefault(); void this.applyPrimitive(); };
 		this.primitiveSettings.oninput = () => {
@@ -203,9 +212,34 @@ export class PrimitiveController {
 		this.primitivePointOffset.value = String(placed?.pointOffset ?? 0);
 		this.workspace.restoreFeatureExpressions(feature);
 		this.setPrimitiveTargets(feature?.target ?? preselectedBody);
+		this.updatePrimitiveMode(kind);
+		this.workspace.updateInspector();
+	}
+
+	selectCylinderMode(index: number): boolean {
+		const option = this.cylinderModeButtons[index];
+		const draft = this.primitiveDraft;
+		if (!option || !draft || draft.pending || draft.kind !== this.cylinderMode) return false;
+		if (draft.kind !== option.mode) {
+			draft.kind = option.mode;
+			draft.error = undefined;
+			this.updatePrimitiveMode(option.mode);
+			this.workspace.updateInspector(false);
+			if (this.cylinderModeButtons.some(({ control }) => control === document.activeElement)) option.control.focus();
+		}
+		return true;
+	}
+
+	private updatePrimitiveMode(kind: PrimitiveTool): void {
 		element('primitive-title').textContent = primitiveNames[kind];
 		element('primitive-icon').innerHTML = mircadIcons[kind];
-		this.workspace.updateInspector();
+		if (kind === 'cylinder' || kind === 'cone') {
+			this.cylinderMode = kind;
+			const control = button('cylinder-tool');
+			control.title = primitiveNames[kind];
+			control.setAttribute('aria-label', primitiveNames[kind]);
+			control.innerHTML = mircadIcons[kind];
+		}
 	}
 
 	cancelPrimitive(): void {
@@ -409,6 +443,13 @@ export class PrimitiveController {
 		const plane = this.primitiveProfileFrame(draft);
 		const isPipe = draft.kind === 'pipe';
 		const isCoil = draft.kind === 'coil';
+		element('primitive-cylinder-modes').hidden = draft.kind !== this.cylinderMode;
+		for (const { mode, control } of this.cylinderModeButtons) {
+			const active = draft.kind === mode;
+			control.classList.toggle('active', active);
+			control.setAttribute('aria-pressed', String(active));
+			control.disabled = draft.pending;
+		}
 		for (const field of ['profile', 'point']) element(`primitive-${field}-row`).hidden = isPipe;
 		for (const field of ['path', 'chain', 'pipe-type']) element(`primitive-${field}-row`).hidden = !isPipe;
 		for (const field of ['coil-type', 'section', 'clockwise', 'reverse']) element(`primitive-${field}-row`).hidden = !isCoil;

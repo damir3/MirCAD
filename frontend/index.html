@@ -175,7 +175,7 @@
                 <span id="construction-icon" class="mircad-icon"></span>
                 <span id="construction-title"></span>
               </h2>
-              <div id="construction-modes" class="construction-modes" role="group" aria-label="Construction mode"></div>
+              <div id="construction-modes" class="mircad-tool-modes" role="group" aria-label="Construction mode"></div>
               <p id="construction-hint" class="mircad-hint"></p>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">References</span>
@@ -535,6 +535,18 @@
             </form>
             <form id="primitive-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span id="primitive-icon" class="mircad-icon"></span><span id="primitive-title"></span></h2>
+              <div id="primitive-cylinder-modes" class="mircad-tool-modes" role="group" aria-label="Shape" hidden>
+                <button id="primitive-mode-cylinder" class="tool-btn" type="button"
+                  title="Cylinder (Alt+1)" aria-keyshortcuts="Alt+1" aria-pressed="true">
+                  <span class="mircad-icon" data-icon="cylinder" aria-hidden="true"></span>
+                  <span class="mircad-tool-mode-label">Cylinder</span>
+                </button>
+                <button id="primitive-mode-cone" class="tool-btn" type="button"
+                  title="Cone (Alt+2)" aria-keyshortcuts="Alt+2" aria-pressed="false">
+                  <span class="mircad-icon" data-icon="cone" aria-hidden="true"></span>
+                  <span class="mircad-tool-mode-label">Cone</span>
+                </button>
+              </div>
               <p id="primitive-hint" class="mircad-hint" aria-live="polite"></p>
               <div id="primitive-profile-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="primitive-profile">Profile</label>

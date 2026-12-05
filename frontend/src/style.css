@@ -153,6 +153,35 @@
   height: 24px;
 }
 
+.mircad-tool-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.mircad-tool-modes .tool-btn {
+  width: 100%;
+  gap: 6px;
+  padding-inline: 4px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.mircad-tool-modes .tool-btn:not(.active) {
+  border-color: var(--border-color);
+}
+
+.mircad-tool-mode-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 #model-shell .tool-btn:disabled,
 #model-shell .tree-item:has(.tree-item-button:disabled) {
   opacity: 0.35;
@@ -1408,24 +1437,6 @@
     border: 0;
     border-top: 1px solid var(--border-color);
   }
-}
-
-.construction-modes {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.construction-modes button {
-  min-height: 34px;
-  padding: 4px 6px;
-  white-space: normal;
-  line-height: 1.25;
-}
-
-.construction-modes button[aria-pressed="true"] {
-  border-color: var(--cad-blue);
-  color: var(--cad-blue);
 }
 
 #construction-values {

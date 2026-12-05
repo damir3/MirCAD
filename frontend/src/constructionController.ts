@@ -343,12 +343,18 @@ export class ConstructionController {
 		this.constructionModeButtons.replaceChildren(...this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind).map((mode, index) => {
 			const control = document.createElement('button');
 			control.type = 'button';
-			control.className = 'btn-header';
-			control.textContent = constructionModes[mode].label;
+			control.className = 'tool-btn';
+			const active = mode === draft.mode;
+			control.classList.toggle('active', active);
+			const label = constructionModes[mode].label;
+			const caption = document.createElement('span');
+			caption.className = 'mircad-tool-mode-label';
+			caption.textContent = label;
+			control.append(caption);
 			control.dataset.mode = mode;
-			control.title = `${control.textContent} (Alt+${index + 1})`;
+			control.title = `${label} (Alt+${index + 1})`;
 			control.setAttribute('aria-keyshortcuts', `Alt+${index + 1}`);
-			control.setAttribute('aria-pressed', String(mode === draft.mode));
+			control.setAttribute('aria-pressed', String(active));
 			control.onclick = () => this.switchConstructionMode(mode, true);
 			return control;
 		}));
