@@ -27,6 +27,7 @@ import { RemoveController } from './removeController';
 import { PullController } from './pullController';
 import { ShellController } from './shellController';
 import { DraftController } from './draftController';
+import { MirrorController } from './mirrorController';
 import { MoveController } from './moveController';
 import { CombineController } from './combineController';
 import { SketchSession } from './sketchSession';
@@ -309,6 +310,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
+	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
@@ -428,6 +430,7 @@ const workspace: WorkspaceBindings = {
 	get loftFeatureId() { return lofting.loftFeatureId; },
 	get lofting() { return lofting; },
 	get loftOperationManual() { return lofting.loftOperationManual; },
+	get mirrorToolController() { return mirrorToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
 	get modelWorker() { return modelWorker; },
@@ -569,6 +572,7 @@ const removeToolController = new RemoveController(workspace);
 const pullToolController = new PullController(workspace);
 const shellToolController = new ShellController(workspace);
 const draftToolController = new DraftController(workspace);
+const mirrorToolController = new MirrorController(workspace);
 const moveToolController = new MoveController(workspace);
 const inspector = new InspectorView({
 	documentActions: [newDocument, open, parametersButton],
@@ -606,7 +610,10 @@ try {
 		},
 		shellToolController.handleShellChange.bind(shellToolController),
 		draftToolController.handleDraftAngle.bind(draftToolController),
-		draftToolController.pickDraftNeutral.bind(draftToolController),
+		target => {
+			if (selection.tool === 'mirror') mirrorToolController.pickMirrorPlane(target);
+			else draftToolController.pickDraftNeutral(target);
+		},
 		handleTransformChange,
 		moveToolController.pickMoveBody.bind(moveToolController),
 		moveToolController.pickMovePoint.bind(moveToolController),
@@ -672,6 +679,10 @@ modelWorker.connect(data => {
 		combine.receive(data);
 		return;
 	}
+	if (data.type === 'mirror-preview') {
+		mirrorToolController.receiveMirrorPreview(data);
+		return;
+	}
 	if (data.type === 'fillet-preview') {
 		edgeTools.receiveFilletPreview(data);
 		return;
@@ -729,6 +740,7 @@ modelWorker.connect(data => {
 }, error => {
 	extrusion.workerFailed();
 	draftToolController.workerFailed();
+	mirrorToolController.workerFailed();
 	shellToolController.workerFailed();
 	combine.workerFailed();
 	edgeTools.workerFailed();
@@ -779,6 +791,7 @@ bindWorkspaceKeyboard({
 		pull: () => button('cancel-pull').click(),
 		shell: () => button('cancel-shell').click(),
 		draft: () => button('cancel-draft').click(),
+		mirror: () => mirrorToolController.cancelMirror(),
 		remove: () => removeToolController.removeCancel.click(),
 		move: () => moveToolController.cancelPickOrMove(),
 	},
@@ -788,6 +801,7 @@ bindWorkspaceKeyboard({
 		chamfer: { available: () => !edgeTools.chamfer.disabled, run: () => edgeTools.applyChamfer() },
 		pull: { available: () => !pullToolController.pullButton.disabled, run: () => pullToolController.applyPull() },
 		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
+		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
 		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
 		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
 		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },

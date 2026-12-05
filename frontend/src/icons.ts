@@ -38,6 +38,7 @@ import timelineMarker from './assets/icons/timeline-marker.svg?raw';
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
 import github from '../../vendor/svg-sketcher/src/assets/icons/github.svg?raw';
+import mirror from '../../vendor/svg-sketcher/src/assets/icons/mirror.svg?raw';
 import open from '../../vendor/svg-sketcher/src/assets/icons/open.svg?raw';
 import sketch from '../../vendor/svg-sketcher/src/assets/icons/rectangle.svg?raw';
 import redo from '../../vendor/svg-sketcher/src/assets/icons/redo.svg?raw';
@@ -71,6 +72,7 @@ export const mircadIcons = {
 	sweep,
 	hole,
 	draft,
+	mirror,
 	move,
 	remove,
 	shell,

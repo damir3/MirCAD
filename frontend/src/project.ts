@@ -1,5 +1,5 @@
 import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { PipeStep, PrimitiveStep } from './modelProtocol';
+import type { MirrorOperation, MirrorPlane, MirrorStep, PipeStep, PrimitiveStep } from './modelProtocol';
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
@@ -154,11 +154,12 @@ export type MoveFeature = MoveStep & {
 	name?: string;
 	suppressed?: boolean;
 };
+export type MirrorFeature = MirrorStep & { name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | MirrorFeature | RemoveFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
@@ -235,7 +236,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	for (const feature of project.features) {
 		const usesSketches = hasSketchInputs(feature);
 		const createsBody = ((usesSketches || feature.kind === 'primitive') && feature.operation === 'new')
-			|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy);
+			|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
+			|| (feature.kind === 'mirror' && feature.operation === 'new');
 		const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
 		const selected = (item.kind === 'feature' && feature.id === item.id)
 			|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
@@ -246,7 +248,9 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 				? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
-					: (feature.target !== null && missing(feature.target))
+					: feature.kind === 'mirror'
+						? feature.bodies.some(missing) || (feature.plane.kind === 'face' && missing(feature.plane.body))
+						: (feature.target !== null && missing(feature.target))
 						|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 						|| (feature.kind === 'union' && missing(feature.source))
 						|| (feature.kind === 'combine' && feature.tools.some(missing))
@@ -281,6 +285,7 @@ export class FeatureChain {
 			case 'pull': return feature.faces.map(pick => pick.body);
 			case 'remove': return feature.selection.map(pick => pick.body);
 			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
+			case 'mirror': return feature.plane.kind === 'face' ? [...feature.bodies, feature.plane.body] : feature.bodies;
 			case 'union': return [feature.target, feature.source];
 			case 'combine': return [feature.target, ...feature.tools];
 			case 'draft': return feature.neutralPlane.kind === 'face' ? [feature.target, feature.neutralPlane.body] : [feature.target];
@@ -297,6 +302,7 @@ export class FeatureChain {
 		let outputs: number[];
 		switch (feature.kind) {
 			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
+			case 'mirror': outputs = feature.operation === 'new' ? [] : feature.bodies; break;
 			case 'fillet':
 			case 'chamfer':
 			case 'pull':
@@ -337,6 +343,14 @@ export class FeatureChain {
 			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
+		if (feature.kind === 'mirror') {
+			const missing = feature.bodies.find(id => !this.bodies.has(id));
+			if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
+			if (feature.plane.kind === 'face' && !this.bodies.has(feature.plane.body)) {
+				return `The mirror plane's ${defaultBodyName(feature.plane.body)} is unavailable.`;
+			}
+			return undefined;
+		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
 		if (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && !this.bodies.has(feature.neutralPlane.body)) {
@@ -365,6 +379,8 @@ export class FeatureChain {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
 		} else if (feature.kind === 'move') {
 			if (feature.object === 'bodies' && feature.createCopy) this.bodies.add(feature.id);
+		} else if (feature.kind === 'mirror') {
+			if (feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
 		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.operation === 'new') {
@@ -395,6 +411,9 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	}
 	if (feature.kind === 'move') {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
+	}
+	if (feature.kind === 'mirror') {
+		return feature.plane.kind === 'face' ? [feature.plane.face] : [];
 	}
 	if (feature.kind === 'primitive') return feature.support ? [feature.support] : [];
 	const keys: FaceKey[] = [];
@@ -974,6 +993,35 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				...(originPoint ? { originPoint } : {}),
 				...(targetPoint ? { targetPoint } : {}),
 				suppressed,
+			};
+		}
+		if (kind === 'mirror') {
+			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to mirror.');
+			const mirrorBodies = feature.bodies.map(body);
+			if (new Set(mirrorBodies).size !== mirrorBodies.length) throw new Error('Duplicate mirror body.');
+			const reference = object(feature.plane);
+			let plane: MirrorPlane;
+			if (reference.kind === 'face') {
+				plane = { kind: 'face', body: body(reference.body), face: readFace(reference.face) };
+			} else if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
+				plane = { kind: 'datum', axis: reference.axis };
+			} else if (reference.kind === 'frame') {
+				const frame = readPlane(reference.plane);
+				if ('axis' in frame) throw new Error('Invalid mirror plane.');
+				plane = { kind: 'frame', plane: frame, name: optionalName(reference.name) };
+			} else throw new Error('Invalid mirror plane.');
+			const operation = feature.operation;
+			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') throw new Error('Invalid mirror operation.');
+			priorFeatures.add(featureId);
+			if (operation === 'new') {
+				priorBodies.add(featureId);
+				priorSplitFeatures.add(featureId);
+			} else if (operation === 'intersect') {
+				priorSplitFeatures.add(featureId);
+			}
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				bodies: mirrorBodies, plane, operation: operation as MirrorOperation, suppressed,
 			};
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');

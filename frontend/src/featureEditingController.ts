@@ -5,7 +5,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyOptions' | 'checkpoint' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
-	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'modelBuild' | 'moveToolController'
+	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
 	| 'sketchPlaneEdit' | 'sketchSession' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
@@ -58,6 +58,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'pull') return this.workspace.pullToolController.pullFeature?.id;
 		if (this.workspace.tool === 'shell') return this.workspace.shellToolController.shellFeature?.id;
 		if (this.workspace.tool === 'draft') return this.workspace.draftToolController.draftEdit?.feature?.id;
+		if (this.workspace.tool === 'mirror') return this.workspace.mirrorToolController.mirrorEdit?.feature?.id;
 		if (this.workspace.tool === 'move') return this.workspace.moveToolController.moveEdit?.feature?.id;
 		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
 		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
@@ -78,6 +79,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'pull') return this.workspace.tool === 'pull' && this.workspace.pullToolController.pullFeature === feature;
 		if (feature.kind === 'shell') return this.workspace.tool === 'shell' && this.workspace.shellToolController.shellFeature === feature;
 		if (feature.kind === 'draft') return this.workspace.tool === 'draft' && this.workspace.draftToolController.draftEdit?.feature === feature;
+		if (feature.kind === 'mirror') return this.workspace.tool === 'mirror' && this.workspace.mirrorToolController.mirrorEdit?.feature === feature;
 		if (feature.kind === 'move') return this.workspace.tool === 'move' && this.workspace.moveToolController.moveEdit?.feature === feature;
 		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
 		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
@@ -114,6 +116,8 @@ export class FeatureEditingController {
 			this.workspace.shellToolController.beginShell(feature);
 		} else if (feature.kind === 'draft') {
 			this.workspace.draftToolController.beginDraft(feature);
+		} else if (feature.kind === 'mirror') {
+			this.workspace.mirrorToolController.beginMirror(feature);
 		} else if (feature.kind === 'move') {
 			this.workspace.moveToolController.beginMove(feature);
 		} else if (feature.kind === 'remove') {

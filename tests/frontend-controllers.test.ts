@@ -5,7 +5,8 @@ import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { dimensionId } from '../frontend/src/primitives';
-import { emptyProject } from '../frontend/src/project';
+import { emptyProject, FeatureChain, planDeletion, readProject } from '../frontend/src/project';
+import { mircadIcons } from '../frontend/src/icons';
 import { SketchEditorClient, type SketchEditorEvent } from '../frontend/src/sketchEditorClient';
 import type { EditorEvent, EditorRequest, SketchState } from '../frontend/src/sketchProtocol';
 
@@ -137,4 +138,56 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [] });
 	model.receive({ type: 'mesh', revision: model.revision - 1, bodies: [], placements: [], blockedFillets: [], failure: 'Outdated error' });
 	assert.equal(model.solidRevision, model.revision);
+});
+
+test('mirror features round-trip through project serialization, track dependencies, and plan deletions', () => {
+	assert.ok(mircadIcons.mirror.includes('<svg'));
+	const project = emptyProject();
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [10, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'primitive', id: 2, support: null, plane: { axis: 'XY', offset: 0 }, point: [10, 20, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'mirror', id: 3, bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new',
+		},
+		{
+			kind: 'mirror', id: 4, bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join',
+		},
+		{
+			kind: 'mirror', id: 5, bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut',
+		},
+		{
+			kind: 'mirror', id: 6, bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect',
+		},
+	);
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 6);
+	assert.deepEqual(loaded.features[2], { kind: 'mirror', id: 3, bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new', suppressed: undefined });
+	assert.deepEqual(loaded.features[3], { kind: 'mirror', id: 4, bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join', suppressed: undefined });
+	assert.deepEqual(loaded.features[4], { kind: 'mirror', id: 5, bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut', suppressed: undefined });
+	assert.deepEqual(loaded.features[5], { kind: 'mirror', id: 6, bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect', suppressed: undefined });
+
+	const chain = new FeatureChain();
+	const splitBody = 2 ** 32 + 3 * 2 ** 20;
+	chain.add(loaded.features[0]);
+	chain.add(loaded.features[1]);
+	assert.equal(chain.missingInput(loaded.features[2]), undefined);
+	chain.add(loaded.features[2], [splitBody]);
+	assert.ok(chain.bodies.has(3));
+	assert.ok(chain.bodies.has(splitBody));
+	assert.equal(chain.missingInput(loaded.features[3]), undefined);
+
+	const splitMap = new Map([[3, [splitBody]]]);
+	const deleteBody1 = planDeletion(loaded, { kind: 'body', id: 1 }, splitMap);
+	assert.deepEqual([...(deleteBody1?.features ?? [])], [1, 3, 4, 5]);
+	assert.deepEqual([...(deleteBody1?.bodies ?? [])], [1, 3, splitBody]);
+
+	const deleteMirrorBody = planDeletion(loaded, { kind: 'body', id: 3 }, splitMap);
+	assert.deepEqual([...(deleteMirrorBody?.features ?? [])], [3, 4]);
+	assert.deepEqual([...(deleteMirrorBody?.bodies ?? [])], [3, splitBody]);
 });

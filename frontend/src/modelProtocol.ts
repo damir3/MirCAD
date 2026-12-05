@@ -7,6 +7,7 @@ export type { FaceKey } from './sketchProtocol';
 export type Operation = 'new' | 'join' | 'cut' | 'intersect';
 export type RevolveOperation = Operation;
 export type CombineOperation = Exclude<Operation, 'new'>;
+export type MirrorOperation = Operation;
 
 // Matches the kernel's reserved ID range for extra bodies created by one feature.
 const splitBodyBase = 2 ** 32;
@@ -164,6 +165,21 @@ export interface DraftPreview {
 
 export type MoveObject = 'bodies' | 'faces';
 export type MoveType = 'free' | 'translate' | 'rotate' | 'point_to_point' | 'point_to_position';
+
+export type MirrorPlane = DraftNeutralPlane;
+
+export interface MirrorStep {
+	kind: 'mirror';
+	id: number;
+	bodies: number[];
+	plane: MirrorPlane;
+	operation: MirrorOperation;
+}
+
+export interface MirrorPreviewBody {
+	id: number;
+	mesh: ModelMesh;
+}
 
 export interface MoveStep {
 	kind: 'move';
@@ -406,6 +422,7 @@ export type ModelStep =
 	| ShellStep
 	| DraftStep
 	| MoveStep
+	| MirrorStep
 	| RemoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -680,6 +697,7 @@ export type ModelRequest =
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
+	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
@@ -709,6 +727,7 @@ export type ModelResult =
 	| { type: 'body-ids-error'; request: number; message: string }
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
+	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }

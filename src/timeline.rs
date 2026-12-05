@@ -29,6 +29,9 @@ use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer
 use crate::draft::DraftFrame;
 use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
+use crate::mirror::{
+    self as mirror_tool, MirrorOperation, MirrorPlane, MirrorStep, mirror_body_geometry,
+};
 use crate::model::{Solid, at, write_step};
 use crate::move_copy::{
     self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, has_motion,
@@ -427,6 +430,7 @@ pub enum Step {
     Shell(ShellStep),
     Draft(DraftStep),
     Move(MoveStep),
+    Mirror(MirrorStep),
     Remove(RemoveStep),
     Combine(CombineStep),
     Union {
@@ -451,6 +455,7 @@ impl Step {
             Self::Shell(step) => step.id,
             Self::Draft(step) => step.id,
             Self::Move(step) => step.id,
+            Self::Mirror(step) => step.id,
             Self::Remove(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
@@ -500,6 +505,22 @@ pub(crate) struct DraftInput<'a> {
 
 pub(crate) const MISSING_DRAFT_FACE: &str =
     "A draft face or neutral plane is missing or ambiguous. Select it again.";
+
+pub(crate) const MISSING_MIRROR_PLANE: &str =
+    "The mirror plane face is missing or ambiguous. Select it again.";
+
+pub(crate) struct MirrorResult {
+    pub(crate) updated: Vec<ModelBody>,
+    pub(crate) created: Vec<ModelBody>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl MirrorResult {
+    pub(crate) fn into_bodies(mut self) -> Vec<ModelBody> {
+        self.updated.extend(self.created);
+        self.updated
+    }
+}
 
 pub struct ModelBody {
     pub id: BodyId,
@@ -756,6 +777,182 @@ impl Part {
             results.push(source.move_body(step.id, copy_index, &matrix, moving)?);
         }
         Ok(results)
+    }
+
+    pub(crate) fn mirror(&self, step: &MirrorStep) -> Result<MirrorResult, String> {
+        if step.bodies.is_empty() {
+            return Err("Select at least one body to mirror.".into());
+        }
+        let mut seen = HashSet::new();
+        if !step.bodies.iter().all(|id| seen.insert(*id)) {
+            return Err("A body can only be selected once.".into());
+        }
+        let (origin, normal) = match &step.plane {
+            MirrorPlane::Datum { axis } => {
+                let plane = DatumPlane {
+                    axis: *axis,
+                    offset: 0.0,
+                    z_up: false,
+                }
+                .frame()?;
+                (plane.origin, cross(plane.x, plane.y))
+            }
+            MirrorPlane::Frame { plane } => {
+                let plane = plane.frame()?;
+                (plane.origin, cross(plane.x, plane.y))
+            }
+            MirrorPlane::Face { body, face } => {
+                let reference = self.body(*body)?;
+                let index = reference
+                    .face_keys()
+                    .iter()
+                    .position(|key| key.as_ref() == Some(face))
+                    .ok_or(MISSING_MIRROR_PLANE)?;
+                let (record, _) = reference
+                    .solid
+                    .body
+                    .to_record()
+                    .map_err(at("Read mirror plane"))?;
+                surface_plane(&record.faces[index].surface)
+                    .ok_or("The mirror face must be planar.")?
+            }
+        };
+        let matrix = mirror_tool::reflection_matrix(origin, normal)?;
+        let mut mirrored = Vec::with_capacity(step.bodies.len());
+        for (index, &body_id) in step.bodies.iter().enumerate() {
+            let source = self.body(body_id)?;
+            mirrored.push((body_id, source.mirror_body(step.id, index, &matrix)?));
+        }
+        match step.operation {
+            MirrorOperation::New => Ok(MirrorResult {
+                updated: Vec::new(),
+                created: mirrored.into_iter().map(|(_, body)| body).collect(),
+            }),
+            MirrorOperation::Join => {
+                let mut updated = std::collections::BTreeMap::<BodyId, ModelBody>::new();
+                for (source_id, copy) in mirrored {
+                    let target_id = {
+                        let source_body = updated
+                            .get(&source_id)
+                            .unwrap_or_else(|| self.body(source_id).unwrap());
+                        if copy
+                            .solid
+                            .body
+                            .meets(&source_body.solid.body, EXTRUDE_TOLERANCE)
+                            .map_err(at("Check mirror contact"))?
+                        {
+                            source_id
+                        } else {
+                            let mut touching = Vec::new();
+                            for body in &self.bodies {
+                                if body.id == source_id {
+                                    continue;
+                                }
+                                let candidate = updated.get(&body.id).unwrap_or(body);
+                                if copy
+                                    .solid
+                                    .body
+                                    .meets(&candidate.solid.body, EXTRUDE_TOLERANCE)
+                                    .map_err(at("Check mirror contact"))?
+                                {
+                                    touching.push(body.id);
+                                }
+                            }
+                            match touching.as_slice() {
+                                [single] => *single,
+                                [] => {
+                                    return Err(
+                                        "Mirrored body does not touch an existing body to join. Use New Body instead."
+                                            .into(),
+                                    );
+                                }
+                                _ => {
+                                    return Err(
+                                        "Mirrored body touches multiple bodies. Use New Body and Combine instead."
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                    };
+                    let target = updated
+                        .get(&target_id)
+                        .unwrap_or_else(|| self.body(target_id).unwrap());
+                    let mut joined =
+                        target.combine_bodies(step.id, &[&copy], BooleanOp::Union, 0.0, false)?;
+                    joined.name_generated_faces(step.id, false)?;
+                    updated.insert(target_id, joined);
+                }
+                Ok(MirrorResult {
+                    updated: updated.into_values().collect(),
+                    created: Vec::new(),
+                })
+            }
+            MirrorOperation::Cut | MirrorOperation::Intersect => {
+                let mut tools_by_target =
+                    std::collections::BTreeMap::<BodyId, Vec<usize>>::new();
+                for (tool_index, (_, copy)) in mirrored.iter().enumerate() {
+                    let mut matched = false;
+                    for body in &self.bodies {
+                        let base = &body.solid.body;
+                        if !base
+                            .meets(&copy.solid.body, EXTRUDE_TOLERANCE)
+                            .map_err(at("Check mirror contact"))?
+                        {
+                            continue;
+                        }
+                        if boolean(
+                            base.copy().map_err(at("Copy mirror target"))?,
+                            copy.solid.body.copy().map_err(at("Copy mirrored body"))?,
+                            BooleanOp::Intersect,
+                        )
+                        .map_err(at("Check mirror intersection"))?
+                        .is_some()
+                        {
+                            tools_by_target.entry(body.id).or_default().push(tool_index);
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        return Err(if matches!(step.operation, MirrorOperation::Cut) {
+                            "Mirrored body does not intersect an existing body to cut.".into()
+                        } else {
+                            "Mirrored body does not intersect an existing body.".into()
+                        });
+                    }
+                }
+                let mut updated = Vec::new();
+                let mut created = Vec::new();
+                let mut next_split_index = 1usize;
+                for (target_id, tool_indices) in tools_by_target {
+                    let target = self.body(target_id)?;
+                    let tools: Vec<&ModelBody> =
+                        tool_indices.iter().map(|&idx| &mirrored[idx].1).collect();
+                    if matches!(step.operation, MirrorOperation::Cut) {
+                        let mut cut = target.combine_bodies(
+                            step.id,
+                            &tools,
+                            BooleanOp::Subtract,
+                            0.0,
+                            false,
+                        )?;
+                        cut.name_generated_faces(step.id, false)?;
+                        updated.push(cut);
+                    } else {
+                        let mut pieces = target.intersect_bodies(step.id, &tools)?.into_iter();
+                        if let Some(primary) = pieces.next() {
+                            updated.push(primary);
+                        }
+                        for mut extra in pieces {
+                            extra.id = split_body_id(target.id, step.id, next_split_index);
+                            next_split_index += 1;
+                            created.push(extra);
+                        }
+                    }
+                }
+                Ok(MirrorResult { updated, created })
+            }
+        }
     }
 
     pub(crate) fn move_faces(&self, step: &MoveStep) -> Result<Option<Vec<PulledBody>>, String> {
@@ -1180,6 +1377,25 @@ impl Part {
                     }
                     return Ok(());
                 }
+            },
+            Step::Mirror(step) => match self.mirror(&step) {
+                Ok(result) => {
+                    for replaced in result.updated {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == replaced.id)
+                            .unwrap();
+                        *target = replaced;
+                    }
+                    self.bodies.extend(result.created);
+                    return Ok(());
+                }
+                Err(error) if error == MISSING_MIRROR_PLANE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             },
             Step::Remove(step) => return self.remove(step),
             Step::Combine(step) => {
@@ -2154,6 +2370,113 @@ impl ModelBody {
                 )
             }
         };
+
+        Ok(ModelBody {
+            id: new_id,
+            solid: Solid { body },
+            faces,
+            face_axes,
+            edge_faces,
+            topology_faces,
+            topology_edges,
+        })
+    }
+
+    fn mirror_body(
+        &self,
+        feature: u32,
+        copy_index: usize,
+        matrix: &solidcore_ops::affine::Matrix,
+    ) -> Result<Self, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read mirror target"))?;
+        let (body, history) = mirror_body_geometry(base, &order, matrix)?;
+        let (record, new_order) = body.to_record().map_err(at("Read mirrored body"))?;
+        let new_id = split_body_id(BodyId::from(feature), feature, copy_index);
+
+        let transform_plane = |frame: Plane| -> Plane {
+            let origin = apply_point(matrix, [frame.origin.x, frame.origin.y, frame.origin.z]);
+            let x_raw = Vec3::from(apply_vector(matrix, [frame.x.x, frame.x.y, frame.x.z]));
+            let y_raw = Vec3::from(apply_vector(matrix, [frame.y.x, frame.y.y, frame.y.z]));
+            let x = unit(x_raw).unwrap_or(frame.x);
+            let y = unit(y_raw - x * dot(y_raw, x)).unwrap_or(frame.y);
+            Plane {
+                origin: origin.into(),
+                x,
+                y,
+            }
+        };
+
+        let mut faces = Vec::with_capacity(record.faces.len());
+        let mut face_axes = Vec::with_capacity(record.faces.len());
+        let edge_faces = vec![None; record.faces.len()];
+
+        for (index, face) in record.faces.iter().enumerate() {
+            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+                Some([FaceOrigin::Face(src)]) => Some(*src),
+                _ => None,
+            };
+            let named = match src.and_then(|i| self.faces[i].as_ref()) {
+                Some(old) => {
+                    let key = FaceKey {
+                        feature,
+                        role: format!("mirror:{copy_index}:face:{index}"),
+                    };
+                    oriented_face(&body, &new_order, index, key, transform_plane(old.frame))?
+                }
+                None => {
+                    if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
+                        let key = FaceKey {
+                            feature,
+                            role: format!("mirror:{copy_index}:face:{index}"),
+                        };
+                        let axis = FaceAxis {
+                            key: key.clone(),
+                            origin: plane_origin,
+                            direction: plane_normal,
+                            planar: true,
+                            boundary: Vec::new(),
+                        };
+                        if let Some(plane) = axis.planar_face() {
+                            oriented_face(&body, &new_order, index, plane.key, plane.frame)?
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            let axis = if let Some(named) = &named {
+                Some(FaceAxis::from(named))
+            } else {
+                surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
+                    key: FaceKey {
+                        feature,
+                        role: format!("mirror:{copy_index}:axis:{role}:{index}"),
+                    },
+                    origin,
+                    direction,
+                    planar: role == "plane",
+                    boundary: Vec::new(),
+                })
+            };
+            faces.push(named);
+            face_axes.push(axis);
+        }
+
+        clear_ambiguous_faces(&mut faces);
+        clear_ambiguous_axes(&mut face_axes);
+        populate_axis_boundaries(&record, &mut face_axes);
+
+        let signature = topology_signature(&record);
+        let copy_sig = if copy_index == 0 {
+            signature
+        } else {
+            format!("{signature}:{copy_index}")
+        };
+        let topology_faces = reference_topology_faces(&record, &copy_sig, feature, None);
+        let topology_edges = reference_topology_edges(&record, &copy_sig, feature, None);
 
         Ok(ModelBody {
             id: new_id,
@@ -9719,5 +10042,270 @@ mod tests {
                 "edge:face:2:side:CutCircle-2",
             ]
         );
+    }
+
+    #[test]
+    fn mirror_new_body_across_datum_plane() {
+        let base = new_solid(1, rectangle(10.0, 0.0, 20.0, 10.0), 10.0);
+        let mirror = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::New,
+        });
+        let part = Part::build(vec![base, mirror]).unwrap();
+        assert_eq!(part.bodies.len(), 2);
+        let orig = part.body(1).unwrap();
+        let copy = part.body(2).unwrap();
+        let (min, max) = copy.solid.body.bounds().unwrap();
+        assert!((min[0] - (-30.0)).abs() < 1e-4, "min={min:?}");
+        assert!((max[0] - (-10.0)).abs() < 1e-4, "max={max:?}");
+        assert!((min[1] - 0.0).abs() < 1e-4);
+        assert!((max[1] - 10.0).abs() < 1e-4);
+        assert!((min[2] - 0.0).abs() < 1e-4);
+        assert!((max[2] - 10.0).abs() < 1e-4);
+        assert!((orig.solid.volume().unwrap() - copy.solid.volume().unwrap()).abs() < 1e-3);
+        assert!(copy.solid.mesh().is_ok());
+        assert!(copy.face_keys().iter().all(|key| key.is_some()));
+    }
+
+    #[test]
+    fn mirror_join_across_own_planar_face() {
+        let base = new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0);
+        let built = Part::build(vec![base]).unwrap();
+        let body = built.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let face_keys = body.face_keys();
+        // Pick the +X planar face (x = 20).
+        let plus_x_face = record
+            .faces
+            .iter()
+            .enumerate()
+            .find_map(|(i, face)| {
+                let (origin, normal) = surface_plane(&face.surface)?;
+                (normal.x.abs() > 0.9 && (origin.x - 20.0).abs() < 1e-4)
+                    .then(|| face_keys[i].clone().unwrap())
+            })
+            .expect("+X face");
+        let base_vol = body.solid.volume().unwrap();
+
+        let base2 = new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0);
+        let mirror = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Face {
+                body: 1,
+                face: plus_x_face,
+            },
+            operation: MirrorOperation::Join,
+        });
+        let part = Part::build(vec![base2, mirror]).unwrap();
+        assert_eq!(part.bodies.len(), 1);
+        let joined = part.body(1).unwrap();
+        let (min, max) = joined.solid.body.bounds().unwrap();
+        assert!((min[0] - 0.0).abs() < 1e-4, "min={min:?}");
+        assert!((max[0] - 40.0).abs() < 1e-4, "max={max:?}");
+        assert!((joined.solid.volume().unwrap() - base_vol * 2.0).abs() < 1e-2);
+        assert!(joined.solid.mesh().is_ok());
+    }
+
+    #[test]
+    fn mirror_multiple_bodies_across_custom_plane() {
+        let b1 = new_solid(1, rectangle(5.0, 0.0, 10.0, 10.0), 10.0);
+        let b2 = new_solid(2, rectangle(5.0, 20.0, 10.0, 10.0), 10.0);
+        let mirror = Step::Mirror(MirrorStep {
+            id: 3,
+            bodies: vec![1, 2],
+            plane: MirrorPlane::Frame {
+                plane: ProfilePlane::Frame(Plane {
+                    origin: Vec3::new(0.0, 0.0, 0.0),
+                    x: Vec3::new(0.0, 1.0, 0.0),
+                    y: Vec3::new(0.0, 0.0, 1.0),
+                }),
+            },
+            operation: MirrorOperation::New,
+        });
+        let part = Part::build(vec![b1, b2, mirror]).unwrap();
+        assert_eq!(part.bodies.len(), 4);
+        let m1 = part.body(3).unwrap();
+        let m2 = part.body(split_body_id(3, 3, 1)).unwrap();
+        assert!((m1.solid.body.bounds().unwrap().0[0] - (-15.0)).abs() < 1e-4);
+        assert!((m2.solid.body.bounds().unwrap().0[1] - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn mirror_join_non_touching_errors_and_touching_other_body_joins() {
+        let b1 = new_solid(1, rectangle(10.0, 0.0, 10.0, 10.0), 10.0);
+        let fail = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::Join,
+        });
+        let err = Part::build(vec![b1, fail]).err().expect("should fail");
+        assert!(err.contains("does not touch"), "unexpected error: {err}");
+
+        // Now add a central plate covering x in [-25, 25], and a separate lug at x in [10, 20], z in [10, 20]
+        // Mirror the lug across YZ with Join -> joins onto the central plate (body 1).
+        let plate = new_solid(1, rectangle(-25.0, -5.0, 50.0, 20.0), 10.0);
+        let lug = Step::Extrusion(ExtrusionStep {
+            id: 2,
+            support: None,
+            plane: Some(ProfilePlane::Datum(DatumPlane {
+                axis: DatumAxis::Xy,
+                offset: 10.0,
+                z_up: false,
+            })),
+            profile: Some(rectangle(10.0, 0.0, 10.0, 10.0)),
+            profiles: vec![],
+            faces: vec![],
+            depth: 10.0,
+            taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+            circular_sides: vec![],
+        });
+        let mirror = Step::Mirror(MirrorStep {
+            id: 3,
+            bodies: vec![2],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::Join,
+        });
+        let part = Part::build(vec![plate, lug, mirror]).unwrap();
+        assert_eq!(part.bodies.len(), 2);
+        let plate_body = part.body(1).unwrap();
+        let (_, max) = plate_body.solid.body.bounds().unwrap();
+        assert!((max[2] - 20.0).abs() < 1e-4, "plate should now include mirrored lug: max={max:?}");
+    }
+
+    #[test]
+    fn mirror_curved_body_and_overlapping_join() {
+        // Box with a circular hole mirrored across a tilted plane and a plane overlapping it.
+        let profile = Region2 {
+            outer: rectangle(5.0, 0.0, 20.0, 10.0).outer,
+            holes: vec![Loop2::circle(Vec2::new(15.0, 5.0), 3.0)],
+        };
+        let base = new_solid(1, profile, 10.0);
+        let mirror_new = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::New,
+        });
+        let part = Part::build(vec![base, mirror_new]).unwrap();
+        let copy = part.body(2).unwrap();
+        assert!(copy.solid.mesh().is_ok());
+        assert!((part.body(1).unwrap().solid.volume().unwrap() - copy.solid.volume().unwrap()).abs() < 1e-2);
+
+        // Overlapping join: box x in [-5, 15], mirrored across YZ (x = 0) -> x in [-15, 15].
+        let overlapping = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
+        let mirror_join = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::Join,
+        });
+        let part = Part::build(vec![overlapping, mirror_join]).unwrap();
+        assert_eq!(part.bodies.len(), 1);
+        let (min, max) = part.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!((min[0] - (-15.0)).abs() < 1e-4, "min={min:?}");
+        assert!((max[0] - 15.0).abs() < 1e-4, "max={max:?}");
+    }
+
+    #[test]
+    fn mirror_cut_and_intersect_operations() {
+        // Self-overlap cut: box x in [-5, 15] mirrored across YZ (x = 0) -> mirror is [-15, 5],
+        // subtracting mirror leaves x in [5, 15].
+        let base_cut = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
+        let mirror_cut = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::Cut,
+        });
+        let cut_part = Part::build(vec![base_cut, mirror_cut]).unwrap();
+        assert_eq!(cut_part.bodies.len(), 1);
+        let (min, max) = cut_part.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!((min[0] - 5.0).abs() < 1e-4, "cut min={min:?}");
+        assert!((max[0] - 15.0).abs() < 1e-4, "cut max={max:?}");
+        assert!((cut_part.body(1).unwrap().solid.volume().unwrap() - 1000.0).abs() < 1e-2);
+
+        // Self-overlap intersect: box x in [-5, 15] mirrored across YZ (x = 0) -> intersection is [-5, 5].
+        let base_int = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
+        let mirror_int = Step::Mirror(MirrorStep {
+            id: 2,
+            bodies: vec![1],
+            plane: MirrorPlane::Datum {
+                axis: DatumAxis::Yz,
+            },
+            operation: MirrorOperation::Intersect,
+        });
+        let int_part = Part::build(vec![base_int, mirror_int]).unwrap();
+        assert_eq!(int_part.bodies.len(), 1);
+        let (min, max) = int_part.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!((min[0] - (-5.0)).abs() < 1e-4, "intersect min={min:?}");
+        assert!((max[0] - 5.0).abs() < 1e-4, "intersect max={max:?}");
+        assert!((int_part.body(1).unwrap().solid.volume().unwrap() - 1000.0).abs() < 1e-2);
+
+        // Tool mirrored onto another body: plate x in [-25, 25], pin x in [10, 15], z in [0, 10]
+        // Mirror pin across YZ with Cut -> subtracts pocket x in [-15, -10] from plate.
+        let plate = new_solid(1, rectangle(-25.0, 0.0, 50.0, 20.0), 10.0);
+        let pin = new_solid(2, rectangle(10.0, 5.0, 5.0, 10.0), 10.0);
+        let plate_vol = Part::build(vec![new_solid(1, rectangle(-25.0, 0.0, 50.0, 20.0), 10.0)])
+            .unwrap()
+            .body(1)
+            .unwrap()
+            .solid
+            .volume()
+            .unwrap();
+        let cut_plate = Part::build(vec![
+            plate,
+            pin,
+            Step::Mirror(MirrorStep {
+                id: 3,
+                bodies: vec![2],
+                plane: MirrorPlane::Datum {
+                    axis: DatumAxis::Yz,
+                },
+                operation: MirrorOperation::Cut,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(cut_plate.bodies.len(), 2);
+        assert!(
+            (cut_plate.body(1).unwrap().solid.volume().unwrap() - (plate_vol - 500.0)).abs() < 1e-2
+        );
+
+        // Face-touching only (zero volume overlap) must report an intersection error for Cut / Intersect.
+        let touching = new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0);
+        let err = Part::build(vec![
+            touching,
+            Step::Mirror(MirrorStep {
+                id: 2,
+                bodies: vec![1],
+                plane: MirrorPlane::Datum {
+                    axis: DatumAxis::Yz,
+                },
+                operation: MirrorOperation::Cut,
+            }),
+        ])
+        .err()
+        .expect("touching-only cut should error");
+        assert!(err.contains("does not intersect"), "unexpected error: {err}");
     }
 }

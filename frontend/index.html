@@ -64,6 +64,8 @@
                 title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false"></button>
               <button id="sweep-tool" class="tool-btn" type="button" data-icon="sweep"
                 title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
+              <button id="mirror-tool" class="tool-btn" type="button" data-icon="mirror"
+                title="Mirror" aria-label="Mirror" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -829,6 +831,41 @@
               <div class="mircad-inspector-actions">
                 <button id="draft" class="btn-header primary" type="submit" disabled>Draft</button>
                 <button id="cancel-draft" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="mirror-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="mirror"></span>Mirror</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Objects</span>
+                <span class="mircad-profile-picker">
+                  <button id="mirror-pick-objects" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select objects to mirror" aria-pressed="false">Select bodies</button>
+                  <button id="mirror-clear-objects" class="mircad-clear-btn" type="button"
+                    title="Clear objects" aria-label="Clear mirror objects" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Mirror Plane</span>
+                <span class="mircad-profile-picker">
+                  <button id="mirror-pick-plane" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select mirror plane" aria-pressed="false">Select plane</button>
+                  <button id="mirror-clear-plane" class="mircad-clear-btn" type="button"
+                    title="Clear mirror plane" aria-label="Clear mirror plane" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="mirror-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="mirror-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <p id="mirror-preview-status" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="mirror" class="btn-header primary" type="submit" disabled>Mirror</button>
+                <button id="cancel-mirror" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="remove-settings" class="inspector-card" hidden>

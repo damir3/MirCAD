@@ -15,6 +15,7 @@ import type { RemoveController } from './removeController';
 import type { PullController } from './pullController';
 import type { ShellController } from './shellController';
 import type { DraftController } from './draftController';
+import type { MirrorController } from './mirrorController';
 import type { MoveController } from './moveController';
 import type { CombineController } from './combineController';
 import type { SketchSession } from './sketchSession';
@@ -85,6 +86,7 @@ export interface WorkspaceBindings {
 	readonly loftFeatureId: number | undefined;
 	readonly lofting: LoftController;
 	readonly loftOperationManual: boolean;
+	readonly mirrorToolController: MirrorController;
 	readonly modelBuild: ModelBuildCoordinator;
 	readonly modelShell: HTMLElement;
 	readonly modelWorker: ModelWorkerClient;
@@ -175,7 +177,7 @@ export interface WorkspaceBindings {
 	readonly timeline: TimelineController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

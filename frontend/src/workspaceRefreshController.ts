@@ -6,7 +6,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'inspector'
-	| 'lofting' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'pickedFace'
+	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
@@ -42,6 +42,7 @@ export class WorkspaceRefreshController {
 		if (this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.construction.constructionEntry(this.workspace.construction.selectedConstructionId)) this.workspace.construction.selectedConstructionId = undefined;
 		const constructing = this.workspace.tool === 'construct';
 		const combining = this.workspace.tool === 'combine';
+		const mirroring = this.workspace.tool === 'mirror';
 		const removing = this.workspace.tool === 'remove';
 		const moving = this.workspace.tool === 'move';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
@@ -76,6 +77,8 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.revolution.revolveTool, panel: this.workspace.revolution.revolutionSettings, active: this.workspace.tool === 'revolve', available },
 				{ button: this.workspace.lofting.loftTool, panel: this.workspace.lofting.loftSettings, active: this.workspace.tool === 'loft', available },
 				{ button: this.workspace.sweeping.sweepTool, panel: this.workspace.sweeping.sweepSettings, active: this.workspace.tool === 'sweep', available },
+				{ button: this.workspace.mirrorToolController.mirrorTool, panel: this.workspace.mirrorToolController.mirrorSettings, active: mirroring,
+					available: available && (mirroring || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.edgeTools.filletTool, panel: this.workspace.edgeTools.filletSettings, active: this.workspace.tool === 'fillet', available },
 				{ button: this.workspace.edgeTools.chamferTool, panel: this.workspace.edgeTools.chamferSettings, active: this.workspace.tool === 'chamfer', available },
 				{ button: this.workspace.pullToolController.pullTool, panel: this.workspace.pullToolController.pullSettings, active: this.workspace.tool === 'pull', available },
@@ -118,9 +121,11 @@ export class WorkspaceRefreshController {
 		this.workspace.view?.setEdgeSelection(this.workspace.tool === 'fillet' ? this.workspace.edgeTools.filletEdges : this.workspace.tool === 'chamfer' ? this.workspace.edgeTools.chamferEdges : this.workspace.selectedEdges);
 		const picks = this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
 			? [{ body: this.workspace.combine.selection.target }]
-			: moving && this.workspace.moveToolController.moveEdit?.object === 'bodies'
-				? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
-				: this.workspace.sceneSelection;
+			: mirroring && this.workspace.mirrorToolController.mirrorEdit
+				? this.workspace.mirrorToolController.mirrorEdit.bodies.map(body => ({ body }))
+				: moving && this.workspace.moveToolController.moveEdit?.object === 'bodies'
+					? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
+					: this.workspace.sceneSelection;
 		this.workspace.view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? this.workspace.selectedRegions : undefined,
 			pickMode === 'select' ? this.workspace.selectedSketchLine : undefined);
 		this.workspace.combine.sync();
@@ -135,6 +140,7 @@ export class WorkspaceRefreshController {
 		this.workspace.pullToolController.syncPull();
 		this.workspace.shellToolController.syncShell();
 		this.workspace.draftToolController.syncDraft();
+		this.workspace.mirrorToolController.syncMirror();
 		this.workspace.moveToolController.syncMove();
 		this.workspace.featureValueControls.refresh();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
@@ -158,6 +164,7 @@ export class WorkspaceRefreshController {
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
+			case 'mirror': return this.workspace.mirrorToolController.mirrorEdit?.pickingPlane ? 'mirrorPlane' : 'mirror';
 			case 'move': {
 				const edit = this.workspace.moveToolController.moveEdit;
 				if (edit && edit.pickSlot !== 'selection') return 'movePoint';

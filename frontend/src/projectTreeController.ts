@@ -16,7 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'bodyMaterials' | 'bodyName' | 'chooseSketch' | 'combine' | 'confirmDialog'
 	| 'construction' | 'currentId' | 'currentUnion' | 'deleteProjectItems' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName'
-	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'modelBuild' | 'modelShell'
+	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell'
 	| 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'primitives' | 'pullToolController'
 	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'sceneSelection' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedFeatureId' | 'selectedSketch' | 'setTimelineMarkerCount' | 'shellToolController'
@@ -114,7 +114,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
+		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'move' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -835,7 +835,7 @@ export class ProjectTreeController {
 			const selected = this.featureSelected(saved);
 			const blocked = this.workspace.modelBuild.blockedFeatures.get(feature.id)
 				?? (this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id)
-					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
+					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
 					: undefined);
 			const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 			let entry: { item: HTMLDivElement; main: HTMLButtonElement };
@@ -850,6 +850,15 @@ export class ProjectTreeController {
 				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
 			} else if (feature.kind === 'draft') {
 				entry = this.treeItem(label, 'draft', selected, status ?? `${this.workspace.number.format(feature.angle)}°`);
+				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
+			} else if (feature.kind === 'mirror') {
+				const planeLabel = feature.plane.kind === 'datum' ? feature.plane.axis : feature.plane.kind === 'frame' ? (feature.plane.name ?? 'Plane') : 'Face';
+				const opLabel = feature.operation === 'join' ? 'Join'
+					: feature.operation === 'cut' ? 'Cut'
+					: feature.operation === 'intersect' ? 'Intersect'
+					: 'New Body';
+				const detail = `${planeLabel} · ${opLabel}`;
+				entry = this.treeItem(label, 'mirror', selected, status ?? detail);
 				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
 			} else if (feature.kind === 'move') {
 				const dist = Math.hypot(...feature.translation);

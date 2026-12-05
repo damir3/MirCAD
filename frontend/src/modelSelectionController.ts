@@ -8,13 +8,13 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
-	| 'modelBuild' | 'moveToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
+	| 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'shellToolController' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -53,6 +53,16 @@ export class ModelSelectionController {
 		if (this.tool === 'draft' && this.workspace.draftToolController.draftEdit?.pickingPlane && target.kind === 'construction') {
 			this.workspace.draftToolController.pickDraftNeutral({ kind: 'construction', id: target.id });
 			return;
+		}
+		if (this.tool === 'mirror') {
+			if (target.kind === 'body') {
+				this.workspace.mirrorToolController.pickMirrorBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.mirrorToolController.pickMirrorPlane({ kind: 'construction', id: target.id });
+				return;
+			}
 		}
 		if (this.tool === 'shell' && target.kind === 'body') {
 			if (this.workspace.modelBuild.filletBaseRevision !== this.workspace.modelBuild.revision || this.workspace.modelBuild.rolledBackFeatureId !== this.workspace.shellToolController.shellFeature?.id) return;
@@ -190,6 +200,10 @@ export class ModelSelectionController {
 	): void {
 		if (this.tool === 'combine') {
 			if (target?.kind === 'face') this.workspace.combine.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'mirror') {
+			if (target?.kind === 'face') this.workspace.mirrorToolController.pickMirrorBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'remove') {

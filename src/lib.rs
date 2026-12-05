@@ -1,6 +1,7 @@
 mod chamfer;
 mod draft;
 mod fillet;
+mod mirror;
 mod model;
 mod move_copy;
 mod primitive;
@@ -20,6 +21,7 @@ pub use timeline::{
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
+pub use mirror::{MirrorOperation, MirrorPlane, MirrorStep};
 pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
 pub use primitive::{CoilSection, CoilType, PipeStep, PrimitiveShape, PrimitiveStep};
@@ -185,6 +187,20 @@ mod browser {
                 .map_err(js_error)?;
             let mut part = Part::default();
             part.bodies = self.part()?.combine(&step).map_err(js_error)?;
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn preview_mirror(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::MirrorStep = serde_json::from_str(step)
+                .map_err(model::at("Read Mirror"))
+                .map_err(js_error)?;
+            let mut part = Part::default();
+            part.bodies = self.part()?.mirror(&step).map_err(js_error)?.into_bodies();
             Ok(Model {
                 part: Some(part),
                 failure: None,
