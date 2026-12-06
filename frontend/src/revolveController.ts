@@ -1,4 +1,4 @@
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import { sameFace } from './modelInputs';
 import { controlExpression } from './featureParameters';
 import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation } from './modelProtocol';
@@ -31,11 +31,11 @@ export class RevolveController {
 	private readonly revolveAxisSourceRow = element('revolve-axis-source-row');
 	private readonly revolveClearProfiles = button('revolve-clear-profiles');
 	private readonly revolveClearAxis = button('revolve-clear-axis');
-	readonly revolveExtent = select('revolve-extent');
-	private readonly revolveDirection = select('revolve-direction');
+	readonly revolveExtent = segmented<ExtentType>('revolve-extent');
+	private readonly revolveDirection = segmented<RevolveDirection>('revolve-direction');
 	private readonly revolveAngle = input('revolve-angle');
 	private readonly revolveAngle2 = input('revolve-angle-2');
-	private readonly revolveOperation = select('revolve-operation');
+	private readonly revolveOperation = segmented<RevolveOperation>('revolve-operation');
 	readonly revolveTarget = select('revolve-target');
 	revolveFeatureId: number | undefined;
 	revolveAxis: AxisRef | undefined;
@@ -78,8 +78,9 @@ export class RevolveController {
 			this.revolveAxis = undefined;
 			this.revolveAxisPicker.click();
 		};
-		for (const field of [this.revolveAngle, this.revolveAngle2, this.revolveExtent, this.revolveTarget]) field.oninput = () => this.syncRevolve();
-		this.revolveDirection.oninput = () => {
+		for (const field of [this.revolveAngle, this.revolveAngle2, this.revolveTarget]) field.oninput = () => this.syncRevolve();
+		this.revolveExtent.onchange = () => this.syncRevolve();
+		this.revolveDirection.onchange = () => {
 			const direction = this.revolveDirection.value as RevolveDirection;
 			const angle = this.workspace.fieldNumber(this.revolveAngle);
 			if (direction === 'symmetric' && angle < 0) {
@@ -123,7 +124,7 @@ export class RevolveController {
 	setRevolveTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.revolveFeatureId);
 		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
-		for (const option of Array.from(this.revolveOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+		this.revolveOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.revolveOperation.value = 'new';
 		this.workspace.bodyOptions(this.revolveTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}

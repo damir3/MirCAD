@@ -2,7 +2,7 @@ import { datumFrame, mirrorStep } from './modelInputs';
 import type { MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
 import type { MirrorFeature } from './project';
 import { type SketchPickTarget } from './viewport';
-import { button, element, select } from './dom';
+import { button, element, segmented, select } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -20,7 +20,7 @@ export class MirrorController {
 	private readonly mirrorClearObjects = button('mirror-clear-objects');
 	private readonly mirrorPickPlane = button('mirror-pick-plane');
 	private readonly mirrorClearPlane = button('mirror-clear-plane');
-	private readonly mirrorOperation = select('mirror-operation');
+	private readonly mirrorOperation = segmented<MirrorOperation>('mirror-operation');
 	private readonly mirrorTargetRow = element('mirror-target-row');
 	private readonly mirrorTarget = select('mirror-target');
 	private readonly mirrorStatus = element('mirror-preview-status');

@@ -1,7 +1,7 @@
 import { Matrix4, Vector3 } from 'three';
 import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import { sameFace } from './modelInputs';
 import {
 	bodyOwner, computePathPatternInstances, evaluateSampledPath, reverseSampledPath,
@@ -213,12 +213,12 @@ export class PathPatternController {
 	private readonly startFractionRow = element('path-pattern-start-fraction-row');
 	private readonly startFractionInput = input('path-pattern-start-fraction');
 	private readonly flipDirectionInput = input('path-pattern-flip');
-	private readonly distributionSelect = select('path-pattern-distribution');
-	private readonly orientationSelect = select('path-pattern-orientation');
+	private readonly distributionSelect = segmented<PatternDirection>('path-pattern-distribution');
+	private readonly orientationSelect = segmented<PathOrientation>('path-pattern-orientation');
 	private readonly suppressionInput = input('path-pattern-suppression');
 	private readonly suppressionBadge = element('path-pattern-suppression-badge');
 	private readonly operationRow = element('path-pattern-operation-row');
-	private readonly operationSelect = select('path-pattern-operation');
+	private readonly operationSelect = segmented<Operation>('path-pattern-operation');
 	private readonly targetRow = element('path-pattern-target-row');
 	private readonly targetSelect = select('path-pattern-target');
 	private readonly statusEl = element('path-pattern-preview-status');

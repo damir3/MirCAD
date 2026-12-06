@@ -18,6 +18,10 @@ import hole from './assets/icons/hole.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
+import opCut from './assets/icons/op-cut.svg?raw';
+import opIntersect from './assets/icons/op-intersect.svg?raw';
+import opJoin from './assets/icons/op-join.svg?raw';
+import opNewBody from './assets/icons/op-new-body.svg?raw';
 import pathPattern from './assets/icons/path-pattern.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import plane from './assets/icons/plane.svg?raw';
@@ -103,6 +107,10 @@ export const mircadIcons = {
 	select,
 	eye,
 	eyeOff,
+	opNewBody,
+	opJoin,
+	opCut,
+	opIntersect,
 	themeDark,
 	themeLight,
 };

@@ -57,6 +57,7 @@ import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu } from './contextMenu';
+import { applyUiCssStyles } from './styles';
 import { createViewport } from './viewport';
 
 const parametersButton = button('project-parameters');
@@ -91,6 +92,7 @@ for (const icon of Array.from(document.querySelectorAll<HTMLElement>('[data-icon
 }
 
 initTheme();
+applyUiCssStyles(document.documentElement);
 
 let view: ReturnType<typeof createViewport> | undefined;
 let requestId = 0;

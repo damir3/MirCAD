@@ -2,7 +2,7 @@ import type { ChamferCornerType, ChamferFrame, ChamferParameters, EdgePick, Fill
 import { sameEdgePick, validChamferParameters, validFilletParameters } from './modelProtocol';
 import type { ChamferFeature, FilletFeature } from './project';
 import { type SelectionMode } from './viewport';
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -23,7 +23,7 @@ export class EdgeToolController {
 	private readonly filletEndRadius = input('fillet-end-radius');
 	private readonly filletOffset1 = input('fillet-offset-1');
 	private readonly filletOffset2 = input('fillet-offset-2');
-	private readonly filletCornerType = select('fillet-corner-type');
+	private readonly filletCornerType = segmented<FilletCornerType>('fillet-corner-type');
 	private readonly filletTangentChain = input('fillet-tangent-chain');
 	private readonly filletFlip = input('fillet-flip');
 	private readonly filletParameterRows = Array.from(this.filletSettings.querySelectorAll<HTMLElement>('[data-fillet-radius-type]'));
@@ -82,7 +82,8 @@ export class EdgeToolController {
 			this.workspace.updateInspector(false);
 		};
 		this.filletSettings.oninput = () => this.syncFillet();
-		this.filletRadiusType.onchange = this.filletCornerType.onchange = () => this.syncFillet();
+		this.filletRadiusType.onchange = () => this.syncFillet();
+		this.filletCornerType.onchange = () => this.syncFillet();
 		this.filletTangentChain.onchange = this.filletFlip.onchange = () => this.syncFillet();
 		this.filletSettings.onsubmit = event => {
 			event.preventDefault();

@@ -1,4 +1,4 @@
-import { button, select, element } from './dom';
+import { button, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
 import { sameFace } from './modelInputs';
 import type { LoftProfileStep, LoftStep, ModelMesh, ModelResult, ModelStep, RevolveOperation } from './modelProtocol';
@@ -22,7 +22,7 @@ export class LoftController {
 	private readonly loftProfilesStatus = element('loft-profiles-status');
 	private readonly loftClearProfiles = button('loft-clear-profiles');
 	private readonly loftProfileList = element<HTMLOListElement>('loft-profile-list');
-	private readonly loftOperation = select('loft-operation');
+	private readonly loftOperation = segmented<RevolveOperation>('loft-operation');
 	readonly loftTarget = select('loft-target');
 	private readonly loftTargetRow = element('loft-target-row');
 	loftFeatureId: number | undefined;
@@ -62,7 +62,7 @@ export class LoftController {
 	setLoftTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.loftFeatureId);
 		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
-		for (const option of Array.from(this.loftOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+		this.loftOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.loftOperation.value = 'new';
 		this.workspace.bodyOptions(this.loftTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}

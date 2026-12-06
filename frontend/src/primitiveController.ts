@@ -1,5 +1,5 @@
 import { roundCoord } from './modelInputs';
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import { datumFrame } from './modelInputs';
 import { Vector3 } from 'three';
 import { planeNormal, type PointReference } from './construction';
@@ -52,10 +52,10 @@ export type PrimitiveDraft = {
 export class PrimitiveController {
 	readonly primitiveSettings = element<HTMLFormElement>('primitive-settings');
 	private readonly primitiveApply = button('primitive-apply');
-	private readonly primitiveOperation = select('primitive-operation');
+	private readonly primitiveOperation = segmented<Operation>('primitive-operation');
 	private readonly primitiveTarget = select('primitive-target');
 	private readonly primitiveCoilType = select('primitive-coil-type');
-	private readonly primitivePipeType = select('primitive-pipe-type');
+	private readonly primitivePipeType = segmented<PipeType>('primitive-pipe-type');
 	private readonly primitiveSection = select('primitive-section');
 	private readonly primitiveChain = input('primitive-chain');
 	private readonly primitiveClockwise = input('primitive-clockwise');
@@ -123,11 +123,14 @@ export class PrimitiveController {
 			control.onclick = () => this.selectCylinderMode(index);
 		}
 		this.primitiveSettings.onsubmit = event => { event.preventDefault(); void this.applyPrimitive(); };
-		this.primitiveSettings.oninput = () => {
+		const syncInput = () => {
 			if (this.primitiveDraft) this.primitiveDraft.error = undefined;
 			this.syncPrimitive();
 			this.workspace.refreshConstruction();
 		};
+		this.primitiveSettings.oninput = syncInput;
+		this.primitivePipeType.onchange = syncInput;
+		this.primitiveOperation.onchange = syncInput;
 		button('primitive-cancel').onclick = this.cancelPrimitive.bind(this);
 		button('primitive-profile').onclick = () => {
 			if (!this.primitiveDraft) return;
@@ -251,7 +254,7 @@ export class PrimitiveController {
 	private setPrimitiveTargets(preferred?: number): void {
 		const index = this.workspace.featureIndexById(this.primitiveDraft?.feature?.id);
 		const ids = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
-		for (const option of Array.from(this.primitiveOperation.options)) option.disabled = option.value !== 'new' && !ids.length;
+		this.primitiveOperation.setDisabledOptions(op => op !== 'new' && !ids.length);
 		this.workspace.bodyOptions(this.primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
 	}
 

@@ -1,7 +1,7 @@
 import { Matrix4, Vector3 } from 'three';
 import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import { circularPatternStep, sameFace } from './modelInputs';
 import {
 	computeCircularPatternInstances, globalAxisDirection,
@@ -139,7 +139,7 @@ export class CircularPatternController {
 	private readonly suppressionInput = input('circular-pattern-suppression');
 	private readonly suppressionBadge = element('circular-pattern-suppression-badge');
 	private readonly operationRow = element('circular-pattern-operation-row');
-	private readonly operationSelect = select('circular-pattern-operation');
+	private readonly operationSelect = segmented<Operation>('circular-pattern-operation');
 	private readonly targetRow = element('circular-pattern-target-row');
 	private readonly targetSelect = select('circular-pattern-target');
 	private readonly statusEl = element('circular-pattern-preview-status');

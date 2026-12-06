@@ -1,7 +1,7 @@
 import { Vector3 } from 'three';
 import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import { rectangularPatternStep, sameFace } from './modelInputs';
 import {
 	computePatternInstances, globalAxisDirection, perpendicularPatternAxis, sameEdgePick,
@@ -126,16 +126,16 @@ export class RectangularPatternController {
 	private readonly patternClearObjects = button('pattern-clear-objects');
 	private readonly patternPickAxes = button('pattern-pick-axes');
 	private readonly patternClearAxes = button('pattern-clear-axes');
-	private readonly patternDirection1 = select('pattern-direction-1');
+	private readonly patternDirection1 = segmented<PatternDirection>('pattern-direction-1');
 	private readonly patternQuantity1 = input('pattern-quantity-1');
 	private readonly patternSpacing1 = input('pattern-spacing-1');
-	private readonly patternDirection2 = select('pattern-direction-2');
+	private readonly patternDirection2 = segmented<PatternDirection>('pattern-direction-2');
 	private readonly patternQuantity2 = input('pattern-quantity-2');
 	private readonly patternSpacing2 = input('pattern-spacing-2');
 	private readonly patternSuppression = input('pattern-suppression');
 	private readonly patternSuppressionBadge = element('pattern-suppression-badge');
 	private readonly patternOperationRow = element('pattern-operation-row');
-	private readonly patternOperation = select('pattern-operation');
+	private readonly patternOperation = segmented<Operation>('pattern-operation');
 	private readonly patternTargetRow = element('pattern-target-row');
 	private readonly patternTarget = select('pattern-target');
 	private readonly patternStatus = element('pattern-preview-status');

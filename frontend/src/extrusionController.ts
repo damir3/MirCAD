@@ -1,4 +1,4 @@
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
 import type { FaceKey, ModelResult, Operation } from './modelProtocol';
 import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, type ExtrusionStep } from './modelProtocol';
@@ -19,13 +19,13 @@ type Workspace = Pick<WorkspaceBindings,
 export class ExtrusionController {
 	private readonly depth = input('depth');
 	private readonly taperAngle = input('taper-angle');
-	private readonly extrudeDirection = select('extrude-direction');
+	private readonly extrudeDirection = segmented<ExtrudeDirection>('extrude-direction');
 	private readonly extrudeDistance2 = input('extrude-distance-2');
 	private readonly extrudeTaper2 = input('extrude-taper-2');
 	private readonly extrudeOffset = input('extrude-offset');
 	readonly extrudeProfilesStatus = element('extrude-profiles-status');
 	readonly extrudeClearProfiles = button('extrude-clear-profiles');
-	private readonly operation = select('operation');
+	private readonly operation = segmented<Operation>('operation');
 	readonly extrusionTarget = select('extrusion-target');
 	private readonly extrusionTargetRow = element('extrusion-target-row');
 	private readonly extrudeOperationStatus = element('extrude-operation-status');
@@ -61,7 +61,8 @@ export class ExtrusionController {
 			control.oninput = this.syncExtrusionInputs.bind(this);
 			control.onchange = this.syncExtrusionInputs.bind(this);
 		}
-		this.extrudeDirection.onchange = this.extrusionTarget.onchange = this.syncExtrusionInputs.bind(this);
+		this.extrudeDirection.onchange = this.syncExtrusionInputs.bind(this);
+		this.extrusionTarget.onchange = this.syncExtrusionInputs.bind(this);
 		this.operation.onchange = () => {
 			this.extrudeOperationManual = true;
 			this.syncExtrusionInputs();
@@ -220,7 +221,7 @@ export class ExtrusionController {
 	}
 
 	setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
-		for (const option of Array.from(this.operation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+		this.operation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.operation.value = 'new';
 		this.workspace.bodyOptions(this.extrusionTarget, candidates, target, 'Choose a target');
 	}

@@ -38,6 +38,15 @@ const OPERATION_COLORS = {
 } as const satisfies Record<string, ThemedColor>;
 
 /**
+ * Centralized UI layout metrics shared across MirCAD controls.
+ */
+export const UI_STYLES = {
+	inspector: {
+		controlHeightPx: 28,
+	},
+} as const;
+
+/**
  * Centralized 3D rendering colors, opacities, and styles for MirCAD.
  *
  * Any color field accepts:
@@ -389,6 +398,10 @@ export function operationColor(
 	return fallback;
 }
 
+export function applyUiCssStyles(root: HTMLElement): void {
+	root.style.setProperty('--inspector-control-height', `${UI_STYLES.inspector.controlHeightPx}px`);
+}
+
 export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
 	const { axisOverlay, svg } = VIEWPORT_STYLES.gizmos;
 	const { operations } = VIEWPORT_STYLES;
@@ -441,6 +454,7 @@ export function applyViewportCssStyles(host: HTMLElement, theme: Theme): void {
 	}
 	const root = host.ownerDocument?.documentElement;
 	if (root) {
+		applyUiCssStyles(root);
 		root.style.setProperty('--op-join', resolveColor(operations.join, theme));
 		root.style.setProperty('--op-cut', resolveColor(operations.cut, theme));
 		root.style.setProperty('--op-intersect', resolveColor(operations.intersect, theme));

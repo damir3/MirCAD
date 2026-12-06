@@ -3,7 +3,7 @@ import type { BodyPick, FaceKey, ModelResult, ShellDirection, ShellPreviewBody, 
 import { defaultShellThickness, maxShellThickness, validShellThickness } from './modelProtocol';
 import type { Feature, ShellFeature } from './project';
 import { type PullGizmoState } from './viewport';
-import { button, input, select, element } from './dom';
+import { button, input, segmented, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -17,7 +17,7 @@ type Workspace = Pick<WorkspaceBindings,
 export class ShellController {
 	readonly shellTool = button('shell-tool');
 	readonly shellSettings = element<HTMLFormElement>('shell-settings');
-	private readonly shellDirection = select('shell-direction');
+	private readonly shellDirection = segmented<ShellDirection>('shell-direction');
 	private readonly shellInside = input('shell-inside-thickness');
 	private readonly shellOutside = input('shell-outside-thickness');
 	private readonly shellInsideRow = element('shell-inside-row');
@@ -48,6 +48,7 @@ export class ShellController {
 			this.shellFaces = [];
 			this.workspace.updateInspector();
 		};
+		this.shellDirection.onchange = () => this.syncShell();
 		this.shellSettings.oninput = () => this.syncShell();
 		this.shellSettings.onsubmit = event => {
 			event.preventDefault();

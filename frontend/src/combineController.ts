@@ -1,3 +1,4 @@
+import { button, element, input, segmented } from './dom';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import type { BodyPick, CombineOperation, CombineStep, ModelResult } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
@@ -25,13 +26,6 @@ interface CombineWorkspace {
 
 type CombineViewport = Pick<ReturnType<typeof createViewport>, 'setCombinePreview' | 'setCombineTools'>;
 
-function element<T extends HTMLElement>(id: string): T {
-	return document.getElementById(id) as T;
-}
-const button = (id: string) => element<HTMLButtonElement>(id);
-const input = (id: string) => element<HTMLInputElement>(id);
-const select = (id: string) => element<HTMLSelectElement>(id);
-
 export class CombineController {
 	private readonly button = button('combine-tool');
 
@@ -45,7 +39,7 @@ export class CombineController {
 
 	private readonly clearToolsControl = button('combine-clear-tools');
 
-	private readonly operationControl = select('combine-operation');
+	private readonly operationControl = segmented<CombineOperation>('combine-operation');
 
 	private readonly offset = input('combine-offset');
 

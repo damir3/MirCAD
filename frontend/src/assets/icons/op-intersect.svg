@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <circle cx="9.5" cy="9.5" r="6.5" fill="var(--cad-icon-op-intersect, #fef9c3)"/>
+  <circle cx="14.5" cy="14.5" r="6.5" fill="var(--cad-icon-op-intersect, #fef9c3)"/>
+  <path d="M15.86 8.14A6.5 6.5 0 0 1 8.14 15.86A6.5 6.5 0 0 1 15.86 8.14Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <circle cx="9.5" cy="9.5" r="6.5" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.35"/>
+  <circle cx="14.5" cy="14.5" r="6.5" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.35"/>
+</svg>

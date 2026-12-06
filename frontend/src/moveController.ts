@@ -8,7 +8,7 @@ import type { BodyPick, FacePick, ModelResult, MoveObject, MoveStep, MoveType,
 import { hasMoveMotion, sameFacePick, validMoveVector } from './modelProtocol';
 import type { MoveFeature } from './project';
 import { type TransformGizmoState } from './viewport';
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -24,7 +24,7 @@ type MovePickSlot = 'selection' | 'pivot' | 'origin' | 'target';
 export class MoveController {
 	readonly moveTool = button('move-tool');
 	readonly moveSettings = element<HTMLFormElement>('move-settings');
-	private readonly moveObjectSelect = select('move-object');
+	private readonly moveObjectSelect = segmented<MoveObject>('move-object');
 	private readonly movePickSelection = button('move-pick-selection');
 	private readonly moveClearSelection = button('move-clear-selection');
 	private readonly moveTypeSelect = select('move-type');
@@ -158,7 +158,7 @@ export class MoveController {
 		};
 		this.moveCopy.onchange = () => this.syncMove();
 		this.moveSettings.oninput = event => {
-			if (event.target === this.moveObjectSelect || event.target === this.moveTypeSelect) return;
+			if (event.target === this.moveTypeSelect) return;
 			this.syncMove();
 		};
 		this.moveSettings.onsubmit = event => {

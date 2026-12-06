@@ -1,3 +1,4 @@
+import type { SegmentedControl } from './dom';
 import type { InspectorView } from './inspectorView';
 import type { ProjectTreeController } from './projectTreeController';
 import type { TimelineController } from './timelineController';
@@ -136,7 +137,7 @@ export interface WorkspaceBindings {
 	readonly revolution: RevolveController;
 	readonly revolveAxis: AxisRef | undefined;
 	readonly revolveAxisSource: HTMLSelectElement;
-	readonly revolveExtent: HTMLSelectElement;
+	readonly revolveExtent: SegmentedControl;
 	readonly revolveFeatureId: number | undefined;
 	readonly revolveOperationManual: boolean;
 	readonly rollTimelineMarkerAfter: (featureId: number) => void;

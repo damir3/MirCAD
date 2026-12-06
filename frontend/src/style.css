@@ -15,6 +15,8 @@
   --cad-icon-blue-dark: #1e6bb0;
   --cad-icon-arrow: #1e6bb0;
   --cad-icon-axis: #7d8f9f;
+  --cad-icon-op-cut: #fecaca;
+  --cad-icon-op-intersect: #fef9c3;
 }
 
 :root[data-theme="dark"] {
@@ -27,6 +29,8 @@
   --cad-icon-blue-dark: #0a4c82;
   --cad-icon-arrow: #7dd3fc;
   --cad-icon-axis: #94a3b8;
+  --cad-icon-op-cut: #7f3d42;
+  --cad-icon-op-intersect: #665e32;
 }
 
 #model-shell {
@@ -141,6 +145,35 @@
 .mircad-icon {
   display: inline-flex;
   flex-shrink: 0;
+}
+
+#model-shell .inspector-card {
+  row-gap: 0;
+}
+
+#model-shell .inspector-card-title {
+  margin-bottom: 6px;
+}
+
+#model-shell .inspector-card > .mircad-tool-modes {
+  margin-bottom: 6px;
+}
+
+#model-shell .inspector-card > .mircad-hint:not(:empty) {
+  margin-block: 4px;
+}
+
+#model-shell .inspector-card > .mircad-hint:last-child:not(:empty) {
+  margin-top: 6px;
+  margin-bottom: 0;
+}
+
+#model-shell .inspector-card > .mircad-inspector-actions {
+  margin-top: 8px;
+}
+
+#model-shell .inspector-card > .btn-header {
+  margin-top: 6px;
 }
 
 .inspector-card-title .mircad-icon svg {
@@ -809,10 +842,16 @@
   gap: 6px;
   width: 65%;
   min-width: 0;
+  min-height: var(--inspector-control-height, 28px);
   padding: 4px 6px 4px 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: 4px;
+}
+
+.mircad-profile-picker:not(:has(.combine-picker)) {
+  height: var(--inspector-control-height, 28px);
+  padding-block: 0;
 }
 
 .mircad-profile-status {
@@ -855,6 +894,9 @@
 
 .mircad-segmented {
   display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  height: var(--inspector-control-height, 28px);
   border: 1px solid var(--border-color);
   border-radius: 5px;
   overflow: hidden;
@@ -862,9 +904,12 @@
 }
 
 .mircad-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
-  padding: 4px 7px;
+  padding: 0 7px;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
@@ -873,15 +918,49 @@
   white-space: nowrap;
 }
 
-.mircad-seg-btn:hover:not(.active) {
+.mircad-seg-btn:hover:not(.active):not(:disabled) {
   background-color: var(--bg-surface-hover);
   color: var(--text-primary);
+}
+
+.mircad-seg-btn:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+.mircad-seg-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .mircad-seg-btn.active {
   background-color: var(--cad-blue);
   color: var(--text-on-accent);
   font-weight: 600;
+}
+
+.mircad-segmented-icons .mircad-seg-btn {
+  min-width: 36px;
+  padding: 0 6px;
+}
+
+.mircad-segmented-icons .mircad-seg-btn + .mircad-seg-btn {
+  border-left: 1px solid var(--border-color);
+}
+
+.mircad-segmented-icons .mircad-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.mircad-segmented-icons .mircad-seg-btn.active {
+  background-color: var(--cad-blue-soft);
+  color: var(--cad-blue);
+  box-shadow: inset 0 0 0 1px var(--cad-blue-border);
+}
+
+.mircad-segmented-icons .mircad-seg-btn:disabled {
+  opacity: 0.38;
 }
 
 .mircad-clear-btn {
@@ -1445,7 +1524,7 @@
 
 #construction-values {
   display: grid;
-  gap: 6px;
+  gap: 0;
 }
 
 #construction-values:empty {
@@ -1628,9 +1707,14 @@
   width: 3rem;
 }
 
+#model-shell .inspector-param-row {
+  min-height: var(--inspector-control-height, 28px);
+}
+
 .inspector-param-row > select.mircad-field,
+.mircad-color-control,
 .mircad-value-control > .inspector-value-display {
-  height: 28px;
+  height: var(--inspector-control-height, 28px);
 }
 
 .mircad-value-control > .inspector-value-display {

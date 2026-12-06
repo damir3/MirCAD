@@ -1,4 +1,4 @@
-import { button, input, select, element } from './dom';
+import { button, input, segmented, select, element } from './dom';
 import { resolveSweepPath } from './modelInputs';
 import type { ModelMesh, ModelResult, ModelStep, Operation, SweepOrientation, SweepStep } from './modelProtocol';
 import { bodyOwner, sameEdgePick } from './modelProtocol';
@@ -28,10 +28,10 @@ export class SweepController {
 	private readonly sweepPathBtn = button('sweep-pick-path');
 	private readonly sweepClearPath = button('sweep-clear-path');
 	private readonly sweepChain = input('sweep-chain');
-	private readonly sweepOrientation = select('sweep-orientation');
+	private readonly sweepOrientation = segmented<SweepOrientation>('sweep-orientation');
 	private readonly sweepTwist = input('sweep-twist');
 	private readonly sweepEndScale = input('sweep-end-scale');
-	private readonly sweepOperation = select('sweep-operation');
+	private readonly sweepOperation = segmented<Operation>('sweep-operation');
 	readonly sweepTarget = select('sweep-target');
 	private readonly sweepTargetRow = element('sweep-target-row');
 	sweepFeatureId: number | undefined;
@@ -78,7 +78,8 @@ export class SweepController {
 			this.workspace.updateInspector();
 			this.workspace.showProfileHint();
 		};
-		for (const field of [this.sweepTwist, this.sweepEndScale, this.sweepOrientation, this.sweepTarget]) field.oninput = () => this.syncSweep();
+		for (const field of [this.sweepTwist, this.sweepEndScale, this.sweepTarget]) field.oninput = () => this.syncSweep();
+		this.sweepOrientation.onchange = () => this.syncSweep();
 		this.sweepChain.onchange = () => this.syncSweep();
 		this.sweepOperation.onchange = () => {
 			this.sweepOperationManual = true;
@@ -98,7 +99,7 @@ export class SweepController {
 	setSweepTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.sweepFeatureId);
 		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
-		for (const option of Array.from(this.sweepOperation.options)) option.disabled = option.value !== 'new' && !candidates.length;
+		this.sweepOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.sweepOperation.value = 'new';
 		this.workspace.bodyOptions(this.sweepTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}

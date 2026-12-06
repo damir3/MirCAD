@@ -190,11 +190,11 @@
                 </span>
               </div>
               <div id="construction-values"></div>
-              <p id="construction-error" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="construction-apply" class="btn-header primary" type="submit" disabled>Create</button>
                 <button id="construction-cancel" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="construction-error" class="mircad-hint" role="status" hidden></p>
             </form>
             <div id="construction-actions" class="inspector-card mircad-inspector-actions" hidden>
               <button id="construction-rename" class="btn-header" type="button">Rename</button>
@@ -309,14 +309,14 @@
                     title="Clear selection" aria-label="Clear selection" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="extrude-direction">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
-                <select id="extrude-direction" class="mircad-field">
-                  <option value="one">One Side</option>
-                  <option value="two">Two Sides</option>
-                  <option value="symmetric">Symmetric</option>
-                </select>
-              </label>
+                <div id="extrude-direction" class="mircad-segmented" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" aria-pressed="true">One Side</button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" aria-pressed="false">Two Sides</button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" aria-pressed="false">Symmetric</button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <label id="extrude-distance-label" class="inspector-param-label" for="depth">Distance</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -352,22 +352,22 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="operation" class="mircad-field">
-                  <option value="new">New Solid</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="extrusion-target" class="mircad-field"></select>
               </label>
-              <p id="extrude-operation-status" class="mircad-hint" role="status" hidden></p>
               <button id="extrude" class="btn-header primary" type="submit" disabled>Extrude</button>
               <button id="cancel-extrude" class="btn-header" type="button">Cancel</button>
+              <p id="extrude-operation-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="revolution" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="revolve"></span>Revolve</h2>
@@ -397,21 +397,21 @@
                   <option value="line">Sketch Line</option>
                 </select>
               </label>
-              <label class="inspector-param-row" for="revolve-extent">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Extent Type</span>
-                <select id="revolve-extent" class="mircad-field">
-                  <option value="partial">Partial</option>
-                  <option value="full">Full</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="revolve-direction">
+                <div id="revolve-extent" class="mircad-segmented" role="group" aria-label="Extent Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="partial" aria-pressed="true">Partial</button>
+                  <button class="mircad-seg-btn" type="button" data-value="full" aria-pressed="false">Full</button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
-                <select id="revolve-direction" class="mircad-field">
-                  <option value="one">One Side</option>
-                  <option value="two">Two Sides</option>
-                  <option value="symmetric">Symmetric</option>
-                </select>
-              </label>
+                <div id="revolve-direction" class="mircad-segmented" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" aria-pressed="true">One Side</button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" aria-pressed="false">Two Sides</button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" aria-pressed="false">Symmetric</button>
+                </div>
+              </div>
               <div id="revolve-angle-row" class="inspector-param-row">
                 <label id="revolve-angle-label" class="inspector-param-label" for="revolve-angle">Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -426,15 +426,15 @@
                   <span>°</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="revolve-operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="revolve-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="revolve-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="revolve-target-row" class="inspector-param-row" for="revolve-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="revolve-target" class="mircad-field"></select>
@@ -457,15 +457,15 @@
                 </div>
                 <ol id="loft-profile-list" class="mircad-ordered-list" aria-label="Loft profiles" hidden></ol>
               </div>
-              <label class="inspector-param-row" for="loft-operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="loft-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="loft-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="loft-target-row" class="inspector-param-row" for="loft-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="loft-target" class="mircad-field"></select>
@@ -499,13 +499,13 @@
                 <span class="inspector-param-label">Chain Selection</span>
                 <input id="sweep-chain" type="checkbox" checked>
               </label>
-              <label class="inspector-param-row" for="sweep-orientation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Orientation</span>
-                <select id="sweep-orientation" class="mircad-field">
-                  <option value="parallel">Parallel</option>
-                  <option value="perpendicular">Perpendicular</option>
-                </select>
-              </label>
+                <div id="sweep-orientation" class="mircad-segmented" role="group" aria-label="Orientation">
+                  <button class="mircad-seg-btn active" type="button" data-value="parallel" aria-pressed="true">Parallel</button>
+                  <button class="mircad-seg-btn" type="button" data-value="perpendicular" aria-pressed="false">Perpendicular</button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <label class="inspector-param-label" for="sweep-twist">Twist</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -519,15 +519,15 @@
                   <input id="sweep-end-scale" class="mircad-field" type="number" min="0.01" max="100" step="any" value="1" required>
                 </span>
               </div>
-              <label class="inspector-param-row" for="sweep-operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="sweep-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="sweep-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="sweep-target-row" class="inspector-param-row" for="sweep-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="sweep-target" class="mircad-field"></select>
@@ -551,7 +551,6 @@
                   <span class="mircad-tool-mode-label">Cone</span>
                 </button>
               </div>
-              <p id="primitive-hint" class="mircad-hint" aria-live="polite"></p>
               <div id="primitive-profile-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="primitive-profile">Profile</label>
                 <span class="mircad-profile-picker">
@@ -611,13 +610,13 @@
                 <span class="inspector-param-label">Type</span>
                 <select id="primitive-coil-type" class="mircad-field"></select>
               </label>
-              <label id="primitive-pipe-type-row" class="inspector-param-row">
+              <div id="primitive-pipe-type-row" class="inspector-param-row">
                 <span class="inspector-param-label">Type</span>
-                <select id="primitive-pipe-type" class="mircad-field">
-                  <option value="solid">Solid</option>
-                  <option value="hollow">Hollow</option>
-                </select>
-              </label>
+                <div id="primitive-pipe-type" class="mircad-segmented" role="group" aria-label="Pipe Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="solid" aria-pressed="true">Solid</button>
+                  <button class="mircad-seg-btn" type="button" data-value="hollow" aria-pressed="false">Hollow</button>
+                </div>
+              </div>
               <div id="primitive-dimensions"></div>
               <label id="primitive-section-row" class="inspector-param-row">
                 <span class="inspector-param-label">Section</span>
@@ -631,15 +630,15 @@
                 <span class="inspector-param-label">Reverse Direction</span>
                 <input id="primitive-reverse" type="checkbox">
               </label>
-              <label class="inspector-param-row">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="primitive-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="primitive-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="primitive-target-row" class="inspector-param-row" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="primitive-target" class="mircad-field"></select>
@@ -648,6 +647,7 @@
                 <button id="primitive-apply" class="btn-header primary" type="submit" disabled>OK</button>
                 <button id="primitive-cancel" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="primitive-hint" class="mircad-hint" aria-live="polite"></p>
             </form>
             <form id="fillet-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="fillet"></span>Fillet</h2>
@@ -710,13 +710,13 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="fillet-corner-type">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Corner Type</span>
-                <select id="fillet-corner-type" class="mircad-field">
-                  <option value="rolling_ball">Rolling Ball</option>
-                  <option value="setback">Setback</option>
-                </select>
-              </label>
+                <div id="fillet-corner-type" class="mircad-segmented" role="group" aria-label="Corner Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="rolling_ball" aria-pressed="true">Rolling Ball</button>
+                  <button class="mircad-seg-btn" type="button" data-value="setback" aria-pressed="false">Setback</button>
+                </div>
+              </div>
               <label class="inspector-param-row" for="fillet-tangent-chain">
                 <span class="inspector-param-label">Tangent Chain</span>
                 <input id="fillet-tangent-chain" type="checkbox" checked>
@@ -883,24 +883,24 @@
                     title="Clear mirror plane" aria-label="Clear mirror plane" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="mirror-operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="mirror-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="mirror-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="mirror-target-row" class="inspector-param-row" for="mirror-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="mirror-target" class="mircad-field"></select>
               </label>
-              <p id="mirror-preview-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="mirror" class="btn-header primary" type="submit" disabled>Mirror</button>
                 <button id="cancel-mirror" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="mirror-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="pattern-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="rectangularPattern"></span>Rectangular Pattern</h2>
@@ -956,20 +956,20 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="pattern-direction-1">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction 1</span>
-                <select id="pattern-direction-1" class="mircad-field">
-                  <option value="one_direction">One Direction</option>
-                  <option value="symmetric">Symmetric</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="pattern-direction-2">
+                <div id="pattern-direction-1" class="mircad-segmented" role="group" aria-label="Direction 1">
+                  <button class="mircad-seg-btn active" type="button" data-value="one_direction" aria-pressed="true">One Direction</button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" aria-pressed="false">Symmetric</button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction 2</span>
-                <select id="pattern-direction-2" class="mircad-field">
-                  <option value="one_direction">One Direction</option>
-                  <option value="symmetric">Symmetric</option>
-                </select>
-              </label>
+                <div id="pattern-direction-2" class="mircad-segmented" role="group" aria-label="Direction 2">
+                  <button class="mircad-seg-btn active" type="button" data-value="one_direction" aria-pressed="true">One Direction</button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" aria-pressed="false">Symmetric</button>
+                </div>
+              </div>
               <label class="inspector-param-row" for="pattern-suppression">
                 <span class="inspector-param-label">Suppression</span>
                 <span class="mircad-suppression-control">
@@ -977,24 +977,24 @@
                   <span id="pattern-suppression-badge" class="mircad-hint" hidden></span>
                 </span>
               </label>
-              <label id="pattern-operation-row" class="inspector-param-row" for="pattern-operation">
+              <div id="pattern-operation-row" class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="pattern-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="pattern-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="pattern-target-row" class="inspector-param-row" for="pattern-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="pattern-target" class="mircad-field"></select>
               </label>
-              <p id="pattern-preview-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
                 <button id="cancel-pattern" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="pattern-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="circular-pattern-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="circularPattern"></span>Circular Pattern</h2>
@@ -1053,24 +1053,24 @@
                   <span id="circular-pattern-suppression-badge" class="mircad-hint" hidden></span>
                 </span>
               </label>
-              <label id="circular-pattern-operation-row" class="inspector-param-row" for="circular-pattern-operation">
+              <div id="circular-pattern-operation-row" class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="circular-pattern-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="circular-pattern-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="circular-pattern-target-row" class="inspector-param-row" for="circular-pattern-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="circular-pattern-target" class="mircad-field"></select>
               </label>
-              <p id="circular-pattern-preview-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="circular-pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
                 <button id="cancel-circular-pattern" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="circular-pattern-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="path-pattern-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="pathPattern"></span>Pattern on Path</h2>
@@ -1142,20 +1142,20 @@
                 <span class="inspector-param-label">Flip Direction</span>
                 <input id="path-pattern-flip" type="checkbox">
               </label>
-              <label class="inspector-param-row" for="path-pattern-distribution">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Distribution</span>
-                <select id="path-pattern-distribution" class="mircad-field">
-                  <option value="one_direction">One Direction</option>
-                  <option value="symmetric">Symmetric</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="path-pattern-orientation">
+                <div id="path-pattern-distribution" class="mircad-segmented" role="group" aria-label="Distribution">
+                  <button class="mircad-seg-btn active" type="button" data-value="one_direction" aria-pressed="true">One Direction</button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" aria-pressed="false">Symmetric</button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Orientation</span>
-                <select id="path-pattern-orientation" class="mircad-field">
-                  <option value="identical">Identical</option>
-                  <option value="path_direction">Path Direction</option>
-                </select>
-              </label>
+                <div id="path-pattern-orientation" class="mircad-segmented" role="group" aria-label="Orientation">
+                  <button class="mircad-seg-btn active" type="button" data-value="identical" aria-pressed="true">Identical</button>
+                  <button class="mircad-seg-btn" type="button" data-value="path_direction" aria-pressed="false">Path Direction</button>
+                </div>
+              </div>
               <label class="inspector-param-row" for="path-pattern-suppression">
                 <span class="inspector-param-label">Suppression</span>
                 <span class="mircad-suppression-control">
@@ -1163,24 +1163,24 @@
                   <span id="path-pattern-suppression-badge" class="mircad-hint" hidden></span>
                 </span>
               </label>
-              <label id="path-pattern-operation-row" class="inspector-param-row" for="path-pattern-operation">
+              <div id="path-pattern-operation-row" class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="path-pattern-operation" class="mircad-field">
-                  <option value="new">New Body</option>
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersect</option>
-                </select>
-              </label>
+                <div id="path-pattern-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
               <label id="path-pattern-target-row" class="inspector-param-row" for="path-pattern-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="path-pattern-target" class="mircad-field"></select>
               </label>
-              <p id="path-pattern-preview-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="path-pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
                 <button id="cancel-path-pattern" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="path-pattern-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="remove-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="remove"></span>Remove</h2>
@@ -1199,13 +1199,13 @@
             </form>
             <form id="move-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="move"></span>Move / Copy</h2>
-              <label class="inspector-param-row" for="move-object">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Move Object</span>
-                <select id="move-object" class="mircad-field">
-                  <option value="bodies">Bodies</option>
-                  <option value="faces">Faces</option>
-                </select>
-              </label>
+                <div id="move-object" class="mircad-segmented" role="group" aria-label="Move Object">
+                  <button class="mircad-seg-btn active" type="button" data-value="bodies" aria-pressed="true">Bodies</button>
+                  <button class="mircad-seg-btn" type="button" data-value="faces" aria-pressed="false">Faces</button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Selection</span>
                 <span class="mircad-profile-picker">
@@ -1390,14 +1390,14 @@
                     title="Clear selection" aria-label="Clear shell selection" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="shell-direction">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
-                <select id="shell-direction" class="mircad-field">
-                  <option value="inside">Inside</option>
-                  <option value="outside">Outside</option>
-                  <option value="both">Both</option>
-                </select>
-              </label>
+                <div id="shell-direction" class="mircad-segmented" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="inside" aria-pressed="true">Inside</button>
+                  <button class="mircad-seg-btn" type="button" data-value="outside" aria-pressed="false">Outside</button>
+                  <button class="mircad-seg-btn" type="button" data-value="both" aria-pressed="false">Both</button>
+                </div>
+              </div>
               <div id="shell-inside-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="shell-inside-thickness">Inside Thickness</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1442,14 +1442,14 @@
                     title="Clear tool bodies" aria-label="Clear tool bodies" hidden>&times;</button>
                 </span>
               </div>
-              <label class="inspector-param-row" for="combine-operation">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
-                <select id="combine-operation" class="mircad-field">
-                  <option value="join">Join</option>
-                  <option value="cut">Cut</option>
-                  <option value="intersect">Intersection</option>
-                </select>
-              </label>
+                <div id="combine-operation" class="mircad-segmented" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="join" aria-pressed="true">Join</button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" aria-pressed="false">Cut</button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" aria-pressed="false">Intersection</button>
+                </div>
+              </div>
               <div id="combine-offset-row" class="inspector-param-row" hidden>
                 <label class="inspector-param-label" for="combine-offset">Offset</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1461,11 +1461,11 @@
                 <span class="inspector-param-label">Keep Tools</span>
                 <input id="combine-keep-tools" type="checkbox">
               </label>
-              <p id="combine-preview-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
                 <button id="combine" class="btn-header primary" type="submit" disabled>Combine</button>
                 <button id="cancel-combine" class="btn-header" type="button">Cancel</button>
               </div>
+              <p id="combine-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="union-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">Union</h2>
