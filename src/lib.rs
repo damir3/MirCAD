@@ -9,6 +9,7 @@ mod primitive;
 mod probe;
 mod pull;
 mod remove;
+mod scale;
 mod shell;
 mod timeline;
 
@@ -34,6 +35,7 @@ pub use primitive::{CoilSection, CoilType, PipeStep, PrimitiveShape, PrimitiveSt
 pub use probe::{KernelProbe, run_probe};
 pub use pull::PullFrame;
 pub use remove::{RemovePick, RemoveStep};
+pub use scale::{ScaleStep, ScaleType};
 pub use shell::{ShellDirection, ShellFrame, ShellParameters};
 
 #[cfg(target_arch = "wasm32")]
@@ -559,6 +561,8 @@ mod browser {
                 face_edges: Vec<Vec<u32>>,
                 #[serde(rename = "straightEdges")]
                 straight_edges: Vec<Option<[solidcore_record::Vec3; 2]>>,
+                #[serde(rename = "arcCenters")]
+                arc_centers: Vec<Option<solidcore_record::Vec3>>,
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
@@ -598,6 +602,11 @@ mod browser {
                             .edges
                             .iter()
                             .map(|edge| crate::timeline::straight_edge_points(&record, edge))
+                            .collect(),
+                        arc_centers: record
+                            .edges
+                            .iter()
+                            .map(crate::timeline::edge_arc_center)
                             .collect(),
                     })
                 })

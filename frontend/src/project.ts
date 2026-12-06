@@ -1,10 +1,10 @@
 import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep } from './modelProtocol';
+import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
-import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
@@ -155,6 +155,7 @@ export type MoveFeature = MoveStep & {
 	name?: string;
 	suppressed?: boolean;
 };
+export type ScaleFeature = ScaleStep & { name?: string; suppressed?: boolean };
 export type MirrorFeature = MirrorStep & { name?: string; suppressed?: boolean };
 export type RectangularPatternFeature = RectangularPatternStep & { name?: string; suppressed?: boolean };
 export type CircularPatternFeature = CircularPatternStep & { name?: string; suppressed?: boolean };
@@ -163,7 +164,7 @@ export type PathPatternFeature = Omit<PathPatternStep, 'path'> & { path: SweepPa
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
@@ -255,6 +256,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 				? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
+					: feature.kind === 'scale'
+						? feature.bodies.some(missing)
 					: feature.kind === 'mirror'
 						? feature.bodies.some(missing)
 							|| (feature.plane.kind === 'face' && missing(feature.plane.body))
@@ -315,6 +318,7 @@ export class FeatureChain {
 			case 'pull': return feature.faces.map(pick => pick.body);
 			case 'remove': return feature.selection.map(pick => pick.body);
 			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
+			case 'scale': return feature.bodies;
 			case 'mirror': return [
 				...feature.bodies,
 				...(feature.plane.kind === 'face' ? [feature.plane.body] : []),
@@ -352,6 +356,7 @@ export class FeatureChain {
 		let outputs: number[];
 		switch (feature.kind) {
 			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
+			case 'scale': outputs = this.inputBodies(feature); break;
 			case 'mirror': outputs = feature.operation === 'new' ? [] : (feature.target != null ? [feature.target] : feature.bodies); break;
 			case 'rectangular_pattern': outputs = feature.object === 'bodies' && feature.operation === 'new' ? [] : (feature.object === 'bodies' ? (feature.target != null ? [feature.target] : feature.bodies) : feature.faces.map(pick => pick.body)); break;
 			case 'circular_pattern':
@@ -395,6 +400,10 @@ export class FeatureChain {
 			}
 			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
+		}
+		if (feature.kind === 'scale') {
+			const missing = feature.bodies.find(id => !this.bodies.has(id));
+			return missing !== undefined ? `Target ${defaultBodyName(missing)} is unavailable.` : undefined;
 		}
 		if (feature.kind === 'mirror') {
 			const missing = feature.bodies.find(id => !this.bodies.has(id));
@@ -500,7 +509,7 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -529,6 +538,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'move') {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
+	if (feature.kind === 'scale') return [];
 	if (feature.kind === 'mirror') {
 		return feature.plane.kind === 'face' ? [feature.plane.face] : [];
 	}
@@ -1143,6 +1153,36 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				...(originPoint ? { originPoint } : {}),
 				...(targetPoint ? { targetPoint } : {}),
 				suppressed,
+			};
+		}
+		if (kind === 'scale') {
+			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to scale.');
+			const scaleBodies = feature.bodies.map(body);
+			if (new Set(scaleBodies).size !== scaleBodies.length) throw new Error('Duplicate scale body.');
+			let point: Point3 | undefined;
+			if (feature.point !== undefined) {
+				if (!Array.isArray(feature.point) || feature.point.length !== 3
+					|| !feature.point.every(entry => typeof entry === 'number' && Number.isFinite(entry))) {
+					throw new Error('Invalid scale point.');
+				}
+				point = [feature.point[0], feature.point[1], feature.point[2]];
+			}
+			const scaleType = feature.scaleType ?? 'uniform';
+			if (scaleType !== 'uniform' && scaleType !== 'per_axis') throw new Error('Invalid scale type.');
+			const scaleFactor = feature.scaleFactor ?? 1;
+			const xScale = feature.xScale ?? 1;
+			const yScale = feature.yScale ?? 1;
+			const zScale = feature.zScale ?? 1;
+			if (typeof scaleFactor !== 'number' || typeof xScale !== 'number' || typeof yScale !== 'number' || typeof zScale !== 'number'
+				|| !validScaleFactor(scaleFactor) || !validScaleFactor(xScale) || !validScaleFactor(yScale) || !validScaleFactor(zScale)
+				|| !validScaleFactors(resolvedScaleFactors({ scaleType: scaleType as ScaleType, scaleFactor, xScale, yScale, zScale }))) {
+				throw new Error('Invalid scale factors.');
+			}
+			priorFeatures.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				bodies: scaleBodies, ...(point ? { point } : {}), scaleType: scaleType as ScaleType,
+				scaleFactor, xScale, yScale, zScale, suppressed,
 			};
 		}
 		if (kind === 'mirror') {

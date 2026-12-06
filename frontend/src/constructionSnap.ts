@@ -17,6 +17,43 @@ function midpoint(path: readonly Vector3[]): Vector3 | undefined {
 	}
 }
 
+function fitArcCenter(path: readonly Vector3[]): Vector3 | undefined {
+	if (path.length < 4) return;
+	const closed = path[0].distanceToSquared(path[path.length - 1]) < 1e-10;
+	const count = closed ? path.length - 1 : path.length;
+	if (count < 3) return;
+	const p0 = path[0];
+	const p1 = path[closed ? Math.floor(count / 3) : Math.floor(count / 2)];
+	const p2 = path[closed ? Math.floor((2 * count) / 3) : count - 1];
+	const a = p1.clone().sub(p0);
+	const b = p2.clone().sub(p0);
+	const cross = new Vector3().crossVectors(a, b);
+	const crossSq = cross.lengthSq();
+	if (crossSq < 1e-12) return;
+	if (!closed) {
+		const chord = b.length();
+		if (chord < 1e-6) return;
+		const sagitta = Math.sqrt(crossSq) / chord;
+		if (sagitta <= Math.max(1e-4, chord * 1e-3)) return;
+	}
+	const offset = b.clone().multiplyScalar(a.lengthSq())
+		.sub(a.clone().multiplyScalar(b.lengthSq()))
+		.cross(cross)
+		.divideScalar(2 * crossSq);
+	const radius = offset.length();
+	if (!Number.isFinite(radius) || radius < 1e-5 || radius > 1e6) return;
+	const center = p0.clone().add(offset);
+	const normal = cross.divideScalar(Math.sqrt(crossSq));
+	const tol = Math.max(1e-3, radius * 2e-3);
+	const delta = new Vector3();
+	for (const point of path) {
+		delta.subVectors(point, center);
+		if (Math.abs(delta.dot(normal)) > tol) return;
+		if (Math.abs(delta.length() - radius) > tol) return;
+	}
+	return center;
+}
+
 export function triangleCenter(triangles: Iterable<Triangle>): Vector3 | undefined {
 	const center = new Vector3();
 	const middle = new Vector3();
@@ -29,7 +66,12 @@ export function triangleCenter(triangles: Iterable<Triangle>): Vector3 | undefin
 	if (area) return center.divideScalar(area);
 }
 
-export function bodySnapPoints(mesh: ModelMesh, triangles: readonly number[], edges: readonly number[]): Sample[] {
+export function bodySnapPoints(
+	mesh: ModelMesh,
+	triangles: readonly number[],
+	edges: readonly number[],
+	arcCenters?: readonly (Point3 | null)[],
+): Sample[] {
 	const read = (positions: Float32Array, index: number) => new Vector3().fromArray(positions, index * 3);
 	const points: Vector3[] = [];
 	for (const edge of new Set(edges)) {
@@ -41,6 +83,13 @@ export function bodySnapPoints(mesh: ModelMesh, triangles: readonly number[], ed
 		addUnique(points, path[path.length - 1]);
 		const middle = midpoint(path);
 		if (middle) addUnique(points, middle);
+		const exactCenter = arcCenters?.[edge];
+		if (exactCenter) {
+			addUnique(points, new Vector3(...exactCenter));
+		} else {
+			const fitted = fitArcCenter(path);
+			if (fitted) addUnique(points, fitted);
+		}
 	}
 	const facets = triangles.map(index => new Triangle(
 		read(mesh.positions, mesh.indices[index]),
@@ -83,12 +132,22 @@ export function sketchSnapPoints(data: DisplaySketch, centers: readonly Point3[]
 	const points: Vector3[] = [];
 	for (const point of data.drawing.points) addUnique(points, toWorld(point));
 	for (const path of [...data.drawing.paths, ...(data.projection?.edges ?? [])]) {
+		for (const seg of path.segments ?? []) {
+			if (seg.type === 'arc') addUnique(points, toWorld(seg.center));
+		}
 		const vertices = path.points.map(toWorld);
 		if (!vertices.length) continue;
 		addUnique(points, vertices[0]);
 		addUnique(points, vertices[vertices.length - 1]);
 		const middle = midpoint(vertices);
 		if (middle) addUnique(points, middle);
+	}
+	for (const region of data.regions ?? []) {
+		for (const loop of [region.profile.outer, ...region.profile.holes]) {
+			for (const seg of loop.segs) {
+				if (seg.type === 'arc') addUnique(points, toWorld(seg.center));
+			}
+		}
 	}
 	for (const center of centers) addUnique(points, new Vector3(...center));
 	return points.map(point => ({ point: point.toArray(), normal }));

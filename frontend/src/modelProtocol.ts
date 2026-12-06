@@ -572,6 +572,46 @@ export function hasMoveMotion(translation: Point3, rotation: Point3): boolean {
 	return translation.some(v => Math.abs(v) >= 1e-9) || rotation.some(v => Math.abs(v) >= 1e-9);
 }
 
+export type ScaleType = 'uniform' | 'per_axis';
+
+export const minScaleFactor = 1e-6;
+export const maxScaleFactor = 1e6;
+
+export interface ScaleStep {
+	kind: 'scale';
+	id: number;
+	bodies: number[];
+	point?: Point3;
+	scaleType: ScaleType;
+	scaleFactor: number;
+	xScale: number;
+	yScale: number;
+	zScale: number;
+}
+
+export function resolvedScaleFactors(
+	step: Pick<ScaleStep, 'scaleType' | 'scaleFactor' | 'xScale' | 'yScale' | 'zScale'>,
+): Point3 {
+	return step.scaleType === 'per_axis'
+		? [step.xScale, step.yScale, step.zScale]
+		: [step.scaleFactor, step.scaleFactor, step.scaleFactor];
+}
+
+export function validScaleFactor(value: number): boolean {
+	return Number.isFinite(value) && value >= minScaleFactor && value <= maxScaleFactor;
+}
+
+export function validScaleFactors(factors: Point3): boolean {
+	if (factors.length !== 3 || !factors.every(validScaleFactor)) return false;
+	const min = Math.min(factors[0], factors[1], factors[2]);
+	const max = Math.max(factors[0], factors[1], factors[2]);
+	return min / max > 1e-9;
+}
+
+export function isIdentityScale(factors: Point3): boolean {
+	return factors.every(v => Math.abs(v - 1) < 1e-9);
+}
+
 export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
@@ -793,6 +833,7 @@ export type ModelStep =
 	| ShellStep
 	| DraftStep
 	| MoveStep
+	| ScaleStep
 	| MirrorStep
 	| RectangularPatternStep
 	| CircularPatternStep
@@ -818,6 +859,7 @@ export interface BodySummary {
 	faceEdges?: number[][];
 	edges: (EdgeKey | null)[];
 	straightEdges: ([Point3, Point3] | null)[];
+	arcCenters?: (Point3 | null)[];
 }
 
 export interface DisplayBody extends BodySummary {

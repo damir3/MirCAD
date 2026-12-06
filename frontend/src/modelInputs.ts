@@ -1,7 +1,7 @@
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featureSketchIds, hasSketchInputs } from './project';
-import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
+import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -42,6 +42,11 @@ export function draftStep(feature: DraftFeature): DraftStep {
 export function moveStep(feature: MoveFeature): MoveStep {
 	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
 	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+}
+
+export function scaleStep(feature: ScaleFeature): ScaleStep {
+	const { kind, id, bodies, point, scaleType, scaleFactor, xScale, yScale, zScale } = feature;
+	return { kind, id, bodies, ...(point ? { point } : {}), scaleType, scaleFactor, xScale, yScale, zScale };
 }
 
 export function mirrorStep(feature: MirrorFeature): MirrorStep {

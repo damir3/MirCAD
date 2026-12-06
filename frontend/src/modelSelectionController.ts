@@ -9,12 +9,12 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'shellToolController' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'shellToolController' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -129,6 +129,20 @@ export class ModelSelectionController {
 				const geom = entry && this.workspace.construction.constructionResolver().item(entry.id)?.geometry;
 				if (geom?.kind === 'point') {
 					this.workspace.moveToolController.pickMovePoint(geom.point);
+					return;
+				}
+			}
+		}
+		if (this.tool === 'scale' && this.workspace.scaleToolController.scaleEdit) {
+			if (target.kind === 'body') {
+				this.workspace.scaleToolController.pickScaleBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				const entry = this.workspace.construction.constructionEntry(target.id);
+				const geom = entry && this.workspace.construction.constructionResolver().item(entry.id)?.geometry;
+				if (geom?.kind === 'point') {
+					this.workspace.scaleToolController.pickScalePoint(geom.point);
 					return;
 				}
 			}
@@ -256,6 +270,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'pathPattern') {
 			if (target?.kind === 'face') this.workspace.pathPatternToolController.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'scale') {
+			if (target?.kind === 'face') this.workspace.scaleToolController.pickScaleBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'remove') {

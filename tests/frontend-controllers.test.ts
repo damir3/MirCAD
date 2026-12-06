@@ -4,8 +4,9 @@ import { BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Scene, Vecto
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
-import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, evaluateSampledPath, perpendicularPatternAxis, reverseSampledPath, type SampledPath } from '../frontend/src/modelProtocol';
+import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, evaluateSampledPath, isIdentityScale, perpendicularPatternAxis, resolvedScaleFactors, reverseSampledPath, validScaleFactors, type SampledPath } from '../frontend/src/modelProtocol';
 import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
+import { bodySnapPoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
@@ -480,4 +481,117 @@ test('pending pattern copies translate only the selected faces and keep source b
 	bodies.dispose();
 	assert.equal(sourceDisposed, false);
 	assert.equal(scene.children.length, 0);
+});
+
+test('scale feature supports uniform and per-axis modes, parameters, persistence, and dependency deletion', () => {
+	assert.match(mircadIcons.scale, /<svg/);
+	assert.deepEqual(resolvedScaleFactors({ scaleType: 'uniform', scaleFactor: 2.5, xScale: 1, yScale: 1, zScale: 1 }), [2.5, 2.5, 2.5]);
+	assert.deepEqual(resolvedScaleFactors({ scaleType: 'per_axis', scaleFactor: 2.5, xScale: 2, yScale: 0.5, zScale: 3 }), [2, 0.5, 3]);
+	assert.equal(validScaleFactors([2, 0.5, 3]), true);
+	assert.equal(validScaleFactors([0, 1, 1]), false);
+	assert.equal(validScaleFactors([-1, 1, 1]), false);
+	assert.equal(isIdentityScale([1, 1, 1]), true);
+	assert.equal(isIdentityScale([1, 1.5, 1]), false);
+
+	const project = emptyProject();
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'scale', id: 2, bodies: [1], point: [5, 5, 0],
+			scaleType: 'uniform', scaleFactor: 2, xScale: 1, yScale: 1, zScale: 1,
+			expressions: { 'scale-factor': 'k' },
+		},
+		{
+			kind: 'scale', id: 3, bodies: [1],
+			scaleType: 'per_axis', scaleFactor: 1, xScale: 2, yScale: 0.5, zScale: 1.5,
+			expressions: { 'scale-x': 'sx', 'scale-y': 'sy', 'scale-z': 'sz' },
+		},
+	);
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 3);
+	const uniform = loaded.features[1];
+	const perAxis = loaded.features[2];
+	assert.equal(uniform.kind, 'scale');
+	assert.equal(uniform.scaleType, 'uniform');
+	assert.deepEqual(uniform.point, [5, 5, 0]);
+	assert.equal(perAxis.kind, 'scale');
+	assert.equal(perAxis.scaleType, 'per_axis');
+	assert.equal(perAxis.point, undefined);
+
+	const params = new Map([['k', 3], ['sx', 1.2], ['sy', 0.8], ['sz', 2.5]]);
+	const resolvedUniform = resolveFeature(uniform, params);
+	assert.equal(resolvedUniform.error, undefined);
+	assert.equal(resolvedUniform.feature.kind === 'scale' && resolvedUniform.feature.scaleFactor, 3);
+
+	const resolvedPerAxis = resolveFeature(perAxis, params);
+	assert.equal(resolvedPerAxis.error, undefined);
+	assert.deepEqual(
+		resolvedPerAxis.feature.kind === 'scale' ? [resolvedPerAxis.feature.xScale, resolvedPerAxis.feature.yScale, resolvedPerAxis.feature.zScale] : [],
+		[1.2, 0.8, 2.5],
+	);
+
+	const badResolved = resolveFeature(uniform, new Map([['k', 0]]));
+	assert.ok(badResolved.error);
+
+	const chain = new FeatureChain();
+	chain.add(loaded.features[0]);
+	assert.equal(chain.missingInput(uniform), undefined);
+	chain.add(uniform);
+	assert.equal(chain.missingInput(perAxis), undefined);
+
+	const deletion = planDeletion(loaded, { kind: 'body', id: 1 }, new Map());
+	assert.deepEqual([...(deletion?.features ?? [])], [1, 2, 3]);
+
+	const invalidZero = structuredClone(project);
+	(invalidZero.features[1] as Extract<typeof invalidZero.features[number], { kind: 'scale' }>).scaleFactor = 0;
+	assert.throws(() => readProject(JSON.stringify(invalidZero)), /Invalid scale factors/);
+});
+
+test('point snapping includes arc and circle centers on bodies and sketches', () => {
+	// 1. Sketch with an open arc and a closed circle
+	const sketchSnaps = sketchSnapPoints({
+		id: 1,
+		plane: { origin: [0, 0, 5], x_dir: [1, 0, 0], y_dir: [0, 1, 0] },
+		drawing: {
+			points: [],
+			paths: [
+				{
+					points: [[10, 0], [0, 10]],
+					segments: [{ type: 'arc', center: [0, 0], radius: 10, start: 0, sweep: Math.PI / 2 }],
+					construction: false,
+				},
+				{
+					points: [[25, 4], [15, 4], [25, 4]],
+					segments: [{ type: 'arc', center: [20, 4], radius: 5, start: 0, sweep: Math.PI * 2 }],
+					construction: true,
+				},
+			],
+		},
+	}, []);
+	const hasPoint = (samples: readonly { point: [number, number, number] }[], target: [number, number, number]) =>
+		samples.some(({ point }) => Math.hypot(point[0] - target[0], point[1] - target[1], point[2] - target[2]) < 1e-3);
+	assert.equal(hasPoint(sketchSnaps, [0, 0, 5]), true);
+	assert.equal(hasPoint(sketchSnaps, [20, 4, 5]), true);
+
+	// 2. Body face with an exact arcCenter AND a tessellated circular arc fallback
+	const arcPts: number[] = [];
+	for (let i = 0; i <= 8; i++) {
+		const a = (i / 8) * (Math.PI / 2);
+		arcPts.push(10 + 4 * Math.cos(a), 20 + 4 * Math.sin(a), 0);
+	}
+	const exactEdgePts = [0, 0, 0, 2, 0, 0];
+	const mesh = {
+		positions: new Float32Array([0, 0, 0, 30, 0, 0, 0, 30, 0]),
+		normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+		indices: new Uint32Array([0, 1, 2]),
+		faces: new Uint32Array([0]),
+		edgeOffsets: new Uint32Array([0, 2, 2 + 9]),
+		edgePoints: new Float32Array([...exactEdgePts, ...arcPts]),
+	};
+	const bodySnaps = bodySnapPoints(mesh, [0], [0, 1], [[5, 6, 0], null]);
+	assert.equal(hasPoint(bodySnaps, [5, 6, 0]), true);
+	assert.equal(hasPoint(bodySnaps, [10, 20, 0]), true);
 });

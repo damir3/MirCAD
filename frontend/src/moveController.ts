@@ -424,8 +424,10 @@ export class MoveController {
 			this.movePreviewTimer = undefined;
 			this.movePreviewWanted = this.movePreviewReady = undefined;
 			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'construct') this.workspace.view?.setTransformGizmo(undefined);
-			if (!this.workspace.previewHold) this.workspace.view?.setMoveBodyPreview(undefined);
-			this.workspace.view?.setMovePointOverlay();
+			if (this.workspace.tool !== 'scale') {
+				if (!this.workspace.previewHold) this.workspace.view?.setMoveBodyPreview(undefined);
+				this.workspace.view?.setMovePointOverlay();
+			}
 			this.workspace.view?.setFaceToolSelection('moveFace', []);
 			if (!this.workspace.previewHold) this.workspace.view?.setFaceToolPreview('moveFace');
 			return;

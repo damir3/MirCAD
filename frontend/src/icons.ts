@@ -32,6 +32,7 @@ import revolve from './assets/icons/revolve.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
+import scale from './assets/icons/scale.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
@@ -80,6 +81,7 @@ export const mircadIcons = {
 	circularPattern,
 	pathPattern,
 	move,
+	scale,
 	remove,
 	shell,
 	save,

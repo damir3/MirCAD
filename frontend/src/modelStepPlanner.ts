@@ -2,7 +2,7 @@ import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { sketchPoint, splitBodyOwner } from './modelProtocol';
 import type { FaceKey, FaceProjection, LoftProfileStep, ModelStep, ProfilePlane, RevolveAxis, SketchPlane } from './modelProtocol';
-import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, shellStep, sketchProjectionSteps } from './modelInputs';
+import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project } from './project';
@@ -146,6 +146,12 @@ export async function prepareModelSteps(
 			await acceptFeature(feature, feature.object === 'bodies' && feature.createCopy && feature.bodies.length > 1);
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'scale') {
+			steps.push(scaleStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
 			continue;
 		}
 		if (feature.kind === 'mirror') {

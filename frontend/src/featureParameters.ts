@@ -1,5 +1,5 @@
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
-import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, splitBodyIndex, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validShellThickness, type Point3 } from './modelProtocol';
+import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { revolutionAngles, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
@@ -116,6 +116,14 @@ function featureInputs(feature: Feature): NumericInput[] {
 				...(type === 'free' || type === 'rotate' ? vector('rotation', 'r') : []),
 			];
 		}
+		case 'scale':
+			return feature.scaleType === 'per_axis'
+				? [
+					scalar('scale-x', feature, 'xScale', minScaleFactor, maxScaleFactor),
+					scalar('scale-y', feature, 'yScale', minScaleFactor, maxScaleFactor),
+					scalar('scale-z', feature, 'zScale', minScaleFactor, maxScaleFactor),
+				]
+				: [scalar('scale-factor', feature, 'scaleFactor', minScaleFactor, maxScaleFactor)];
 		default: return [];
 	}
 }
@@ -152,6 +160,9 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'move':
 			if (!validMoveVector(feature.translation, 1e6) || !validMoveVector(feature.rotation, 36_000)
 				|| !hasMoveMotion(feature.translation, feature.rotation)) return 'Invalid move transform.';
+			break;
+		case 'scale':
+			if (!validScaleFactors(resolvedScaleFactors(feature))) return 'Invalid scale factors.';
 			break;
 		case 'rectangular_pattern':
 			if (!validPatternQuantity(feature.quantity1) || !validPatternQuantity(feature.quantity2)

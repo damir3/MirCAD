@@ -29,6 +29,7 @@ import { ShellController } from './shellController';
 import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { MoveController } from './moveController';
+import { ScaleController } from './scaleController';
 import { RectangularPatternController } from './rectangularPatternController';
 import { CircularPatternController } from './circularPatternController';
 import { PathPatternController } from './pathPatternController';
@@ -318,6 +319,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'circular_pattern') return `Circular Pattern ${index + 1}`;
 	if (feature.kind === 'path_pattern') return `Pattern on Path ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
+	if (feature.kind === 'scale') return `Scale ${index + 1}`;
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
@@ -442,6 +444,7 @@ const workspace: WorkspaceBindings = {
 	get modelShell() { return modelShell; },
 	get modelWorker() { return modelWorker; },
 	get moveToolController() { return moveToolController; },
+	get scaleToolController() { return scaleToolController; },
 	get newId() { return newId; },
 	get newSketch() { return newSketch; },
 	get newSketchSettings() { return newSketchSettings; },
@@ -587,6 +590,7 @@ const patternToolController = new RectangularPatternController(workspace);
 const circularPatternToolController = new CircularPatternController(workspace);
 const pathPatternToolController = new PathPatternController(workspace);
 const moveToolController = new MoveController(workspace);
+const scaleToolController = new ScaleController(workspace);
 const inspector = new InspectorView({
 	documentActions: [newDocument, open, parametersButton],
 	save,
@@ -629,7 +633,10 @@ try {
 		},
 		handleTransformChange,
 		moveToolController.pickMoveBody.bind(moveToolController),
-		moveToolController.pickMovePoint.bind(moveToolController),
+		point => {
+			if (selection.tool === 'scale') scaleToolController.pickScalePoint(point);
+			else moveToolController.pickMovePoint(point);
+		},
 		(...args) => workspaceViewport.fit(...args),
 		{
 			spacing: (axis, spacing, commit) => {
@@ -858,6 +865,7 @@ bindWorkspaceKeyboard({
 		pathPattern: () => pathPatternToolController.cancelPathPattern(),
 		remove: () => removeToolController.removeCancel.click(),
 		move: () => moveToolController.cancelPickOrMove(),
+		scale: () => scaleToolController.cancelPickOrScale(),
 	},
 	apply: {
 		construct: { available: () => !construction.constructionApply.disabled, run: () => construction.applyConstruction() },
@@ -870,6 +878,7 @@ bindWorkspaceKeyboard({
 		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },
 		pathPattern: { available: () => !pathPatternToolController.applyButton.disabled, run: () => pathPatternToolController.applyPathPattern() },
 		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
+		scale: { available: () => !scaleToolController.scaleButton.disabled, run: () => scaleToolController.applyScale() },
 		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
 		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },
 		combine: { available: () => combine.canApply, run: () => combine.apply() },

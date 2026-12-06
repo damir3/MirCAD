@@ -48,6 +48,12 @@ use crate::pattern::{
 use crate::primitive::{self, PipeStep, PrimitiveStep};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
 use crate::remove::{RemovePick, RemoveStep, remove_faces};
+#[cfg(test)]
+use crate::scale as scale_tool;
+use crate::scale::{
+    ScaleStep, apply_normal, is_identity_scale, resolved_factors, scale_body_geometry,
+    scale_matrix,
+};
 #[cfg(target_arch = "wasm32")]
 use crate::shell::ShellFrame;
 use crate::shell::{ShellParameters, hollow};
@@ -438,6 +444,7 @@ pub enum Step {
     Shell(ShellStep),
     Draft(DraftStep),
     Move(MoveStep),
+    Scale(ScaleStep),
     Mirror(MirrorStep),
     #[serde(rename = "rectangular_pattern")]
     RectangularPattern(RectangularPatternStep),
@@ -469,6 +476,7 @@ impl Step {
             Self::Shell(step) => step.id,
             Self::Draft(step) => step.id,
             Self::Move(step) => step.id,
+            Self::Scale(step) => step.id,
             Self::Mirror(step) => step.id,
             Self::RectangularPattern(step) => step.id,
             Self::CircularPattern(step) => step.id,
@@ -795,6 +803,41 @@ impl Part {
             let source = self.body(body_id)?;
             let copy_index = step.create_copy.then_some(index);
             results.push(source.move_body(step.id, copy_index, &matrix, moving)?);
+        }
+        Ok(results)
+    }
+
+    pub(crate) fn scale_bodies(&self, step: &ScaleStep) -> Result<Vec<ModelBody>, String> {
+        if step.bodies.is_empty() {
+            return Err("Select at least one body to scale.".into());
+        }
+        let mut seen = HashSet::new();
+        if !step.bodies.iter().all(|id| seen.insert(*id)) {
+            return Err("A body can only be selected once.".into());
+        }
+        let point = match step.point {
+            Some(point) => point,
+            None => {
+                let first = self.body(step.bodies[0])?;
+                let (min, max) = first
+                    .solid
+                    .body
+                    .bounds()
+                    .map_err(at("Read scale body bounds"))?;
+                [
+                    (min[0] + max[0]) * 0.5,
+                    (min[1] + max[1]) * 0.5,
+                    min[2],
+                ]
+            }
+        };
+        let factors = resolved_factors(step);
+        let matrix = scale_matrix(point, factors)?;
+        let apply_transform = !is_identity_scale(factors);
+        let mut results = Vec::with_capacity(step.bodies.len());
+        for &body_id in &step.bodies {
+            let source = self.body(body_id)?;
+            results.push(source.scale_body(step.id, &matrix, factors, apply_transform)?);
         }
         Ok(results)
     }
@@ -2041,6 +2084,18 @@ impl Part {
                     return Ok(());
                 }
             },
+            Step::Scale(step) => {
+                let results = self.scale_bodies(&step)?;
+                for scaled in results {
+                    let target = self
+                        .bodies
+                        .iter_mut()
+                        .find(|body| body.id == scaled.id)
+                        .unwrap();
+                    *target = scaled;
+                }
+                return Ok(());
+            }
             Step::Mirror(step) => match self.mirror(&step) {
                 Ok(result) => {
                     for replaced in result.updated {
@@ -3093,6 +3148,99 @@ impl ModelBody {
 
         Ok(ModelBody {
             id: new_id,
+            solid: Solid { body },
+            faces,
+            face_axes,
+            edge_faces,
+            topology_faces,
+            topology_edges,
+        })
+    }
+
+    fn scale_body(
+        &self,
+        feature: u32,
+        matrix: &solidcore_ops::affine::Matrix,
+        factors: [f64; 3],
+        apply_transform: bool,
+    ) -> Result<Self, String> {
+        let base = &self.solid.body;
+        let (_, order) = base.to_record().map_err(at("Read scale target"))?;
+        let (body, history) = scale_body_geometry(base, &order, matrix, apply_transform)?;
+        let (record, new_order) = body.to_record().map_err(at("Read scaled body"))?;
+
+        let transform_plane = |frame: Plane| -> Plane {
+            let origin = apply_point(matrix, [frame.origin.x, frame.origin.y, frame.origin.z]);
+            let x_raw = Vec3::from(apply_vector(matrix, [frame.x.x, frame.x.y, frame.x.z]));
+            let y_raw = Vec3::from(apply_vector(matrix, [frame.y.x, frame.y.y, frame.y.z]));
+            let x = unit(x_raw).unwrap_or(frame.x);
+            let y = unit(y_raw - x * dot(y_raw, x)).unwrap_or(frame.y);
+            Plane {
+                origin: origin.into(),
+                x,
+                y,
+            }
+        };
+
+        let mut faces = Vec::with_capacity(record.faces.len());
+        let mut face_axes = Vec::with_capacity(record.faces.len());
+        let mut edge_faces = Vec::with_capacity(record.faces.len());
+
+        for (index, _face) in record.faces.iter().enumerate() {
+            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+                Some([FaceOrigin::Face(src)]) => Some(*src),
+                _ => None,
+            };
+            let named = match src.and_then(|i| self.faces[i].as_ref()) {
+                Some(old) => {
+                    oriented_face(&body, &new_order, index, old.key.clone(), transform_plane(old.frame))?
+                }
+                None => None,
+            };
+            let axis = if let Some(named) = &named {
+                Some(FaceAxis::from(named))
+            } else if let Some(old) = src.and_then(|i| self.face_axes[i].as_ref()) {
+                let origin = apply_point(matrix, [old.origin.x, old.origin.y, old.origin.z]).into();
+                let dir_raw = if old.planar {
+                    Vec3::from(apply_normal(
+                        factors,
+                        [old.direction.x, old.direction.y, old.direction.z],
+                    ))
+                } else {
+                    Vec3::from(apply_vector(
+                        matrix,
+                        [old.direction.x, old.direction.y, old.direction.z],
+                    ))
+                };
+                let direction = unit(dir_raw).unwrap_or(old.direction);
+                Some(FaceAxis {
+                    key: old.key.clone(),
+                    origin,
+                    direction,
+                    planar: old.planar,
+                    boundary: Vec::new(),
+                })
+            } else {
+                None
+            };
+            let edge_face = src.and_then(|i| self.edge_faces[i].clone());
+            faces.push(named);
+            face_axes.push(axis);
+            edge_faces.push(edge_face);
+        }
+
+        clear_ambiguous_faces(&mut faces);
+        clear_ambiguous_axes(&mut face_axes);
+        populate_axis_boundaries(&record, &mut face_axes);
+
+        let signature = topology_signature(&record);
+        let topology_faces =
+            reference_topology_faces(&record, &signature, feature, Some((self, &history)));
+        let topology_edges =
+            reference_topology_edges(&record, &signature, feature, Some((self, &history)));
+
+        Ok(ModelBody {
+            id: self.id,
             solid: Solid { body },
             faces,
             face_axes,
@@ -4535,6 +4683,19 @@ pub(crate) fn straight_edge_points(record: &Brep, edge: &Edge) -> Option<[Vec3; 
         _ => false,
     };
     straight.then_some([a, b])
+}
+
+pub(crate) fn edge_arc_center(edge: &Edge) -> Option<Vec3> {
+    match &edge.curve {
+        Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => Some(frame.origin.into()),
+        Curve::SurfaceIntersection { leader, .. } => match leader.as_ref() {
+            Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => {
+                Some(frame.origin.into())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn populate_axis_boundaries(record: &Brep, axes: &mut [Option<FaceAxis>]) {
@@ -11967,5 +12128,296 @@ mod tests {
         for (got, exp) in flipped_xs.iter().zip([-30.0, -20.0, -10.0, 0.0]) {
             assert!((got - exp).abs() < 1e-2, "flipped expected {exp}, got {got}");
         }
+    }
+
+    #[test]
+    fn scale_uniform_and_per_axis_bodies() {
+        let make_box = |id: u32, x0: f64, y0: f64, w: f64, h: f64, d: f64| {
+            Step::Extrusion(ExtrusionStep {
+                id,
+                support: None,
+                plane: Some(ProfilePlane::Datum(DatumPlane {
+                    axis: DatumAxis::Xy,
+                    offset: 0.0,
+                    z_up: false,
+                })),
+                operation: Operation::New,
+                target: None,
+                depth: d,
+                taper_angle: 0.0,
+                reverse: false,
+                extents: ExtrusionExtents::default(),
+                profile: Some(Region2 {
+                    outer: Loop2 {
+                        segs: vec![
+                            Seg2::Line {
+                                a: Vec2::new(x0, y0),
+                                b: Vec2::new(x0 + w, y0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x0 + w, y0),
+                                b: Vec2::new(x0 + w, y0 + h),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x0 + w, y0 + h),
+                                b: Vec2::new(x0, y0 + h),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x0, y0 + h),
+                                b: Vec2::new(x0, y0),
+                            },
+                        ],
+                    },
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+
+        // 1. Uniform scale about a corner point (0, 0, 0) by 2x
+        let uniform = Part::build(vec![
+            make_box(1, 0.0, 0.0, 10.0, 20.0, 5.0),
+            Step::Scale(ScaleStep {
+                id: 2,
+                bodies: vec![1],
+                point: Some([0.0, 0.0, 0.0]),
+                scale_type: scale_tool::ScaleType::Uniform,
+                scale_factor: 2.0,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                z_scale: 1.0,
+            }),
+        ])
+        .unwrap();
+        let body = uniform.body(1).unwrap();
+        assert!((body.solid.volume().unwrap() - 8000.0).abs() < 1e-3);
+        let (min, max) = body.solid.body.bounds().unwrap();
+        assert!((min[0] - 0.0).abs() < 1e-6 && (max[0] - 20.0).abs() < 1e-6);
+        assert!((min[1] - 0.0).abs() < 1e-6 && (max[1] - 40.0).abs() < 1e-6);
+        assert!((min[2] - 0.0).abs() < 1e-6 && (max[2] - 10.0).abs() < 1e-6);
+        assert!(body.solid.mesh().is_ok());
+
+        // 2. Uniform scale about a custom anchor point (10, 0, 0) keeps x=10 fixed
+        let anchored = Part::build(vec![
+            make_box(1, 0.0, 0.0, 10.0, 10.0, 10.0),
+            Step::Scale(ScaleStep {
+                id: 2,
+                bodies: vec![1],
+                point: Some([10.0, 0.0, 0.0]),
+                scale_type: scale_tool::ScaleType::Uniform,
+                scale_factor: 0.5,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                z_scale: 1.0,
+            }),
+        ])
+        .unwrap();
+        let (min, max) = anchored.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!((min[0] - 5.0).abs() < 1e-6 && (max[0] - 10.0).abs() < 1e-6);
+        assert!((min[1] - 0.0).abs() < 1e-6 && (max[1] - 5.0).abs() < 1e-6);
+        assert!((min[2] - 0.0).abs() < 1e-6 && (max[2] - 5.0).abs() < 1e-6);
+
+        // 3. Per-axis scale about (5, 5, 0) with (2, 0.5, 3)
+        let per_axis = Part::build(vec![
+            make_box(1, 0.0, 0.0, 10.0, 10.0, 10.0),
+            Step::Scale(ScaleStep {
+                id: 2,
+                bodies: vec![1],
+                point: Some([5.0, 5.0, 0.0]),
+                scale_type: scale_tool::ScaleType::PerAxis,
+                scale_factor: 1.0,
+                x_scale: 2.0,
+                y_scale: 0.5,
+                z_scale: 3.0,
+            }),
+        ])
+        .unwrap();
+        let scaled = per_axis.body(1).unwrap();
+        assert!((scaled.solid.volume().unwrap() - 3000.0).abs() < 1e-2);
+        let (min, max) = scaled.solid.body.bounds().unwrap();
+        assert!((min[0] - (-5.0)).abs() < 1e-6 && (max[0] - 15.0).abs() < 1e-6);
+        assert!((min[1] - 2.5).abs() < 1e-6 && (max[1] - 7.5).abs() < 1e-6);
+        assert!((min[2] - 0.0).abs() < 1e-6 && (max[2] - 30.0).abs() < 1e-6);
+        assert!(scaled.solid.mesh().is_ok());
+        let top_face = scaled
+            .faces
+            .iter()
+            .flatten()
+            .find(|face| face.key.role == "end")
+            .expect("per-axis scaled box should retain named planar end face");
+        let projection = per_axis
+            .face_projection(&top_face.key)
+            .expect("face projection on per-axis scaled face should succeed");
+        assert!((projection.frame.origin.z - 30.0).abs() < 1e-6);
+
+        // 4. Non-uniform scale on a cylinder (NURBS conversion) + tessellation
+        let cyl_scaled = Part::build(vec![
+            Step::Primitive(PrimitiveStep {
+                id: 1,
+                support: None,
+                plane: Some(ProfilePlane::Datum(DatumPlane {
+                    axis: DatumAxis::Xy,
+                    offset: 0.0,
+                    z_up: false,
+                })),
+                point: Vec3::new(0.0, 0.0, 0.0),
+                plane_point: None,
+                point_offset: 0.0,
+                operation: Operation::New,
+                target: None,
+                shape: crate::PrimitiveShape::Cylinder {
+                    diameter: 10.0,
+                    height: 10.0,
+                },
+            }),
+            Step::Scale(ScaleStep {
+                id: 2,
+                bodies: vec![1],
+                point: Some([0.0, 0.0, 0.0]),
+                scale_type: scale_tool::ScaleType::PerAxis,
+                scale_factor: 1.0,
+                x_scale: 2.0,
+                y_scale: 0.5,
+                z_scale: 1.5,
+            }),
+        ])
+        .unwrap();
+        let cyl_body = cyl_scaled.body(1).unwrap();
+        let expected_cyl_vol = std::f64::consts::PI * 25.0 * 10.0 * 2.0 * 0.5 * 1.5;
+        assert!(
+            (cyl_body.solid.volume().unwrap() - expected_cyl_vol).abs() < 1.0,
+            "cylinder volume mismatch: got {}, expected {expected_cyl_vol}",
+            cyl_body.solid.volume().unwrap()
+        );
+        assert!(cyl_body.solid.mesh().is_ok());
+
+        // 5. Multi-body scale & identity scale & validation errors
+        let multi = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            make_box(2, 10.0, 0.0, 4.0, 4.0, 4.0),
+            Step::Scale(ScaleStep {
+                id: 3,
+                bodies: vec![1, 2],
+                point: Some([0.0, 0.0, 0.0]),
+                scale_type: scale_tool::ScaleType::Uniform,
+                scale_factor: 2.0,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                z_scale: 1.0,
+            }),
+        ])
+        .unwrap();
+        assert!((multi.body(1).unwrap().solid.volume().unwrap() - 512.0).abs() < 1e-3);
+        assert!((multi.body(2).unwrap().solid.volume().unwrap() - 512.0).abs() < 1e-3);
+        let (min2, max2) = multi.body(2).unwrap().solid.body.bounds().unwrap();
+        assert!((min2[0] - 20.0).abs() < 1e-6 && (max2[0] - 28.0).abs() < 1e-6);
+
+        let identity = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            Step::Scale(ScaleStep {
+                id: 2,
+                bodies: vec![1],
+                point: Some([0.0, 0.0, 0.0]),
+                scale_type: scale_tool::ScaleType::Uniform,
+                scale_factor: 1.0,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                z_scale: 1.0,
+            }),
+        ])
+        .unwrap();
+        assert!((identity.body(1).unwrap().solid.volume().unwrap() - 64.0).abs() < 1e-6);
+
+        assert!(
+            Part::build(vec![
+                make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+                Step::Scale(ScaleStep {
+                    id: 2,
+                    bodies: vec![1],
+                    point: Some([0.0, 0.0, 0.0]),
+                    scale_type: scale_tool::ScaleType::Uniform,
+                    scale_factor: 0.0,
+                    x_scale: 1.0,
+                    y_scale: 1.0,
+                    z_scale: 1.0,
+                }),
+            ])
+            .is_err()
+        );
+
+        assert!(
+            Part::build(vec![
+                make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+                Step::Scale(ScaleStep {
+                    id: 2,
+                    bodies: vec![],
+                    point: Some([0.0, 0.0, 0.0]),
+                    scale_type: scale_tool::ScaleType::Uniform,
+                    scale_factor: 2.0,
+                    x_scale: 1.0,
+                    y_scale: 1.0,
+                    z_scale: 1.0,
+                }),
+            ])
+            .is_err()
+        );
+
+        // 6. Default point (None) uses the bottom center of the first selected body
+        let auto_point = Part::build(vec![
+            make_box(1, 0.0, 0.0, 10.0, 10.0, 10.0), // bottom center: (5, 5, 0)
+            make_box(2, 20.0, 0.0, 10.0, 10.0, 10.0), // [20..30]
+            Step::Scale(ScaleStep {
+                id: 3,
+                bodies: vec![1, 2],
+                point: None,
+                scale_type: scale_tool::ScaleType::Uniform,
+                scale_factor: 2.0,
+                x_scale: 1.0,
+                y_scale: 1.0,
+                z_scale: 1.0,
+            }),
+        ])
+        .unwrap();
+        let (min1, max1) = auto_point.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!((min1[0] - (-5.0)).abs() < 1e-6 && (max1[0] - 15.0).abs() < 1e-6);
+        assert!((min1[1] - (-5.0)).abs() < 1e-6 && (max1[1] - 15.0).abs() < 1e-6);
+        assert!((min1[2] - 0.0).abs() < 1e-6 && (max1[2] - 20.0).abs() < 1e-6);
+        // Body 2 scaled 2x about body 1's bottom center (5, 5, 0): x [20..30] -> [35..55], z [0..10] -> [0..20]
+        let (min2, max2) = auto_point.body(2).unwrap().solid.body.bounds().unwrap();
+        assert!((min2[0] - 35.0).abs() < 1e-6 && (max2[0] - 55.0).abs() < 1e-6);
+        assert!((min2[2] - 0.0).abs() < 1e-6 && (max2[2] - 20.0).abs() < 1e-6);
+
+        // 7. Circular/elliptical edges report exact arc centers for point picking
+        let cyl_rec = cyl_scaled.body(1).unwrap().solid.body.to_record().unwrap().0;
+        let centers: Vec<Vec3> = cyl_rec.edges.iter().filter_map(edge_arc_center).collect();
+        // Also check an unscaled analytic cylinder
+        let analytic_cyl = Part::build(vec![Step::Primitive(PrimitiveStep {
+            id: 1,
+            support: None,
+            plane: Some(ProfilePlane::Datum(DatumPlane {
+                axis: DatumAxis::Xy,
+                offset: 0.0,
+                z_up: false,
+            })),
+            point: Vec3::new(3.0, 4.0, 0.0),
+            plane_point: None,
+            point_offset: 0.0,
+            operation: Operation::New,
+            target: None,
+            shape: crate::PrimitiveShape::Cylinder {
+                diameter: 10.0,
+                height: 12.0,
+            },
+        })])
+        .unwrap();
+        let analytic_rec = analytic_cyl.body(1).unwrap().solid.body.to_record().unwrap().0;
+        let analytic_centers: Vec<Vec3> = analytic_rec.edges.iter().filter_map(edge_arc_center).collect();
+        assert!(analytic_centers.len() >= 2, "expected top and bottom circle centers");
+        assert!(analytic_centers.iter().any(|c| (c.x - 3.0).abs() < 1e-6 && (c.y - 4.0).abs() < 1e-6 && c.z.abs() < 1e-6));
+        assert!(analytic_centers.iter().any(|c| (c.x - 3.0).abs() < 1e-6 && (c.y - 4.0).abs() < 1e-6 && (c.z - 12.0).abs() < 1e-6));
+        let _ = centers;
     }
 }

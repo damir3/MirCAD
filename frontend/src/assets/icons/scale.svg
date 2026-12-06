@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <rect x="8" y="3" width="13" height="13" rx="2" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="3" y="12" width="9" height="9" rx="1.8" fill="var(--cad-icon-blue-mid, #2e8ad6)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M18.5 5.5H13.5L15.3 7.3L12.7 9.9L14.1 11.3L16.7 8.7L18.5 10.5V5.5Z" fill="currentColor"/>
+</svg>

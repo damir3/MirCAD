@@ -8,7 +8,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'pathPatternToolController'
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
-	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
+	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
 	| 'sketchPlaneEdit' | 'sketchSession' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
@@ -64,6 +64,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'circularPattern') return this.workspace.circularPatternToolController.circularEdit?.feature?.id;
 		if (this.workspace.tool === 'pathPattern') return this.workspace.pathPatternToolController.pathEdit?.feature?.id;
 		if (this.workspace.tool === 'move') return this.workspace.moveToolController.moveEdit?.feature?.id;
+		if (this.workspace.tool === 'scale') return this.workspace.scaleToolController.scaleEdit?.feature?.id;
 		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
 		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
 		return this.workspace.currentUnion?.id;
@@ -88,6 +89,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'circular_pattern') return this.workspace.tool === 'circularPattern' && this.workspace.circularPatternToolController.circularEdit?.feature === feature;
 		if (feature.kind === 'path_pattern') return this.workspace.tool === 'pathPattern' && this.workspace.pathPatternToolController.pathEdit?.feature === feature;
 		if (feature.kind === 'move') return this.workspace.tool === 'move' && this.workspace.moveToolController.moveEdit?.feature === feature;
+		if (feature.kind === 'scale') return this.workspace.tool === 'scale' && this.workspace.scaleToolController.scaleEdit?.feature === feature;
 		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
 		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
 		return feature.kind === 'fillet' && this.workspace.tool === 'fillet' && this.workspace.edgeTools.filletFeature === feature;
@@ -133,6 +135,8 @@ export class FeatureEditingController {
 			this.workspace.pathPatternToolController.beginPathPattern(feature);
 		} else if (feature.kind === 'move') {
 			this.workspace.moveToolController.beginMove(feature);
+		} else if (feature.kind === 'scale') {
+			this.workspace.scaleToolController.beginScale(feature);
 		} else if (feature.kind === 'remove') {
 			this.workspace.removeToolController.beginRemove(feature);
 		} else if (feature.kind === 'combine') {

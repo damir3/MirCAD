@@ -10,7 +10,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
-	| 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
+	| 'scaleToolController' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
 	| 'sketchSession' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
@@ -49,6 +49,7 @@ export class WorkspaceRefreshController {
 		const pathPatterning = this.workspace.tool === 'pathPattern';
 		const removing = this.workspace.tool === 'remove';
 		const moving = this.workspace.tool === 'move';
+		const scaling = this.workspace.tool === 'scale';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
 		if (!constructing) this.workspace.construction.constructionDraft = undefined;
 		if (this.workspace.tool !== 'primitive') this.workspace.primitives.primitiveDraft = undefined;
@@ -95,6 +96,8 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.shellToolController.shellTool, panel: this.workspace.shellToolController.shellSettings, active: this.workspace.tool === 'shell', available },
 				{ button: this.workspace.draftToolController.draftTool, panel: this.workspace.draftToolController.draftSettings, active: this.workspace.tool === 'draft', available },
 				{ button: this.workspace.moveToolController.moveTool, panel: this.workspace.moveToolController.moveSettings, active: moving, available },
+				{ button: this.workspace.scaleToolController.scaleTool, panel: this.workspace.scaleToolController.scaleSettings, active: scaling,
+					available: available && (scaling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.removeToolController.removeTool, panel: this.workspace.removeToolController.removeSettings, active: removing,
 					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
 				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
@@ -147,6 +150,8 @@ export class WorkspaceRefreshController {
 							? this.workspace.pathPatternToolController.pathEdit.bodies.map(body => ({ body }))
 						: moving && this.workspace.moveToolController.moveEdit?.object === 'bodies'
 						? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
+						: scaling && this.workspace.scaleToolController.scaleEdit
+							? this.workspace.scaleToolController.scaleEdit.bodies.map(body => ({ body }))
 						: this.workspace.sceneSelection;
 		this.workspace.view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? this.workspace.selectedRegions : undefined,
 			pickMode === 'select' ? this.workspace.selectedSketchLine : undefined);
@@ -167,6 +172,7 @@ export class WorkspaceRefreshController {
 		this.workspace.circularPatternToolController.syncCircularPattern();
 		this.workspace.pathPatternToolController.syncPathPattern();
 		this.workspace.moveToolController.syncMove();
+		this.workspace.scaleToolController.syncScale();
 		this.workspace.featureValueControls.refresh();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
 		this.workspace.construction.refreshConstruction();
@@ -212,6 +218,11 @@ export class WorkspaceRefreshController {
 				const edit = this.workspace.moveToolController.moveEdit;
 				if (edit && edit.pickSlot !== 'selection') return 'movePoint';
 				return edit?.object === 'faces' ? 'moveFace' : 'moveBody';
+			}
+			case 'scale': {
+				const edit = this.workspace.scaleToolController.scaleEdit;
+				if (edit?.pickSlot === 'point') return 'scalePoint';
+				return 'scaleBody';
 			}
 			default: return this.workspace.tool;
 		}
