@@ -629,11 +629,13 @@ export class CircularPatternController {
 			this.syncKernelPreview(undefined, false);
 			this.workspace.view?.setCircularPatternGizmo(undefined);
 			this.workspace.view?.setPatternAxisLine(undefined);
-			if (this.workspace.tool !== 'pattern') {
+			if (this.workspace.tool !== 'pattern' && this.workspace.tool !== 'pathPattern') {
 				this.workspace.view?.setPatternCheckboxes([]);
 				this.workspace.view?.setPatternFaces([]);
 				this.workspace.view?.setPatternAxes([], false);
 				if (!this.workspace.previewHold) this.workspace.view?.setPatternPreview();
+			} else if (this.workspace.tool === 'pathPattern') {
+				this.workspace.view?.setPatternAxes([], false);
 			}
 			return;
 		}

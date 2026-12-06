@@ -8,13 +8,13 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
-	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
+	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'shellToolController' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -86,6 +86,21 @@ export class ModelSelectionController {
 			}
 			if (target.kind === 'construction') {
 				this.workspace.circularPatternToolController.pickConstruction(target.id);
+				return;
+			}
+		}
+		if (this.tool === 'pathPattern') {
+			if (target.kind === 'body') {
+				this.workspace.pathPatternToolController.pickBody(target.id);
+				return;
+			}
+			if (target.kind === 'feature' && this.workspace.pathPatternToolController.pathEdit?.object === 'features'
+				&& this.workspace.pathPatternToolController.pathEdit.pickSlot === 'objects') {
+				this.workspace.pathPatternToolController.pickFeature(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.pathPatternToolController.pickConstruction(target.id);
 				return;
 			}
 		}
@@ -237,6 +252,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'circularPattern') {
 			if (target?.kind === 'face') this.workspace.circularPatternToolController.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'pathPattern') {
+			if (target?.kind === 'face') this.workspace.pathPatternToolController.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'remove') {

@@ -27,7 +27,8 @@ pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
 pub use pattern::{
     CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, GlobalAxis,
-    PatternAxis, PatternDirection, PatternObject, RectangularPatternStep,
+    PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject,
+    RectangularPatternStep, SampledPath,
 };
 pub use primitive::{CoilSection, CoilType, PipeStep, PrimitiveShape, PrimitiveStep};
 pub use probe::{KernelProbe, run_probe};
@@ -248,6 +249,50 @@ mod browser {
                 fillet_chain: Vec::new(),
                 pull_meta: Vec::new(),
             })
+        }
+
+        pub fn preview_path_pattern(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::PathPatternStep = serde_json::from_str(step)
+                .map_err(model::at("Read Pattern on Path"))
+                .map_err(js_error)?;
+            let mut part = Part::default();
+            part.bodies = self
+                .part()?
+                .path_pattern(&step)
+                .map_err(js_error)?
+                .into_bodies();
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn sample_path(
+            &self,
+            path: &str,
+            chain_selection: bool,
+            anchor: Option<String>,
+        ) -> Result<String, JsError> {
+            let path: Vec<crate::SweepPathItem> = serde_json::from_str(path)
+                .map_err(model::at("Read pattern path"))
+                .map_err(js_error)?;
+            let anchor: Option<[f64; 3]> = match anchor {
+                Some(raw) if !raw.is_empty() => Some(
+                    serde_json::from_str(&raw)
+                        .map_err(model::at("Read path anchor"))
+                        .map_err(js_error)?,
+                ),
+                _ => None,
+            };
+            let sampled = self
+                .part()?
+                .sample_path(&path, chain_selection, anchor)
+                .map_err(js_error)?;
+            serde_json::to_string(&sampled)
+                .map_err(model::at("Write sampled path"))
+                .map_err(js_error)
         }
 
         pub fn extrusion_targets(&self, step: &str) -> Result<String, JsError> {

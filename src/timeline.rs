@@ -40,9 +40,10 @@ use crate::move_copy::{
 #[cfg(test)]
 use crate::pattern as pattern_tool;
 use crate::pattern::{
-    CircularAxis, CircularPatternObject, CircularPatternStep, GlobalAxis, PatternAxis,
-    PatternObject, RectangularPatternStep, circular_pattern_transforms, pattern_faces_on_body,
-    pattern_faces_on_body_with_transforms, pattern_offsets, perpendicular_axis,
+    CircularAxis, CircularPatternObject, CircularPatternStep, GlobalAxis, PathPatternStep,
+    PatternAxis, PatternObject, RectangularPatternStep, SampledPath, circular_pattern_transforms,
+    path_pattern_transforms, pattern_faces_on_body, pattern_faces_on_body_with_transforms,
+    pattern_offsets, perpendicular_axis,
 };
 use crate::primitive::{self, PipeStep, PrimitiveStep};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
@@ -442,6 +443,8 @@ pub enum Step {
     RectangularPattern(RectangularPatternStep),
     #[serde(rename = "circular_pattern")]
     CircularPattern(CircularPatternStep),
+    #[serde(rename = "path_pattern")]
+    PathPattern(PathPatternStep),
     Remove(RemoveStep),
     Combine(CombineStep),
     Union {
@@ -469,6 +472,7 @@ impl Step {
             Self::Mirror(step) => step.id,
             Self::RectangularPattern(step) => step.id,
             Self::CircularPattern(step) => step.id,
+            Self::PathPattern(step) => step.id,
             Self::Remove(step) => step.id,
             Self::Combine(step) => step.id,
             Self::Union { id, .. } => *id,
@@ -1224,31 +1228,32 @@ impl Part {
         }
     }
 
-    pub(crate) fn circular_pattern(
+    fn apply_object_pattern_transforms(
         &self,
-        step: &CircularPatternStep,
+        step_id: u32,
+        object: CircularPatternObject,
+        bodies: &[BodyId],
+        faces: &[FacePick],
+        features: &[u32],
+        operation: Operation,
+        target: Option<BodyId>,
+        transforms: &[solidcore_ops::affine::Matrix],
     ) -> Result<MirrorResult, String> {
-        let (origin, direction) = self.resolve_circular_axis(&step.axis)?;
-        let transforms = circular_pattern_transforms(step, origin, direction)?;
-        match step.object {
-            CircularPatternObject::Bodies => self.apply_body_pattern_transforms(
-                step.id,
-                &step.bodies,
-                step.operation,
-                step.target,
-                &transforms,
-            ),
+        match object {
+            CircularPatternObject::Bodies => {
+                self.apply_body_pattern_transforms(step_id, bodies, operation, target, transforms)
+            }
             CircularPatternObject::Faces => {
-                if step.faces.is_empty() {
+                if faces.is_empty() {
                     return Err("Select faces to pattern.".into());
                 }
                 let mut groups = std::collections::BTreeMap::<BodyId, Vec<&FaceKey>>::new();
-                for pick in &step.faces {
-                    let faces = groups.entry(pick.body).or_default();
-                    if faces.contains(&&pick.face) {
+                for pick in faces {
+                    let group = groups.entry(pick.body).or_default();
+                    if group.contains(&&pick.face) {
                         return Err("A face can only be selected once.".into());
                     }
-                    faces.push(&pick.face);
+                    group.push(&pick.face);
                 }
                 let mut updated = Vec::with_capacity(groups.len());
                 for (id, face_keys) in groups {
@@ -1271,11 +1276,11 @@ impl Part {
                         &record,
                         &order,
                         &indices,
-                        &transforms,
+                        transforms,
                     )?;
                     let mut built =
-                        finish_body(source.id, body, Some((source, &history)), step.id, &[])?;
-                    built.name_generated_faces(step.id, false)?;
+                        finish_body(source.id, body, Some((source, &history)), step_id, &[])?;
+                    built.name_generated_faces(step_id, false)?;
                     updated.push(built);
                 }
                 Ok(MirrorResult {
@@ -1284,10 +1289,10 @@ impl Part {
                 })
             }
             CircularPatternObject::Features => {
-                if step.features.is_empty() {
+                if features.is_empty() {
                     return Err("Select features to pattern.".into());
                 }
-                let feature_set: HashSet<u32> = step.features.iter().copied().collect();
+                let feature_set: HashSet<u32> = features.iter().copied().collect();
                 let mut updated = Vec::new();
                 let mut whole_bodies = Vec::new();
                 for source in &self.bodies {
@@ -1317,21 +1322,21 @@ impl Part {
                         &record,
                         &order,
                         &indices,
-                        &transforms,
+                        transforms,
                     )?;
                     let mut built =
-                        finish_body(source.id, body, Some((source, &history)), step.id, &[])?;
-                    built.name_generated_faces(step.id, false)?;
+                        finish_body(source.id, body, Some((source, &history)), step_id, &[])?;
+                    built.name_generated_faces(step_id, false)?;
                     updated.push(built);
                 }
                 let mut created = Vec::new();
                 if !whole_bodies.is_empty() {
                     let body_result = self.apply_body_pattern_transforms(
-                        step.id,
+                        step_id,
                         &whole_bodies,
                         Operation::New,
                         None,
-                        &transforms,
+                        transforms,
                     )?;
                     updated.extend(body_result.updated);
                     created.extend(body_result.created);
@@ -1342,6 +1347,275 @@ impl Part {
                 Ok(MirrorResult { updated, created })
             }
         }
+    }
+
+    pub(crate) fn circular_pattern(
+        &self,
+        step: &CircularPatternStep,
+    ) -> Result<MirrorResult, String> {
+        let (origin, direction) = self.resolve_circular_axis(&step.axis)?;
+        let transforms = circular_pattern_transforms(step, origin, direction)?;
+        self.apply_object_pattern_transforms(
+            step.id,
+            step.object,
+            &step.bodies,
+            &step.faces,
+            &step.features,
+            step.operation,
+            step.target,
+            &transforms,
+        )
+    }
+
+    fn face_center_in_record(record: &Brep, face_idx: usize) -> Option<Vec3> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        let mut found = false;
+        for edge in &record.edges {
+            if !edge.uses.iter().any(|u| u.face as usize == face_idx) {
+                continue;
+            }
+            for &v_idx in &edge.vertices {
+                if let Some(v) = record.vertices.get(v_idx as usize) {
+                    let p = v.point;
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(p[axis]);
+                        max[axis] = max[axis].max(p[axis]);
+                    }
+                    found = true;
+                }
+            }
+        }
+        found.then(|| {
+            Vec3::new(
+                (min[0] + max[0]) * 0.5,
+                (min[1] + max[1]) * 0.5,
+                (min[2] + max[2]) * 0.5,
+            )
+        })
+    }
+
+    fn path_pattern_anchor(&self, step: &PathPatternStep) -> Option<Vec3> {
+        let mut centers = Vec::new();
+        match step.object {
+            CircularPatternObject::Bodies => {
+                for &id in &step.bodies {
+                    if let Ok(body) = self.body(id) {
+                        if let Ok((min, max)) = body.solid.body.bounds() {
+                            centers.push(Vec3::new(
+                                (min[0] + max[0]) * 0.5,
+                                (min[1] + max[1]) * 0.5,
+                                (min[2] + max[2]) * 0.5,
+                            ));
+                        }
+                    }
+                }
+            }
+            CircularPatternObject::Faces => {
+                for pick in &step.faces {
+                    if let Ok(body) = self.body(pick.body) {
+                        let keys = body.face_keys();
+                        if let Some(idx) = keys.iter().position(|k| k.as_ref() == Some(&pick.face))
+                        {
+                            if let Ok((record, _)) = body.solid.body.to_record() {
+                                if let Some(c) = Self::face_center_in_record(&record, idx) {
+                                    centers.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CircularPatternObject::Features => {
+                let feature_set: HashSet<u32> = step.features.iter().copied().collect();
+                for body in &self.bodies {
+                    let keys = body.face_keys();
+                    let matched: Vec<usize> = keys
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, k)| {
+                            k.as_ref()
+                                .filter(|f| feature_set.contains(&f.feature))
+                                .map(|_| i)
+                        })
+                        .collect();
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    if let Ok((record, _)) = body.solid.body.to_record() {
+                        for idx in matched {
+                            if let Some(c) = Self::face_center_in_record(&record, idx) {
+                                centers.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if centers.is_empty() {
+            return None;
+        }
+        let n = centers.len() as f64;
+        let sum = centers
+            .into_iter()
+            .fold(Vec3::ZERO, |acc, c| acc + c);
+        Some(sum * (1.0 / n))
+    }
+
+    pub(crate) fn sample_path(
+        &self,
+        path: &[SweepPathItem],
+        chain_selection: bool,
+        anchor: Option<[f64; 3]>,
+    ) -> Result<SampledPath, String> {
+        if path.is_empty() {
+            return Err("Select a path for the pattern.".into());
+        }
+        let raw = self.sweep_path(path, chain_selection)?;
+        let start = sweep_curve_ends(&raw[0]).ok_or("Invalid pattern path.")?.0;
+        let (mut ordered, closed) = assemble_sweep_path(
+            raw,
+            Plane {
+                origin: start,
+                ..Plane::XY
+            },
+            start,
+        )?;
+        if !closed {
+            if let Some(anchor_arr) = anchor {
+                let anchor_vec = Vec3::from(anchor_arr);
+                if let (Some((head, _)), Some((_, tail))) = (
+                    sweep_curve_ends(ordered.first().unwrap()),
+                    sweep_curve_ends(ordered.last().unwrap()),
+                ) {
+                    if magnitude(tail - anchor_vec) + 1e-4 < magnitude(head - anchor_vec) {
+                        ordered.reverse();
+                        for curve in &mut ordered {
+                            reverse_sweep_curve(curve);
+                        }
+                    }
+                }
+            }
+        }
+        let mut points_vec: Vec<Vec3> = Vec::new();
+        let mut tangents_vec: Vec<Vec3> = Vec::new();
+        let mut distances: Vec<f64> = Vec::new();
+        let mut acc = 0.0;
+        for (pi, curve) in ordered.iter().enumerate() {
+            let sub: usize = match curve {
+                SweepCurve::Line { .. } => 2,
+                _ => 64,
+            };
+            let start_k = if pi == 0 { 0 } else { 1 };
+            for k in start_k..=sub {
+                let (p, t) = eval_sweep_curve(curve, k as f64 / sub as f64);
+                if let Some(&prev) = points_vec.last() {
+                    acc += magnitude(p - prev);
+                }
+                points_vec.push(p);
+                tangents_vec.push(t);
+                distances.push(acc);
+            }
+        }
+        if acc <= 1e-9 || points_vec.len() < 2 {
+            return Err("The selected path has zero length.".into());
+        }
+        // Build Double-Reflection Rotation-Minimizing Frame (Wang et al. 2008).
+        let t0 = tangents_vec[0];
+        let seed = if dot(t0, Vec3::X).abs() < 0.9 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let u0 = unit(seed - t0 * dot(seed, t0)).ok_or("Invalid path tangent.")?;
+        let mut normals_vec = Vec::with_capacity(points_vec.len());
+        normals_vec.push(u0);
+        let mut prev_p = points_vec[0];
+        let mut prev_t = t0;
+        let mut prev_u = u0;
+        for i in 1..points_vec.len() {
+            let cur_p = points_vec[i];
+            let cur_t = tangents_vec[i];
+            let v1 = cur_p - prev_p;
+            let c1 = dot(v1, v1);
+            let (t_l, u_l) = if c1 > 1e-18 {
+                (
+                    prev_t - v1 * (2.0 / c1 * dot(v1, prev_t)),
+                    prev_u - v1 * (2.0 / c1 * dot(v1, prev_u)),
+                )
+            } else {
+                (prev_t, prev_u)
+            };
+            let v2 = cur_t - t_l;
+            let c2 = dot(v2, v2);
+            let cur_u = if c2 > 1e-18 {
+                unit(u_l - v2 * (2.0 / c2 * dot(v2, u_l))).unwrap_or(u_l)
+            } else {
+                u_l
+            };
+            let cur_u = unit(cur_u - cur_t * dot(cur_u, cur_t)).unwrap_or(cur_u);
+            normals_vec.push(cur_u);
+            prev_p = cur_p;
+            prev_t = cur_t;
+            prev_u = cur_u;
+        }
+        // Close any residual holonomy twist smoothly on closed 3D loops.
+        if closed {
+            let u_last = *normals_vec.last().unwrap();
+            let t_last = *tangents_vec.last().unwrap();
+            if dot(t_last, t0) > 1.0 - 1e-3 {
+                let u0_proj = unit(u0 - t_last * dot(u0, t_last)).unwrap_or(u0);
+                let twist = dot(cross(u_last, u0_proj), t_last)
+                    .atan2(dot(u_last, u0_proj).clamp(-1.0, 1.0));
+                if twist.abs() > 1e-6 {
+                    for i in 1..normals_vec.len() {
+                        let angle = twist * (distances[i] / acc);
+                        normals_vec[i] =
+                            unit(rodrigues(normals_vec[i], tangents_vec[i], angle))
+                                .unwrap_or(normals_vec[i]);
+                    }
+                }
+            }
+        }
+        let sampled = SampledPath {
+            points: points_vec.into_iter().map(|v| [v.x, v.y, v.z]).collect(),
+            tangents: tangents_vec.into_iter().map(|v| [v.x, v.y, v.z]).collect(),
+            normals: normals_vec.into_iter().map(|v| [v.x, v.y, v.z]).collect(),
+            distances,
+            length: acc,
+            closed,
+        };
+        if closed {
+            if let Some(anchor_arr) = anchor {
+                return Ok(sampled.reanchor_closed(Vec3::from(anchor_arr)));
+            }
+        }
+        Ok(sampled)
+    }
+
+    pub(crate) fn path_pattern(&self, step: &PathPatternStep) -> Result<MirrorResult, String> {
+        let anchor = self.path_pattern_anchor(step);
+        let sampled = self.sample_path(
+            &step.path,
+            step.tangent_chain,
+            anchor.map(|v| [v.x, v.y, v.z]),
+        )?;
+        let sampled = if step.flip_direction {
+            sampled.reversed()
+        } else {
+            sampled
+        };
+        let transforms = path_pattern_transforms(step, &sampled, anchor)?;
+        self.apply_object_pattern_transforms(
+            step.id,
+            step.object,
+            &step.bodies,
+            &step.faces,
+            &step.features,
+            step.operation,
+            step.target,
+            &transforms,
+        )
     }
 
     pub(crate) fn move_faces(&self, step: &MoveStep) -> Result<Option<Vec<PulledBody>>, String> {
@@ -1806,6 +2080,25 @@ impl Part {
                 Err(error) => return Err(error),
             },
             Step::CircularPattern(step) => match self.circular_pattern(&step) {
+                Ok(result) => {
+                    for replaced in result.updated {
+                        let target = self
+                            .bodies
+                            .iter_mut()
+                            .find(|body| body.id == replaced.id)
+                            .unwrap();
+                        *target = replaced;
+                    }
+                    self.bodies.extend(result.created);
+                    return Ok(());
+                }
+                Err(error) if error == MISSING_PATTERN_REFERENCE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
+            Step::PathPattern(step) => match self.path_pattern(&step) {
                 Ok(result) => {
                     for replaced in result.updated {
                         let target = self
@@ -2356,7 +2649,7 @@ impl Part {
         }
         let profiles: Vec<Region2> = profiles.into_iter().map(normalize_region).collect();
 
-        let raw_curves = self.sweep_path(step.path, step.chain_selection)?;
+        let raw_curves = self.sweep_path(&step.path, step.chain_selection)?;
 
         let centroid = loop_centroid_3d(plane, &profiles[0].outer);
         let (path_curves, is_closed) = assemble_sweep_path(raw_curves, plane, centroid)?;
@@ -2407,7 +2700,7 @@ impl Part {
 
     fn sweep_path(
         &self,
-        path: Vec<SweepPathItem>,
+        path: &[SweepPathItem],
         chain_selection: bool,
     ) -> Result<Vec<SweepCurve>, String> {
         // Collect all 3D path curves from sketch segments and body edges.
@@ -2423,17 +2716,17 @@ impl Part {
                     if support.is_some() && path_plane.is_some() {
                         return Err("A face sketch cannot also use a separate plane.".into());
                     }
-                    let frame = self.profile_plane(support.as_ref(), path_plane, &[])?;
+                    let frame = self.profile_plane(support.as_ref(), *path_plane, &[])?;
                     for seg in segments {
-                        let curve = SweepCurve::from_seg2(&seg, &frame)
+                        let curve = SweepCurve::from_seg2(seg, &frame)
                             .ok_or("Unsupported curve segment in sweep path.")?;
                         raw_curves.push(curve);
                     }
                 }
                 SweepPathItem::Edge { body, edge } => {
-                    let list = body_edges.entry(body).or_default();
-                    if !list.contains(&edge) {
-                        list.push(edge);
+                    let list = body_edges.entry(*body).or_default();
+                    if !list.contains(edge) {
+                        list.push(edge.clone());
                     }
                 }
             }
@@ -2483,7 +2776,7 @@ impl Part {
             Some(_) => return Err("Pipe wall must be positive and less than the radius.".into()),
             None => None,
         };
-        let raw = self.sweep_path(step.path, step.chain_selection)?;
+        let raw = self.sweep_path(&step.path, step.chain_selection)?;
         let start = sweep_curve_ends(&raw[0]).ok_or("Invalid pipe path.")?.0;
         let (path, closed) = assemble_sweep_path(
             raw,
@@ -11373,5 +11666,306 @@ mod tests {
             "symmetric 360 cut expected {}, got {sym_360_vol}",
             disk_vol - 2.0 * pin_half_vol
         );
+    }
+
+    #[test]
+    fn path_pattern_open_closed_orientation_start_and_booleans() {
+        let make_box = |id: u32, x: f64, y: f64, w: f64, h: f64, d: f64| {
+            new_solid(id, rectangle(x, y, w, h), d)
+        };
+        let line_path = |x0: f64, x1: f64| {
+            vec![SweepPathItem::Sketch {
+                support: None,
+                plane: None,
+                segments: vec![Seg2::Line {
+                    a: Vec2::new(x0, 0.0),
+                    b: Vec2::new(x1, 0.0),
+                }],
+            }]
+        };
+
+        // 1. Open straight line [0..50], spacing=10, qty=4, start=0 -> 4 bodies at x=0,10,20,30.
+        let basic = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: line_path(0.0, 50.0),
+                tangent_chain: true,
+                quantity: 4,
+                spacing: 10.0,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(basic.bodies.len(), 4);
+        let mut xs: Vec<f64> = basic
+            .bodies
+            .iter()
+            .map(|b| b.solid.body.bounds().unwrap().0[0])
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        for (got, exp) in xs.iter().zip([0.0, 10.0, 20.0, 30.0]) {
+            assert!((got - exp).abs() < 1e-2, "expected {exp}, got {got}");
+        }
+
+        // 2. Negative spacing (-10) extrapolates linearly past start of open path (-10, -20, -30).
+        let neg = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: line_path(0.0, 50.0),
+                tangent_chain: true,
+                quantity: 4,
+                spacing: -10.0,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        let mut neg_xs: Vec<f64> = neg
+            .bodies
+            .iter()
+            .map(|b| b.solid.body.bounds().unwrap().0[0])
+            .collect();
+        neg_xs.sort_by(f64::total_cmp);
+        for (got, exp) in neg_xs.iter().zip([-30.0, -20.0, -10.0, 0.0]) {
+            assert!((got - exp).abs() < 1e-2, "expected {exp}, got {got}");
+        }
+
+        // 3. Fraction start (0.5 -> s0=25), qty=4, spacing=10, suppression skipping k=1:
+        // k=0 stays at object center (x=0), k=1 skipped, k=2 at +20, k=3 at +30 -> 3 bodies total.
+        let shifted = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: line_path(0.0, 50.0),
+                tangent_chain: true,
+                quantity: 4,
+                spacing: 10.0,
+                start_type: pattern_tool::PathStartType::Fraction,
+                start_distance: 0.0,
+                start_fraction: 0.5,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: true,
+                suppressed_indices: vec![1],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(shifted.bodies.len(), 3);
+        let mut shifted_xs: Vec<f64> = shifted
+            .bodies
+            .iter()
+            .map(|b| b.solid.body.bounds().unwrap().0[0])
+            .collect();
+        shifted_xs.sort_by(f64::total_cmp);
+        for (got, exp) in shifted_xs.iter().zip([0.0, 20.0, 30.0]) {
+            assert!((got - exp).abs() < 1e-2, "expected {exp}, got {got}");
+        }
+
+        // 4. Quarter-circle arc radius 20 with PathDirection orientation: elongated bar rotates 90 deg at arc end!
+        let arc_len = std::f64::consts::FRAC_PI_2 * 20.0;
+        let arc_path = vec![SweepPathItem::Sketch {
+            support: None,
+            plane: None,
+            segments: vec![Seg2::Arc {
+                center: Vec2::new(0.0, 0.0),
+                radius: 20.0,
+                start: 0.0,
+                sweep: std::f64::consts::FRAC_PI_2,
+            }],
+        }];
+        // Bar at (20, 0): width 8 along X, height 2 along Y. After 90° path rotation, width becomes 2 along X, height 8 along Y!
+        let oriented = Part::build(vec![
+            make_box(1, 16.0, -1.0, 8.0, 2.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: arc_path,
+                tangent_chain: true,
+                quantity: 2,
+                spacing: arc_len,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::PathDirection,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        assert_eq!(oriented.bodies.len(), 2);
+        let (bmin, bmax) = oriented.body(2).unwrap().solid.body.bounds().unwrap();
+        let dx = bmax[0] - bmin[0];
+        let dy = bmax[1] - bmin[1];
+        assert!(
+            (dx - 2.0).abs() < 0.2 && (dy - 8.0).abs() < 0.2,
+            "expected rotated bar ~2x8, got {dx}x{dy}"
+        );
+
+        // 5. Closed circular path re-anchors s=0 to the closest point on the loop to the object center (0, 20, 0).
+        let circle_path = vec![SweepPathItem::Sketch {
+            support: None,
+            plane: None,
+            segments: vec![
+                Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 20.0,
+                    start: 0.0,
+                    sweep: std::f64::consts::PI,
+                },
+                Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 20.0,
+                    start: std::f64::consts::PI,
+                    sweep: std::f64::consts::PI,
+                },
+            ],
+        }];
+        let base_top = Part::build(vec![make_box(1, -2.0, 18.0, 4.0, 4.0, 4.0)]).unwrap();
+        let sampled_closed = base_top
+            .sample_path(&circle_path, true, Some([0.0, 20.0, 2.0]))
+            .unwrap();
+        assert!(sampled_closed.closed);
+        assert!(
+            sampled_closed.points[0][0].abs() < 0.2
+                && (sampled_closed.points[0][1] - 20.0).abs() < 0.2,
+            "expected closed path s=0 near (0,20), got {:?}",
+            sampled_closed.points[0]
+        );
+        let closed_pat = Part::build(vec![
+            make_box(1, -2.0, 18.0, 4.0, 4.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: circle_path,
+                tangent_chain: true,
+                quantity: 4,
+                spacing: arc_len,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        // quantity = 4 -> 3 new bodies + 1 original = 4 bodies at (0,20), (-20,0), (0,-20), (20,0).
+        assert_eq!(closed_pat.bodies.len(), 4);
+
+        // 6. Boolean Cut on separate Target Body with quantity = 4 applies all 4 cuts (including k=0).
+        let plate = make_box(1, 0.0, 0.0, 80.0, 20.0, 10.0);
+        let pin = make_box(2, 5.0, 5.0, 5.0, 10.0, 10.0);
+        let cut_part = Part::build(vec![
+            plate,
+            pin,
+            Step::PathPattern(PathPatternStep {
+                id: 3,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![2],
+                faces: vec![],
+                features: vec![],
+                path: line_path(5.0, 75.0),
+                tangent_chain: true,
+                quantity: 4,
+                spacing: 20.0,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: false,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::Cut,
+                target: Some(1),
+            }),
+        ])
+        .unwrap();
+        // Plate volume: 80*20*10 - 4 * (5*10*10) = 16000 - 2000 = 14000
+        assert!((cut_part.body(1).unwrap().solid.volume().unwrap() - 14000.0).abs() < 1e-1);
+
+        // 7. Flip direction inverts spacing direction along the path (x=0 -> -10, -20, -30).
+        let flipped = Part::build(vec![
+            make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
+            Step::PathPattern(PathPatternStep {
+                id: 2,
+                object: CircularPatternObject::Bodies,
+                bodies: vec![1],
+                faces: vec![],
+                features: vec![],
+                path: line_path(0.0, 50.0),
+                tangent_chain: true,
+                quantity: 4,
+                spacing: 10.0,
+                start_type: pattern_tool::PathStartType::Distance,
+                start_distance: 0.0,
+                start_fraction: 0.0,
+                flip_direction: true,
+                distribution: pattern_tool::PatternDirection::OneDirection,
+                orientation: pattern_tool::PathOrientation::Identical,
+                suppression: false,
+                suppressed_indices: vec![],
+                operation: Operation::New,
+                target: None,
+            }),
+        ])
+        .unwrap();
+        let mut flipped_xs: Vec<f64> = flipped
+            .bodies
+            .iter()
+            .map(|b| b.solid.body.bounds().unwrap().0[0])
+            .collect();
+        flipped_xs.sort_by(f64::total_cmp);
+        for (got, exp) in flipped_xs.iter().zip([-30.0, -20.0, -10.0, 0.0]) {
+            assert!((got - exp).abs() < 1e-2, "flipped expected {exp}, got {got}");
+        }
     }
 }

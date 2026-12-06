@@ -4,7 +4,8 @@ import { BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Scene, Vecto
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
-import { computeCircularPatternInstances, computePatternInstances, perpendicularPatternAxis } from '../frontend/src/modelProtocol';
+import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, evaluateSampledPath, perpendicularPatternAxis, reverseSampledPath, type SampledPath } from '../frontend/src/modelProtocol';
+import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
@@ -352,6 +353,92 @@ test('circular pattern computes angles, serializes, names bodies, and plans dele
 	assert.equal(chain.missingInput(loaded.features[2]), undefined);
 	const deletion = planDeletion(loaded, { kind: 'feature', id: 1 }, new Map([[2, [splitBody]]]));
 	assert.deepEqual([...(deletion?.features ?? [])], [1, 2, 3]);
+});
+
+test('path pattern evaluates sampled paths, computes instances, serializes, names bodies, and plans deletions', () => {
+	assert.ok(mircadIcons.pathPattern.includes('<svg'));
+
+	const openLine: SampledPath = {
+		points: [[0, 0, 0], [50, 0, 0], [100, 0, 0]],
+		tangents: [[1, 0, 0], [1, 0, 0], [1, 0, 0]],
+		normals: [[0, 1, 0], [0, 1, 0], [0, 1, 0]],
+		distances: [0, 50, 100],
+		length: 100,
+		closed: false,
+	};
+	assert.deepEqual(evaluateSampledPath(openLine, 25).point, [25, 0, 0]);
+	assert.deepEqual(evaluateSampledPath(openLine, -15).point, [-15, 0, 0]);
+	assert.deepEqual(evaluateSampledPath(openLine, 120).point, [120, 0, 0]);
+
+	const closedPath: SampledPath = { ...openLine, closed: true };
+	assert.deepEqual(evaluateSampledPath(closedPath, 125).point, [25, 0, 0]);
+	assert.deepEqual(evaluateSampledPath(closedPath, -20).point, [80, 0, 0]);
+
+	const flippedLine = reverseSampledPath(openLine);
+	assert.deepEqual(evaluateSampledPath(flippedLine, 0).point, [100, 0, 0]);
+	assert.deepEqual(evaluateSampledPath(flippedLine, 25).point, [75, 0, 0]);
+	assert.deepEqual(evaluateSampledPath(flippedLine, 0).tangent, [-1, 0, 0]);
+	assert.equal(closestArcLengthOnPath(openLine, [37, 15, 0]), 37);
+	assert.equal(closestArcLengthOnPath(flippedLine, [37, 15, 0]), 63);
+
+	// Quantity starts from 0 (original object), so quantity=4 always produces 3 copies (k=1..3).
+	const atOrigin = computePathPatternInstances({
+		quantity: 4, spacing: 10, startDistance: 0,
+		distribution: 'one_direction', suppression: false, suppressedIndices: [],
+	});
+	assert.deepEqual(atOrigin.map(i => [i.copyIndex, i.distance]), [[1, 10], [2, 20], [3, 30]]);
+
+	const shifted = computePathPatternInstances({
+		quantity: 4, spacing: 10, startDistance: 20,
+		distribution: 'symmetric', suppression: true, suppressedIndices: [1],
+	});
+	assert.deepEqual(shifted.map(i => [i.copyIndex, i.distance, i.suppressed]), [
+		[1, 30, true],
+		[2, 10, false],
+		[3, 40, false],
+	]);
+
+	const project = emptyProject();
+	project.sketches.push({
+		id: 10, name: 'Path Sketch', plane: { axis: 'XY', offset: 0 }, support: null, snapshot: { points: [], constraints: [] }, links: [],
+	});
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 6, width: 6, height: 6 },
+		},
+		{
+			kind: 'path_pattern', id: 2, object: 'bodies', bodies: [1], faces: [], features: [],
+			path: [{ kind: 'sketch', sketch: 10, curve: 'line-1' }],
+			tangentChain: true, quantity: 4, spacing: 12,
+			startType: 'fraction', startDistance: 0, startFraction: 0.25, flipDirection: true,
+			distribution: 'one_direction', orientation: 'path_direction',
+			suppression: true, suppressedIndices: [1], operation: 'new',
+			expressions: { 'path-pattern-spacing': 'step', 'path-pattern-start-fraction': 'frac' },
+		},
+	);
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 2);
+	const ppat = loaded.features[1];
+	assert.equal(ppat.kind, 'path_pattern');
+	assert.equal(ppat.flipDirection, true);
+	const params = new Map([['step', 15], ['frac', 0.2]]);
+	const resolved = resolveFeature(ppat, params);
+	assert.equal(resolved.error, undefined);
+	assert.equal(resolved.feature.kind === 'path_pattern' && resolved.feature.spacing, 15);
+	assert.equal(resolved.feature.kind === 'path_pattern' && resolved.feature.startFraction, 0.2);
+
+	const splitId = (owner: number, index: number) => index === 0 ? owner : 2 ** 32 + owner * 2 ** 20 + index - 1;
+	// Quantity 4 with suppressed copyIndex 1 -> active copyIndices: 2, 3 -> named -2, -3.
+	assert.equal(projectBodyName(loaded, splitId(2, 0), params), 'Body 1-2');
+	assert.equal(projectBodyName(loaded, splitId(2, 1), params), 'Body 1-3');
+
+	// Deleting the path sketch cascades deletion to path_pattern.
+	const chain = new FeatureChain();
+	chain.add(loaded.features[0]);
+	assert.equal(chain.missingInput(loaded.features[1]), undefined);
+	const delSketch = planDeletion(loaded, { kind: 'sketch', id: 10 }, new Map());
+	assert.deepEqual([...(delSketch?.features ?? [])], [2]);
 });
 
 test('pending pattern copies translate only the selected faces and keep source body geometry alive', () => {

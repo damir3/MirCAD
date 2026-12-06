@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use solidcore::blend::feature_executive::{FeatureExecutive, RebuildBrepType};
 use solidcore::topology::brep::p2::is_manifold_solid;
 use solidcore::FaceId;
@@ -13,7 +13,7 @@ use solidcore_record::Vec3;
 use solidcore_record::brep::Brep as Record;
 
 use crate::model::{at, new_kernel};
-use crate::timeline::{BodyId, EdgeKey, FaceKey, FacePick, Operation, cross, dot, unit};
+use crate::timeline::{BodyId, EdgeKey, FaceKey, FacePick, Operation, SweepPathItem, cross, dot, unit};
 
 const MAX_QUANTITY: u32 = 100;
 const MAX_SPACING: f64 = 1e6;
@@ -369,6 +369,372 @@ pub(crate) fn pattern_offsets(
         offsets.insert(0, [0.0, 0.0, 0.0]);
     }
     Ok(offsets)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathStartType {
+    Distance,
+    Fraction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOrientation {
+    Identical,
+    PathDirection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathPatternStep {
+    pub id: u32,
+    pub object: CircularPatternObject,
+    #[serde(default)]
+    pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    #[serde(default)]
+    pub features: Vec<u32>,
+    pub path: Vec<SweepPathItem>,
+    #[serde(default = "default_true")]
+    pub tangent_chain: bool,
+    #[serde(default = "default_path_quantity")]
+    pub quantity: u32,
+    #[serde(default = "default_spacing")]
+    pub spacing: f64,
+    #[serde(default = "default_path_start_type")]
+    pub start_type: PathStartType,
+    #[serde(default)]
+    pub start_distance: f64,
+    #[serde(default)]
+    pub start_fraction: f64,
+    #[serde(default)]
+    pub flip_direction: bool,
+    #[serde(default = "default_direction")]
+    pub distribution: PatternDirection,
+    #[serde(default = "default_path_orientation")]
+    pub orientation: PathOrientation,
+    #[serde(default)]
+    pub suppression: bool,
+    #[serde(default)]
+    pub suppressed_indices: Vec<u32>,
+    #[serde(default = "default_operation")]
+    pub operation: Operation,
+    #[serde(default)]
+    pub target: Option<BodyId>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_path_quantity() -> u32 {
+    4
+}
+
+fn default_spacing() -> f64 {
+    10.0
+}
+
+fn default_path_start_type() -> PathStartType {
+    PathStartType::Distance
+}
+
+fn default_path_orientation() -> PathOrientation {
+    PathOrientation::Identical
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SampledPath {
+    pub points: Vec<[f64; 3]>,
+    pub tangents: Vec<[f64; 3]>,
+    pub normals: Vec<[f64; 3]>,
+    pub distances: Vec<f64>,
+    pub length: f64,
+    pub closed: bool,
+}
+
+impl SampledPath {
+    pub(crate) fn evaluate(&self, s: f64) -> (Vec3, Vec3, Vec3) {
+        let last = self.points.len() - 1;
+        let p0 = Vec3::from(self.points[0]);
+        let t0 = Vec3::from(self.tangents[0]);
+        let u0 = Vec3::from(self.normals[0]);
+        if self.length <= 1e-12 || last == 0 {
+            return (p0, t0, u0);
+        }
+        let target = if self.closed {
+            s.rem_euclid(self.length)
+        } else if s < 0.0 {
+            return (p0 + t0 * s, t0, u0);
+        } else if s > self.length {
+            let pe = Vec3::from(self.points[last]);
+            let te = Vec3::from(self.tangents[last]);
+            let ue = Vec3::from(self.normals[last]);
+            return (pe + te * (s - self.length), te, ue);
+        } else {
+            s
+        };
+        let idx = match self
+            .distances
+            .binary_search_by(|d| d.total_cmp(&target))
+        {
+            Ok(i) => i.min(last.saturating_sub(1)),
+            Err(i) => i.saturating_sub(1).min(last.saturating_sub(1)),
+        };
+        let d0 = self.distances[idx];
+        let d1 = self.distances[idx + 1];
+        let alpha = if d1 - d0 > 1e-12 {
+            ((target - d0) / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pa = Vec3::from(self.points[idx]);
+        let pb = Vec3::from(self.points[idx + 1]);
+        let ta = Vec3::from(self.tangents[idx]);
+        let tb = Vec3::from(self.tangents[idx + 1]);
+        let ua = Vec3::from(self.normals[idx]);
+        let ub = Vec3::from(self.normals[idx + 1]);
+        let pos = pa + (pb - pa) * alpha;
+        let tan = unit(ta * (1.0 - alpha) + tb * alpha).unwrap_or(ta);
+        let raw_u = ua * (1.0 - alpha) + ub * alpha;
+        let norm = unit(raw_u - tan * dot(raw_u, tan))
+            .or_else(|| unit(ua - tan * dot(ua, tan)))
+            .unwrap_or(ua);
+        (pos, tan, norm)
+    }
+
+    pub(crate) fn reanchor_closed(&self, anchor: Vec3) -> Self {
+        if !self.closed || self.points.len() < 2 || self.length <= 1e-12 {
+            return self.clone();
+        }
+        let mut best_dist_sq = f64::INFINITY;
+        let mut best_s = 0.0;
+        for i in 0..self.points.len() - 1 {
+            let pa = Vec3::from(self.points[i]);
+            let pb = Vec3::from(self.points[i + 1]);
+            let ab = pb - pa;
+            let len_sq = dot(ab, ab);
+            let t = if len_sq > 1e-18 {
+                (dot(anchor - pa, ab) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let q = pa + ab * t;
+            let d = anchor - q;
+            let dist_sq = dot(d, d);
+            if dist_sq < best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_s = self.distances[i] + t * (self.distances[i + 1] - self.distances[i]);
+            }
+        }
+        best_s = best_s.rem_euclid(self.length);
+        if best_s < 1e-6 || (self.length - best_s) < 1e-6 {
+            return self.clone();
+        }
+
+        let (p0, t0, u0) = self.evaluate(best_s);
+        let p0_arr = [p0.x, p0.y, p0.z];
+        let t0_arr = [t0.x, t0.y, t0.z];
+        let u0_arr = [u0.x, u0.y, u0.z];
+        let mut points = Vec::with_capacity(self.points.len() + 2);
+        let mut tangents = Vec::with_capacity(self.points.len() + 2);
+        let mut normals = Vec::with_capacity(self.points.len() + 2);
+        let mut distances = Vec::with_capacity(self.points.len() + 2);
+
+        points.push(p0_arr);
+        tangents.push(t0_arr);
+        normals.push(u0_arr);
+        distances.push(0.0);
+
+        let last = self.points.len() - 1;
+        for i in 0..last {
+            let d = self.distances[i];
+            if d > best_s + 1e-6 {
+                points.push(self.points[i]);
+                tangents.push(self.tangents[i]);
+                normals.push(self.normals[i]);
+                distances.push(d - best_s);
+            }
+        }
+        for i in 0..last {
+            let d = self.distances[i];
+            if d + 1e-6 < best_s {
+                points.push(self.points[i]);
+                tangents.push(self.tangents[i]);
+                normals.push(self.normals[i]);
+                distances.push((self.length - best_s) + d);
+            }
+        }
+
+        points.push(p0_arr);
+        tangents.push(t0_arr);
+        normals.push(u0_arr);
+        distances.push(self.length);
+
+        SampledPath {
+            points,
+            tangents,
+            normals,
+            distances,
+            length: self.length,
+            closed: true,
+        }
+    }
+
+    pub(crate) fn reversed(&self) -> Self {
+        let n = self.points.len();
+        let mut points = Vec::with_capacity(n);
+        let mut tangents = Vec::with_capacity(n);
+        let mut normals = Vec::with_capacity(n);
+        let mut distances = Vec::with_capacity(n);
+        for i in (0..n).rev() {
+            points.push(self.points[i]);
+            let t = self.tangents[i];
+            tangents.push([-t[0], -t[1], -t[2]]);
+            normals.push(self.normals[i]);
+            distances.push((self.length - self.distances[i]).max(0.0));
+        }
+        SampledPath {
+            points,
+            tangents,
+            normals,
+            distances,
+            length: self.length,
+            closed: self.closed,
+        }
+    }
+}
+
+fn rotation_matrix_to_axis_angle(r: [Vec3; 3]) -> Option<([f64; 3], f64)> {
+    let trace = r[0].x + r[1].y + r[2].z;
+    let cos_angle = ((trace - 1.0) * 0.5).clamp(-1.0, 1.0);
+    let angle = cos_angle.acos();
+    if angle < 1e-9 {
+        return None;
+    }
+    if std::f64::consts::PI - angle > 1e-5 {
+        let axis = Vec3::new(r[1].z - r[2].y, r[2].x - r[0].z, r[0].y - r[1].x);
+        let u = unit(axis)?;
+        return Some(([u.x, u.y, u.z], angle));
+    }
+    // Near 180°: pick the column of (R + I) with the largest norm.
+    let cols = [
+        Vec3::new(r[0].x + 1.0, r[0].y, r[0].z),
+        Vec3::new(r[1].x, r[1].y + 1.0, r[1].z),
+        Vec3::new(r[2].x, r[2].y, r[2].z + 1.0),
+    ];
+    let best = cols
+        .into_iter()
+        .max_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b)))?;
+    let u = unit(best)?;
+    Some(([u.x, u.y, u.z], std::f64::consts::PI))
+}
+
+pub(crate) fn path_pattern_transforms(
+    step: &PathPatternStep,
+    sampled: &SampledPath,
+    anchor: Option<Vec3>,
+) -> Result<Vec<Matrix>, String> {
+    if step.quantity < 2 || step.quantity > MAX_QUANTITY {
+        return Err("Pattern on path quantity must be between 2 and 100.".into());
+    }
+    if !step.spacing.is_finite()
+        || step.spacing.abs() > MAX_SPACING
+        || step.spacing.abs() < SPACING_EPS
+    {
+        return Err("Enter a non-zero spacing within range.".into());
+    }
+    let s0 = match step.start_type {
+        PathStartType::Distance => {
+            if !step.start_distance.is_finite() || step.start_distance.abs() > MAX_SPACING {
+                return Err("Start distance must be finite and within range.".into());
+            }
+            step.start_distance
+        }
+        PathStartType::Fraction => {
+            if !step.start_fraction.is_finite() || !(0.0..=1.0).contains(&step.start_fraction) {
+                return Err("Start fraction must be between 0 and 1.".into());
+            }
+            step.start_fraction * sampled.length
+        }
+    };
+    let suppressed: HashSet<u32> = if step.suppression {
+        step.suppressed_indices.iter().copied().collect()
+    } else {
+        HashSet::new()
+    };
+    let is_boolean_bodies = step.object == CircularPatternObject::Bodies
+        && !matches!(step.operation, Operation::New);
+    let include_origin =
+        is_boolean_bodies && step.target.is_some_and(|t| !step.bodies.contains(&t));
+    let deduplicate = is_boolean_bodies && sampled.closed;
+
+    // k = 0 is always the original object at s = s0 (identity transform).
+    let mut copy_covers_origin = false;
+    let mut distances = Vec::new();
+    for k in 1..step.quantity {
+        let offset = compute_axis_offset(k, step.spacing, step.distribution);
+        let s = s0 + offset;
+        if sampled.closed {
+            let m = offset.rem_euclid(sampled.length);
+            if m < 1e-4 || (sampled.length - m) < 1e-4 {
+                copy_covers_origin = true;
+            }
+        } else if offset.abs() < 1e-4 {
+            copy_covers_origin = true;
+        }
+        if suppressed.contains(&k) {
+            continue;
+        }
+        distances.push(s);
+    }
+    if distances.is_empty() {
+        return Err("All pattern on path copies are suppressed.".into());
+    }
+    if include_origin && !copy_covers_origin {
+        distances.insert(0, s0);
+    }
+
+    let (p_start, t_start, u_start) = sampled.evaluate(s0);
+    let v_start = cross(t_start, u_start);
+    let pivot = anchor.unwrap_or(p_start);
+    let mut seen_mod: Vec<f64> = Vec::new();
+    let mut transforms = Vec::with_capacity(distances.len());
+    for s in distances {
+        if deduplicate {
+            let m = s.rem_euclid(sampled.length);
+            let m = if (sampled.length - m) < 1e-4 { 0.0 } else { m };
+            if seen_mod.iter().any(|&a| {
+                let d = (a - m).abs();
+                d < 1e-4 || (sampled.length - d).abs() < 1e-4
+            }) {
+                continue;
+            }
+            seen_mod.push(m);
+        }
+        let (pos, tk, uk) = sampled.evaluate(s);
+        let delta = [pos.x - p_start.x, pos.y - p_start.y, pos.z - p_start.z];
+        let trans = affine::translation(delta).map_err(at("Path pattern translation"))?;
+        let matrix = match step.orientation {
+            PathOrientation::Identical => trans,
+            PathOrientation::PathDirection => {
+                let vk = cross(tk, uk);
+                let map = |e: Vec3| tk * dot(t_start, e) + uk * dot(u_start, e) + vk * dot(v_start, e);
+                let rot_mat = [map(Vec3::X), map(Vec3::Y), map(Vec3::Z)];
+                if let Some((axis, angle)) = rotation_matrix_to_axis_angle(rot_mat) {
+                    let rot = affine::rotation([pivot.x, pivot.y, pivot.z], axis, angle)
+                        .map_err(at("Path pattern rotation"))?;
+                    affine::then(&rot, &trans).map_err(at("Path pattern transform"))?
+                } else {
+                    trans
+                }
+            }
+        };
+        transforms.push(matrix);
+    }
+    Ok(transforms)
 }
 
 struct ExtractedFeature {

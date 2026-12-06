@@ -78,6 +78,8 @@
                 title="Circular Pattern" aria-label="Circular Pattern" aria-pressed="false" disabled></button>
               <button id="pattern-tool" class="tool-btn" type="button" data-icon="rectangularPattern"
                 title="Rectangular Pattern" aria-label="Rectangular Pattern" aria-pressed="false" disabled></button>
+              <button id="path-pattern-tool" class="tool-btn" type="button" data-icon="pathPattern"
+                title="Pattern on Path" aria-label="Pattern on Path" aria-pressed="false" disabled></button>
               <button id="mirror-tool" class="tool-btn" type="button" data-icon="mirror"
                 title="Mirror" aria-label="Mirror" aria-pressed="false" disabled></button>
             </div>
@@ -1066,6 +1068,116 @@
               <div class="mircad-inspector-actions">
                 <button id="circular-pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
                 <button id="cancel-circular-pattern" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="path-pattern-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="pathPattern"></span>Pattern on Path</h2>
+              <label class="inspector-param-row" for="path-pattern-object">
+                <span class="inspector-param-label">Object Type</span>
+                <select id="path-pattern-object" class="mircad-field">
+                  <option value="bodies">Bodies</option>
+                  <option value="faces">Faces</option>
+                  <option value="features">Features</option>
+                  <option value="construction">Construction Geometry</option>
+                </select>
+              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Objects</span>
+                <span class="mircad-profile-picker">
+                  <button id="path-pattern-pick-objects" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select objects to pattern" aria-pressed="false">Select bodies</button>
+                  <button id="path-pattern-clear-objects" class="mircad-clear-btn" type="button"
+                    title="Clear objects" aria-label="Clear pattern objects" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Path</span>
+                <span class="mircad-profile-picker">
+                  <button id="path-pattern-pick-path" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select pattern path" aria-pressed="false">Select path</button>
+                  <button id="path-pattern-clear-path" class="mircad-clear-btn" type="button"
+                    title="Clear path" aria-label="Clear pattern path" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="path-pattern-tangent-chain">
+                <span class="inspector-param-label">Tangent Chain</span>
+                <input id="path-pattern-tangent-chain" type="checkbox" checked>
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="path-pattern-quantity">Quantity</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="path-pattern-quantity" class="mircad-field" type="number" min="2" max="100" step="1" data-numeric-step="1" value="4" required>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="path-pattern-spacing">Spacing</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="path-pattern-spacing" class="mircad-field" type="number" step="any" value="10" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Start Point</span>
+                <div class="mircad-segmented" role="group" aria-label="Start Point">
+                  <button class="mircad-seg-btn active" type="button" data-path-start-type="distance" aria-pressed="true">Distance</button>
+                  <button class="mircad-seg-btn" type="button" data-path-start-type="fraction" aria-pressed="false">Fraction</button>
+                </div>
+              </div>
+              <div id="path-pattern-start-distance-row" class="inspector-param-row">
+                <label class="inspector-param-label" for="path-pattern-start-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="path-pattern-start-distance" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div id="path-pattern-start-fraction-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="path-pattern-start-fraction">Fraction</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="path-pattern-start-fraction" class="mircad-field" type="number" min="0" max="1" step="0.05" value="0" required>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="path-pattern-flip">
+                <span class="inspector-param-label">Flip Direction</span>
+                <input id="path-pattern-flip" type="checkbox">
+              </label>
+              <label class="inspector-param-row" for="path-pattern-distribution">
+                <span class="inspector-param-label">Distribution</span>
+                <select id="path-pattern-distribution" class="mircad-field">
+                  <option value="one_direction">One Direction</option>
+                  <option value="symmetric">Symmetric</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="path-pattern-orientation">
+                <span class="inspector-param-label">Orientation</span>
+                <select id="path-pattern-orientation" class="mircad-field">
+                  <option value="identical">Identical</option>
+                  <option value="path_direction">Path Direction</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="path-pattern-suppression">
+                <span class="inspector-param-label">Suppression</span>
+                <span class="mircad-suppression-control">
+                  <input id="path-pattern-suppression" type="checkbox">
+                  <span id="path-pattern-suppression-badge" class="mircad-hint" hidden></span>
+                </span>
+              </label>
+              <label id="path-pattern-operation-row" class="inspector-param-row" for="path-pattern-operation">
+                <span class="inspector-param-label">Operation</span>
+                <select id="path-pattern-operation" class="mircad-field">
+                  <option value="new">New Body</option>
+                  <option value="join">Join</option>
+                  <option value="cut">Cut</option>
+                  <option value="intersect">Intersect</option>
+                </select>
+              </label>
+              <label id="path-pattern-target-row" class="inspector-param-row" for="path-pattern-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="path-pattern-target" class="mircad-field"></select>
+              </label>
+              <p id="path-pattern-preview-status" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="path-pattern" class="btn-header primary" type="submit" disabled>Pattern</button>
+                <button id="cancel-path-pattern" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="remove-settings" class="inspector-card" hidden>

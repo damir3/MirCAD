@@ -215,7 +215,7 @@ export class SweepController {
 		if (!active) {
 			if ((this.sweepPreviewKey || this.sweepPreviewMesh) && !this.workspace.previewHold) this.workspace.view?.setSweepPreview(undefined);
 			if (this.sweepSelectionActive) {
-				this.workspace.view?.setSweepSelection([], [], [], [], []);
+				if (this.workspace.tool !== 'pathPattern') this.workspace.view?.setSweepSelection([], [], [], [], []);
 				this.sweepSelectionActive = false;
 			}
 			if (this.sweepPreviewKey) this.sweepPreviewRequest++;

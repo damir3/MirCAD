@@ -1652,3 +1652,38 @@
 .mircad-value-control .mircad-value-error strong {
   color: var(--cad-red);
 }
+
+.mircad-path-pattern-gizmo .mircad-path-gizmo-guide {
+  fill: none;
+  stroke: var(--cad-blue, #4b8cf5);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  stroke-linecap: round;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.mircad-path-pattern-gizmo .mircad-path-gizmo-guide-dot {
+  fill: var(--cad-blue, #4b8cf5);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.mircad-path-pattern-gizmo .mircad-path-gizmo-closest {
+  fill: none;
+  stroke: var(--cad-blue, #4b8cf5);
+  stroke-width: 1.8;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.mircad-path-pattern-gizmo .mircad-path-gizmo-start-ring {
+  fill: #ffffff;
+  fill-opacity: 0.9;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.mircad-path-pattern-gizmo .mircad-path-gizmo-start-dot {
+  pointer-events: none;
+}

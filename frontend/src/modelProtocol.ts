@@ -376,6 +376,182 @@ export function computeCircularPatternInstances(params: {
 	return instances;
 }
 
+export type PathPatternObject = CircularPatternObject;
+export type PathPatternObjectType = CircularPatternObjectType;
+export type PathStartType = 'distance' | 'fraction';
+export type PathOrientation = 'identical' | 'path_direction';
+
+export interface PathPatternStep {
+	kind: 'path_pattern';
+	id: number;
+	object: PathPatternObject;
+	bodies: number[];
+	faces: FacePick[];
+	features: number[];
+	path: SweepPathStep[];
+	tangentChain: boolean;
+	quantity: number;
+	spacing: number;
+	startType: PathStartType;
+	startDistance: number;
+	startFraction: number;
+	flipDirection?: boolean;
+	distribution: PatternDirection;
+	orientation: PathOrientation;
+	suppression: boolean;
+	suppressedIndices: number[];
+	operation: Operation;
+	target?: number | null;
+}
+
+export interface SampledPath {
+	points: Point3[];
+	tangents: Point3[];
+	normals: Point3[];
+	distances: number[];
+	length: number;
+	closed: boolean;
+}
+
+export interface SampledPathFrame {
+	point: Point3;
+	tangent: Point3;
+	normal: Point3;
+}
+
+export function validPathPatternQuantity(value: number): boolean {
+	return Number.isInteger(value) && value >= 2 && value <= maxPatternQuantity;
+}
+
+export function validPathPatternSpacing(value: number): boolean {
+	return Number.isFinite(value) && Math.abs(value) >= 1e-9 && Math.abs(value) <= maxPatternSpacing;
+}
+
+export function validPathStartDistance(value: number): boolean {
+	return Number.isFinite(value) && Math.abs(value) <= maxPatternSpacing;
+}
+
+export function validPathStartFraction(value: number): boolean {
+	return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+export function reverseSampledPath(sampled: SampledPath): SampledPath {
+	const n = sampled.points.length;
+	const points: Point3[] = new Array(n);
+	const tangents: Point3[] = new Array(n);
+	const normals: Point3[] = new Array(n);
+	const distances: number[] = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const src = n - 1 - i;
+		points[i] = sampled.points[src];
+		const t = sampled.tangents[src];
+		tangents[i] = [-t[0] || 0, -t[1] || 0, -t[2] || 0];
+		normals[i] = sampled.normals[src];
+		distances[i] = Math.max(0, sampled.length - sampled.distances[src]);
+	}
+	return {
+		points,
+		tangents,
+		normals,
+		distances,
+		length: sampled.length,
+		closed: sampled.closed,
+	};
+}
+
+export function evaluateSampledPath(sampled: SampledPath, s: number): SampledPathFrame {
+	const last = sampled.points.length - 1;
+	const p0 = sampled.points[0];
+	const t0 = sampled.tangents[0];
+	const u0 = sampled.normals[0];
+	if (sampled.length <= 1e-12 || last <= 0) {
+		return { point: p0, tangent: t0, normal: u0 };
+	}
+	let target: number;
+	if (sampled.closed) {
+		target = ((s % sampled.length) + sampled.length) % sampled.length;
+	} else if (s < 0) {
+		return {
+			point: [p0[0] + t0[0] * s, p0[1] + t0[1] * s, p0[2] + t0[2] * s],
+			tangent: t0,
+			normal: u0,
+		};
+	} else if (s > sampled.length) {
+		const pe = sampled.points[last];
+		const te = sampled.tangents[last];
+		const ue = sampled.normals[last];
+		const extra = s - sampled.length;
+		return {
+			point: [pe[0] + te[0] * extra, pe[1] + te[1] * extra, pe[2] + te[2] * extra],
+			tangent: te,
+			normal: ue,
+		};
+	} else {
+		target = s;
+	}
+	let lo = 0;
+	let hi = last - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (sampled.distances[mid] <= target) lo = mid;
+		else hi = mid - 1;
+	}
+	const d0 = sampled.distances[lo];
+	const d1 = sampled.distances[lo + 1];
+	const alpha = d1 - d0 > 1e-12 ? Math.max(0, Math.min(1, (target - d0) / (d1 - d0))) : 0;
+	const pa = sampled.points[lo], pb = sampled.points[lo + 1];
+	const ta = sampled.tangents[lo], tb = sampled.tangents[lo + 1];
+	const ua = sampled.normals[lo], ub = sampled.normals[lo + 1];
+	const point: Point3 = [
+		pa[0] + (pb[0] - pa[0]) * alpha,
+		pa[1] + (pb[1] - pa[1]) * alpha,
+		pa[2] + (pb[2] - pa[2]) * alpha,
+	];
+	const tx = ta[0] * (1 - alpha) + tb[0] * alpha;
+	const ty = ta[1] * (1 - alpha) + tb[1] * alpha;
+	const tz = ta[2] * (1 - alpha) + tb[2] * alpha;
+	const tLen = Math.hypot(tx, ty, tz);
+	const tangent: Point3 = tLen > 1e-12 ? [tx / tLen, ty / tLen, tz / tLen] : ta;
+	const rx = ua[0] * (1 - alpha) + ub[0] * alpha;
+	const ry = ua[1] * (1 - alpha) + ub[1] * alpha;
+	const rz = ua[2] * (1 - alpha) + ub[2] * alpha;
+	const proj = rx * tangent[0] + ry * tangent[1] + rz * tangent[2];
+	const ox = rx - tangent[0] * proj;
+	const oy = ry - tangent[1] * proj;
+	const oz = rz - tangent[2] * proj;
+	const oLen = Math.hypot(ox, oy, oz);
+	const normal: Point3 = oLen > 1e-12 ? [ox / oLen, oy / oLen, oz / oLen] : ua;
+	return { point, tangent, normal };
+}
+
+export interface PathPatternInstance {
+	copyIndex: number;
+	distance: number;
+	suppressed: boolean;
+}
+
+export function computePathPatternInstances(params: {
+	quantity: number;
+	spacing: number;
+	startDistance: number;
+	distribution: PatternDirection;
+	suppression: boolean;
+	suppressedIndices: readonly number[];
+}): PathPatternInstance[] {
+	const quantity = Math.max(2, Math.min(maxPatternQuantity, Math.floor(params.quantity)));
+	const suppressed = params.suppression ? new Set(params.suppressedIndices) : undefined;
+	const instances: PathPatternInstance[] = [];
+	for (let k = 1; k < quantity; k++) {
+		const offset = computePatternAxisOffset(k, params.spacing, params.distribution);
+		instances.push({
+			copyIndex: k,
+			distance: params.startDistance + offset,
+			suppressed: Boolean(suppressed?.has(k)),
+		});
+	}
+	return instances;
+}
+
 export interface MoveStep {
 	kind: 'move';
 	id: number;
@@ -620,6 +796,7 @@ export type ModelStep =
 	| MirrorStep
 	| RectangularPatternStep
 	| CircularPatternStep
+	| PathPatternStep
 	| RemoveStep
 	| CombineStep
 	| { kind: 'union'; id: number; target: number; source: number };
@@ -897,6 +1074,8 @@ export type ModelRequest =
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
 	| { type: 'circular-pattern-preview'; request: number; steps: ModelStep[]; step: CircularPatternStep }
+	| { type: 'path-pattern-preview'; request: number; steps: ModelStep[]; step: PathPatternStep }
+	| { type: 'sample-path'; request: number; steps: ModelStep[]; path: SweepPathStep[]; chainSelection: boolean; anchor?: Point3 }
 	| { type: 'fillet-preview'; request: number; steps: ModelStep[]; step: FilletStep }
 	| { type: 'chamfer-preview'; request: number; steps: ModelStep[]; step: ChamferStep }
 	| { type: 'chamfer-frame'; request: number; steps: ModelStep[]; edges: EdgePick[]; tangentChain: boolean }
@@ -929,6 +1108,8 @@ export type ModelResult =
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'circular-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
+	| { type: 'path-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
+	| { type: 'sample-path'; request: number; path?: SampledPath; failure?: string }
 	| { type: 'fillet-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-preview'; request: number; bodies?: EdgeToolPreviewBody[]; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'chamfer-frame'; request: number; frame?: ChamferFrame | null; failure?: string }

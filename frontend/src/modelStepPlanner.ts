@@ -203,10 +203,10 @@ export async function prepareModelSteps(
 			if (!context.isCurrent()) return;
 			continue;
 		}
-		const sources = feature.kind === 'pipe' ? [] : profileSources(feature);
+		const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
 		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep'
 			? profileSources(saved) : [];
-		if (!sources.length && feature.kind !== 'pipe') {
+		if (!sources.length && feature.kind !== 'pipe' && feature.kind !== 'path_pattern') {
 			if (validateGeometry) {
 				block(feature, `Operation ${feature.id}: Choose at least one profile or face.`);
 				continue features;
@@ -353,7 +353,7 @@ export async function prepareModelSteps(
 
 		const axisRef = feature.kind === 'revolution' ? feature.axis : undefined;
 		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef;
-		const sweepPathSketches = feature.kind === 'sweep' || feature.kind === 'pipe'
+		const sweepPathSketches = feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
 			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
 				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))
 			: [];
@@ -500,6 +500,44 @@ export async function prepareModelSteps(
 			if (!validateGeometry) break;
 			block(feature, incomplete ?? 'The feature inputs are unavailable.');
 			incomplete = undefined;
+			continue;
+		}
+		if (feature.kind === 'path_pattern') {
+			const { pathSteps } = resolveSweepPath(project.sketches, feature.path, feature.tangentChain,
+				sketch => !sketch.support || chain.solids.has(sketch.support.feature),
+				sketch => {
+					const solved = solvedSketches.get(sketch.id);
+					const projection = applied.get(sketch.id)?.projection;
+					if (solved) return { state: solved.state, plane: solved.frame, projection };
+					const state = context.sketchStates.get(sketch.id);
+					const placement = sketch.plane ?? defaultPlane;
+					const plane = sketch.support ? projection?.frame : 'axis' in placement ? datumFrame(placement) : placement;
+					return state && plane ? { state, plane, projection } : undefined;
+				});
+			if (!pathSteps.length) {
+				const message = `Operation ${feature.id}: The Pattern on Path curve is unavailable.`;
+				if (validateGeometry) {
+					block(feature, message);
+					continue features;
+				}
+				incomplete = message;
+				break;
+			}
+			const {
+				id, object, bodies, faces: patFaces, features: patFeatures,
+				tangentChain, quantity, spacing, startType, startDistance, startFraction, flipDirection,
+				distribution, orientation, suppression, suppressedIndices, operation, target,
+			} = feature;
+			steps.push({
+				kind: 'path_pattern', id, object, bodies, faces: patFaces, features: patFeatures,
+				path: pathSteps, tangentChain, quantity, spacing, startType, startDistance, startFraction,
+				...(flipDirection ? { flipDirection } : {}),
+				distribution, orientation, suppression, suppressedIndices, operation,
+				...(target != null ? { target } : {}),
+			});
+			await acceptFeature(feature, (feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect')) || feature.object === 'features');
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
 			continue;
 		}
 		const inputsForStep = {

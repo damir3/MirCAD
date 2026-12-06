@@ -5,6 +5,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
+	| 'pathPatternToolController'
 	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'inspector'
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
@@ -45,6 +46,7 @@ export class WorkspaceRefreshController {
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
 		const circularPatterning = this.workspace.tool === 'circularPattern';
+		const pathPatterning = this.workspace.tool === 'pathPattern';
 		const removing = this.workspace.tool === 'remove';
 		const moving = this.workspace.tool === 'move';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
@@ -85,6 +87,8 @@ export class WorkspaceRefreshController {
 					available: available && (patterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
 				{ button: this.workspace.circularPatternToolController.circularPatternTool, panel: this.workspace.circularPatternToolController.circularPatternSettings, active: circularPatterning,
 					available: available && (circularPatterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
+				{ button: this.workspace.pathPatternToolController.pathPatternTool, panel: this.workspace.pathPatternToolController.pathPatternSettings, active: pathPatterning,
+					available: available && (pathPatterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
 				{ button: this.workspace.edgeTools.filletTool, panel: this.workspace.edgeTools.filletSettings, active: this.workspace.tool === 'fillet', available },
 				{ button: this.workspace.edgeTools.chamferTool, panel: this.workspace.edgeTools.chamferSettings, active: this.workspace.tool === 'chamfer', available },
 				{ button: this.workspace.pullToolController.pullTool, panel: this.workspace.pullToolController.pullSettings, active: this.workspace.tool === 'pull', available },
@@ -139,6 +143,8 @@ export class WorkspaceRefreshController {
 					? this.workspace.patternToolController.patternEdit.bodies.map(body => ({ body }))
 					: circularPatterning && this.workspace.circularPatternToolController.circularEdit?.object === 'bodies'
 						? this.workspace.circularPatternToolController.circularEdit.bodies.map(body => ({ body }))
+						: pathPatterning && this.workspace.pathPatternToolController.pathEdit?.object === 'bodies'
+							? this.workspace.pathPatternToolController.pathEdit.bodies.map(body => ({ body }))
 						: moving && this.workspace.moveToolController.moveEdit?.object === 'bodies'
 						? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
 						: this.workspace.sceneSelection;
@@ -159,6 +165,7 @@ export class WorkspaceRefreshController {
 		this.workspace.mirrorToolController.syncMirror();
 		this.workspace.patternToolController.syncPattern();
 		this.workspace.circularPatternToolController.syncCircularPattern();
+		this.workspace.pathPatternToolController.syncPathPattern();
 		this.workspace.moveToolController.syncMove();
 		this.workspace.featureValueControls.refresh();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
@@ -193,6 +200,12 @@ export class WorkspaceRefreshController {
 				const edit = this.workspace.circularPatternToolController.circularEdit;
 				if (!edit) return 'select';
 				if (edit.pickSlot === 'axis') return 'circularAxis';
+				return edit.object === 'faces' || edit.object === 'features' ? 'patternFace' : edit.object === 'construction' ? 'patternConstruction' : 'patternBody';
+			}
+			case 'pathPattern': {
+				const edit = this.workspace.pathPatternToolController.pathEdit;
+				if (!edit) return 'select';
+				if (edit.pickSlot === 'path') return 'patternPath';
 				return edit.object === 'faces' || edit.object === 'features' ? 'patternFace' : edit.object === 'construction' ? 'patternConstruction' : 'patternBody';
 			}
 			case 'move': {

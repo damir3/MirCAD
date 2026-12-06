@@ -134,7 +134,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -152,12 +152,14 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					send({ type: 'extrusion-targets', request, result });
 					return;
 				}
-				if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') {
+				if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 					const preview = data.type === 'mirror-preview'
 						? part.preview_mirror(JSON.stringify(data.step))
 						: data.type === 'pattern-preview'
 							? part.preview_pattern(JSON.stringify(data.step))
-							: part.preview_circular_pattern(JSON.stringify(data.step));
+							: data.type === 'circular-pattern-preview'
+								? part.preview_circular_pattern(JSON.stringify(data.step))
+								: part.preview_path_pattern(JSON.stringify(data.step));
 					try {
 						const transfer: Transferable[] = [];
 						const bodies = Array.from(preview.body_ids(), rawId => {
@@ -183,7 +185,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
-			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
 		return;
@@ -417,6 +419,29 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'sample-path') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const steps = data.steps.map(step => JSON.stringify(step));
+			const cached = [current, projectionBase].find(entry =>
+				entry && entry.steps.length === steps.length && matchesPrefix(entry.steps, steps))?.part;
+			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			try {
+				const path = JSON.parse(part.sample_path(
+					JSON.stringify(data.path),
+					data.chainSelection,
+					data.anchor ? JSON.stringify(data.anchor) : undefined,
+				));
+				send({ type: 'sample-path', request, path });
+			} finally {
+				if (!cached) part.free();
+			}
+		} catch (error) {
+			send({ type: 'sample-path', request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'edge-chain') {
 		const { request } = data;
 		try {
@@ -469,7 +494,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'remove';
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);

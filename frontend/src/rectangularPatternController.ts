@@ -513,12 +513,16 @@ export class RectangularPatternController {
 			this.patternEdit = undefined;
 			this.previewConstruction = [];
 			this.syncKernelPreview(undefined, false);
-			this.workspace.view?.setPatternGizmos(undefined, undefined);
-			if (this.workspace.tool !== 'circularPattern') {
+			if (this.workspace.tool !== 'pathPattern') {
+				this.workspace.view?.setPatternGizmos(undefined, undefined);
+			}
+			if (this.workspace.tool !== 'circularPattern' && this.workspace.tool !== 'pathPattern') {
 				this.workspace.view?.setPatternCheckboxes([]);
 				this.workspace.view?.setPatternFaces([]);
 				this.workspace.view?.setPatternAxes([], false);
 				if (!this.workspace.previewHold) this.workspace.view?.setPatternPreview();
+			} else if (this.workspace.tool === 'pathPattern') {
+				this.workspace.view?.setPatternAxes([], false);
 			}
 			return;
 		}
@@ -611,7 +615,9 @@ export class RectangularPatternController {
 				makeArrow(2, u2, validPatternSpacing(spacing2) ? spacing2 : 0),
 			);
 		} else {
-			this.workspace.view?.setPatternGizmos(undefined, undefined);
+			if (this.workspace.tool !== 'pathPattern') {
+				this.workspace.view?.setPatternGizmos(undefined, undefined);
+			}
 		}
 
 		// Suppression checkboxes above each copy.

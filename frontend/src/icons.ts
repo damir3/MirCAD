@@ -18,6 +18,7 @@ import hole from './assets/icons/hole.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
+import pathPattern from './assets/icons/path-pattern.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import plane from './assets/icons/plane.svg?raw';
 import point from './assets/icons/point.svg?raw';
@@ -77,6 +78,7 @@ export const mircadIcons = {
 	mirror,
 	rectangularPattern,
 	circularPattern,
+	pathPattern,
 	move,
 	remove,
 	shell,

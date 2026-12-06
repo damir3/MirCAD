@@ -14,7 +14,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -171,7 +171,9 @@ export class ConstructionController {
 			? new Set(this.workspace.patternToolController.selectedConstructionIds())
 			: this.workspace.tool === 'circularPattern'
 				? new Set(this.workspace.circularPatternToolController.selectedConstructionIds())
-				: undefined;
+				: this.workspace.tool === 'pathPattern'
+					? new Set(this.workspace.pathPatternToolController.selectedConstructionIds())
+					: undefined;
 		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
 			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)) return [];
 			const result = resolver.item(item.id);
@@ -183,6 +185,8 @@ export class ConstructionController {
 			items.push(...this.workspace.patternToolController.previewConstructionItems());
 		} else if (this.workspace.tool === 'circularPattern') {
 			items.push(...this.workspace.circularPatternToolController.previewConstructionItems());
+		} else if (this.workspace.tool === 'pathPattern') {
+			items.push(...this.workspace.pathPatternToolController.previewConstructionItems());
 		}
 		const result = draft && resolver.evaluate(draft);
 		const spec = draft && constructionModes[draft.mode];
