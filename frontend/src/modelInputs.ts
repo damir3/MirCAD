@@ -1,6 +1,7 @@
+import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
-import { featureSketchIds, hasSketchInputs } from './project';
+import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
 import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
@@ -42,6 +43,30 @@ export function draftStep(feature: DraftFeature): DraftStep {
 export function moveStep(feature: MoveFeature): MoveStep {
 	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
 	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+}
+
+export function movePointDelta(anchor: PointAnchor | undefined, resolve: (reference: PointReference) => Point3 | undefined): Point3 | undefined {
+	if (!anchor) return [0, 0, 0];
+	const point = resolve(anchor.reference);
+	if (point) return [point[0] - anchor.position[0], point[1] - anchor.position[1], point[2] - anchor.position[2]];
+}
+
+export function addPointDelta(point: Point3, delta: Point3): [number, number, number] {
+	return [point[0] + delta[0], point[1] + delta[1], point[2] + delta[2]];
+}
+
+export function moveReferenceTransform(
+	feature: Pick<MoveFeature, 'moveType' | 'pivot' | 'translation' | 'pivotAnchor' | 'originAnchor' | 'targetAnchor'>,
+	resolve: (reference: PointReference) => Point3 | undefined,
+): { pivot: Point3; translation: [number, number, number] } | undefined {
+	const byPoint = feature.moveType === 'point_to_point' || feature.moveType === 'point_to_position';
+	const pivotDelta = movePointDelta(byPoint ? feature.originAnchor : feature.pivotAnchor, resolve);
+	if (!pivotDelta) return;
+	const targetDelta = movePointDelta(feature.moveType === 'point_to_point' ? feature.targetAnchor : undefined, resolve);
+	if (!targetDelta) return;
+	const [x, y, z] = byPoint ? pivotDelta : [0, 0, 0];
+	const translation = addPointDelta(feature.translation, [targetDelta[0] - x, targetDelta[1] - y, targetDelta[2] - z]);
+	return { pivot: addPointDelta(feature.pivot, pivotDelta), translation };
 }
 
 export function scaleStep(feature: ScaleFeature): ScaleStep {
@@ -134,7 +159,10 @@ export function resolveSweepPath(
 }
 
 export function sketchFeatureIndex(project: Project, sketch: number | undefined): number {
-	return sketch === undefined ? -1 : project.features.findIndex(feature => hasSketchInputs(feature) && featureSketchIds(feature).has(sketch));
+	return sketch === undefined ? -1 : project.features.findIndex(feature =>
+		(hasSketchInputs(feature) && featureSketchIds(feature).has(sketch))
+		|| featurePointInputs(project, feature).some(input => 'id' in input && input.id === sketch
+			&& (input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine')));
 }
 
 export function sketchProjectionSteps(project: Project, sketchId: number, steps: ModelStep[]): ModelStep[] {

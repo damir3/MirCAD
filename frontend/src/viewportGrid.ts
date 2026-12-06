@@ -1,7 +1,10 @@
 import { Box2, Frustum, Matrix4, Vector2, Vector3 } from 'three';
+import { SNAP_GRID_DISTANCE_PX } from '../../vendor/svg-sketcher/src/canvas/distances';
 import { getGridStep, GRID_SUBDIVISIONS } from '../../vendor/svg-sketcher/src/canvas/gridSpacing';
 import { COLORS, STROKE_WIDTH, SVG_NS } from '../../vendor/svg-sketcher/src/canvas/styles';
 import type { ViewportCamera } from './camera';
+import type { Point3, SketchPlane } from './modelProtocol';
+import type { Coordinates } from './sketchProtocol';
 
 type GridAxis = 'x' | 'y';
 
@@ -37,28 +40,66 @@ export function createViewportGrid(host: HTMLElement) {
 	host.append(svg);
 	const projection = new Matrix4();
 	const previousProjection = new Matrix4();
-	const previousTarget = new Vector3();
+	const previousLocalTarget = new Vector3();
+	const planeToWorld = new Matrix4();
+	const worldToPlane = new Matrix4();
+	const localTarget = new Vector3();
 	const frustum = new Frustum();
 	const bounds = new Box2();
 	const corner = new Vector3();
 	const center = new Vector3();
 	const projected = new Vector3();
+	const snapSpacing = new Vector2();
 	let previousWidth = 0;
 	let previousHeight = 0;
+	let previousVisible = false;
+	let previousFrame: SketchPlane | undefined;
 
-	function render(camera: ViewportCamera, target: Vector3, width: number, height: number): void {
-		if (svg.hasAttribute('hidden')) return;
+	function screen(x: number, y: number): Vector2 {
+		projected.set(x, y, 0).applyMatrix4(projection);
+		return new Vector2((projected.x + 1) * previousWidth / 2, (1 - projected.y) * previousHeight / 2);
+	}
+
+	function snapCoordinates(point: Point3): Coordinates | undefined {
+		if (!snapSpacing.x || !snapSpacing.y) return;
+		const { x, y } = new Vector3(...point).applyMatrix4(worldToPlane);
+		const nearestX = Number((Math.round(x / snapSpacing.x) * snapSpacing.x).toFixed(10));
+		const nearestY = Number((Math.round(y / snapSpacing.y) * snapSpacing.y).toFixed(10));
+		if (!frustum.containsPoint(new Vector3(nearestX, nearestY, 0))) return;
+		if (screen(x, y).distanceToSquared(screen(nearestX, nearestY)) <= SNAP_GRID_DISTANCE_PX ** 2) {
+			return [nearestX, nearestY];
+		}
+	}
+
+	function render(camera: ViewportCamera, target: Vector3, width: number, height: number, frame?: SketchPlane): void {
+		const visible = !svg.hasAttribute('hidden');
 		camera.updateMatrixWorld();
-		projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-		if (width === previousWidth && height === previousHeight && projection.equals(previousProjection)
-			&& target.equals(previousTarget)) return;
+		if (frame !== previousFrame) {
+			svg.toggleAttribute('data-placement-grid', Boolean(frame));
+			if (frame) {
+				const x = new Vector3(...frame.x_dir);
+				const y = new Vector3(...frame.y_dir);
+				const z = new Vector3().crossVectors(x, y);
+				planeToWorld.makeBasis(x, y, z).setPosition(...frame.origin);
+			} else {
+				planeToWorld.identity();
+			}
+			worldToPlane.copy(planeToWorld).invert();
+			previousFrame = frame;
+		}
+		projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(planeToWorld);
+		localTarget.copy(target).applyMatrix4(worldToPlane).setZ(0);
+		if (visible === previousVisible && width === previousWidth && height === previousHeight && projection.equals(previousProjection)
+			&& localTarget.equals(previousLocalTarget)) return;
 		previousProjection.copy(projection);
-		previousTarget.copy(target);
+		previousLocalTarget.copy(localTarget);
 		previousWidth = width;
 		previousHeight = height;
+		previousVisible = visible;
+		snapSpacing.set(0, 0);
 
-		// The grid lives on world XY. Intersections of the frustum planes with
-		// XY form the visible polygon, even when the viewport crosses the horizon.
+		// In grid coordinates the placement plane is XY, so clipping and spacing
+		// work the same way for origin planes, faces, and construction planes.
 		frustum.setFromProjectionMatrix(projection);
 		bounds.makeEmpty();
 		center.set(0, 0, 0);
@@ -86,14 +127,9 @@ export function createViewportGrid(host: HTMLElement) {
 		const axes = { x: '', y: '' };
 		if (corners) {
 			const size = bounds.getSize(new Vector2());
-			const focus = corner.set(target.x, target.y, 0);
+			const focus = corner.copy(localTarget);
 			if (!frustum.containsPoint(focus)) focus.copy(center).divideScalar(corners);
 			const scale = projectedGridScale(projection, focus, width, height);
-
-			const screen = (x: number, y: number): Vector2 => {
-				projected.set(x, y, 0).applyMatrix4(projection);
-				return new Vector2((projected.x + 1) * width / 2, (1 - projected.y) * height / 2);
-			};
 
 			const clippedRange = (axis: GridAxis, across: GridAxis, value: number): [number, number] => {
 				let lo = bounds.min[across];
@@ -115,6 +151,8 @@ export function createViewportGrid(host: HTMLElement) {
 				const { step, subStep } = getGridStep(Math.min(zoom, 1600 / size[axis]));
 				const showMinor = subStep * zoom >= 6;
 				const showLines = step * zoom >= 6 && Number.isFinite(subStep);
+				snapSpacing[axis] = showLines ? (showMinor ? subStep : step) : 0;
+				if (!visible) continue;
 				const drawLine = (index: number): void => {
 					const isMajor = index % GRID_SUBDIVISIONS === 0;
 					if (!isMajor && !showMinor) return;
@@ -157,6 +195,7 @@ export function createViewportGrid(host: HTMLElement) {
 				}
 			}
 		}
+		if (!visible) return;
 		minor.setAttribute('d', minorLines.join(' '));
 		major.setAttribute('d', majorLines.join(' '));
 		xAxis.setAttribute('d', axes.x);
@@ -164,5 +203,5 @@ export function createViewportGrid(host: HTMLElement) {
 		labels.replaceChildren(nextLabels);
 	}
 
-	return { render, setVisible: (visible: boolean) => { svg.toggleAttribute('hidden', !visible); } };
+	return { render, snapCoordinates, setVisible: (visible: boolean) => { svg.toggleAttribute('hidden', !visible); } };
 }

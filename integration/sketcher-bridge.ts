@@ -248,9 +248,8 @@ function geoCurveToSegments(curve: GeoCurve): Segment[] {
 
 function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawing {
 	const used = new Set([...sketch.getCurvePrimitives()].flatMap(primitive => primitive.getPointIds(sketch)));
-	const points = [...sketch.points.values()]
-		.filter(point => !used.has(point.id) && Number.isFinite(point.x) && Number.isFinite(point.y))
-		.map(coordinates);
+	const freePoints = [...sketch.points.values()]
+		.filter(point => !used.has(point.id) && Number.isFinite(point.x) && Number.isFinite(point.y));
 	const paths = curves.flatMap(curve => {
 		if (!isQueryableCurve(curve)) return [];
 		const construction = Boolean(curve.isConstruction);
@@ -264,7 +263,7 @@ function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawin
 		const parameters = Array.from({ length: count + 1 }, (_, i) => i * range / count);
 		return [{ id: curve.id, construction, segments, points: pointsAtCurveParameters(curve, parameters).map(coordinates) }];
 	});
-	return { paths, points };
+	return { paths, points: freePoints.map(coordinates), pointIds: freePoints.map(point => point.id) };
 }
 
 function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {

@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { OrthographicCamera, Vector3 } from 'three';
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { ViewportCamera } from '../frontend/src/camera';
+import { createConstructionGizmo } from '../frontend/src/constructionGizmo';
+import { sketchPoint, type SketchPlane } from '../frontend/src/modelProtocol';
+import { createViewportGrid } from '../frontend/src/viewportGrid';
 import { projectionGeometry } from '../integration/sketcher-projection.ts';
 import type { ProjectedEdge } from '../frontend/src/sketchProtocol.ts';
 import { COLORS, SVGRenderer } from '../vendor/svg-sketcher/src/canvas/renderer.ts';
@@ -24,6 +30,8 @@ class FakeSvgElement {
 	readonly attributes = new Map<string, string>();
 	readonly children: FakeSvgElement[] = [];
 	readonly style: Record<string, string> = {};
+	readonly clientWidth = 800;
+	readonly clientHeight = 600;
 	textContent = '';
 
 	constructor(tagName: string) {
@@ -46,10 +54,33 @@ class FakeSvgElement {
 		return this.attributes.get(name) ?? null;
 	}
 
+	hasAttribute(name: string): boolean {
+		return this.attributes.has(name);
+	}
+
+	toggleAttribute(name: string, enabled: boolean): void {
+		if (enabled) this.attributes.set(name, '');
+		else this.attributes.delete(name);
+	}
+
 	appendChild(child: FakeSvgElement): FakeSvgElement {
 		this.children.push(child);
 		return child;
 	}
+
+	append(...children: FakeSvgElement[]): void {
+		this.children.push(...children);
+	}
+
+	replaceChildren(...children: FakeSvgElement[]): void {
+		this.children.splice(0, this.children.length, ...children);
+	}
+
+	hasChildNodes(): boolean {
+		return this.children.length > 0;
+	}
+
+	addEventListener(): void {}
 
 	querySelectorAll(selector: string): FakeSvgElement[] {
 		const out: FakeSvgElement[] = [];
@@ -69,6 +100,82 @@ class FakeSvgElement {
 		return out;
 	}
 }
+
+test('placement snaps in the active plane coordinates and shows the Sketcher square', () => {
+	const previousDocument = globalThis.document;
+	globalThis.document = {
+		createElementNS: (_ns: string, tag: string) => new FakeSvgElement(tag),
+		createDocumentFragment: () => new FakeSvgElement('fragment'),
+	} as unknown as Document;
+
+	try {
+		const host = new FakeSvgElement('div');
+		const viewportHost = host as unknown as HTMLElement;
+		const camera = new OrthographicCamera(-40, 40, 30, -30, 1, 200);
+		camera.position.z = 100;
+		const target = new Vector3();
+		const grid = createViewportGrid(viewportHost);
+		const gizmo = createConstructionGizmo(viewportHost, () => camera, {} as OrbitControls<ViewportCamera>);
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+
+		const coordinates = grid.snapCoordinates([-1.8, 2.1, 0]);
+		assert.deepEqual(coordinates, [-2, 2]);
+		assert.equal(grid.snapCoordinates([-1.5, 2, 0]), undefined);
+		const point = [-2, 2, 0] as const;
+		gizmo.setMarkers([point], point, undefined, true);
+		gizmo.sync(() => 80);
+		const markers = host.children[1].children[1];
+		assert.equal(markers.children.length, 1);
+		const [square] = markers.children;
+		assert.equal(square.tagName, 'rect');
+		assert.equal(square.getAttribute('x'), '375');
+		assert.equal(square.getAttribute('y'), '275');
+		assert.equal(square.getAttribute('width'), '10');
+		assert.equal(square.getAttribute('height'), '10');
+		assert.equal(square.getAttribute('rx'), '1');
+		assert.equal(square.getAttribute('fill'), COLORS.gridSnapFill);
+		assert.equal(square.getAttribute('stroke'), COLORS.gridSnapStroke);
+
+		gizmo.setMarkers([point], point);
+		gizmo.sync(() => 80);
+		assert.equal(markers.children[0].tagName, 'circle');
+
+		camera.zoom = 2;
+		camera.updateProjectionMatrix();
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+		assert.deepEqual(grid.snapCoordinates([-1.1, 2.04, 0]), [-1, 2]);
+
+		const x = new Vector3(1, 1, 0).normalize();
+		const y = new Vector3(-1, 1, 2).normalize();
+		const plane: SketchPlane = { origin: [9, -3, 6], x_dir: x.toArray(), y_dir: y.toArray() };
+		target.set(...plane.origin);
+		camera.position.copy(target).addScaledVector(new Vector3().crossVectors(x, y), 100);
+		camera.up.copy(y);
+		camera.lookAt(target);
+		grid.render(camera, target, host.clientWidth, host.clientHeight, plane);
+		assert.ok(host.children[0].hasAttribute('data-placement-grid'));
+		assert.deepEqual(grid.snapCoordinates(sketchPoint(plane, [2.1, -3.9])), [2, -4]);
+		assert.equal(grid.snapCoordinates(sketchPoint(plane, [2.4, -3.6])), undefined);
+
+		camera.zoom = 4000;
+		camera.updateProjectionMatrix();
+		grid.render(camera, target, host.clientWidth, host.clientHeight, plane);
+		assert.deepEqual(grid.snapCoordinates(sketchPoint(plane, [0.00147, -0.00103])), [0.0015, -0.001]);
+
+		// Restore the world grid after leaving the placement tool.
+		target.set(0, 0, 0);
+		camera.position.set(0, 0, 100);
+		camera.up.set(0, 1, 0);
+		camera.lookAt(target);
+		camera.zoom = 1;
+		camera.updateProjectionMatrix();
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+		assert.equal(host.children[0].hasAttribute('data-placement-grid'), false);
+		assert.deepEqual(grid.snapCoordinates([-1.8, 2.1, 0]), [-2, 2]);
+	} finally {
+		globalThis.document = previousDocument;
+	}
+});
 
 test('SVGRenderer and HighlightManager render and highlight fixed reference points, lines, and curves natively', () => {
 	const previousDocument = globalThis.document;

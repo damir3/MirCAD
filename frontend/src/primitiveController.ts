@@ -2,7 +2,7 @@ import { roundCoord } from './modelInputs';
 import { button, input, select, element } from './dom';
 import { datumFrame } from './modelInputs';
 import { Vector3 } from 'three';
-import { planeNormal } from './construction';
+import { planeNormal, type PointReference } from './construction';
 import { mircadIcons } from './icons';
 import type { Coordinates } from './sketchProtocol';
 import type { ModelRequest, ModelResult, ModelStep, Operation, Point3, SketchPlane, SweepPathStep } from './modelProtocol';
@@ -40,7 +40,7 @@ export type PrimitiveDraft = {
 	profileName?: string;
 	faceFrame?: SketchPlane;
 	frameSequence?: number;
-	point?: { kind: 'reference'; position: Point3 } | { kind: 'plane' };
+	point?: { kind: 'reference'; position: Point3; reference?: PointReference } | { kind: 'plane' };
 	pickingProfile: boolean;
 	pickingPoint: boolean;
 	path: SweepPathRef[];
@@ -187,7 +187,7 @@ export class PrimitiveController {
 		const shape = placed?.shape;
 		this.primitiveDraft = {
 			kind, feature, profile: placed && { support: placed.support, plane: placed.plane },
-			point: placed && (placed.planePoint ? { kind: 'plane' } : { kind: 'reference', position: placed.point }),
+			point: placed && (placed.planePoint ? { kind: 'plane' } : { kind: 'reference', position: placed.point, reference: placed.pointReference }),
 			pickingProfile: !placed, pickingPoint: false,
 			path: pipe ? structuredClone(pipe.path) : initialPath, pending: false,
 		};
@@ -321,10 +321,15 @@ export class PrimitiveController {
 		return new Vector3(...point).addScaledVector(planeNormal(plane), z).toArray();
 	}
 
+	private referencePosition(point: Extract<NonNullable<PrimitiveDraft['point']>, { kind: 'reference' }>): Point3 | undefined {
+		return point.reference ? this.workspace.constructionResolver().resolvePoint(point.reference)?.point.toArray() : point.position;
+	}
+
 	primitivePlacementPoint(draft: PrimitiveDraft, plane: SketchPlane): Point3 | undefined {
 		if (draft.point?.kind === 'reference') {
 			const offset = this.workspace.fieldNumber(this.primitivePointOffset);
-			if (Number.isFinite(offset)) return new Vector3(...draft.point.position).addScaledVector(planeNormal(plane), offset).toArray();
+			const position = this.referencePosition(draft.point);
+			if (position && Number.isFinite(offset)) return new Vector3(...position).addScaledVector(planeNormal(plane), offset).toArray();
 		}
 		if (draft.point?.kind === 'plane') {
 			const coordinates = this.primitivePointCoordinates();
@@ -338,20 +343,24 @@ export class PrimitiveController {
 		const plane = this.primitiveProfileFrame(draft);
 		if (!plane) return;
 		if (reference.kind === 'planePoint') {
-			const [x, y] = this.primitivePlaneCoordinates(plane, reference.point);
-			this.primitivePointX.value = String(this.workspace.roundCoord(x));
-			this.primitivePointY.value = String(this.workspace.roundCoord(y));
+			const [x, y] = reference.coordinates ?? this.primitivePlaneCoordinates(plane, reference.point).map(roundCoord);
+			this.primitivePointX.value = String(x);
+			this.primitivePointY.value = String(y);
 			this.primitivePointZ.value = '0';
 			draft.point = { kind: 'plane' };
-		} else {
+		} else if (reference.kind === 'construction' || reference.kind === 'sketchPoint'
+			|| reference.kind === 'edgePoint' || reference.kind === 'faceCenter' || reference.kind === 'facePoint'
+			|| (reference.kind === 'position' && reference.plane)) {
 			const resolved = this.workspace.constructionResolver().resolvePoint(reference);
 			if (!resolved) return;
 			const position = resolved.point.toArray();
 			const previous = draft.point;
-			if (previous?.kind !== 'reference' || position.some((value, i) => value !== previous.position[i])) {
+			if (previous?.kind !== 'reference' || JSON.stringify(previous.reference) !== JSON.stringify(reference)) {
 				this.primitivePointOffset.value = '0';
 			}
-			draft.point = { kind: 'reference', position };
+			draft.point = { kind: 'reference', position, reference };
+		} else {
+			return;
 		}
 		draft.pickingPoint = false;
 		draft.error = undefined;
@@ -378,9 +387,10 @@ export class PrimitiveController {
 		}
 		const plane = this.primitiveProfileFrame(draft);
 		if (!draft.profile || !draft.point || !plane || draft.pickingProfile) return;
-		const reference = draft.point.kind === 'reference' ? draft.point.position : undefined;
-		const planePoint = reference ? undefined : this.primitivePointCoordinates();
-		const pointOffset = reference ? this.workspace.fieldNumber(this.primitivePointOffset) : 0;
+		const pointReference = draft.point.kind === 'reference' ? draft.point.reference : undefined;
+		const reference = draft.point.kind === 'reference' ? this.referencePosition(draft.point) : undefined;
+		const planePoint = draft.point.kind === 'plane' ? this.primitivePointCoordinates() : undefined;
+		const pointOffset = draft.point.kind === 'reference' ? this.workspace.fieldNumber(this.primitivePointOffset) : 0;
 		if (!Number.isFinite(pointOffset) || (planePoint && !planePoint.every(Number.isFinite))) return;
 		const point = planePoint ? this.primitiveWorldPoint(plane, planePoint) : reference;
 		if (!point) return;
@@ -389,7 +399,7 @@ export class PrimitiveController {
 			clockwise: this.primitiveClockwise.checked, reverseDirection: this.primitiveReverse.checked,
 		} : { type: draft.kind, ...values }) as PrimitiveShape;
 		if (!validShape(shape)) return;
-		return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape };
+		return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape, ...(pointReference ? { pointReference } : {}) };
 	}
 
 	private primitiveModelStep(feature: SolidPrimitiveFeature, resolvedPath?: SweepPathStep[]): PrimitiveModelStep | undefined {
@@ -465,8 +475,10 @@ export class PrimitiveController {
 		profile.disabled = draft.pending;
 		const point = button('primitive-point');
 		const isPlanePoint = draft.point?.kind === 'plane';
-		point.textContent = draft.point?.kind === 'reference' ? draft.point.position.map(value => this.workspace.number.format(value)).join(', ')
-			: isPlanePoint ? 'Free point' : 'Select';
+		const reference = draft.point?.kind === 'reference' ? this.referencePosition(draft.point) : undefined;
+		const missingPoint = draft.point?.kind === 'reference' && !reference;
+		point.textContent = reference ? reference.map(value => this.workspace.number.format(value)).join(', ')
+			: missingPoint ? 'Point unavailable' : isPlanePoint ? 'Free point' : 'Select';
 		point.setAttribute('aria-pressed', String(draft.pickingPoint && !draft.pickingProfile));
 		point.classList.toggle('empty', !draft.point);
 		point.disabled = !plane || draft.pickingProfile || draft.pending;
@@ -509,7 +521,8 @@ export class PrimitiveController {
 			: isPipe && !pathSteps?.length ? 'Select sketch curves or body edges to define the path.'
 			: draft.pickingProfile ? 'Select an origin plane, construction plane or planar face.'
 			: !isPipe && !plane ? 'Loading the placement plane…'
-			: draft.pickingPoint ? 'Click on the plane or select a reference point. Hold Alt to place on the plane.'
+			: draft.pickingPoint ? 'Pick a point on the plane grid or select a reference point. Hold Alt to pick only on the plane.'
+			: missingPoint ? 'The selected point is unavailable. Select a point again.'
 			: draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
 		hint.hidden = !hint.textContent;
 		const missingTarget = step && step.operation !== 'new' && step.target === null;

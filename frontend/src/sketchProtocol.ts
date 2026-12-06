@@ -81,6 +81,7 @@ export interface SketchPath {
 export interface SketchDrawing {
 	paths: SketchPath[];
 	points: Coordinates[];
+	pointIds?: string[];
 }
 
 export interface SketchState {

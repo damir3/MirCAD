@@ -1,17 +1,18 @@
-import { moveStep } from './modelInputs';
+import { addPointDelta, movePointDelta, moveReferenceTransform } from './modelInputs';
+import type { PointAnchor, PointReference } from './construction';
 import { Euler, Matrix4, Vector3 } from 'three';
 import { controlExpression } from './featureParameters';
 import { type Expressions } from './parameters';
 import type { BodyPick, FacePick, ModelResult, MoveObject, MoveStep, MoveType,
 	Point3 } from './modelProtocol';
 import { hasMoveMotion, sameFacePick, validMoveVector } from './modelProtocol';
-import type { Feature, MoveFeature } from './project';
+import type { MoveFeature } from './project';
 import { type TransformGizmoState } from './viewport';
 import { button, input, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace' | 'history'
+	| 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace' | 'history'
 	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFeatureId' | 'show' | 'sketchSession'
@@ -59,6 +60,9 @@ export class MoveController {
 		customPivot: boolean;
 		originPoint?: Point3;
 		targetPoint?: Point3;
+		pivotAnchor?: PointAnchor;
+		originAnchor?: PointAnchor;
+		targetAnchor?: PointAnchor;
 		pickSlot: MovePickSlot;
 	} | undefined;
 	private movePreviewWanted: { request: number; key: string; step: MoveStep } | undefined;
@@ -93,6 +97,7 @@ export class MoveController {
 			} else if (next === 'point_to_position') {
 				if (!this.moveEdit.originPoint && (this.moveEdit.bodies.length || this.moveEdit.faces.length)) {
 					this.moveEdit.originPoint = [...this.moveEdit.pivot];
+					this.moveEdit.originAnchor = this.moveEdit.pivotAnchor;
 					this.setMoveVectorInputs([this.movePx, this.movePy, this.movePz], this.moveEdit.originPoint);
 				}
 				this.moveEdit.pickSlot = this.moveEdit.originPoint ? 'selection' : 'origin';
@@ -122,6 +127,7 @@ export class MoveController {
 		this.moveResetPivot.onclick = () => {
 			if (!this.moveEdit) return;
 			this.moveEdit.customPivot = false;
+			this.moveEdit.pivotAnchor = undefined;
 			this.moveEdit.pivot = this.defaultMovePivot(this.moveEdit);
 			if (this.moveEdit.pickSlot === 'pivot') this.moveEdit.pickSlot = 'selection';
 			this.workspace.updateInspector();
@@ -134,6 +140,7 @@ export class MoveController {
 		this.moveClearOrigin.onclick = () => {
 			if (!this.moveEdit) return;
 			this.moveEdit.originPoint = undefined;
+			this.moveEdit.originAnchor = undefined;
 			this.moveEdit.pickSlot = 'origin';
 			this.workspace.updateInspector();
 		};
@@ -145,6 +152,7 @@ export class MoveController {
 		this.moveClearTarget.onclick = () => {
 			if (!this.moveEdit) return;
 			this.moveEdit.targetPoint = undefined;
+			this.moveEdit.targetAnchor = undefined;
 			this.moveEdit.pickSlot = 'target';
 			this.workspace.updateInspector();
 		};
@@ -177,11 +185,9 @@ export class MoveController {
 		const edit = this.moveEdit;
 		if (!edit) return;
 		if (edit.moveType === 'point_to_position' && edit.originPoint) {
-			this.setMoveVectorInputs([this.movePx, this.movePy, this.movePz], [
-				edit.originPoint[0] + translation[0],
-				edit.originPoint[1] + translation[1],
-				edit.originPoint[2] + translation[2],
-			], true);
+			const delta = movePointDelta(edit.originAnchor, this.resolvePickedPoint);
+			if (delta) this.setMoveVectorInputs([this.movePx, this.movePy, this.movePz],
+				addPointDelta(addPointDelta(edit.originPoint, delta), translation), true);
 		} else {
 			if (edit.moveType !== 'rotate') this.setMoveVectorInputs([this.moveDx, this.moveDy, this.moveDz], translation, true);
 			if (edit.moveType === 'free' || edit.moveType === 'rotate') this.setMoveVectorInputs([this.moveRx, this.moveRy, this.moveRz], rotation, true);
@@ -232,6 +238,9 @@ export class MoveController {
 			customPivot,
 			originPoint,
 			targetPoint,
+			pivotAnchor: feature?.pivotAnchor,
+			originAnchor: feature?.originAnchor,
+			targetAnchor: feature?.targetAnchor,
 			pickSlot: 'selection',
 		};
 		this.workspace.profileRequestSeq++;
@@ -256,7 +265,9 @@ export class MoveController {
 	}
 
 	private moveBaseReady(): boolean {
-		return this.workspace.tool === 'move' && !this.workspace.documents.isOpening && this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision
+		return this.workspace.tool === 'move' && !this.workspace.documents.isOpening
+			&& this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision
+			&& this.workspace.modelBuild.preparedSequence === this.workspace.modelBuild.buildSequence
 			&& this.workspace.modelBuild.rolledBackFeatureId === this.moveEdit?.feature?.id;
 	}
 
@@ -304,10 +315,16 @@ export class MoveController {
 		this.workspace.updateInspector();
 	}
 
-	pickMovePoint(point: Point3): void {
+	private resolvePickedPoint = (reference: PointReference): Point3 | undefined =>
+		this.workspace.constructionResolver().resolvePoint(reference)?.point.toArray();
+
+	pickMovePoint(point: Point3, reference?: PointReference, movedPreview = false): void {
 		const edit = this.moveEdit;
 		if (!edit || !this.moveBaseReady() || edit.pickSlot === 'selection') return;
-		const clean: Point3 = [this.workspace.roundCoord(point[0]), this.workspace.roundCoord(point[1]), this.workspace.roundCoord(point[2])];
+		const position = reference && this.resolvePickedPoint(reference);
+		const anchor = reference && position ? { reference, position } : undefined;
+		const source = position && (!movedPreview || edit.pickSlot === 'origin') ? position : point;
+		const clean: Point3 = anchor ? source : [this.workspace.roundCoord(point[0]), this.workspace.roundCoord(point[1]), this.workspace.roundCoord(point[2])];
 		if (edit.pickSlot === 'pivot') {
 			const { pivot: curPivot, translation, rotation, valid } = this.readMoveTransform(edit);
 			if (valid && edit.object === 'bodies' && hasMoveMotion(translation, rotation)) {
@@ -338,10 +355,13 @@ export class MoveController {
 				edit.pivot = clean;
 			}
 			edit.customPivot = true;
+			edit.pivotAnchor = anchor;
 			edit.pickSlot = 'selection';
 		} else if (edit.pickSlot === 'origin') {
 			edit.originPoint = clean;
+			edit.originAnchor = anchor;
 			edit.pivot = clean;
+			edit.pivotAnchor = anchor;
 			edit.customPivot = true;
 			if (edit.moveType === 'point_to_point') {
 				if (edit.targetPoint) {
@@ -362,6 +382,7 @@ export class MoveController {
 			}
 		} else if (edit.pickSlot === 'target') {
 			edit.targetPoint = clean;
+			edit.targetAnchor = anchor;
 			if (edit.originPoint) {
 				this.setMoveVectorInputs([this.moveDx, this.moveDy, this.moveDz], [
 					clean[0] - edit.originPoint[0],
@@ -440,7 +461,18 @@ export class MoveController {
 		const missingBodies = ready && object === 'bodies' && edit.bodies.some(id => !bodyIds.has(id));
 		const missingFaces = ready && object === 'faces' && edit.faces.some(ref => !this.workspace.hasFace(ref));
 		const hasSelection = object === 'bodies' ? edit.bodies.length > 0 : edit.faces.length > 0;
-		const { pivot, translation, rotation, valid } = this.readMoveTransform(edit);
+		const raw = this.readMoveTransform(edit);
+		const transform = ready && moveReferenceTransform({ ...edit, ...raw }, this.resolvePickedPoint);
+		const { pivot, translation } = transform || raw;
+		const { rotation } = raw;
+		const valid = raw.valid && Boolean(transform) && validMoveVector(translation, 1e6);
+		const livePoint = (point: Point3 | undefined, anchor: PointAnchor | undefined) => {
+			if (!point || !ready) return point;
+			const delta = movePointDelta(anchor, this.resolvePickedPoint);
+			return delta && addPointDelta(point, delta);
+		};
+		const origin = livePoint(edit.originPoint, edit.originAnchor);
+		const target = livePoint(edit.targetPoint, edit.targetAnchor);
 		const moving = hasMoveMotion(translation, rotation);
 		const pointsReady = moveType === 'point_to_point'
 			? Boolean(edit.originPoint && edit.targetPoint)
@@ -469,17 +501,17 @@ export class MoveController {
 		this.movePickSelection.setAttribute('aria-pressed', String(edit.pickSlot === 'selection'));
 		this.moveClearSelection.hidden = selCount === 0;
 
-		this.movePickPivot.textContent = edit.customPivot ? this.formatPoint3(edit.pivot) : (hasSelection ? `Auto (${this.formatPoint3(edit.pivot)})` : 'Auto');
+		this.movePickPivot.textContent = edit.customPivot ? this.formatPoint3(pivot) : (hasSelection ? `Auto (${this.formatPoint3(pivot)})` : 'Auto');
 		this.movePickPivot.classList.toggle('empty', !edit.customPivot && !hasSelection);
 		this.movePickPivot.setAttribute('aria-pressed', String(edit.pickSlot === 'pivot'));
 		this.moveResetPivot.hidden = !edit.customPivot;
 
-		this.movePickOrigin.textContent = edit.originPoint ? this.formatPoint3(edit.originPoint) : 'Select point';
+		this.movePickOrigin.textContent = origin ? this.formatPoint3(origin) : edit.originAnchor ? 'Point unavailable' : 'Select point';
 		this.movePickOrigin.classList.toggle('empty', !edit.originPoint);
 		this.movePickOrigin.setAttribute('aria-pressed', String(edit.pickSlot === 'origin'));
 		this.moveClearOrigin.hidden = !edit.originPoint;
 
-		this.movePickTarget.textContent = edit.targetPoint ? this.formatPoint3(edit.targetPoint) : 'Select point';
+		this.movePickTarget.textContent = target ? this.formatPoint3(target) : edit.targetAnchor ? 'Point unavailable' : 'Select point';
 		this.movePickTarget.classList.toggle('empty', !edit.targetPoint);
 		this.movePickTarget.setAttribute('aria-pressed', String(edit.pickSlot === 'target'));
 		this.moveClearTarget.hidden = !edit.targetPoint;
@@ -542,14 +574,9 @@ export class MoveController {
 
 		// Point-to-point / point-to-position overlay
 		if (moveType === 'point_to_point') {
-			this.workspace.view?.setMovePointOverlay(edit.originPoint, edit.targetPoint);
-		} else if (moveType === 'point_to_position' && edit.originPoint) {
-			const targetPos: Point3 = [
-				edit.originPoint[0] + translation[0],
-				edit.originPoint[1] + translation[1],
-				edit.originPoint[2] + translation[2],
-			];
-			this.workspace.view?.setMovePointOverlay(edit.originPoint, moving ? targetPos : undefined);
+			this.workspace.view?.setMovePointOverlay(origin, target);
+		} else if (moveType === 'point_to_position' && origin) {
+			this.workspace.view?.setMovePointOverlay(origin, moving ? addPointDelta(origin, translation) : undefined);
 		} else {
 			this.workspace.view?.setMovePointOverlay();
 		}
@@ -594,6 +621,7 @@ export class MoveController {
 		else if (ready && moveType === 'point_to_point' && !edit.originPoint) this.workspace.show('Select an origin point.');
 		else if (ready && moveType === 'point_to_point' && !edit.targetPoint) this.workspace.show('Select a target point.');
 		else if (ready && moveType === 'point_to_position' && !edit.originPoint) this.workspace.show('Select an origin point.');
+		else if (ready && !transform) this.workspace.show('A selected point is unavailable. Select it again.', true);
 		else if (ready && !valid) this.workspace.show('Enter finite move distances and angles.', true);
 		else if (ready && object === 'bodies' && canSubmit) this.workspace.show(`Apply ${createCopy ? 'Copy' : 'Move'} to keep the preview.`);
 	}
@@ -619,31 +647,30 @@ export class MoveController {
 		if (!valid) return;
 		const previous = edit.feature;
 		const createCopy = edit.object === 'bodies' && this.moveCopy.checked;
-		const step: MoveStep = edit.object === 'faces' && this.movePreviewReady
-			? this.movePreviewReady
-			: {
-				kind: 'move',
-				id: previous?.id ?? this.workspace.newId(),
-				object: edit.object,
-				bodies: edit.object === 'bodies' ? [...edit.bodies] : [],
-				faces: edit.object === 'faces' ? edit.faces.map(pick => ({ body: pick.body, face: { ...pick.face } })) : [],
-				pivot: [...pivot],
-				translation: [...translation],
-				rotation: [...rotation],
-				createCopy,
-			};
+		const step: MoveStep = {
+			kind: 'move',
+			id: previous?.id ?? this.workspace.newId(),
+			object: edit.object,
+			bodies: edit.object === 'bodies' ? [...edit.bodies] : [],
+			faces: edit.object === 'faces' ? edit.faces.map(pick => ({ body: pick.body, face: { ...pick.face } })) : [],
+			pivot: [...pivot],
+			translation: [...translation],
+			rotation: [...rotation],
+			createCopy,
+		};
 		const updated: MoveFeature & { expressions?: Expressions } = {
 			...step,
 			moveType: edit.moveType,
 			...(edit.originPoint ? { originPoint: [...edit.originPoint] as Point3 } : {}),
 			...(edit.targetPoint ? { targetPoint: [...edit.targetPoint] as Point3 } : {}),
+			...(edit.pivotAnchor ? { pivotAnchor: edit.pivotAnchor } : {}),
+			...(edit.originAnchor ? { originAnchor: edit.originAnchor } : {}),
+			...(edit.targetAnchor ? { targetAnchor: edit.targetAnchor } : {}),
 			name: previous?.name,
 			suppressed: previous?.suppressed,
 		};
 		this.workspace.saveFeatureExpressions(updated);
-		const changed = !previous || JSON.stringify((previous as Feature).expressions) !== JSON.stringify(updated.expressions)
-			|| JSON.stringify(moveStep(previous)) !== JSON.stringify(step)
-			|| previous.moveType !== updated.moveType;
+		const changed = JSON.stringify(previous) !== JSON.stringify(updated);
 		if (changed) {
 			const before = this.workspace.checkpoint();
 			if (previous) this.workspace.documents.project.features[this.workspace.documents.project.features.indexOf(previous)] = updated;

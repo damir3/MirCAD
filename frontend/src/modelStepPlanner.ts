@@ -1,10 +1,12 @@
+import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
+import { resolveSketchPoint } from './constructionSnap';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { sketchPoint, splitBodyOwner } from './modelProtocol';
-import type { FaceKey, FaceProjection, LoftProfileStep, ModelStep, ProfilePlane, RevolveAxis, SketchPlane } from './modelProtocol';
-import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
+import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane } from './modelProtocol';
+import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
-import { FeatureChain, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project } from './project';
 import type { NamedCircle, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
 
@@ -24,6 +26,7 @@ interface PlanContext {
 	sketchStates: ReadonlyMap<number, SketchState>;
 	setSketchState(id: number, state: SketchState): void;
 	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
+	pointSource(source: PointSource, steps: ModelStep[]): Promise<PointSourceResult>;
 	projectFace(support: FaceKey, steps: ModelStep[]): Promise<FaceProjection>;
 	bodyIds(steps: ModelStep[], validate?: number): Promise<number[]>;
 	isCurrent(): boolean;
@@ -81,9 +84,61 @@ export async function prepareModelSteps(
 		}
 		chain.add(feature, splitBodies.get(feature.id));
 	};
+	async function pointResolver(feature: Feature) {
+		const sketches = new Map<number, DisplaySketch>();
+		const bodySources = new Map<string, PointSourceResult>();
+		for (const input of featurePointInputs(project, feature)) {
+			if (input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') {
+				if (sketches.has(input.id)) continue;
+				const sketch = project.sketches.find(entry => entry.id === input.id);
+				let state = context.sketchStates.get(input.id);
+				if (!sketch || !state || state.parameterSolveError || sketchResults.get(input.id)?.some(value => typeof value === 'string')) continue;
+				let projection = applied.get(sketch.id)?.projection;
+				if (sketch.support && !projection) {
+					if (!resolvingProjection) {
+						resolvingProjection = true;
+						context.preparing('projection');
+					}
+					projection = await context.projectFace(sketch.support, sketchProjectionSteps(project, sketch.id, steps));
+					if (!context.isCurrent()) return;
+					state = await context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges);
+					if (!context.isCurrent()) return;
+					applied.set(sketch.id, { support: sketch.support, projection });
+					if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
+						context.setSketchState(sketch.id, state);
+						sketch.snapshot = state.snapshot;
+					}
+				}
+				if (state.projectionError || (sketch.support && !projection)) continue;
+				const profilePlane = projection?.frame ?? sketch.plane ?? defaultPlane;
+				const plane = 'axis' in profilePlane ? datumFrame(profilePlane) : profilePlane;
+				sketches.set(sketch.id, { id: sketch.id, plane, drawing: state.drawing, projection,
+					regions: state.regions.map((region, index) => ({ ...region, index })), constructionEdges: sketch.constructionEdges });
+			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'facePoint' || input.kind === 'face') {
+				const key = JSON.stringify(input);
+				if (bodySources.has(key)) continue;
+				const result = await context.pointSource(input, steps);
+				if (!context.isCurrent()) return;
+				bodySources.set(key, result);
+			}
+		}
+		return resolveConstruction(project.construction, {
+			datum: axis => datumFrame({ axis, offset: 0 }),
+			sketch: id => sketches.get(id)?.plane,
+			face: face => bodySources.get(JSON.stringify({ kind: 'face', face }))?.frame,
+			point: (reference: SnapPointReference) => {
+				if (reference.kind !== 'sketchPoint') return bodySources.get(JSON.stringify(reference))?.sample;
+				const sketch = sketches.get(reference.id);
+				return sketch && resolveSketchPoint(sketch, reference);
+			},
+			axis: () => undefined,
+			center: () => undefined,
+		});
+	}
 	features: for (const saved of targetFeatures) {
 		const resolved = resolveFeature(saved, context.parameters());
-		const feature = resolved.feature;
+		let feature = resolved.feature;
+		const points = featurePointReferences(feature);
 		const supports = featureSupports(project, feature);
 		const missing = chain.missingInput(feature, supports);
 		if (feature.suppressed) {
@@ -107,6 +162,7 @@ export async function prepareModelSteps(
 		}
 		if (missing || resolved.error) {
 			block(feature, resolved.error ?? missing!);
+			if (points.length && !validateGeometry) chain.block(feature);
 			continue;
 		}
 		if (hasSketchInputs(feature)) {
@@ -119,6 +175,29 @@ export async function prepareModelSteps(
 				block(feature, `${badSketch.name}: ${error}`);
 				continue;
 			}
+		}
+		if (points.length) {
+			let located: Feature | undefined;
+			try {
+				const resolver = await pointResolver(feature);
+				if (!context.isCurrent() || !resolver) return;
+				const resolve = (reference: PointReference) => resolver.resolvePoint(reference)?.point.toArray();
+				if (feature.kind === 'move') {
+					const transform = moveReferenceTransform(feature, resolve);
+					if (transform) located = { ...feature, ...transform };
+				} else if ((feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference) {
+					const point = resolve(feature.pointReference);
+					if (point) located = { ...feature, point };
+				}
+			} catch {
+				if (!context.isCurrent()) return;
+			}
+			if (!located) {
+				block(feature, 'The selected point is unavailable. Select a point again.');
+				if (!validateGeometry) chain.block(feature);
+				continue;
+			}
+			feature = located;
 		}
 		if (feature.kind === 'union') {
 			const { kind, id, target, source } = feature;

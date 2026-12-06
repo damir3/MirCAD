@@ -633,9 +633,9 @@ try {
 		},
 		handleTransformChange,
 		moveToolController.pickMoveBody.bind(moveToolController),
-		point => {
-			if (selection.tool === 'scale') scaleToolController.pickScalePoint(point);
-			else moveToolController.pickMovePoint(point);
+		(point, reference, movedPreview) => {
+			if (selection.tool === 'scale') scaleToolController.pickScalePoint(point, reference);
+			else moveToolController.pickMovePoint(point, reference, movedPreview);
 		},
 		(...args) => workspaceViewport.fit(...args),
 		{
@@ -832,6 +832,7 @@ bindWorkspaceKeyboard({
 		construct: index => {
 			if (!construction.constructionDraft) return false;
 			const kind = constructionModes[construction.constructionDraft.mode].kind;
+			if (kind === 'point') return false;
 			const mode = construction.constructionModeIds.filter(id => constructionModes[id].kind === kind)[index];
 			if (!mode) return false;
 			construction.switchConstructionMode(mode, construction.constructionModeButtons.contains(document.activeElement));

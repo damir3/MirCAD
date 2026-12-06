@@ -1035,6 +1035,10 @@
   pointer-events: none;
 }
 
+.mircad-viewport-grid[data-placement-grid] {
+  z-index: 1;
+}
+
 .mircad-viewport canvas {
   position: relative;
   display: block;

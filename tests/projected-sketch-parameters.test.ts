@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Vector3 } from 'three';
 import initModel, { rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
@@ -27,8 +28,11 @@ import {
 } from '../integration/sketcher-projection.ts';
 import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
-import { resolvedRegion, sketchAxis, type RegionRef } from '../frontend/src/project.ts';
-import { sketchPoint, type EdgeKey, type FaceProjection } from '../frontend/src/modelProtocol.ts';
+import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef } from '../frontend/src/project.ts';
+import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep } from '../frontend/src/modelProtocol.ts';
+import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
+import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
+import { sameFace } from '../frontend/src/modelInputs';
 import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';
 
 const root = process.cwd();
@@ -388,4 +392,159 @@ test('sketchState derives exact boundary and circularSides from kernel curveIds 
 	const splitSplineRegions = state.regions.filter(region =>
 		region.boundary?.includes(splineId) && region.boundary.includes(lineId));
 	assert.equal(splitSplineRegions.length, 2, 'Expected both halves of split spline arch to carry exact spline & splitter curve IDs');
+});
+
+
+function firstBodyData(steps: ModelStep[]) {
+	const part = rebuild_part(JSON.stringify(steps));
+	try {
+		assert.equal(part.failure(), undefined);
+		const [body] = JSON.parse(part.bodies(1n)) as BodySummary[];
+		const display = part.mesh(1n);
+		try {
+			const mesh = {
+				positions: display.positions(), normals: display.normals(), indices: display.indices(),
+				faces: display.triangle_faces(), edgeOffsets: display.edge_offsets(), edgePoints: display.edge_points(),
+			};
+			return { body, mesh };
+		} finally {
+			display.free();
+		}
+	} finally {
+		part.free();
+	}
+}
+
+function faceTriangles(faces: Uint32Array, index: number): number[] {
+	return Array.from(faces).flatMap((face, triangle) => face === index ? [triangle * 3] : []);
+}
+
+test('a saved off-center face point follows the body after a rotation and translation', async () => {
+	await ensureKernels();
+	const box: PrimitiveFeature = {
+		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+		point: [0, 0, 0], shape: { type: 'box', length: 8, width: 4, height: 3 },
+		operation: 'new', target: null,
+	};
+	const { body, mesh } = firstBodyData([box]);
+	const faceIndex = body.faceKeys.findIndex(key => key?.role === 'end');
+	const face = body.faceKeys[faceIndex];
+	assert.ok(face);
+	const triangles = faceTriangles(mesh.faces, faceIndex);
+	const offset = triangles[1];
+	assert.ok(offset > 0);
+	const vertex = (corner: number) => new Vector3().fromArray(mesh.positions, mesh.indices[offset + corner] * 3);
+	const picked = vertex(0).multiplyScalar(0.2).addScaledVector(vertex(1), 0.3).addScaledVector(vertex(2), 0.5);
+	const reference = bodyPointReference(1, face, mesh, triangles, offset / 3, picked);
+	assert.ok(reference);
+
+	const project = readProject(JSON.stringify({
+		...emptyProject(),
+		features: [box, {
+			kind: 'move', id: 2, bodies: [1], faces: [], object: 'bodies', createCopy: false,
+			pivot: [0, 0, 0], rotation: [0, 0, 90], translation: [9, 5, -8],
+		}],
+		construction: [{ id: 3, name: 'Face point', mode: 'spacePoint', inputs: [reference], values: [0, 0, 0] }],
+	}));
+	const saved = project.construction[0].inputs[0];
+	assert.ok(saved.kind === 'facePoint');
+	const [base, move] = project.features;
+	assert.ok(base.kind === 'primitive' && move.kind === 'move');
+	const moved = firstBodyData([base, move]);
+	const movedFaceIndex = moved.body.faceKeys.findIndex(key => sameFace(key, saved.face));
+	const movedTriangles = faceTriangles(moved.mesh.faces, movedFaceIndex);
+	const sample = resolveBodyPoint(saved, moved.mesh, movedTriangles, moved.body);
+	assert.ok(sample);
+	const expected = new Vector3(9 - picked.y, 5 + picked.x, picked.z - 8);
+	assert.ok(new Vector3(...sample.point).distanceTo(expected) < 1e-6);
+	assert.equal(resolveBodyPoint(saved, moved.mesh, movedTriangles.slice(0, 1), moved.body), undefined);
+});
+
+test('picked solid and sketch points follow upstream edits after a project round-trip', async () => {
+	await ensureKernels();
+	const box: PrimitiveFeature = {
+		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+		point: [0, 0, 0], shape: { type: 'box', length: 4, width: 2, height: 3 },
+		operation: 'new', target: null,
+	};
+	const { body, mesh } = firstBodyData([box]);
+	const faceIndex = body.faceKeys.findIndex(key => key?.role === 'end');
+	assert.ok(faceIndex >= 0);
+	const face = body.faceKeys[faceIndex]!;
+	const snaps = bodySnapPoints(mesh, faceTriangles(mesh.faces, faceIndex), body.faceEdges![faceIndex], body.arcCenters,
+		{ body: 1, face, edges: body.edges });
+	const vertex = snaps.find(sample => sample.reference?.kind === 'edgePoint'
+		&& (sample.reference.at === 'start' || sample.reference.at === 'end') && sample.point[0] > 1.9);
+	assert.ok(vertex?.reference);
+
+	const sketch = new SketchDocument();
+	const sketchPointId = sketch.addPoint({ x: 6, y: 7 }).id;
+	const state = sketchState(sketch);
+	const sketchPointRef = sketchSnapPoints({ id: 2, plane: xyPlane, drawing: state.drawing })[0]?.reference;
+	assert.equal(sketchPointRef?.kind, 'sketchPoint');
+
+	const project = emptyProject();
+	project.sketches.push({ id: 2, name: 'Sketch', snapshot: state.snapshot, support: null, links: [], constructionEdges: [] });
+	project.construction.push({ id: 3, name: 'Vertex', mode: 'vertexPoint', inputs: [vertex.reference], values: [0] });
+	project.features.push(box, {
+		...box, id: 4, point: vertex.point, pointReference: { kind: 'construction', id: 3 }, pointOffset: 2,
+	}, {
+		kind: 'scale', id: 5, bodies: [1], point: [6, 7, 0], pointReference: sketchPointRef,
+		scaleType: 'uniform', scaleFactor: 2, xScale: 1, yScale: 1, zScale: 1,
+	}, {
+		kind: 'move', id: 6, bodies: [4], faces: [], object: 'bodies', createCopy: false, moveType: 'point_to_point',
+		pivot: [6, 7, 0], originPoint: [6, 7, 0], targetPoint: [9, 7, 0],
+		originAnchor: { reference: sketchPointRef!, position: [6, 7, 0] },
+		translation: [3, 0, 0], rotation: [0, 0, 0],
+	});
+
+	const opened = readProject(JSON.stringify(project));
+	assert.deepEqual([...planDeletion(opened, { kind: 'construction', id: 3 }, new Map())!.features], [4, 6]);
+	assert.deepEqual([...planDeletion(opened, { kind: 'sketch', id: 2 }, new Map())!.features], [5, 6]);
+	const base = opened.features[0];
+	assert.ok(base.kind === 'primitive' && base.shape.type === 'box');
+	base.shape.length = 10;
+	const edited = new SketchDocument();
+	const snapshot = state.snapshot as SketchSnapshot;
+	edited.restoreSnapshot({ ...snapshot, points: snapshot.points.map(point =>
+		point.id === sketchPointId ? { ...point, x: 8, y: 9 } : point) });
+	const states = new Map([[2, sketchState(edited)]]);
+	async function plan() {
+		const steps: ModelStep[] = [];
+		const result = await prepareModelSteps({
+			project: opened, targetFeatures: opened.features, steps, splitBodies: new Map(),
+			applied: new Map(), reusableSteps: [],
+		}, {
+			parameters: () => new Map(), sketchStates: states, setSketchState: (id, value) => states.set(id, value),
+			solveProjection: async () => { throw new Error('Unexpected projection solve'); },
+			projectFace: async () => { throw new Error('Unexpected projection'); },
+			bodyIds: async () => { throw new Error('Unexpected body query'); },
+			pointSource: async (source, prefix) => {
+				assert.equal(source.kind, 'edgePoint');
+				assert.deepEqual(prefix.map(step => step.id), [1]);
+				const { body, mesh } = firstBodyData(prefix);
+				const face = body.faceKeys.findIndex(key => sameFace(key, source.face));
+				return { sample: resolveBodyPoint(source, mesh, faceTriangles(mesh.faces, face), body) };
+			},
+			isCurrent: () => true, preparing: () => {},
+		});
+		return { steps, result };
+	}
+
+	const { steps, result } = await plan();
+	assert.equal(result?.blocked.size, 0);
+	const [, primitive, scale, move] = steps;
+	assert.ok(primitive.kind === 'primitive');
+	assert.deepEqual(primitive.point, [5, vertex.point[1], vertex.point[2]]);
+	assert.equal(primitive.pointOffset, 2);
+	assert.ok(scale.kind === 'scale');
+	assert.deepEqual(scale.point, [8, 9, 0]);
+	assert.ok(move.kind === 'move');
+	assert.deepEqual(move.pivot, [8, 9, 0]);
+	assert.deepEqual(move.translation, [1, -2, 0]);
+
+	states.set(2, sketchState(new SketchDocument()));
+	const missing = await plan();
+	assert.match(missing.result!.blocked.get(5)!, /selected point is unavailable/i);
+	assert.ok(missing.steps.every(step => step.id !== 5 && step.id !== 6));
 });

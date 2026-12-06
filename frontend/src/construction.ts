@@ -1,11 +1,11 @@
 import { Vector3 } from 'three';
-import { bodyOwner, readBodyId } from './modelProtocol';
-import type { DatumAxis, EdgePick, FaceKey, Point3, SketchPlane } from './modelProtocol';
+import { bodyOwner, globalAxisDirection, readBodyId } from './modelProtocol';
+import type { DatumAxis, EdgePick, FaceKey, GlobalAxis, Point3, SketchPlane } from './modelProtocol';
 import type { RegionRef } from './project';
 
 export type ConstructionKind = 'plane' | 'axis' | 'point';
 export type ConstructionMode = keyof typeof constructionModes;
-export type ConstructionPickMode = 'plane' | 'axis' | 'edge' | 'surfaceAxis' | 'surfacePoint' | 'snapPoint' | 'point' | 'face' | 'scenePoint';
+export type ConstructionPickMode = 'plane' | 'axis' | 'edge' | 'surfaceAxis' | 'constructPoint' | 'snapPoint' | 'point' | 'face' | 'scenePoint';
 export type Segment = readonly [Point3, Point3];
 
 interface Mode {
@@ -19,9 +19,10 @@ interface Mode {
 }
 
 const offset = { label: 'Offset', value: 0, unit: 'mm' } as const;
+const pointHint = 'Snap to a point, click a surface or sketch, or click empty space to place a point on the XY plane.';
 export const constructionModes = {
 	offsetPlane: { kind: 'plane', label: 'Offset Plane', hint: 'Select an origin plane, construction plane, planar face or sketch.', pick: 'plane', count: 1, fields: [offset] },
-	angledPlane: { kind: 'plane', label: 'Plane at Angle', hint: 'Select a construction axis, straight edge or sketch line.', pick: 'axis', count: 1, fields: [{ label: 'Angle', value: 0, unit: '°' }, offset] },
+	angledPlane: { kind: 'plane', label: 'Plane at Angle', hint: 'Select an X, Y or Z axis, a construction axis, a straight edge or a sketch line.', pick: 'axis', count: 1, fields: [{ label: 'Angle', value: 0, unit: '°' }, offset] },
 	midplane: { kind: 'plane', label: 'Midplane', hint: 'Select two planes to create a plane midway between them.', pick: 'plane', count: 2, fields: [] },
 	planeThroughEdges: { kind: 'plane', label: 'Through Two Edges', hint: 'Select two straight edges in the same plane.', pick: 'edge', count: 2, fields: [] },
 	planeThroughPoints: { kind: 'plane', label: 'Through Three Points', hint: 'Snap to three vertices, edge midpoints or face or sketch centers.', pick: 'snapPoint', count: 3, fields: [] },
@@ -30,8 +31,8 @@ export const constructionModes = {
 	twoPlanes: { kind: 'axis', label: 'Through Two Planes', hint: 'Select two intersecting planes.', pick: 'plane', count: 2, fields: [] },
 	twoPoints: { kind: 'axis', label: 'Through Two Points', hint: 'Select two distinct points on the model or in Construction.', pick: 'point', count: 2, fields: [] },
 	edgeAxis: { kind: 'axis', label: 'Through Edge', hint: 'Select a straight body edge.', pick: 'edge', count: 1, fields: [] },
-	spacePoint: { kind: 'point', label: 'Point in Space', hint: 'Click a face or sketch to place the point.', pick: 'surfacePoint', count: 1, fields: ['X', 'Y', 'Z'].map(axis => ({ label: `${axis} offset`, value: 0, unit: 'mm' as const })) },
-	vertexPoint: { kind: 'point', label: 'Point at Vertex', hint: 'Hover over a face or sketch and click a vertex, edge midpoint or face center.', pick: 'snapPoint', count: 1, fields: [offset] },
+	spacePoint: { kind: 'point', label: 'Point in Space', hint: pointHint, pick: 'constructPoint', count: 1, fields: ['X', 'Y', 'Z'].map(axis => ({ label: `${axis} offset`, value: 0, unit: 'mm' as const })) },
+	vertexPoint: { kind: 'point', label: 'Point at Vertex', hint: pointHint, pick: 'constructPoint', count: 1, fields: [offset] },
 } satisfies Record<string, Mode>;
 
 function constructionModeSpec(mode: ConstructionMode): Mode {
@@ -51,10 +52,22 @@ type ConstructionRef = { kind: 'construction'; id: number };
 export type PlaneInput = ConstructionRef | { kind: 'datum'; axis: DatumAxis }
 	| { kind: 'sketch'; id: number; region?: RegionRef } | { kind: 'face'; face: FaceKey };
 export type AxisInput = ConstructionRef | { kind: 'edge' } & EdgePick
+	| { kind: 'global'; axis: GlobalAxis }
 	| { kind: 'faceAxis'; face: FaceKey; boundary?: string }
 	| { kind: 'sketchLine'; id: number; line: string };
 export type SurfacePoint = { kind: 'position'; point: Point3; normal: Point3; plane?: PlaneInput };
-export type ConstructionInput = PlaneInput | AxisInput | SurfacePoint;
+export type BodyPointReference = { body: number; face: FaceKey } & (
+	{ kind: 'faceCenter' }
+	| { kind: 'edgePoint'; edge: EdgePick['edge']; at: 'start' | 'end' | 'midpoint' | 'center' }
+	| { kind: 'facePoint'; triangle: number; triangleCount: number; weights: Point3 }
+);
+export type SnapPointReference = BodyPointReference | { kind: 'sketchPoint'; id: number; sample: string };
+export type PointReference = ConstructionRef | SurfacePoint | SnapPointReference;
+export interface PointAnchor {
+	reference: PointReference;
+	position: Point3;
+}
+export type ConstructionInput = PlaneInput | AxisInput | SurfacePoint | SnapPointReference;
 
 export interface ConstructionDefinition {
 	mode: ConstructionMode;
@@ -89,8 +102,9 @@ export interface ConstructionSources {
 	datum: (axis: DatumAxis) => SketchPlane;
 	sketch: (id: number) => SketchPlane | undefined;
 	face: (face: FaceKey) => SketchPlane | undefined;
-	axis: (input: Exclude<AxisInput, ConstructionRef>) => Segment | undefined;
+	axis: (input: Exclude<AxisInput, { kind: 'construction' | 'global' }>) => Segment | undefined;
 	center: (input: Extract<PlaneInput, { kind: 'sketch' | 'face' }>) => Point3 | undefined;
+	point?: (input: SnapPointReference) => Pick<SurfacePoint, 'point' | 'normal'> | undefined;
 }
 
 export function planeNormal(plane: SketchPlane): Vector3 {
@@ -115,6 +129,20 @@ export function surfacePoint(point: Point3, normal: Point3, input?: PlaneInput, 
 
 function lineThrough(a: Vector3, b: Vector3): ConstructionGeometry | undefined {
 	if (a.distanceToSquared(b) > 1e-14) return { kind: 'axis', points: [a.toArray(), b.toArray()] };
+}
+
+export function pointReferenceInputs(items: readonly ConstructionItem[], references: readonly PointReference[]): ConstructionInput[] {
+	const result: ConstructionInput[] = [];
+	const seen = new Set<number>();
+	function add(input: ConstructionInput): void {
+		result.push(input);
+		if (input.kind === 'position' && input.plane) add(input.plane);
+		if (input.kind !== 'construction' || seen.has(input.id)) return;
+		seen.add(input.id);
+		items.find(item => item.id === input.id)?.inputs.forEach(add);
+	}
+	references.forEach(add);
+	return result;
 }
 
 export function constructionReferences(definition: ConstructionDefinition): ConstructionInput[] {
@@ -158,6 +186,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 
 	function resolveAxis(input: ConstructionInput): Segment | undefined {
 		switch (input.kind) {
+			case 'global': return [[0, 0, 0], globalAxisDirection(input.axis)];
 			case 'edge':
 			case 'faceAxis':
 			case 'sketchLine': return sources.axis(input);
@@ -172,6 +201,10 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		if (input.kind === 'construction') {
 			const geometry = item(input.id)?.geometry;
 			if (geometry?.kind === 'point') return { point: new Vector3(...geometry.point), normal: new Vector3(0, 0, 1) };
+		}
+		if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'facePoint' || input.kind === 'sketchPoint') {
+			const sample = sources.point?.(input);
+			return sample && { point: new Vector3(...sample.point), normal: new Vector3(...sample.normal) };
 		}
 		if (input.kind !== 'position') return;
 		const point = new Vector3(...input.point);
@@ -382,6 +415,9 @@ function readPlaneInput(value: unknown): PlaneInput {
 function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 	const input = readObject(value);
 	if (mode === 'axis' && input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
+	if (mode === 'axis' && input.kind === 'global' && (input.axis === 'X' || input.axis === 'Y' || input.axis === 'Z')) {
+		return { kind: 'global', axis: input.axis };
+	}
 	if (mode === 'axis' && input.kind === 'sketchLine' && typeof input.line === 'string') {
 		return { kind: 'sketchLine', id: readId(input.id), line: input.line };
 	}
@@ -410,7 +446,35 @@ function readConstructionInput(value: unknown, mode: ConstructionPickMode): Cons
 		if (input.kind === 'face') return { kind: 'face', face: readFace(input.face) };
 		throw new Error('Invalid construction face.');
 	}
-	if ((mode === 'point' || mode === 'scenePoint') && input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
+	return readPointReference(input, mode === 'point' || mode === 'scenePoint' || mode === 'constructPoint');
+}
+
+export function readPointReference(value: unknown, allowConstruction = true): PointReference {
+	const input = readObject(value);
+	if (allowConstruction && input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
+	if (input.kind === 'sketchPoint' && typeof input.sample === 'string' && input.sample) {
+		return { kind: 'sketchPoint', id: readId(input.id), sample: input.sample };
+	}
+	if (input.kind === 'faceCenter' || input.kind === 'edgePoint' || input.kind === 'facePoint') {
+		const face = readFace(input.face);
+		if (input.kind === 'edgePoint') {
+			const { at } = input;
+			if (at !== 'start' && at !== 'end' && at !== 'midpoint' && at !== 'center') throw new Error('Invalid edge point.');
+			const { body, edge } = readAxisInput({ ...input, kind: 'edge' }, 'edge') as Extract<AxisInput, { kind: 'edge' }>;
+			return { kind: 'edgePoint', body, face, edge, at };
+		}
+		const body = readBodyId(input.body);
+		if (input.kind === 'facePoint') {
+			const { triangle, triangleCount } = input;
+			const weights = readVector(input.weights);
+			if (typeof triangle !== 'number' || !Number.isSafeInteger(triangle) || triangle < 0
+				|| typeof triangleCount !== 'number' || !Number.isSafeInteger(triangleCount) || triangle >= triangleCount
+				|| weights.some(weight => weight < -1e-6 || weight > 1 + 1e-6)
+				|| Math.abs(weights[0] + weights[1] + weights[2] - 1) > 1e-6) throw new Error('Invalid face point.');
+			return { kind: 'facePoint', body, face, triangle, triangleCount, weights };
+		}
+		return { kind: 'faceCenter', body, face };
+	}
 	if (input.kind === 'position') {
 		const normal = readVector(input.normal);
 		if (Math.hypot(...normal) < 1e-8) throw new Error('Invalid construction normal.');
@@ -447,7 +511,7 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 			if (ref?.kind !== 'construction') continue;
 			const target = known.get(ref.id);
 			const pick = constructionPickMode(item.mode, index);
-			const kind = input.kind === 'position' ? 'plane' : pick === 'scenePoint' ? 'point' : pick;
+			const kind = input.kind === 'position' ? 'plane' : pick === 'scenePoint' || pick === 'constructPoint' ? 'point' : pick;
 			if (!target || constructionModes[target.mode].kind !== kind) throw new Error('Invalid construction reference.');
 			validate(target);
 		}
@@ -463,11 +527,15 @@ export function constructionDependents(items: readonly ConstructionItem[], remov
 		switch (input.kind) {
 			case 'construction': return removed.has(input.id);
 			case 'sketch':
+			case 'sketchPoint':
 			case 'sketchLine': return sketches.has(input.id);
 			case 'face':
 			case 'faceAxis': return features.has(input.face.feature);
+			case 'faceCenter':
+			case 'facePoint': return features.has(bodyOwner(input.body)) || features.has(input.face.feature);
 			case 'edge':
-				return features.has(bodyOwner(input.body)) || ('faces' in input.edge
+			case 'edgePoint':
+				return (input.kind === 'edgePoint' && features.has(input.face.feature)) || features.has(bodyOwner(input.body)) || ('faces' in input.edge
 					? input.edge.faces.some(face => features.has(face.feature)) : features.has(input.edge.feature));
 			default: return false;
 		}

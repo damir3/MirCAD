@@ -1,4 +1,5 @@
 import { scaleStep } from './modelInputs';
+import type { PointReference } from './construction';
 import { controlExpression } from './featureParameters';
 import { type Expressions } from './parameters';
 import type { Point3, ScaleStep, ScaleType } from './modelProtocol';
@@ -8,7 +9,7 @@ import { button, element, input } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber' | 'history'
+	| 'bodyName' | 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber' | 'history'
 	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'roundCoord'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId'
@@ -39,6 +40,7 @@ export class ScaleController {
 		feature?: ScaleFeature;
 		bodies: number[];
 		point?: Point3;
+		pointReference?: PointReference;
 		scaleType: ScaleType;
 		pickSlot: ScalePickSlot;
 	} | undefined;
@@ -66,6 +68,7 @@ export class ScaleController {
 		this.scaleClearPoint.onclick = () => {
 			if (!this.scaleEdit) return;
 			this.scaleEdit.point = undefined;
+			this.scaleEdit.pointReference = undefined;
 			this.scaleEdit.pickSlot = 'bodies';
 			this.workspace.updateInspector(false);
 		};
@@ -97,6 +100,7 @@ export class ScaleController {
 			feature,
 			bodies: feature ? [...feature.bodies] : preselected,
 			point: feature?.point ? [...feature.point] : undefined,
+			pointReference: feature?.pointReference,
 			scaleType,
 			pickSlot: !feature && preselected.length > 0 ? 'point' : 'bodies',
 		};
@@ -179,9 +183,10 @@ export class ScaleController {
 		this.workspace.updateInspector(false);
 	}
 
-	pickScalePoint(point: Point3): void {
+	pickScalePoint(point: Point3, reference?: PointReference): void {
 		const edit = this.scaleEdit;
 		if (!edit || !this.baseReady()) return;
+		edit.pointReference = reference;
 		edit.point = [
 			this.workspace.roundCoord(point[0]),
 			this.workspace.roundCoord(point[1]),
@@ -189,6 +194,12 @@ export class ScaleController {
 		];
 		edit.pickSlot = 'bodies';
 		this.workspace.updateInspector(false);
+	}
+
+	private scalePoint(edit: NonNullable<typeof this.scaleEdit>): Point3 | undefined {
+		return edit.pointReference
+			? this.workspace.constructionResolver().resolvePoint(edit.pointReference)?.point.toArray()
+			: edit.point ?? this.defaultPoint(edit.bodies);
 	}
 
 	private readScaleValues(edit: NonNullable<typeof this.scaleEdit>): {
@@ -250,14 +261,16 @@ export class ScaleController {
 		this.scaleClearObjects.hidden = !edit.bodies.length;
 
 		const hasSelection = edit.bodies.length > 0;
-		const resolvedPoint = edit.point ?? this.defaultPoint(edit.bodies);
+		const resolvedPoint = ready ? this.scalePoint(edit) : undefined;
+		const explicitPoint = Boolean(edit.pointReference || edit.point);
+		const missingPoint = ready && explicitPoint && !resolvedPoint;
 
-		this.scalePickPoint.textContent = edit.point
-			? this.formatPoint3(edit.point)
-			: resolvedPoint ? `Auto (${this.formatPoint3(resolvedPoint)})` : 'Auto';
-		this.scalePickPoint.classList.toggle('empty', !edit.point && !resolvedPoint);
+		this.scalePickPoint.textContent = resolvedPoint
+			? explicitPoint ? this.formatPoint3(resolvedPoint) : `Auto (${this.formatPoint3(resolvedPoint)})`
+			: missingPoint ? 'Point unavailable' : explicitPoint ? 'Loading point…' : 'Auto';
+		this.scalePickPoint.classList.toggle('empty', !resolvedPoint);
 		this.scalePickPoint.setAttribute('aria-pressed', String(edit.pickSlot === 'point'));
-		this.scaleClearPoint.hidden = !edit.point;
+		this.scaleClearPoint.hidden = !explicitPoint;
 
 		if (ready && !missingBody && hasSelection && resolvedPoint && valid && !identity) {
 			this.workspace.view?.setMoveBodyPreview({
@@ -270,11 +283,12 @@ export class ScaleController {
 		}
 		this.workspace.view?.setMovePointOverlay(resolvedPoint);
 
-		const canSubmit = ready && !missingBody && hasSelection && valid && (!identity || hasExpression);
+		const canSubmit = ready && !missingBody && !missingPoint && hasSelection && valid && (!identity || hasExpression);
 		this.scaleButton.disabled = !canSubmit;
 		this.scaleButton.textContent = edit.feature ? 'Update' : 'Scale';
 
 		if (missingBody) this.workspace.show('A selected body is unavailable. Select bodies again.', true);
+		else if (missingPoint && edit.pickSlot !== 'point') this.workspace.show('The selected point is unavailable. Select a point again.', true);
 		else if (ready && !valid) this.workspace.show('Enter positive finite scale factors.', true);
 		else if (ready && edit.pickSlot === 'point') this.workspace.show('Click any vertex, midpoint, face center, sketch point, construction point, or origin.');
 		else if (ready && !hasSelection) this.workspace.show('Select bodies to scale in the viewport or tree.');
@@ -292,11 +306,12 @@ export class ScaleController {
 		const safeX = validScaleFactor(xScale) ? xScale : 1;
 		const safeY = validScaleFactor(yScale) ? yScale : 1;
 		const safeZ = validScaleFactor(zScale) ? zScale : 1;
+		const point = (edit.pointReference || edit.point) ? this.scalePoint(edit) : undefined;
 		const step: ScaleStep = {
 			kind: 'scale',
 			id: previous?.id ?? this.workspace.newId(),
 			bodies: [...edit.bodies],
-			...(edit.point ? { point: [...edit.point] } : {}),
+			...(point ? { point } : {}),
 			scaleType: edit.scaleType,
 			scaleFactor: edit.scaleType === 'uniform' ? scaleFactor : safeFactor,
 			xScale: edit.scaleType === 'per_axis' ? xScale : safeX,
@@ -305,12 +320,14 @@ export class ScaleController {
 		};
 		const updated: ScaleFeature & { expressions?: Expressions } = {
 			...step,
+			...(edit.pointReference ? { pointReference: edit.pointReference } : {}),
 			name: previous?.name,
 			suppressed: previous?.suppressed,
 		};
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = !previous
 			|| JSON.stringify((previous as Feature).expressions) !== JSON.stringify(updated.expressions)
+			|| JSON.stringify(previous.pointReference) !== JSON.stringify(updated.pointReference)
 			|| JSON.stringify(scaleStep(previous)) !== JSON.stringify(step);
 		if (changed) {
 			const before = this.workspace.checkpoint();

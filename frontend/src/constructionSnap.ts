@@ -1,12 +1,11 @@
-import { Triangle, Vector3 } from 'three';
-import { planeNormal, type SurfacePoint } from './construction';
-import { sketchPoint, type DisplaySketch, type ModelMesh, type Point3 } from './modelProtocol';
+import { type BufferGeometry, Triangle, Vector3 } from 'three';
+import { planeNormal, type BodyPointReference, type SnapPointReference, type SurfacePoint } from './construction';
+import { profileToWorldGeometry } from './extrudeGizmo';
+import { sameEdge, sketchPoint } from './modelProtocol';
+import type { BodySummary, DisplaySketch, FaceKey, ModelMesh, Point3 } from './modelProtocol';
+import type { SketchDrawing, Coordinates, ProjectedEdge } from './sketchProtocol';
 
-type Sample = Pick<SurfacePoint, 'point' | 'normal'>;
-
-function addUnique(points: Vector3[], point: Vector3): void {
-	if (!points.some(existing => existing.distanceToSquared(point) < 1e-12)) points.push(point);
-}
+type Sample = Pick<SurfacePoint, 'point' | 'normal'> & { reference?: SnapPointReference };
 
 function midpoint(path: readonly Vector3[]): Vector3 | undefined {
 	const lengths = path.slice(1).map((point, index) => point.distanceTo(path[index]));
@@ -66,89 +65,184 @@ export function triangleCenter(triangles: Iterable<Triangle>): Vector3 | undefin
 	if (area) return center.divideScalar(area);
 }
 
+function meshTriangle(mesh: ModelMesh, offset: number): Triangle {
+	const vertex = (i: number) => new Vector3().fromArray(mesh.positions, mesh.indices[offset + i] * 3);
+	return new Triangle(vertex(0), vertex(1), vertex(2));
+}
+
+function bodyEdgePoints(mesh: ModelMesh, edge: number, arcCenter?: Point3 | null): Partial<Record<Extract<BodyPointReference, { kind: 'edgePoint' }>['at'], Vector3>> {
+	const path: Vector3[] = [];
+	for (let i = mesh.edgeOffsets[edge]; i < mesh.edgeOffsets[edge + 1]; i++) {
+		path.push(new Vector3().fromArray(mesh.edgePoints, i * 3));
+	}
+	if (!path.length) return {};
+	return {
+		start: path[0],
+		end: path[path.length - 1],
+		midpoint: midpoint(path),
+		center: arcCenter ? new Vector3(...arcCenter) : fitArcCenter(path),
+	};
+}
+
+function bodySample(mesh: ModelMesh, triangles: readonly number[], facets: readonly Triangle[], point: Vector3): Sample | undefined {
+	const projected = new Vector3();
+	const closest = new Vector3();
+	let distance = Infinity;
+	let index = -1;
+	for (const [i, triangle] of facets.entries()) {
+		triangle.closestPointToPoint(point, projected);
+		const next = point.distanceToSquared(projected);
+		if (next >= distance) continue;
+		distance = next;
+		index = i;
+		closest.copy(projected);
+	}
+	if (index < 0) return;
+	const triangle = facets[index];
+	const offset = triangles[index];
+	const barycentric = triangle.getBarycoord(closest, new Vector3());
+	const normal = new Vector3();
+	if (barycentric) {
+		const read = (i: number) => new Vector3().fromArray(mesh.normals, mesh.indices[offset + i] * 3);
+		normal.addScaledVector(read(0), barycentric.x)
+			.addScaledVector(read(1), barycentric.y)
+			.addScaledVector(read(2), barycentric.z);
+	}
+	if (!normal.lengthSq()) triangle.getNormal(normal);
+	return { point: point.toArray(), normal: normal.normalize().toArray() };
+}
+
 export function bodySnapPoints(
 	mesh: ModelMesh,
 	triangles: readonly number[],
 	edges: readonly number[],
 	arcCenters?: readonly (Point3 | null)[],
+	source?: { body: number; face: FaceKey; edges: Readonly<BodySummary['edges']> },
 ): Sample[] {
-	const read = (positions: Float32Array, index: number) => new Vector3().fromArray(positions, index * 3);
-	const points: Vector3[] = [];
-	for (const edge of new Set(edges)) {
-		const start = mesh.edgeOffsets[edge], end = mesh.edgeOffsets[edge + 1];
-		if (end <= start) continue;
-		const path: Vector3[] = [];
-		for (let i = start; i < end; i++) path.push(read(mesh.edgePoints, i));
-		addUnique(points, path[0]);
-		addUnique(points, path[path.length - 1]);
-		const middle = midpoint(path);
-		if (middle) addUnique(points, middle);
-		const exactCenter = arcCenters?.[edge];
-		if (exactCenter) {
-			addUnique(points, new Vector3(...exactCenter));
-		} else {
-			const fitted = fitArcCenter(path);
-			if (fitted) addUnique(points, fitted);
+	const facets = triangles.map(index => meshTriangle(mesh, index));
+	const points: Sample[] = [];
+	const add = (point: Vector3, reference?: BodyPointReference) => {
+		const existing = points.find(entry => point.distanceToSquared(new Vector3(...entry.point)) < 1e-12);
+		if (existing) {
+			existing.reference ??= reference;
+			return;
+		}
+		const sample = bodySample(mesh, triangles, facets, point);
+		if (sample) points.push({ ...sample, reference });
+	};
+	for (const edgeIndex of new Set(edges)) {
+		const key = source?.edges[edgeIndex];
+		const samples = bodyEdgePoints(mesh, edgeIndex, arcCenters?.[edgeIndex]);
+		for (const at of ['start', 'end', 'midpoint', 'center'] as const) {
+			const point = samples[at];
+			if (point) add(point, source && key ? { kind: 'edgePoint', body: source.body, face: source.face, edge: key, at } : undefined);
 		}
 	}
-	const facets = triangles.map(index => new Triangle(
-		read(mesh.positions, mesh.indices[index]),
-		read(mesh.positions, mesh.indices[index + 1]),
-		read(mesh.positions, mesh.indices[index + 2]),
-	));
 	const center = triangleCenter(facets);
-	if (center) addUnique(points, center);
-	const projected = new Vector3();
-	const barycentric = new Vector3();
-	return points.flatMap(point => {
-		let distance = Infinity;
-		let index = -1;
-		const closest = new Vector3();
-		for (const [i, triangle] of facets.entries()) {
-			triangle.closestPointToPoint(point, projected);
-			const next = point.distanceToSquared(projected);
-			if (next >= distance) continue;
-			distance = next;
-			index = i;
-			closest.copy(projected);
-		}
-		if (index < 0) return [];
-		const triangle = facets[index];
-		const offset = triangles[index];
-		const normal = new Vector3();
-		if (triangle.getBarycoord(closest, barycentric)) {
-			normal.addScaledVector(read(mesh.normals, mesh.indices[offset]), barycentric.x)
-				.addScaledVector(read(mesh.normals, mesh.indices[offset + 1]), barycentric.y)
-				.addScaledVector(read(mesh.normals, mesh.indices[offset + 2]), barycentric.z);
-		}
-		if (!normal.lengthSq()) triangle.getNormal(normal);
-		return [{ point: (point === center ? closest : point).toArray(), normal: normal.normalize().toArray() }];
-	});
+	if (center) add(center, source && { kind: 'faceCenter', body: source.body, face: source.face });
+	return points;
 }
 
-export function sketchSnapPoints(data: DisplaySketch, centers: readonly Point3[]): Sample[] {
-	const normal = planeNormal(data.plane).toArray();
-	const toWorld = (uv: [number, number]) => new Vector3(...sketchPoint(data.plane, uv));
-	const points: Vector3[] = [];
-	for (const point of data.drawing.points) addUnique(points, toWorld(point));
-	for (const path of [...data.drawing.paths, ...(data.projection?.edges ?? [])]) {
-		for (const seg of path.segments ?? []) {
-			if (seg.type === 'arc') addUnique(points, toWorld(seg.center));
+export function bodyPointReference(body: number, face: FaceKey, mesh: ModelMesh, triangles: readonly number[], hit: number, point: Vector3): BodyPointReference | undefined {
+	const offset = hit * 3;
+	const triangle = triangles.indexOf(offset);
+	if (triangle < 0) return;
+	const weights = meshTriangle(mesh, offset).getBarycoord(point, new Vector3());
+	if (weights) return { kind: 'facePoint', body, face, triangle, triangleCount: triangles.length, weights: weights.toArray() };
+}
+
+export function resolveBodyPoint(reference: BodyPointReference, mesh: ModelMesh, triangles: readonly number[], body: { edges: Readonly<BodySummary['edges']>; arcCenters?: readonly (Point3 | null)[] }): Sample | undefined {
+	const facets = triangles.map(index => meshTriangle(mesh, index));
+	let point: Vector3 | undefined;
+	if (reference.kind === 'edgePoint') {
+		const indices = body.edges.flatMap((key, i) => key && sameEdge(key, reference.edge) ? [i] : []);
+		if (indices.length !== 1) return;
+		const [index] = indices;
+		point = bodyEdgePoints(mesh, index, body.arcCenters?.[index])[reference.at];
+	} else if (reference.kind === 'faceCenter') {
+		point = triangleCenter(facets);
+	} else if (facets.length === reference.triangleCount) {
+		const facet = facets[reference.triangle];
+		if (facet) {
+			const [a, b, c] = reference.weights;
+			point = facet.a.clone().multiplyScalar(a).addScaledVector(facet.b, b).addScaledVector(facet.c, c);
+		}
+	}
+	return point && bodySample(mesh, triangles, facets, point);
+}
+
+type SketchSnapSource = Pick<DisplaySketch, 'id' | 'plane' | 'drawing' | 'projection' | 'regions' | 'projectionError'>;
+
+export function profileMeshCenter(geometry: BufferGeometry): Point3 | undefined {
+	const positions = geometry.getAttribute('position');
+	const indices = geometry.getIndex();
+	const vertex = (i: number) => new Vector3().fromBufferAttribute(positions, indices?.getX(i) ?? i);
+	const triangles = function* () {
+		for (let i = 0; i + 2 < (indices?.count ?? positions.count); i += 3) {
+			yield new Triangle(vertex(i), vertex(i + 1), vertex(i + 2));
+		}
+	};
+	return triangleCenter(triangles())?.toArray();
+}
+
+function sketchSamples(data: SketchSnapSource, add: (point: Vector3, key?: string) => void, centers?: ReadonlyMap<number, Point3>, requested?: string): void {
+	const toWorld = (uv: Coordinates) => new Vector3(...sketchPoint(data.plane, uv));
+	for (const [index, point] of data.drawing.points.entries()) {
+		const id = data.drawing.pointIds?.[index];
+		add(toWorld(point), id && JSON.stringify(['point', id]));
+	}
+	const addPath = (path: (SketchDrawing['paths'][number] | ProjectedEdge), id?: string) => {
+		const key = (at: string, index?: number) => id && JSON.stringify(['curve', id, at, index]);
+		for (const [index, seg] of (path.segments ?? []).entries()) {
+			if (seg.type === 'arc') add(toWorld(seg.center), key('center', index));
 		}
 		const vertices = path.points.map(toWorld);
-		if (!vertices.length) continue;
-		addUnique(points, vertices[0]);
-		addUnique(points, vertices[vertices.length - 1]);
+		if (!vertices.length) return;
+		add(vertices[0], key('start'));
+		add(vertices[vertices.length - 1], key('end'));
 		const middle = midpoint(vertices);
-		if (middle) addUnique(points, middle);
-	}
+		if (middle) add(middle, key('midpoint'));
+	};
+	for (const path of data.drawing.paths) addPath(path, path.id ?? path.lineId);
+	for (const edge of data.projection?.edges ?? []) addPath(edge, `projection:${edge.key}`);
 	for (const region of data.regions ?? []) {
-		for (const loop of [region.profile.outer, ...region.profile.holes]) {
-			for (const seg of loop.segs) {
-				if (seg.type === 'arc') addUnique(points, toWorld(seg.center));
+		const regionId = region.boundary ?? region.signature;
+		for (const [ring, loop] of [region.profile.outer, ...region.profile.holes].entries()) {
+			for (const [index, seg] of loop.segs.entries()) {
+				if (seg.type === 'arc') add(toWorld(seg.center), JSON.stringify(['region', regionId, ring, index]));
 			}
 		}
+		const centerKey = JSON.stringify(['region', regionId, 'center']);
+		if (requested && requested !== centerKey) continue;
+		let center = centers?.get(region.index);
+		if (!centers) {
+			const geometry = profileToWorldGeometry(data.plane, region.profile);
+			if (geometry) {
+				center = profileMeshCenter(geometry);
+				geometry.dispose();
+			}
+		}
+		if (center) add(new Vector3(...center), centerKey);
 	}
-	for (const center of centers) addUnique(points, new Vector3(...center));
-	return points.map(point => ({ point: point.toArray(), normal }));
+}
+
+export function sketchSnapPoints(data: SketchSnapSource, centers: ReadonlyMap<number, Point3> = new Map()): Sample[] {
+	const normal = planeNormal(data.plane).toArray();
+	const points: Sample[] = [];
+	sketchSamples(data, (point, sample) => {
+		const ref = sample && !data.projectionError ? { kind: 'sketchPoint' as const, id: data.id, sample } : undefined;
+		const existing = points.find(entry => point.distanceToSquared(new Vector3(...entry.point)) < 1e-12);
+		if (existing) existing.reference ??= ref;
+		else points.push({ point: point.toArray(), normal, reference: ref });
+	}, centers);
+	return points;
+}
+
+export function resolveSketchPoint(data: SketchSnapSource, reference: Extract<SnapPointReference, { kind: 'sketchPoint' }>): Sample | undefined {
+	if (data.projectionError) return;
+	const matches: Point3[] = [];
+	sketchSamples(data, (point, key) => {
+		if (key === reference.sample) matches.push(point.toArray());
+	}, undefined, reference.sample);
+	if (matches.length === 1) return { point: matches[0], normal: planeNormal(data.plane).toArray() };
 }

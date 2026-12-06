@@ -7,6 +7,8 @@ import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
 import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, evaluateSampledPath, isIdentityScale, perpendicularPatternAxis, resolvedScaleFactors, reverseSampledPath, validScaleFactors, type SampledPath } from '../frontend/src/modelProtocol';
 import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
 import { bodySnapPoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
+import { constructionPickMode, readConstruction, resolveConstruction } from '../frontend/src/construction';
+import { datumFrame } from '../frontend/src/modelInputs';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
@@ -17,6 +19,68 @@ import { SketchEditorClient, type SketchEditorEvent } from '../frontend/src/sket
 import type { EditorEvent, EditorRequest, SketchState } from '../frontend/src/sketchProtocol';
 
 const noop = () => {};
+
+test('Plane at Angle resolves the saved X, Y, and Z axes through the origin', () => {
+	const axes = ['X', 'Y', 'Z'] as const;
+	const project = readProject(JSON.stringify({
+		...emptyProject(),
+		construction: axes.map((axis, index) => ({
+			id: index + 1, name: `Plane around ${axis}`, mode: 'angledPlane',
+			inputs: [{ kind: 'global', axis }], values: [30, 0],
+		})),
+	}));
+	const resolver = resolveConstruction(project.construction, {
+		datum: axis => datumFrame({ axis, offset: 0 }),
+		sketch: () => undefined, face: () => undefined, center: () => undefined,
+		axis: () => { throw new Error('A global axis needs no geometry lookup'); },
+	});
+	const cosine = Math.cos(Math.PI / 6);
+	const sine = Math.sin(Math.PI / 6);
+	const radial = [[0, cosine, sine], [cosine, 0, -sine], [cosine, sine, 0]];
+	for (const [index, axis] of axes.entries()) {
+		const item = project.construction[index];
+		assert.deepEqual(item.inputs, [{ kind: 'global', axis }]);
+		const result = resolver.item(item.id);
+		assert.ok(result?.geometry.kind === 'plane');
+		assert.deepEqual(result.geometry.plane.origin, [0, 0, 0]);
+		const direction = [0, 0, 0];
+		direction[index] = 1;
+		assert.deepEqual(result.geometry.plane.x_dir, direction);
+		assert.ok(new Vector3(...result.geometry.plane.y_dir).distanceTo(new Vector3().fromArray(radial[index])) < 1e-10);
+		assert.deepEqual(result.handles[0].direction, direction);
+	}
+});
+
+test('Construct Point resolves XY points, surface points, and linked points below XY', () => {
+	assert.equal(constructionPickMode('spacePoint', 0), constructionPickMode('vertexPoint', 0));
+	const items = readConstruction([
+		{
+			id: 1, name: 'XY point', mode: 'spacePoint', values: [0, 0, 0],
+			inputs: [{ kind: 'position', point: [3, 4, 0], normal: [0, 0, 1], plane: { kind: 'datum', axis: 'XY' } }],
+		},
+		{
+			id: 2, name: 'Lower center', mode: 'vertexPoint', values: [0],
+			inputs: [{ kind: 'faceCenter', body: 4, face: { feature: 4, role: 'end' } }],
+		},
+		{
+			id: 3, name: 'Linked center', mode: 'vertexPoint', values: [0],
+			inputs: [{ kind: 'construction', id: 2 }],
+		},
+		{
+			id: 5, name: 'Surface point', mode: 'spacePoint', values: [0, 0, 0],
+			inputs: [{ kind: 'facePoint', body: 4, face: { feature: 4, role: 'end' }, triangle: 0, triangleCount: 2, weights: [0.25, 0.25, 0.5] }],
+		},
+	], id => Number(id));
+	const resolver = resolveConstruction(items, {
+		datum: axis => datumFrame({ axis, offset: 0 }),
+		sketch: () => undefined, face: () => undefined, axis: () => undefined, center: () => undefined,
+		point: reference => ({ point: reference.kind === 'facePoint' ? [5, 6, -5] : [3, 4, -5], normal: [0, 0, 1] }),
+	});
+	assert.deepEqual(resolver.item(1)?.geometry, { kind: 'point', point: [3, 4, 0] });
+	assert.deepEqual(resolver.item(2)?.geometry, { kind: 'point', point: [3, 4, -5] });
+	assert.deepEqual(resolver.item(3)?.geometry, resolver.item(2)?.geometry);
+	assert.deepEqual(resolver.item(5)?.geometry, { kind: 'point', point: [5, 6, -5] });
+});
 
 test('worker replies settle their matching requests even when received out of order', async () => {
 	const worker = {
@@ -36,8 +100,13 @@ test('worker replies settle their matching requests even when received out of or
 	assert.deepEqual(await Promise.all([first, second]), [[11], [12]]);
 	assert.deepEqual(events, []);
 
-	const pending = client.projectFace({ feature: 1, role: 'top' }, []);
+	const face = { feature: 1, role: 'top' };
+	const point = client.pointSource({ kind: 'faceCenter', body: 1, face }, []);
+	const pending = client.projectFace(face, []);
 	const rejected = assert.rejects(pending, /modelling worker could not load/);
+	const result = { sample: { point: [1, 2, 3], normal: [0, 0, 1] } } as const;
+	worker.onmessage({ data: { type: 'point-source', request: 3, result } });
+	assert.deepEqual(await point, result);
 	worker.onerror();
 	await rejected;
 });
@@ -118,6 +187,7 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	const model = new ModelBuildCoordinator({
 		send: data => sent.push(data),
 		projectFace: async () => { throw new Error('Unexpected projection'); },
+		pointSource: async () => { throw new Error('Unexpected point source'); },
 		bodyIds: () => new Promise(resolve => pending.push(resolve)),
 	}, () => project, () => new Map([['length', length]]), () => false, {
 		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => 1, status: () => undefined,
@@ -570,7 +640,7 @@ test('point snapping includes arc and circle centers on bodies and sketches', ()
 				},
 			],
 		},
-	}, []);
+	});
 	const hasPoint = (samples: readonly { point: [number, number, number] }[], target: [number, number, number]) =>
 		samples.some(({ point }) => Math.hypot(point[0] - target[0], point[1] - target[1], point[2] - target[2]) < 1e-3);
 	assert.equal(hasPoint(sketchSnaps, [0, 0, 5]), true);

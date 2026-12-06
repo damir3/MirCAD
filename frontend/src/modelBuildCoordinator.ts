@@ -57,7 +57,7 @@ export class ModelBuildCoordinator {
 	private active: Promise<void> = Promise.resolve();
 
 	constructor(
-		private readonly worker: Pick<ModelWorkerClient, 'send' | 'bodyIds' | 'projectFace'>,
+		private readonly worker: Pick<ModelWorkerClient, 'send' | 'bodyIds' | 'projectFace' | 'pointSource'>,
 		private readonly project: () => Project,
 		private readonly parameters: () => Map<string, number>,
 		private readonly isOpening: () => boolean,
@@ -246,6 +246,7 @@ export class ModelBuildCoordinator {
 			sketchStates: this.sketches.states,
 			setSketchState: (id, state) => this.sketches.setState(id, state),
 			solveProjection: (snapshot, links, edges, constructionEdges) => this.sketches.solveProjection(snapshot, links, edges, constructionEdges),
+			pointSource: (source, steps) => this.worker.pointSource(source, steps),
 			projectFace: (support, steps) => this.worker.projectFace(support, steps),
 			bodyIds: (steps, validate) => this.worker.bodyIds(steps, validate),
 			isCurrent: () => sequence === this.sequence,

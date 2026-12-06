@@ -1,8 +1,11 @@
+import { planeFromNormal } from './construction';
+import { resolveBodyPoint } from './constructionSnap';
+import { sameFace } from './modelInputs';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
-import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ShellPreviewBody, SketchPlacement } from './modelProtocol';
+import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ShellPreviewBody, SketchPlacement } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -98,13 +101,29 @@ function readFeatureEdges(preview: Model, id: number, featureId: number): number
 	return indices;
 }
 
+function pointSource(part: Model, source: PointSource): PointSourceResult {
+	if (source.kind === 'face') {
+		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
+		const matches = bodies.flatMap(body => body.faceAxes.filter(axis => axis?.planar && sameFace(axis.key, source.face)));
+		const [axis] = matches;
+		return { frame: matches.length === 1 && axis ? planeFromNormal(axis.origin, axis.direction) : undefined };
+	}
+	const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
+	if (!body) return {};
+	const faces = body.faceKeys.flatMap((key, index) => sameFace(key, source.face) ? [index] : []);
+	if (faces.length !== 1) return {};
+	const mesh = readMesh(part, source.body, []);
+	const triangles = Array.from(mesh.faces).flatMap((index, triangle) => index === faces[0] ? [triangle * 3] : []);
+	return { sample: resolveBodyPoint(source, mesh, triangles, body) };
+}
+
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'clear') {
 		generation++;
 		clear();
 		return;
 	}
-	if (data.type === 'projection' || data.type === 'body-ids') {
+	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source') {
 		const requested = generation;
 		try {
 			await (initialization ??= init());
@@ -121,6 +140,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!cached && !failure && requested === generation) projectionBase = { part, steps };
 				if (data.type === 'projection') {
 					send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
+				} else if (data.type === 'point-source') {
+					if (failure) throw new Error(failure);
+					send({ type: 'point-source', request: data.request, result: pointSource(part, data.source) });
 				} else {
 					if (failure) throw new Error(failure);
 					send({ type: 'body-ids', request: data.request, bodies: Array.from(part.body_ids(), Number) });
@@ -129,7 +151,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				if (!cached && projectionBase?.part !== part) part.free();
 			}
 		} catch (error) {
-			send({ type: data.type === 'projection' ? 'projection-error' : 'body-ids-error', request: data.request,
+			const type = data.type === 'projection' ? 'projection-error'
+				: data.type === 'point-source' ? 'point-source-error' : 'body-ids-error';
+			send({ type, request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
 		}
 		return;

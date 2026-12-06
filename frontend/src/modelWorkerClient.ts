@@ -1,10 +1,11 @@
-import type { FaceKey, FaceProjection, ModelRequest, ModelResult, ModelStep } from './modelProtocol';
+import type { FaceKey, FaceProjection, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult } from './modelProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' }>;
 export type ModelWorkerEvent = Exclude<ModelResult, QueryResult>;
 
 export class ModelWorkerClient {
 	private readonly projections = new Map<number, { resolve(value: FaceProjection): void; reject(error: Error): void }>();
+	private readonly pointQueries = new Map<number, { resolve(value: PointSourceResult): void; reject(error: Error): void }>();
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
@@ -17,6 +18,14 @@ export class ModelWorkerClient {
 					const pending = this.projections.get(data.request);
 					this.projections.delete(data.request);
 					if (data.type === 'projection') pending?.resolve(data.projection);
+					else pending?.reject(new Error(data.message));
+					break;
+				}
+				case 'point-source':
+				case 'point-source-error': {
+					const pending = this.pointQueries.get(data.request);
+					this.pointQueries.delete(data.request);
+					if (data.type === 'point-source') pending?.resolve(data.result);
 					else pending?.reject(new Error(data.message));
 					break;
 				}
@@ -38,11 +47,13 @@ export class ModelWorkerClient {
 			this.projections.clear();
 			for (const pending of this.bodyQueries.values()) pending.reject(error);
 			this.bodyQueries.clear();
+			for (const pending of this.pointQueries.values()) pending.reject(error);
+			this.pointQueries.clear();
 			onError(error);
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -51,6 +62,14 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.worker.postMessage({ type: 'projection', request, support, steps } satisfies ModelRequest);
 			this.projections.set(request, { resolve, reject });
+		});
+	}
+
+	pointSource(source: PointSource, steps: ModelStep[]): Promise<PointSourceResult> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.pointQueries.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'point-source', request, source, steps } satisfies ModelRequest);
 		});
 	}
 

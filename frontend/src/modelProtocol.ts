@@ -1,3 +1,4 @@
+import type { BodyPointReference, SurfacePoint } from './construction';
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
 import type { Coordinates, FaceKey, NamedCircle, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
@@ -1107,7 +1108,11 @@ export interface DisplaySketch {
 	constructionEdges: readonly string[];
 }
 
+export type PointSource = BodyPointReference | { kind: 'face'; face: FaceKey };
+export type PointSourceResult = { sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
+
 export type ModelRequest =
+	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
@@ -1141,6 +1146,8 @@ export interface EdgeToolPreviewBody {
 }
 
 export type ModelResult =
+	| { type: 'point-source'; request: number; result: PointSourceResult }
+	| { type: 'point-source-error'; request: number; message: string }
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'body-ids'; request: number; bodies: number[] }

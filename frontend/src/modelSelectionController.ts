@@ -128,7 +128,7 @@ export class ModelSelectionController {
 				const entry = this.workspace.construction.constructionEntry(target.id);
 				const geom = entry && this.workspace.construction.constructionResolver().item(entry.id)?.geometry;
 				if (geom?.kind === 'point') {
-					this.workspace.moveToolController.pickMovePoint(geom.point);
+					this.workspace.moveToolController.pickMovePoint(geom.point, { kind: 'construction', id: target.id });
 					return;
 				}
 			}
@@ -142,7 +142,7 @@ export class ModelSelectionController {
 				const entry = this.workspace.construction.constructionEntry(target.id);
 				const geom = entry && this.workspace.construction.constructionResolver().item(entry.id)?.geometry;
 				if (geom?.kind === 'point') {
-					this.workspace.scaleToolController.pickScalePoint(geom.point);
+					this.workspace.scaleToolController.pickScalePoint(geom.point, { kind: 'construction', id: target.id });
 					return;
 				}
 			}
@@ -167,7 +167,7 @@ export class ModelSelectionController {
 				const excluded = draft.id === undefined ? new Set<number>() : constructionDependents(this.workspace.documents.project.construction, new Set([draft.id]));
 				const pick = constructionPickMode(draft.mode, draft.inputs.length);
 				const kind = constructionModes[entry.mode].kind;
-				if ((pick === kind || (pick === 'scenePoint' && kind === 'point')) && !excluded.has(entry.id)) {
+				if ((pick === kind || ((pick === 'scenePoint' || pick === 'constructPoint') && kind === 'point')) && !excluded.has(entry.id)) {
 					this.workspace.construction.acceptConstructionInput({ kind: 'construction', id: entry.id });
 				}
 				return;

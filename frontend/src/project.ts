@@ -1,7 +1,7 @@
 import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
 import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
-import { constructionDependents, readConstruction, type ConstructionItem } from './construction';
+import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
@@ -95,7 +95,7 @@ export interface SweepFeature {
 	target: number | null;
 }
 
-export type PrimitiveFeature = PrimitiveStep & { name?: string; suppressed?: boolean };
+export type PrimitiveFeature = PrimitiveStep & { name?: string; suppressed?: boolean; pointReference?: PointReference };
 export type PipeFeature = Omit<PipeStep, 'path'> & { path: SweepPathRef[]; name?: string; suppressed?: boolean };
 
 export function revolutionAngles(extent: ExtentType, direction: RevolveDirection, angle: number, angle2: number) {
@@ -152,10 +152,13 @@ export type MoveFeature = MoveStep & {
 	moveType?: MoveType;
 	originPoint?: Point3;
 	targetPoint?: Point3;
+	pivotAnchor?: PointAnchor;
+	originAnchor?: PointAnchor;
+	targetAnchor?: PointAnchor;
 	name?: string;
 	suppressed?: boolean;
 };
-export type ScaleFeature = ScaleStep & { name?: string; suppressed?: boolean };
+export type ScaleFeature = ScaleStep & { name?: string; suppressed?: boolean; pointReference?: PointReference };
 export type MirrorFeature = MirrorStep & { name?: string; suppressed?: boolean };
 export type RectangularPatternFeature = RectangularPatternStep & { name?: string; suppressed?: boolean };
 export type CircularPatternFeature = CircularPatternStep & { name?: string; suppressed?: boolean };
@@ -236,72 +239,80 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		removedSketches.add(item.id);
 	}
 
-	// Every operation references earlier operations. Sketch supports are also
-	// included in featureSupports, so dependents can be collected in one pass.
-	for (const feature of project.features) {
-		const usesSketches = hasSketchInputs(feature);
-		const createsBody = (((usesSketches && feature.kind !== 'path_pattern') || feature.kind === 'primitive') && feature.operation === 'new')
-			|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
-			|| (feature.kind === 'mirror' && feature.operation === 'new')
-			|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
-			|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
-			|| (feature.kind === 'path_pattern' && feature.object === 'bodies' && feature.operation === 'new');
-		const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
-		const selected = (item.kind === 'feature' && feature.id === item.id)
-			|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
-		const missing = (body: number) => removedFeatures.has(bodyOwner(body));
-		const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
-			? feature.edges.some(edge => missing(edge.body))
-			: feature.kind === 'pull' || feature.kind === 'remove'
-				? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
-				: feature.kind === 'move'
-					? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
-					: feature.kind === 'scale'
-						? feature.bodies.some(missing)
-					: feature.kind === 'mirror'
-						? feature.bodies.some(missing)
-							|| (feature.plane.kind === 'face' && missing(feature.plane.body))
-							|| (feature.target != null && missing(feature.target))
-						: feature.kind === 'rectangular_pattern'
-							? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
-								|| (feature.axis1?.kind === 'edge' && missing(feature.axis1.body))
-								|| (feature.axis2?.kind === 'edge' && missing(feature.axis2.body))
+	constructionDependents(project.construction, removedConstruction, removedSketches);
+	// Construction references can change after their consuming features are created.
+	let previousSize: number;
+	do {
+		previousSize = removedFeatures.size;
+		for (const feature of project.features) {
+			if (removedFeatures.has(feature.id)) continue;
+			const usesSketches = hasSketchInputs(feature);
+			const createsBody = (((usesSketches && feature.kind !== 'path_pattern') || feature.kind === 'primitive') && feature.operation === 'new')
+				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
+				|| (feature.kind === 'mirror' && feature.operation === 'new')
+				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
+				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
+				|| (feature.kind === 'path_pattern' && feature.object === 'bodies' && feature.operation === 'new');
+			const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
+			const selected = (item.kind === 'feature' && feature.id === item.id)
+				|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
+			const missing = (body: number) => removedFeatures.has(bodyOwner(body));
+			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
+				? feature.edges.some(edge => missing(edge.body))
+				: feature.kind === 'pull' || feature.kind === 'remove'
+					? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
+					: feature.kind === 'move'
+						? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
+						: feature.kind === 'scale'
+							? feature.bodies.some(missing)
+						: feature.kind === 'mirror'
+							? feature.bodies.some(missing)
+								|| (feature.plane.kind === 'face' && missing(feature.plane.body))
 								|| (feature.target != null && missing(feature.target))
-							: feature.kind === 'circular_pattern'
-								? (feature.object === 'bodies'
-									? feature.bodies.some(missing)
-									: feature.object === 'faces'
-										? feature.faces.some(face => missing(face.body))
-										: feature.features.some(id => removedFeatures.has(id)))
-									|| ((feature.axis.kind === 'edge' || feature.axis.kind === 'face') && missing(feature.axis.body))
+							: feature.kind === 'rectangular_pattern'
+								? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
+									|| (feature.axis1?.kind === 'edge' && missing(feature.axis1.body))
+									|| (feature.axis2?.kind === 'edge' && missing(feature.axis2.body))
 									|| (feature.target != null && missing(feature.target))
-								: feature.kind === 'path_pattern'
+								: feature.kind === 'circular_pattern'
 									? (feature.object === 'bodies'
 										? feature.bodies.some(missing)
 										: feature.object === 'faces'
 											? feature.faces.some(face => missing(face.body))
 											: feature.features.some(id => removedFeatures.has(id)))
-										|| feature.path.some(entry => entry.kind === 'edge' && missing(entry.body))
+										|| ((feature.axis.kind === 'edge' || feature.axis.kind === 'face') && missing(feature.axis.body))
 										|| (feature.target != null && missing(feature.target))
-									: (feature.target !== null && missing(feature.target))
-						|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
-						|| (feature.kind === 'union' && missing(feature.source))
-						|| (feature.kind === 'combine' && feature.tools.some(missing))
-						|| ((feature.kind === 'sweep' || feature.kind === 'pipe') && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
-		const missingSketch = item.kind === 'sketch' && usesSketches && featureSketchIds(feature).has(item.id);
-		const missingSupport = removedFeatures.size > 0
-			&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
-		if (!selected && !missingBody && !missingSketch && !missingSupport) continue;
-		removedFeatures.add(feature.id);
-		if (createsBody) removedBodies.add(feature.id);
-		for (const id of splitBodies) removedBodies.add(id);
-	}
+									: feature.kind === 'path_pattern'
+										? (feature.object === 'bodies'
+											? feature.bodies.some(missing)
+											: feature.object === 'faces'
+												? feature.faces.some(face => missing(face.body))
+												: feature.features.some(id => removedFeatures.has(id)))
+											|| feature.path.some(entry => entry.kind === 'edge' && missing(entry.body))
+											|| (feature.target != null && missing(feature.target))
+										: (feature.target !== null && missing(feature.target))
+							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
+							|| (feature.kind === 'union' && missing(feature.source))
+							|| (feature.kind === 'combine' && feature.tools.some(missing))
+							|| ((feature.kind === 'sweep' || feature.kind === 'pipe') && feature.path.some(entry => entry.kind === 'edge' && missing(entry.body)));
+			const missingSketch = item.kind === 'sketch' && usesSketches && featureSketchIds(feature).has(item.id);
+			const missingSupport = removedFeatures.size > 0
+				&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
+			const missingPoint = featurePointInputs(project, feature).some(input =>
+				(input.kind === 'construction' && removedConstruction.has(input.id))
+				|| ((input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') && removedSketches.has(input.id)));
+			if (!selected && !missingBody && !missingSketch && !missingSupport && !missingPoint) continue;
+			removedFeatures.add(feature.id);
+			if (createsBody) removedBodies.add(feature.id);
+			for (const id of splitBodies) removedBodies.add(id);
+			for (const sketch of project.sketches) {
+				if (sketch.support?.feature === feature.id) removedSketches.add(sketch.id);
+			}
+		}
+		constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures);
+	} while (removedFeatures.size > previousSize);
 	if (item.kind === 'body' && !removedBodies.has(item.id)) return;
 	if (item.kind === 'feature' && !removedFeatures.has(item.id)) return;
-	for (const sketch of project.sketches) {
-		if (sketch.support && removedFeatures.has(sketch.support.feature)) removedSketches.add(sketch.id);
-	}
-	constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures);
 	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction };
 }
 
@@ -521,6 +532,27 @@ function edgeSupports(edge: EdgeKey): FaceKey[] {
 }
 
 export function featureSupports(project: Project, feature: Feature): FaceKey[] {
+	const keys = featurePointInputs(project, feature).flatMap(input => {
+		switch (input.kind) {
+			case 'face':
+			case 'faceAxis': return [input.face];
+			case 'edgePoint': return [input.face, { feature: bodyOwner(input.body), role: '' }, ...edgeSupports(input.edge)];
+			case 'facePoint':
+			case 'faceCenter': return [input.face, { feature: bodyOwner(input.body), role: '' }];
+			case 'edge': return [{ feature: bodyOwner(input.body), role: '' }, ...edgeSupports(input.edge)];
+			case 'sketchPoint':
+			case 'sketchLine':
+			case 'sketch': {
+				const support = project.sketches.find(sketch => sketch.id === input.id)?.support;
+				return support ? [support] : [];
+			}
+			default: return [];
+		}
+	});
+	return [...keys, ...geometrySupports(project, feature)];
+}
+
+function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union' || feature.kind === 'combine') return [];
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
@@ -605,6 +637,19 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 		}
 	}
 	return keys;
+}
+
+export function featurePointReferences(feature: Feature): PointReference[] {
+	if (feature.kind === 'move') {
+		const anchors = feature.moveType === 'point_to_point' ? [feature.originAnchor, feature.targetAnchor]
+			: feature.moveType === 'point_to_position' ? [feature.originAnchor] : [feature.pivotAnchor];
+		return anchors.flatMap(anchor => anchor ? [anchor.reference] : []);
+	}
+	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
+}
+
+export function featurePointInputs(project: Pick<Project, 'construction'>, feature: Feature) {
+	return pointReferenceInputs(project.construction, featurePointReferences(feature));
 }
 
 export function bodyIdsBefore(project: Project, end: number, splitBodiesByFeature: ReadonlyMap<number, number[]>): number[] {
@@ -843,6 +888,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			support: reference ? { feature: id(reference.feature), role: reference.role as string } : null, plane,
 		};
 	});
+	const construction = readConstruction(data.construction, unique);
 	const extruded = new Set<number>();
 	const priorFeatures = new Set<number>();
 	const priorBodies = new Set<number>();
@@ -923,6 +969,27 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			}
 			throw new Error(`Invalid ${kind} edge.`);
 		}
+		function readFeaturePoint(value: unknown): PointReference | undefined {
+			if (value === undefined) return;
+			const reference = readPointReference(value);
+			for (const input of pointReferenceInputs([], [reference])) {
+				if (input.kind === 'construction' && !construction.some(entry => entry.id === input.id)) {
+					throw new Error('Invalid construction point dependency.');
+				}
+				if (input.kind === 'face' || input.kind === 'faceAxis' || input.kind === 'edgePoint'
+					|| input.kind === 'facePoint' || input.kind === 'faceCenter') readFace(input.face);
+				if (input.kind === 'edge' || input.kind === 'edgePoint') readEdge(input.edge);
+				if ('body' in input) body(input.body);
+				if (input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') {
+					const sketch = sketches.find(entry => entry.id === input.id);
+					if (!sketch || (sketch.support && !priorFeatures.has(sketch.support.feature))) throw new Error('Invalid point sketch dependency.');
+				}
+			}
+			if (reference.kind === 'construction' && !construction.some(entry => entry.id === reference.id && constructionModes[entry.mode].kind === 'point')) {
+				throw new Error('Invalid construction point dependency.');
+			}
+			return reference;
+		}
 		if (kind === 'primitive') {
 			const shape = object(feature.shape);
 			const type = shape.type;
@@ -956,10 +1023,13 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			if (pointOffset !== undefined && (planePoint || typeof pointOffset !== 'number' || !Number.isFinite(pointOffset))) {
 				throw new Error('Invalid primitive point offset.');
 			}
+			const pointReference = readFeaturePoint(feature.pointReference);
+			if (pointReference && planePoint) throw new Error('Invalid primitive point reference.');
 			priorFeatures.add(featureId);
 			if (operation === 'new') priorBodies.add(featureId);
 			return { kind, id: featureId, name: customName, suppressed, shape: spec, operation, target,
-				support, plane, point: [point[0], point[1], point[2]], planePoint, pointOffset };
+				support, plane, point: [point[0], point[1], point[2]], planePoint, pointOffset,
+				...(pointReference ? { pointReference } : {}) };
 		}
 		if (kind === 'fillet' || kind === 'chamfer') {
 			const refs = feature.edges ?? [{ body: feature.target, edge: feature.edge }];
@@ -1111,6 +1181,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				throw new Error('Invalid move transform.');
 			}
 			const createCopy = feature.createCopy ?? false;
+			const hasLinkedMotion = feature.originAnchor !== undefined || feature.targetAnchor !== undefined;
 			if (typeof createCopy !== 'boolean') throw new Error('Invalid create copy setting.');
 			let moveBodies: number[] = [];
 			let moveFaces: FacePick[] = [];
@@ -1118,7 +1189,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to move.');
 				moveBodies = feature.bodies.map(body);
 				if (new Set(moveBodies).size !== moveBodies.length) throw new Error('Duplicate move body.');
-				if (!createCopy && !hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
+				if (!createCopy && !hasLinkedMotion && !hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
 			} else {
 				if (createCopy) throw new Error('Copy is only supported when moving bodies.');
 				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to move.');
@@ -1128,7 +1199,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 					if (moveFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate move face.');
 					moveFaces.push(pick);
 				}
-				if (!hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
+				if (!hasLinkedMotion && !hasMoveMotion(translation, rotation)) throw new Error('Enter a non-zero move transform.');
 			}
 			let moveType: MoveType | undefined;
 			if (feature.moveType !== undefined) {
@@ -1140,6 +1211,16 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			}
 			const originPoint = feature.originPoint === undefined ? undefined : readPoint3(feature.originPoint, 'origin point');
 			const targetPoint = feature.targetPoint === undefined ? undefined : readPoint3(feature.targetPoint, 'target point');
+			const readAnchor = (value: unknown): PointAnchor | undefined => {
+				if (value === undefined) return;
+				const anchor = object(value);
+				const reference = readFeaturePoint(anchor.reference);
+				if (!reference) throw new Error('Invalid move point reference.');
+				return { reference, position: readPoint3(anchor.position, 'point reference') };
+			};
+			const pivotAnchor = readAnchor(feature.pivotAnchor);
+			const originAnchor = readAnchor(feature.originAnchor);
+			const targetAnchor = readAnchor(feature.targetAnchor);
 			priorFeatures.add(featureId);
 			if (moveObject === 'bodies' && createCopy) {
 				priorBodies.add(featureId);
@@ -1152,6 +1233,9 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				...(moveType ? { moveType } : {}),
 				...(originPoint ? { originPoint } : {}),
 				...(targetPoint ? { targetPoint } : {}),
+				...(pivotAnchor ? { pivotAnchor } : {}),
+				...(originAnchor ? { originAnchor } : {}),
+				...(targetAnchor ? { targetAnchor } : {}),
 				suppressed,
 			};
 		}
@@ -1178,10 +1262,12 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				|| !validScaleFactors(resolvedScaleFactors({ scaleType: scaleType as ScaleType, scaleFactor, xScale, yScale, zScale }))) {
 				throw new Error('Invalid scale factors.');
 			}
+			const pointReference = readFeaturePoint(feature.pointReference);
 			priorFeatures.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				bodies: scaleBodies, ...(point ? { point } : {}), scaleType: scaleType as ScaleType,
+				bodies: scaleBodies, ...(point ? { point } : {}), ...(pointReference ? { pointReference } : {}),
+				scaleType: scaleType as ScaleType,
 				scaleFactor, xScale, yScale, zScale, suppressed,
 			};
 		}
@@ -1696,7 +1782,6 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		const expressions = readExpressions(object(entries[index]).expressions, featureInputIds(feature));
 		if (expressions) feature.expressions = expressions;
 	}
-	const construction = readConstruction(data.construction, unique);
 	return migrateParameters({
 		...emptyProject(),
 		sketches,

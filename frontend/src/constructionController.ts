@@ -7,9 +7,9 @@ import { mircadIcons } from './icons';
 import type { FaceKey, Point3 } from './modelProtocol';
 import { sketchPoint } from './modelProtocol';
 import { VIEWPORT_STYLES } from './styles';
-import { resolvedRegion, sketchAxis } from './project';
+import { featurePointInputs, resolvedRegion, sketchAxis } from './project';
 import type { ConstructionDisplay } from './constructionGizmo';
-import { type ConstructionSelection } from './viewport';
+import type { ConstructionSelection, ConstructionViewportInput } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -65,6 +65,7 @@ export class ConstructionController {
 
 	constructionResolver() {
 		return resolveConstruction(this.workspace.documents.project.construction, {
+			point: ref => this.workspace.view?.resolveSnapPoint(ref),
 			datum: axis => datumFrame({ axis, offset: 0 }),
 			sketch: id => {
 				const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === id);
@@ -111,11 +112,16 @@ export class ConstructionController {
 		switch (input.kind) {
 			case 'construction': return this.constructionEntry(input.id)?.name ?? 'Construction';
 			case 'datum': return input.axis;
+			case 'global': return `${input.axis} axis`;
 			case 'sketch': return this.workspace.documents.project.sketches.find(sketch => sketch.id === input.id)?.name ?? 'Sketch';
 			case 'face': return 'Planar face';
 			case 'faceAxis': return 'Face axis';
 			case 'sketchLine': return 'Sketch line';
 			case 'edge': return 'Straight edge';
+			case 'sketchPoint': return 'Sketch point';
+			case 'edgePoint': return 'Edge point';
+			case 'facePoint':
+			case 'faceCenter': return 'Face point';
 			case 'position': return 'Point';
 		}
 	}
@@ -134,14 +140,17 @@ export class ConstructionController {
 			...(primitiveProfile.support ? [{ kind: 'face' as const, face: primitiveProfile.support }]
 				: primitiveProfile.plane && 'axis' in primitiveProfile.plane ? [{ kind: 'datum' as const, axis: primitiveProfile.plane.axis }] : []),
 			...(placementPoint ? [{ kind: 'position' as const, point: placementPoint, normal: [0, 0, 1] as Point3 }] : []),
-		] : draft && (draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
+		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
 			? draft.inputs : [];
 		const references: ConstructionSelection | undefined = selected.length
-			? { datums: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
+			? { datums: [], axes: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
 		if (references) for (const input of selected) {
 			switch (input.kind) {
 				case 'datum':
 					references.datums.push(input.axis);
+					break;
+				case 'global':
+					references.axes.push(input.axis);
 					break;
 				case 'face':
 					for (const body of this.workspace.modelBuild.bodies) {
@@ -160,7 +169,11 @@ export class ConstructionController {
 				case 'edge':
 					references.edges.push(input);
 					break;
-				case 'position': {
+				case 'position':
+				case 'sketchPoint':
+				case 'edgePoint':
+				case 'facePoint':
+				case 'faceCenter': {
 					const point = resolver.resolvePoint(input)?.point.toArray();
 					if (point) references.points.push(point);
 					break;
@@ -196,9 +209,10 @@ export class ConstructionController {
 				? 'Select a vertex, edge midpoint, face center or construction point, or apply at the face midpoint.' : spec.hint;
 			const caption = draft.inputs.map(this.constructionInputName.bind(this)).join(' · ');
 			const refs = element('construction-inputs');
-			refs.textContent = caption || 'Select';
+			refs.textContent = caption && spec.kind === 'point' ? spec.label : caption || 'Select';
 			refs.title = caption;
 			refs.classList.toggle('empty', !caption);
+			this.constructionValues.hidden = spec.kind === 'point' && !draft.inputs.length;
 			this.constructionClear.hidden = !draft.inputs.length;
 			this.constructionApply.disabled = !result;
 			const error = element('construction-error');
@@ -216,7 +230,7 @@ export class ConstructionController {
 			primitivePickingPoint ? 'primitivePoint' : draft?.mode === 'midplane' ? 'midplane' : pickMode,
 			references, excluded, reference => {
 				if (primitive) this.workspace.pickPrimitiveConstructionPoint(reference);
-				else if (reference.kind !== 'planePoint') this.acceptConstructionInput(reference);
+				else this.acceptConstructionInput(reference);
 			}, this.dragConstruction.bind(this), primitivePickingPoint ? placementPlane : undefined);
 		if (primitive?.point && placementPlane && placementPoint && !primitivePickingPoint
 			&& !primitive.pickingProfile && !primitive.pending) {
@@ -320,18 +334,41 @@ export class ConstructionController {
 		this.refreshConstruction();
 	}
 
-	acceptConstructionInput(input: ConstructionInput): void {
+	acceptConstructionInput(picked: ConstructionViewportInput): void {
 		const draft = this.constructionDraft;
 		if (this.workspace.tool !== 'construct' || !draft || this.workspace.documents.isOpening) return;
+		if (constructionModes[draft.mode].kind === 'point') {
+			let mode: 'spacePoint' | 'vertexPoint';
+			let anchor: ConstructionInput;
+			if (picked.kind === 'planePoint') {
+				mode = 'spacePoint';
+				anchor = { kind: 'position', point: [picked.point[0], picked.point[1], 0], normal: [0, 0, 1], plane: { kind: 'datum', axis: 'XY' } };
+			} else if (picked.kind === 'surfacePoint') {
+				mode = 'spacePoint';
+				anchor = picked.reference;
+			} else {
+				mode = 'vertexPoint';
+				anchor = picked;
+			}
+			const changed = draft.mode !== mode || (mode === 'vertexPoint' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(anchor));
+			draft.mode = mode;
+			draft.inputs = [anchor];
+			if (changed) {
+				draft.values = constructionModes[mode].fields.map(field => field.value);
+				this.resetConstructionControls();
+			}
+			this.refreshConstruction();
+			return;
+		}
+		if (picked.kind === 'planePoint' || picked.kind === 'surfacePoint') return;
 		const { count } = constructionModes[draft.mode];
-		if ((draft.mode === 'offsetPlane' || draft.mode === 'vertexPoint')
-			&& JSON.stringify(draft.inputs[0]) !== JSON.stringify(input)) {
+		if (draft.mode === 'offsetPlane' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(picked)) {
 			draft.values[0] = 0;
 			element<HTMLInputElement>('construction-value-0').value = '0';
 		}
-		if (draft.mode === 'perpendicularFace' && draft.inputs.length) draft.inputs[1] = input;
-		else if (count === 1 || draft.inputs.length === count) draft.inputs = [input];
-		else draft.inputs.push(input);
+		if (draft.mode === 'perpendicularFace' && draft.inputs.length) draft.inputs[1] = picked;
+		else if (count === 1 || draft.inputs.length === count) draft.inputs = [picked];
+		else draft.inputs.push(picked);
 		this.refreshConstruction();
 	}
 
@@ -344,7 +381,9 @@ export class ConstructionController {
 		element('construction-icon').innerHTML = mircadIcons[spec.kind];
 		element('construction-hint').textContent = spec.hint;
 		this.constructionApply.textContent = draft.id === undefined ? 'Create' : 'Update';
-		this.constructionModeButtons.replaceChildren(...this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind).map((mode, index) => {
+		const modes = spec.kind === 'point' ? [] : this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind);
+		this.constructionModeButtons.hidden = !modes.length;
+		this.constructionModeButtons.replaceChildren(...modes.map((mode, index) => {
 			const control = document.createElement('button');
 			control.type = 'button';
 			control.className = 'tool-btn';
@@ -446,6 +485,11 @@ export class ConstructionController {
 		this.selectConstruction(entry.id);
 		this.workspace.updateInspector();
 		this.workspace.show(`${previous ? 'Updated' : 'Created'} “${entry.name}”.`);
+		const project = this.workspace.documents.project;
+		if (previous && project.features.some(feature =>
+			featurePointInputs(project, feature).some(input => input.kind === 'construction' && input.id === id))) {
+			this.workspace.modelBuild.track();
+		}
 	}
 
 	cancelConstruction(): void {

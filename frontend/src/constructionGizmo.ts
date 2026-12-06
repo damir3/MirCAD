@@ -1,5 +1,8 @@
 import { Plane, Raycaster, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { SNAP_GRID_ATTRS } from '../../vendor/svg-sketcher/src/canvas/styles';
+import { createSvgRect } from '../../vendor/svg-sketcher/src/canvas/svg';
+import { Vec2 } from '../../vendor/svg-sketcher/src/math/vector';
 import { worldPerPixelAt, type ViewportCamera } from './camera';
 import { planeNormal, type ConstructionGeometry, type ConstructionHandle, type Segment } from './construction';
 import { VIEWPORT_STYLES } from './styles';
@@ -41,6 +44,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 	let markers: readonly Point3[] = [];
 	let selectedPoints: readonly Point3[] = [];
 	let hover: Point3 | undefined;
+	let gridSnap = false;
 	let extent = 1;
 	let hoveredId: number | undefined;
 	let onDrag: ((index: number, amount: number, start: boolean) => void) | undefined;
@@ -193,10 +197,15 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		markerLayer.replaceChildren();
 		for (const marker of markers) {
 			const dot = toScreen(marker);
-			if (dot) markerLayer.append(svgElement('circle', {
-				cx: String(dot.x), cy: String(dot.y), r: marker === hover ? '6' : '3.5',
-				class: marker === hover ? 'active' : '',
-			}));
+			if (!dot) continue;
+			if (marker === hover && gridSnap) {
+				createSvgRect(new Vec2(dot.x - 5, dot.y - 5), new Vec2(10, 10), { ...SNAP_GRID_ATTRS, rx: 1 }, markerLayer);
+			} else {
+				markerLayer.append(svgElement('circle', {
+					cx: String(dot.x), cy: String(dot.y), r: marker === hover ? '6' : '3.5',
+					class: marker === hover ? 'active' : '',
+				}));
+			}
 		}
 		for (const point of selectedPoints) {
 			const dot = toScreen(point);
@@ -267,10 +276,11 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			if (!next) finishDrag();
 		},
 		setSelectedPoints: (next: readonly Point3[]) => { selectedPoints = next; },
-		setMarkers: (next: readonly Point3[], highlighted?: Point3, id?: number) => {
+		setMarkers: (next: readonly Point3[], highlighted?: Point3, id?: number, isGridSnap = false) => {
 			markers = next;
 			hover = highlighted;
 			hoveredId = id;
+			gridSnap = isGridSnap;
 		},
 	};
 }
