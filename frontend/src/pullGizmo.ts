@@ -1,10 +1,10 @@
 import {
 	ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial,
-	Quaternion, Raycaster, Scene, Vector2, Vector3,
+	Quaternion, Raycaster, Scene, SphereGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { arrowDragAxis, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { PullFrame } from './modelProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
@@ -67,17 +67,25 @@ export function createPullGizmo(
 	const arrowMaterial = new MeshBasicMaterial({
 		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
 	});
+	const anchorMaterial = new MeshBasicMaterial({
+		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
+	});
+	const dotGeo = new SphereGeometry(1, 14, 10);
 	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
 	shaftGeo.translate(0, 0.5, 0);
 	const coneGeo = new ConeGeometry(1, 1, 16);
 	coneGeo.translate(0, 0.5, 0);
 
+	const anchorOutline = new Mesh(dotGeo, outlineMaterial);
+	const anchorDot = new Mesh(dotGeo, anchorMaterial);
 	const shaftOutline = new Mesh(shaftGeo, outlineMaterial);
 	const coneOutline = new Mesh(coneGeo, outlineMaterial);
 	const shaft = new Mesh(shaftGeo, arrowMaterial);
 	const shaftHit = new Mesh(shaftGeo, arrowHitMaterial);
 	const cone = new Mesh(coneGeo, arrowMaterial);
 	const coneHit = new Mesh(coneGeo, arrowHitMaterial);
+	anchorOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchorOutline;
+	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
 	shaftOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
 	coneOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
 	shaft.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
@@ -85,7 +93,7 @@ export function createPullGizmo(
 
 	const arrowRoot = new Group();
 	arrowRoot.visible = false;
-	arrowRoot.add(shaftOutline, coneOutline, shaft, shaftHit, cone, coneHit);
+	arrowRoot.add(shaftOutline, coneOutline, shaft, shaftHit, cone, coneHit, anchorOutline, anchorDot);
 	scene.add(arrowRoot);
 
 	const svg = svgEl('svg', { class: 'mircad-pull-gizmo', 'aria-hidden': 'true' });
@@ -115,6 +123,7 @@ export function createPullGizmo(
 		const base = resolveColor(VIEWPORT_STYLES.gizmos.arrow.color, currentTheme);
 		const active = resolveColor(VIEWPORT_STYLES.gizmos.arrow.activeColor, currentTheme);
 		outlineMaterial.color.set(resolveColor(VIEWPORT_STYLES.gizmos.arrow.outlineColor, currentTheme));
+		anchorMaterial.color.set(resolveColor(VIEWPORT_STYLES.gizmos.svg.handleFill, currentTheme));
 		arrowMaterial.color.set(hoveredArrow || arrowDrag ? active : base);
 	}
 
@@ -161,7 +170,13 @@ export function createPullGizmo(
 		const isActive = hoveredArrow || Boolean(arrowDrag);
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
 		const outline = arrowStyle.outlineWidthPx * wpp;
-		const totalLen = arrowStyle.edgeToolLengthPx * wpp;
+		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
+		anchorOutline.position.copy(basePos);
+		anchorOutline.scale.setScalar(anchorRad + outline);
+		anchorDot.position.copy(basePos);
+		anchorDot.scale.setScalar(anchorRad);
+
+		const totalLen = arrowStyle.lengthPx * wpp;
 		const coneLen = Math.min(arrowStyle.coneLengthPx * wpp, totalLen);
 		const shaftLen = Math.max(0, totalLen - coneLen);
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
@@ -172,7 +187,7 @@ export function createPullGizmo(
 		const coneOutlineRad = outline > 0 && coneLen > 1e-9 ? coneRad + outline * (coneSlant + coneRad) / coneLen : coneRad;
 		const coneOutlineLen = coneLen + outline + tipExt;
 
-		const visualDir = cameraFacingAxis(camera, basePos, basis.dir);
+		const visualDir = basis.dir;
 		tempQuat.setFromUnitVectors(upAxis, visualDir);
 		const tailPos = tempTail.copy(basePos).addScaledVector(visualDir, outline);
 		const coneBase = tempConeBase.copy(tailPos).addScaledVector(visualDir, shaftLen);

@@ -508,7 +508,7 @@ export class SectionController {
 					rotateAxes: ['x', 'y'],
 					axisLabels: ['', '', ''],
 					rotateLabels: ['', '', ''],
-					arrowAnchor: 'tail3d',
+					arrowAnchor: 'tail',
 				});
 			} else {
 				view.setTransformGizmo(undefined);

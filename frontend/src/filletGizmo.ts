@@ -4,7 +4,7 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { arrowDragAxis, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { ChamferFrame, FilletParameters } from './modelProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
@@ -305,7 +305,7 @@ export function createFilletGizmo(
 		const isActive = hoveredArrow === side || arrowDrag?.side === side;
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
 		const outline = arrowStyle.outlineWidthPx * wpp;
-		const totalLen = arrowStyle.edgeToolLengthPx * wpp;
+		const totalLen = arrowStyle.shortLengthPx * wpp;
 		const coneLen = Math.min(arrowStyle.coneLengthPx * wpp, totalLen);
 		const shaftLen = Math.max(0, totalLen - coneLen);
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
@@ -316,7 +316,7 @@ export function createFilletGizmo(
 		const coneOutlineRad = outline > 0 && coneLen > 1e-9 ? coneRad + outline * (coneSlant + coneRad) / coneLen : coneRad;
 		const coneOutlineLen = coneLen + outline + tipExt;
 
-		const visualDir = cameraFacingAxis(getCamera(), tipPos, spec.dir);
+		const visualDir = spec.dir;
 		tempQuat.setFromUnitVectors(upAxis, visualDir);
 		const fillTip = tempFillTip.copy(tipPos).addScaledVector(visualDir, -tipExt);
 		const tailPos = tempTail.copy(fillTip).addScaledVector(visualDir, -totalLen);

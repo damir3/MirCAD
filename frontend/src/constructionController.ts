@@ -241,7 +241,7 @@ export class ConstructionController {
 				translation: reference ? [0, 0, this.workspace.primitivePointOffset()] : this.workspace.primitivePointCoordinates(),
 				rotation: [0, 0, 0],
 				translateAxes: reference ? ['z'] : ['x', 'y', 'z'],
-				translatePlanes: [],
+				translatePlanes: reference ? [] : ['xy', 'yz', 'xz'],
 				rotateAxes: [],
 				axisLabels: reference ? ['', '', 'Offset'] : undefined,
 				arrowAnchor: reference ? 'tail' : undefined,

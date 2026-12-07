@@ -326,8 +326,10 @@ export const VIEWPORT_STYLES = {
 			outlineColor: { light: '#000000', dark: '#ffffff' },
 			outlineWidthPx: 1,
 			opacity: 0.95,
-			/** Arrow length in pixels for Fillet and Chamfer gizmos. */
-			edgeToolLengthPx: 32,
+			/** Arrow length in pixels for 3D gizmo arrows. */
+			lengthPx: 44,
+			/** Short arrow length in pixels for Chamfer and Fillet gizmos. */
+			shortLengthPx: 32,
 			anchorRadiusPx: 3.5,
 			shaftRadiusPx: 1.7,
 			activeShaftRadiusPx: 2.4,
@@ -345,7 +347,7 @@ export const VIEWPORT_STYLES = {
 			centerDotRadiusPx: 3,
 		},
 		transform: {
-			arrowTipDistancePx: 80,
+			arrowTipDistancePx: 92,
 			planeSquareSizePx: 32,
 			planeSquareOffsetPx: 8,
 			rotateRadiusPx: 100,

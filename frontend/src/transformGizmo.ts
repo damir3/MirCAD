@@ -5,7 +5,7 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { arrowDragAxis, cameraDirectionFrom, cameraFacingAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { Point3 } from './modelProtocol';
 import { resolveColor, VIEWPORT_STYLES, type ThemedColor } from './styles';
 
@@ -38,8 +38,8 @@ export interface TransformGizmoState {
 	axisColors?: Partial<Record<TransformAxis, ThemedColor>>;
 	/** Flip an arrow visually to -axis when its current translation value is negative. */
 	flipNegativeAxes?: boolean;
-	/** Attach arrows by tip at 80px with a stem ('tip', default), directly by tail flattened to camera ('tail'), or directly by tail in true 3D ('tail3d'). */
-	arrowAnchor?: 'tip' | 'tail' | 'tail3d';
+	/** Attach arrows by tip at 80px with a stem ('tip', default) or directly by tail in 3D ('tail'). */
+	arrowAnchor?: 'tip' | 'tail';
 }
 
 export interface TransformGizmoCallbacks {
@@ -362,7 +362,6 @@ export function createTransformGizmo(
 	const tempConeBase = new Vector3();
 	const tempShaftOutlinePos = new Vector3();
 	const tempConeOutlineBase = new Vector3();
-	const tempViewDir = new Vector3();
 
 	const basisVectors: Record<TransformAxis, Vector3> = {
 		x: new Vector3(1, 0, 0),
@@ -503,7 +502,6 @@ export function createTransformGizmo(
 		}
 
 		const wpp = worldPerPixelAt(camera, tempOrigin, height);
-		const toView = cameraDirectionFrom(camera, tempOrigin, tempViewDir).normalize();
 		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
 		const tStyle = VIEWPORT_STYLES.gizmos.transform;
 		const outline = arrowStyle.outlineWidthPx * wpp;
@@ -512,23 +510,20 @@ export function createTransformGizmo(
 		const enabledPlanes = state.translatePlanes ?? PLANES;
 		const enabledRotate = state.rotateAxes ?? AXES;
 		const axisLabels = state.axisLabels ?? ['X', 'Y', 'Z'];
-		const attachTail = state.arrowAnchor === 'tail' || state.arrowAnchor === 'tail3d';
-		const attachTail3D = state.arrowAnchor === 'tail3d';
+		const attachTail = state.arrowAnchor === 'tail';
 
-		// Anchor dot at pivot (shown for 'tip' and 'tail3d', omitted for 2D 'tail')
+		// Anchor dot at pivot
 		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
-		anchorOutline.visible = !attachTail || attachTail3D;
-		anchorDot.visible = !attachTail || attachTail3D;
-		if (anchorDot.visible) {
-			anchorOutline.position.copy(tempOrigin);
-			anchorOutline.scale.setScalar(anchorRad + outline);
-			anchorDot.position.copy(tempOrigin);
-			anchorDot.scale.setScalar(anchorRad);
-		}
+		anchorOutline.visible = true;
+		anchorDot.visible = true;
+		anchorOutline.position.copy(tempOrigin);
+		anchorOutline.scale.setScalar(anchorRad + outline);
+		anchorDot.position.copy(tempOrigin);
+		anchorDot.scale.setScalar(anchorRad);
 
-		// Small arrows (fillet/chamfer proportions): either tip at 80px with stem, or tail directly at origin
+		// 3D arrows: either tip at arrowTipDistancePx with a stem, or tail directly at origin
 		const tipDist = tStyle.arrowTipDistancePx * wpp;
-		const totalLen = (attachTail3D ? 44 : arrowStyle.edgeToolLengthPx) * wpp;
+		const totalLen = arrowStyle.lengthPx * wpp;
 		const coneLen = Math.min(arrowStyle.coneLengthPx * wpp, totalLen);
 		const shaftLen = Math.max(0, totalLen - coneLen);
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
@@ -538,27 +533,20 @@ export function createTransformGizmo(
 		const coneOutlineLen = coneLen + outline + tipExt;
 
 		let pillShown = false;
-		const singleTranslate = enabledTranslate.length === 1;
 
 		for (const axis of AXES) {
 			const mesh = arrows[axis];
 			const dir = basisVectors[axis];
 			const enabled = enabledTranslate.includes(axis);
-			const headOn = Math.abs(dir.dot(toView)) > 0.985;
 			const hiddenByRotate = rotateDrag !== undefined;
-			if (!enabled || (!singleTranslate && !attachTail && headOn) || hiddenByRotate) {
+			if (!enabled || hiddenByRotate) {
 				mesh.group.visible = false;
 				continue;
 			}
 			const idx = AXIS_INDEX[axis];
-			const visualAxis = attachTail3D
-				? dir
-				: (state.arrowAnchor === 'tail') || (singleTranslate && headOn)
-					? cameraFacingAxis(camera, tempOrigin, dir)
-					: dir;
 			const visualDir = state.flipNegativeAxes && state.translation[idx] < 0
-				? visualAxis.clone().negate()
-				: visualAxis;
+				? dir.clone().negate()
+				: dir;
 			const isActive = (hovered3D?.kind === 'axis' && hovered3D.axis === axis)
 				|| (drag3D?.kind === 'axis' && drag3D.axis === axis);
 			const shaftRad = (isActive ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
@@ -623,9 +611,14 @@ export function createTransformGizmo(
 					const label = `${prefix}${formatNumber(state.translation[idx])} mm`;
 					let outX = tipScreen.x - originScreen.x;
 					let outY = tipScreen.y - originScreen.y;
-					const outLen = Math.hypot(outX, outY) || 1;
-					outX /= outLen;
-					outY /= outLen;
+					const outLen = Math.hypot(outX, outY);
+					if (outLen > 2) {
+						outX /= outLen;
+						outY /= outLen;
+					} else {
+						outX = 0;
+						outY = -1;
+					}
 					const { w, h } = pillSize(label);
 					showPill(label, tipScreen.x + outX * (w * 0.5 + 28), tipScreen.y + outY * (h * 0.5 + 26));
 					pillShown = true;
