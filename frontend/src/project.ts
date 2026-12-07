@@ -2,6 +2,7 @@ import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type Pr
 import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
+import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
 import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
@@ -193,6 +194,7 @@ export interface Project {
 	sketches: SketchFeature[];
 	features: Feature[];
 	construction: ConstructionItem[];
+	sections?: SectionItem[];
 	bodyNames?: Record<number, string>;
 	bodyMaterials?: Record<number, BodyMaterial>;
 }
@@ -206,6 +208,7 @@ export interface ProjectScene {
 	camera?: ModelCameraState;
 	bodies: SavedVisibility;
 	sketches: SavedVisibility;
+	sections?: SavedVisibility;
 	sketchVisibilityOverrides: number[];
 	timelineMarkerAfterId?: number | null;
 }
@@ -214,15 +217,16 @@ export interface ProjectFile extends Project {
 	scene?: ProjectScene;
 }
 
-export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [] });
+export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [], sections: [] });
 
-export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction'; id: number };
+export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction' | 'section'; id: number };
 
 export interface DeletionPlan {
 	sketches: Set<number>;
 	features: Set<number>;
 	bodies: Set<number>;
 	construction: Set<number>;
+	sections: Set<number>;
 }
 
 export function planDeletion(project: Project, item: ProjectItem, splitBodiesByFeature: ReadonlyMap<number, number[]>): DeletionPlan | undefined {
@@ -230,6 +234,12 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	const removedFeatures = new Set<number>();
 	const removedBodies = new Set<number>();
 	const removedConstruction = new Set<number>();
+	const removedSections = new Set<number>();
+	if (item.kind === 'section') {
+		if (!(project.sections ?? []).some(entry => entry.id === item.id)) return;
+		removedSections.add(item.id);
+		return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
+	}
 	if (item.kind === 'construction') {
 		if (!project.construction.some(entry => entry.id === item.id)) return;
 		removedConstruction.add(item.id);
@@ -313,7 +323,15 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	} while (removedFeatures.size > previousSize);
 	if (item.kind === 'body' && !removedBodies.has(item.id)) return;
 	if (item.kind === 'feature' && !removedFeatures.has(item.id)) return;
-	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction };
+	for (const section of project.sections ?? []) {
+		const ref = section.plane;
+		if ((ref.kind === 'construction' && removedConstruction.has(ref.id))
+			|| (ref.kind === 'sketch' && removedSketches.has(ref.id))
+			|| (ref.kind === 'face' && removedFeatures.has(ref.face.feature))) {
+			removedSections.add(section.id);
+		}
+	}
+	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
 }
 
 /** Track the inputs available after each successfully scheduled operation. */
@@ -833,6 +851,7 @@ function readProjectScene(value: unknown): ProjectScene | undefined {
 		camera: data.camera === undefined ? undefined : readSceneCamera(data.camera),
 		bodies: layer(data.bodies, readBodyId),
 		sketches: layer(data.sketches, id),
+		...(data.sections === undefined ? {} : { sections: layer(data.sections, id) }),
 		sketchVisibilityOverrides: ids(data.sketchVisibilityOverrides, id),
 		timelineMarkerAfterId: marker === null || marker === undefined ? marker : id(marker),
 	};
@@ -889,6 +908,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		};
 	});
 	const construction = readConstruction(data.construction, unique);
+	const sections = readSections(data.sections, unique, construction);
 	const extruded = new Set<number>();
 	const priorFeatures = new Set<number>();
 	const priorBodies = new Set<number>();
@@ -1787,6 +1807,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		sketches,
 		features,
 		construction,
+		sections,
 		parameters: readParameters(data.parameters),
 		...(bodyNames ? { bodyNames } : {}),
 		...(bodyMaterials ? { bodyMaterials } : {}),

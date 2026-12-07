@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <!-- Kept back-left half of the cube (x <= 0) -->
+  <path d="M2.8 6.7L12 1.4L16.6 4.05L7.4 9.35L2.8 6.7Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M2.8 6.7L7.4 9.35V19.95L2.8 17.3V6.7Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <!-- Exposed hatched cross-section on the YZ plane (x = 0) -->
+  <path d="M7.4 9.35L16.6 4.05V14.65L7.4 19.95V9.35Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M7.4 12.1L13.9 5.6M7.4 15.1L16.6 5.9M7.4 18.1L16.6 8.9M10.1 18.4L16.6 11.9"
+    stroke="var(--cad-icon-blue-dark, #1e6bb0)" stroke-width="1.1" stroke-linecap="round"/>
+  <!-- Crisp outlines of the kept half and cross-section -->
+  <path d="M2.8 6.7L12 1.4L16.6 4.05V14.65L7.4 19.95L2.8 17.3V6.7ZM2.8 6.7L7.4 9.35L16.6 4.05M7.4 9.35V19.95"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Cut-away front-right half of the cube (x >= 0) -->
+  <path d="M16.6 4.05L21.2 6.7L12 12L7.4 9.35M21.2 6.7V17.3L12 22.6L7.4 19.95M12 12V22.6"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-opacity="0.48"
+    stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 1.8"/>
+</svg>

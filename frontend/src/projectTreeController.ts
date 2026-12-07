@@ -18,7 +18,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName'
 	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell'
 	| 'circularPatternToolController' | 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'pathPatternToolController' | 'patternToolController' | 'primitives' | 'pullToolController'
-	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'scaleToolController' | 'sceneSelection' | 'selectTreeTarget'
+	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedFeatureId' | 'selectedSketch' | 'setTimelineMarkerCount' | 'shellToolController'
 	| 'sidebarTreePane' | 'sketchSession' | 'sweeping' | 'timelineActiveCount' | 'toggleFeatureSuppression'
 	| 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
@@ -42,10 +42,13 @@ export class ProjectTreeController {
 	private readonly bodyVisibility = button('body-visibility');
 	private readonly sketchVisibility = button('sketch-visibility');
 	private readonly constructionVisibility = button('construction-visibility');
+	private readonly analysisVisibility = button('analysis-visibility');
 	private readonly timelineRollEnd = button('timeline-roll-end');
 	private readonly constructionTree = element('construction-tree');
 	private readonly constructionTreeSection = element('construction-tree-section');
-	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', feature: undefined } as const;
+	private readonly analysisTree = element('analysis-tree');
+	private readonly analysisTreeSection = element('analysis-tree-section');
+	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', feature: undefined } as const;
 	private activeRename: ActiveRename | undefined;
 	private updatingTree = false;
 
@@ -60,6 +63,10 @@ export class ProjectTreeController {
 		};
 		this.constructionVisibility.onclick = () => {
 			this.workspace.visibility.construction.group = !this.workspace.visibility.construction.group;
+			this.workspace.updateVisibility();
+		};
+		this.analysisVisibility.onclick = () => {
+			this.workspace.visibility.sections.group = !this.workspace.visibility.sections.group;
 			this.workspace.updateVisibility();
 		};
 		this.timelineRollEnd.onclick = () => this.workspace.setTimelineMarkerCount(this.workspace.documents.project.features.length);
@@ -96,6 +103,11 @@ export class ProjectTreeController {
 			if (!item) return;
 			this.editTreeTarget({ kind: 'construction', id: Number(item.dataset.construction) });
 		};
+		this.analysisTree.ondblclick = event => {
+			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-section]') : null;
+			if (!item) return;
+			this.editTreeTarget({ kind: 'section', id: Number(item.dataset.section) });
+		};
 		this.sketchTree.ondblclick = event => {
 			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sketch]') : null;
 			if (!item) return;
@@ -114,7 +126,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'rectangularPattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
+		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'rectangularPattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'section' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -218,7 +230,25 @@ export class ProjectTreeController {
 		}));
 	}
 
+	private updateAnalysisTree(): void {
+		const sections = this.workspace.documents.project.sections ?? [];
+		this.analysisTreeSection.hidden = !sections.length;
+		this.setEye(this.analysisVisibility, 'analysis', this.workspace.visibility.sections.group);
+		this.analysisTree.replaceChildren(...sections.map(entry => {
+			const target: ProjectItem = { kind: 'section', id: entry.id };
+			const resolved = this.workspace.sections.resolveSectionItem(entry);
+			const meta = !resolved ? 'Missing reference' : resolved.error ? 'Expression error' : undefined;
+			const { item, main } = this.treeItem(entry.name, 'section', this.workspace.sections.selectedSectionId === entry.id, meta);
+			main.id = `section-item-${entry.id}`;
+			main.dataset.section = String(entry.id);
+			main.title = resolved?.error ? `${entry.name}: ${resolved.error}` : entry.name;
+			main.onclick = () => this.workspace.selectTreeTarget(target);
+			return this.visibleTreeRow(item, 'sections', entry.id, entry.name);
+		}));
+	}
+
 	private targetCurrentName(target: ProjectItem): string | undefined {
+		if (target.kind === 'section') return this.workspace.sections.sectionEntry(target.id)?.name;
 		if (target.kind === 'construction') return this.workspace.construction.constructionEntry(target.id)?.name;
 		if (target.kind === 'body') return this.workspace.modelBuild.bodies.some(body => body.id === target.id) ? this.workspace.bodyName(target.id) : undefined;
 		if (target.kind === 'sketch') return this.workspace.documents.project.sketches.find(sketch => sketch.id === target.id)?.name;
@@ -227,6 +257,7 @@ export class ProjectTreeController {
 	}
 
 	private findTargetButton(target: ProjectItem): HTMLButtonElement | null {
+		if (target.kind === 'section') return this.analysisTree.querySelector<HTMLButtonElement>(`[data-section="${target.id}"]`);
 		if (target.kind === 'construction') return this.constructionTree.querySelector<HTMLButtonElement>(`[data-construction="${target.id}"]`);
 		if (target.kind === 'body') return this.bodyTree.querySelector<HTMLButtonElement>(`[data-body="${target.id}"]`);
 		if (target.kind === 'sketch') return this.sketchTree.querySelector<HTMLButtonElement>(`[data-sketch="${target.id}"]`);
@@ -234,6 +265,7 @@ export class ProjectTreeController {
 	}
 
 	private targetSelected(target: ProjectItem): boolean {
+		if (target.kind === 'section') return this.workspace.sections.selectedSectionId === target.id;
 		if (target.kind === 'construction') return this.workspace.construction.selectedConstructionId === target.id;
 		if (target.kind === 'body') return this.workspace.sceneSelection.some(pick => pick.body === target.id);
 		if (target.kind === 'sketch') return this.workspace.selectedSketch() === target.id;
@@ -313,6 +345,8 @@ export class ProjectTreeController {
 	private treeTargetFromElement(el: Element | null): ProjectItem | undefined {
 		const row = el?.closest('.mircad-tree-row');
 		if (!row) return undefined;
+		const sectionEl = row.querySelector<HTMLElement>('[data-section]');
+		if (sectionEl) return { kind: 'section', id: Number(sectionEl.dataset.section) };
 		const constructionEl = row.querySelector<HTMLElement>('[data-construction]');
 		if (constructionEl) return { kind: 'construction', id: Number(constructionEl.dataset.construction) };
 		const bodyEl = row.querySelector<HTMLElement>('[data-body]');
@@ -325,6 +359,7 @@ export class ProjectTreeController {
 	}
 
 	private selectedTreeTarget(): ProjectItem | undefined {
+		if (this.workspace.sections.selectedSectionId !== undefined) return { kind: 'section', id: this.workspace.sections.selectedSectionId };
 		if (this.workspace.construction.selectedConstructionId !== undefined) return { kind: 'construction', id: this.workspace.construction.selectedConstructionId };
 		const feature = this.workspace.documents.project.features.find(this.featureSelected.bind(this));
 		if (feature) return { kind: 'feature', id: feature.id };
@@ -347,6 +382,8 @@ export class ProjectTreeController {
 		if (name === undefined || !deletion) return false;
 
 		const dependents = [
+			...(this.workspace.documents.project.sections ?? []).flatMap(entry => deletion.sections.has(entry.id) && (target.kind !== 'section' || target.id !== entry.id)
+				? [`Section “${entry.name}”`] : []),
 			...this.workspace.documents.project.construction.flatMap(entry => deletion.construction.has(entry.id) && (target.kind !== 'construction' || target.id !== entry.id)
 				? [`Construction “${entry.name}”`] : []),
 			...this.workspace.modelBuild.bodies.flatMap(({ id }) => deletion.bodies.has(id) && (target.kind !== 'body' || id !== target.id)
@@ -387,6 +424,12 @@ export class ProjectTreeController {
 
 	private editTreeTarget(target: ProjectItem): boolean {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return false;
+		if (target.kind === 'section') {
+			const entry = this.workspace.sections.sectionEntry(target.id);
+			if (!entry) return false;
+			this.workspace.sections.editSection(entry);
+			return true;
+		}
 		if (target.kind === 'construction') {
 			const entry = this.workspace.construction.constructionEntry(target.id);
 			if (!entry) return false;
@@ -542,7 +585,7 @@ export class ProjectTreeController {
 					onSelect: () => this.requestDeletion(target),
 				},
 			);
-		} else if (target.kind === 'construction') {
+		} else if (target.kind === 'construction' || target.kind === 'section') {
 			items.push(
 				{
 					kind: 'action',
@@ -801,6 +844,25 @@ export class ProjectTreeController {
 			} else {
 				this.updateConstructionTree();
 			}
+			const sectionsList = this.workspace.documents.project.sections ?? [];
+			const canReuseSections = !rebuildFeatures && this.analysisTree.children.length === sectionsList.length
+				&& sectionsList.every(entry => this.analysisTree.querySelector(`[data-section="${entry.id}"]`) !== null);
+			if (canReuseSections) {
+				this.analysisTreeSection.hidden = !sectionsList.length;
+				this.setEye(this.analysisVisibility, 'analysis', this.workspace.visibility.sections.group);
+				for (const entry of sectionsList) {
+					const row = this.analysisTree.querySelector<HTMLElement>(`[data-section="${entry.id}"]`)?.closest<HTMLElement>('.mircad-tree-row');
+					const item = row?.querySelector<HTMLElement>('.tree-item');
+					item?.classList.toggle('selected', this.workspace.sections.selectedSectionId === entry.id);
+					if (row) {
+						row.toggleAttribute('data-hidden', !this.workspace.visibility.sections.group || this.workspace.visibility.sections.hidden.has(entry.id));
+						const eye = row.querySelector<HTMLButtonElement>('.tree-eye');
+						if (eye) this.setEye(eye, entry.name, !this.workspace.visibility.sections.hidden.has(entry.id));
+					}
+				}
+			} else {
+				this.updateAnalysisTree();
+			}
 			if (rebuildFeatures) {
 				this.updateFeatureTree();
 			} else {
@@ -822,7 +884,7 @@ export class ProjectTreeController {
 					this.activeRename.settled = true;
 					this.activeRename = undefined;
 				}
-			} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|body-item-|sketch-item-|feature-item-|construction-item-|timeline-marker$|timeline-roll-end$)/.test(focus)) {
+			} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|sections-visibility-|body-item-|sketch-item-|feature-item-|construction-item-|section-item-|timeline-marker$|timeline-roll-end$)/.test(focus)) {
 				const target = document.getElementById(focus) as HTMLElement | null;
 				if (target && !target.hidden) target.focus({ preventScroll: true });
 			}

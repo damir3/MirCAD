@@ -32,12 +32,14 @@ export interface TransformGizmoState {
 	rotateAxes?: readonly TransformAxis[];
 	/** Optional display labels for translation pills (default: ['X', 'Y', 'Z']). */
 	axisLabels?: readonly [string, string, string];
+	/** Optional display labels for rotation pills (default: ['X', 'Y', 'Z']). */
+	rotateLabels?: readonly [string, string, string];
 	/** Optional per-axis color overrides. */
 	axisColors?: Partial<Record<TransformAxis, ThemedColor>>;
 	/** Flip an arrow visually to -axis when its current translation value is negative. */
 	flipNegativeAxes?: boolean;
-	/** Attach arrows by tip at 80px with a stem ('tip', default) or directly by tail at origin ('tail'). */
-	arrowAnchor?: 'tip' | 'tail';
+	/** Attach arrows by tip at 80px with a stem ('tip', default), directly by tail flattened to camera ('tail'), or directly by tail in true 3D ('tail3d'). */
+	arrowAnchor?: 'tip' | 'tail' | 'tail3d';
 }
 
 export interface TransformGizmoCallbacks {
@@ -236,7 +238,7 @@ export function createTransformGizmo(
 
 	const anchorOutline = new Mesh(dotGeo, outlineMaterial);
 	const anchorDot = new Mesh(dotGeo, anchorMaterial);
-	anchorOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
+	anchorOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchorOutline;
 	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
 
 	function makeArrow(axis: TransformAxis): ArrowMeshes {
@@ -510,13 +512,14 @@ export function createTransformGizmo(
 		const enabledPlanes = state.translatePlanes ?? PLANES;
 		const enabledRotate = state.rotateAxes ?? AXES;
 		const axisLabels = state.axisLabels ?? ['X', 'Y', 'Z'];
-		const attachTail = state.arrowAnchor === 'tail';
+		const attachTail = state.arrowAnchor === 'tail' || state.arrowAnchor === 'tail3d';
+		const attachTail3D = state.arrowAnchor === 'tail3d';
 
-		// Anchor dot at pivot (omitted when arrow starts directly at the dragged point)
+		// Anchor dot at pivot (shown for 'tip' and 'tail3d', omitted for 2D 'tail')
 		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
-		anchorOutline.visible = !attachTail;
-		anchorDot.visible = !attachTail;
-		if (!attachTail) {
+		anchorOutline.visible = !attachTail || attachTail3D;
+		anchorDot.visible = !attachTail || attachTail3D;
+		if (anchorDot.visible) {
 			anchorOutline.position.copy(tempOrigin);
 			anchorOutline.scale.setScalar(anchorRad + outline);
 			anchorDot.position.copy(tempOrigin);
@@ -525,7 +528,7 @@ export function createTransformGizmo(
 
 		// Small arrows (fillet/chamfer proportions): either tip at 80px with stem, or tail directly at origin
 		const tipDist = tStyle.arrowTipDistancePx * wpp;
-		const totalLen = arrowStyle.edgeToolLengthPx * wpp;
+		const totalLen = (attachTail3D ? 44 : arrowStyle.edgeToolLengthPx) * wpp;
 		const coneLen = Math.min(arrowStyle.coneLengthPx * wpp, totalLen);
 		const shaftLen = Math.max(0, totalLen - coneLen);
 		const coneRad = arrowStyle.coneRadiusPx * wpp;
@@ -548,9 +551,11 @@ export function createTransformGizmo(
 				continue;
 			}
 			const idx = AXIS_INDEX[axis];
-			const visualAxis = attachTail || (singleTranslate && headOn)
-				? cameraFacingAxis(camera, tempOrigin, dir)
-				: dir;
+			const visualAxis = attachTail3D
+				? dir
+				: (state.arrowAnchor === 'tail') || (singleTranslate && headOn)
+					? cameraFacingAxis(camera, tempOrigin, dir)
+					: dir;
 			const visualDir = state.flipNegativeAxes && state.translation[idx] < 0
 				? visualAxis.clone().negate()
 				: visualAxis;
@@ -802,7 +807,8 @@ export function createTransformGizmo(
 			ring.group.style.display = '';
 
 			if (isExpanded && !pillShown) {
-				const angleLabel = `${axis.toUpperCase()} ${formatAngle(currentAngle)}`;
+				const rotateLabel = state.rotateLabels ? state.rotateLabels[AXIS_INDEX[axis]] : axis.toUpperCase();
+				const angleLabel = rotateLabel ? `${rotateLabel} ${formatAngle(currentAngle)}` : formatAngle(currentAngle);
 				let outX = handleScreen.x - originScreen.x;
 				let outY = handleScreen.y - originScreen.y;
 				const outLen = Math.hypot(outX, outY);
@@ -912,6 +918,7 @@ export function createTransformGizmo(
 			};
 		}
 		hovered3D = target;
+		hoveredRotate = undefined;
 		controls.enabled = false;
 		applyColors();
 		sync();
@@ -981,24 +988,68 @@ export function createTransformGizmo(
 		return Math.atan2(offset.dot(drag.vDir), offset.dot(drag.uDir)) * 180 / Math.PI;
 	}
 
+	function clientNdc(event: PointerEvent): Vector2 | undefined {
+		const rect = host.getBoundingClientRect();
+		if (!rect.width || !rect.height) return undefined;
+		return new Vector2(
+			(event.clientX - rect.left) / rect.width * 2 - 1,
+			1 - (event.clientY - rect.top) / rect.height * 2,
+		);
+	}
+
+	function arrowHitFromEvent(event: PointerEvent): TransformTarget | undefined {
+		const ndc = clientNdc(event);
+		if (!ndc) return undefined;
+		const hit = hitTarget(ndc);
+		return hit?.kind === 'axis' ? hit : undefined;
+	}
+
 	for (const axis of AXES) {
 		const ring = rings[axis];
-		const onEnter = () => {
+		const onHover = (event: PointerEvent) => {
 			if (drag3D || rotateDrag) return;
-			hoveredRotate = axis;
-			sync();
-			callbacks.requestRender();
+			const arrowHit = arrowHitFromEvent(event);
+			if (arrowHit) {
+				const hadRotate = hoveredRotate !== undefined;
+				hoveredRotate = undefined;
+				if (setHoveredTarget(arrowHit) || hadRotate) {
+					sync();
+					callbacks.requestRender();
+				}
+				return;
+			}
+			const arrowCleared = hovered3D?.kind === 'axis' ? setHoveredTarget(undefined) : false;
+			if (hoveredRotate !== axis || arrowCleared) {
+				hoveredRotate = axis;
+				sync();
+				callbacks.requestRender();
+			}
 		};
-		const onLeave = () => {
+		const onLeave = (event: PointerEvent) => {
 			if (rotateDrag) return;
+			let changed = false;
 			if (hoveredRotate === axis) {
 				hoveredRotate = undefined;
+				changed = true;
+			}
+			if (hovered3D?.kind === 'axis' && !arrowHitFromEvent(event)) {
+				changed = setHoveredTarget(undefined) || changed;
+			}
+			if (changed) {
 				sync();
 				callbacks.requestRender();
 			}
 		};
 		const onDown = (event: PointerEvent) => {
 			if (!state || !event.isPrimary || event.button !== 0 || drag3D || rotateDrag) return;
+			const ndc = clientNdc(event);
+			if (ndc && hitTarget(ndc)?.kind === 'axis' && beginDrag(event, ndc)) {
+				event.preventDefault();
+				event.stopPropagation();
+				controls.domElement?.setPointerCapture(event.pointerId);
+				callbacks.requestRender();
+				return;
+			}
 			event.preventDefault();
 			event.stopPropagation();
 			readBasis();
@@ -1086,7 +1137,8 @@ export function createTransformGizmo(
 		};
 
 		for (const el of [ring.handleHit, ring.trackHit]) {
-			el.addEventListener('pointerenter', onEnter);
+			el.addEventListener('pointerenter', onHover);
+			el.addEventListener('pointermove', onHover);
 			el.addEventListener('pointerleave', onLeave);
 			el.addEventListener('pointerdown', onDown);
 			el.addEventListener('pointermove', onMove);

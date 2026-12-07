@@ -74,7 +74,7 @@ export class ExtrusionController {
 		if (!this.workspace.view) return;
 		if (this.workspace.tool !== 'extrude' || !this.workspace.profileSelection.length || this.workspace.documents.isOpening) {
 			this.workspace.view.setExtrudeGizmo(undefined);
-			if (this.workspace.tool !== 'move' && this.workspace.tool !== 'construct') this.workspace.view.setTransformGizmo(undefined);
+			if (this.workspace.tool !== 'move' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section') this.workspace.view.setTransformGizmo(undefined);
 			return;
 		}
 		const basePlane = this.workspace.profileSelection[0].plane;

@@ -10,7 +10,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
-	| 'scaleToolController' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
+	| 'scaleToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
 	| 'sketchSession' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
@@ -41,7 +41,9 @@ export class WorkspaceRefreshController {
 	updateInspector(rebuildFeatures = true): void {
 		if (this.workspace.tool !== 'select' && this.previewHold) this.clearPreviewHold(false);
 		if (this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.construction.constructionEntry(this.workspace.construction.selectedConstructionId)) this.workspace.construction.selectedConstructionId = undefined;
+		if (this.workspace.sections.selectedSectionId !== undefined && !this.workspace.sections.sectionEntry(this.workspace.sections.selectedSectionId)) this.workspace.sections.selectedSectionId = undefined;
 		const constructing = this.workspace.tool === 'construct';
+		const sectioning = this.workspace.tool === 'section';
 		const combining = this.workspace.tool === 'combine';
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
@@ -52,9 +54,11 @@ export class WorkspaceRefreshController {
 		const scaling = this.workspace.tool === 'scale';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
 		if (!constructing) this.workspace.construction.constructionDraft = undefined;
+		if (!sectioning) this.workspace.sections.sectionDraft = undefined;
 		if (this.workspace.tool !== 'primitive') this.workspace.primitives.primitiveDraft = undefined;
 		this.workspace.combine.setActive(combining);
 		if (this.workspace.tool !== 'select' && !constructing) this.workspace.construction.selectedConstructionId = undefined;
+		if (this.workspace.tool !== 'select' && !sectioning) this.workspace.sections.selectedSectionId = undefined;
 		if (!removing) this.workspace.removeToolController.removeEdit = undefined;
 		if (!pickingSketchPlane) this.workspace.sketchPlaneEdit = undefined;
 
@@ -102,6 +106,8 @@ export class WorkspaceRefreshController {
 					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
 				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
 					available: available && (combining || (this.workspace.modelBuild.bodies.length >= 2 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
+					available: available && Boolean(this.workspace.view) },
 			],
 			shortcuts: [
 				...this.workspace.primitives.primitiveTools.map(({ control, isActive }) => ({
@@ -176,6 +182,8 @@ export class WorkspaceRefreshController {
 		this.workspace.featureValueControls.refresh();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
 		this.workspace.construction.refreshConstruction();
+		this.workspace.sections.syncForm();
+		this.workspace.sections.refreshSections();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
 		this.syncFeatureRollback();
 	}
@@ -190,6 +198,7 @@ export class WorkspaceRefreshController {
 		switch (this.workspace.tool) {
 			case 'primitive': return 'select';
 			case 'construct': return 'construction';
+			case 'section': return this.workspace.sections.sectionDraft?.pickingPlane ? 'sectionPlane' : 'section';
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';

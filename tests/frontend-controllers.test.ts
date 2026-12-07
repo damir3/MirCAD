@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Scene, Vector3 } from 'three';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
@@ -14,6 +14,9 @@ import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelW
 import { PatternGhosts } from '../frontend/src/patternGhosts';
 import { dimensionId } from '../frontend/src/primitives';
 import { emptyProject, FeatureChain, planDeletion, readProject } from '../frontend/src/project';
+import { adjustAnchorOffsetForAngles, computeSectionPlaneBounds, resolveSectionPlane, sectionClipPlane } from '../frontend/src/section';
+import { deriveSectionColors, extractSectionCutPerimeter } from '../frontend/src/sectionRenderer';
+import { getTheme } from '../vendor/svg-sketcher/src/theme/themeController';
 import { mircadIcons } from '../frontend/src/icons';
 import { SketchEditorClient, type SketchEditorEvent } from '../frontend/src/sketchEditorClient';
 import type { EditorEvent, EditorRequest, SketchState } from '../frontend/src/sketchProtocol';
@@ -664,4 +667,207 @@ test('point snapping includes arc and circle centers on bodies and sketches', ()
 	const bodySnaps = bodySnapPoints(mesh, [0], [0, 1], [[5, 6, 0], null]);
 	assert.equal(hasPoint(bodySnaps, [5, 6, 0]), true);
 	assert.equal(hasPoint(bodySnaps, [10, 20, 0]), true);
+});
+
+test('section analysis resolves plane transforms, bbox-adaptive bounds, expressions, persistence, and deletion', () => {
+	// 1. Datum plane with expressions, angles, distance, and flip
+	const xy = datumFrame({ axis: 'XY', offset: 0 });
+	const params = new Map([['cutDepth', 12], ['tilt', 30]]);
+	const resolvedDatum = resolveSectionPlane(
+		{
+			id: 10,
+			name: 'Section 1',
+			plane: { kind: 'datum', axis: 'XY' },
+			distance: 0,
+			angle1: 0,
+			angle2: 0,
+			flip: false,
+			showHatch: true,
+			showPlane: true,
+			expressions: { 'section-distance': 'cutDepth / 2', 'section-angle-1': 'tilt' },
+		},
+		xy,
+		undefined,
+		params,
+	);
+	assert.equal(resolvedDatum.distance, 6);
+	assert.equal(resolvedDatum.angle1, 30);
+	assert.equal(resolvedDatum.angle2, 0);
+	// Normal rotated 30 deg around +X: (0, -sin(30), cos(30))
+	assert.ok(Math.abs(resolvedDatum.normal[0]) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.normal[1] - (-0.5)) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.normal[2] - Math.cos(Math.PI / 6)) < 1e-6);
+	// Origin shifts along the rotated normal by distance=6
+	assert.ok(Math.abs(resolvedDatum.origin[0]) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.origin[1] - (-3)) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.origin[2] - 6 * Math.cos(Math.PI / 6)) < 1e-6);
+
+	// Rotating from (distance=10, angle1=0) -> angle1=45 with anchor adjustment keeps origin fixed at (0,0,10),
+	// AND then moving distance from 10 -> 15 moves origin strictly +5 along the 45° rotated normal!
+	const anchor = adjustAnchorOffsetForAngles('datum', xy, undefined, 10, 0, 0, 45, 0);
+	const rotatedInPlace = resolveSectionPlane(
+		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: 10, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
+		xy, undefined,
+	);
+	assert.ok(Math.hypot(rotatedInPlace.origin[0], rotatedInPlace.origin[1], rotatedInPlace.origin[2] - 10) < 1e-6);
+	const draggedAlongTilted = resolveSectionPlane(
+		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: 15, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
+		xy, undefined,
+	);
+	const moveDelta = new Vector3(...draggedAlongTilted.origin).sub(new Vector3(...rotatedInPlace.origin));
+	const expectedDelta = new Vector3(...rotatedInPlace.normal).multiplyScalar(5);
+	assert.ok(moveDelta.distanceTo(expectedDelta) < 1e-6);
+
+	const flipped = resolveSectionPlane(
+		{
+			id: 11,
+			name: 'Section Flipped',
+			plane: { kind: 'datum', axis: 'XY' },
+			distance: 6,
+			angle1: 30,
+			angle2: 0,
+			flip: true,
+			showHatch: false,
+			showPlane: true,
+		},
+		xy,
+		undefined,
+	);
+	assert.ok(Math.abs(flipped.cutNormal[1] + resolvedDatum.cutNormal[1]) < 1e-6);
+	assert.ok(Math.abs(flipped.cutNormal[2] + resolvedDatum.cutNormal[2]) < 1e-6);
+
+	// 2. Planar face orients inward so body stays visible at distance=0 and positive distance slices into body
+	const topFacePlane = { origin: [0, 0, 20] as [number, number, number], x_dir: [1, 0, 0] as [number, number, number], y_dir: [0, 1, 0] as [number, number, number] };
+	const resolvedFace = resolveSectionPlane(
+		{
+			id: 12,
+			name: 'Face Section',
+			plane: { kind: 'face', face: { feature: 1, role: 'top' } },
+			distance: 5,
+			angle1: 0,
+			angle2: 0,
+			flip: false,
+			showHatch: true,
+			showPlane: true,
+		},
+		topFacePlane,
+		[10, 15, 20],
+	);
+	assert.deepEqual(resolvedFace.pivot, [10, 15, 20]);
+	// Inward normal is (0, 0, -1), so distance=5 puts origin at z=15
+	assert.ok(Math.abs(resolvedFace.normal[2] - (-1)) < 1e-6);
+	assert.ok(Math.abs(resolvedFace.origin[2] - 15) < 1e-6);
+	const clip = sectionClipPlane(resolvedFace);
+	// Point inside body below cut (z=5) is kept (>= 0); point above cut (z=18) is clipped (< 0)
+	assert.ok(clip.distanceToPoint(new Vector3(10, 15, 5)) > 0);
+	assert.ok(clip.distanceToPoint(new Vector3(10, 15, 18)) < 0);
+
+	// 3. Plane bounds adapt to visible body bbox AND tilt to cover all 8 corners
+	const box = new Box3(new Vector3(-10, -20, 0), new Vector3(30, 40, 100));
+	const flatBounds = computeSectionPlaneBounds(
+		resolveSectionPlane({ id: 1, name: 'Flat', plane: { kind: 'datum', axis: 'XY' }, distance: 0, angle1: 0, angle2: 0, flip: false, showHatch: true, showPlane: true }, xy, undefined),
+		box,
+	);
+	const tilted = resolveSectionPlane(
+		{ id: 2, name: 'Tilted', plane: { kind: 'datum', axis: 'XY' }, distance: 0, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true },
+		xy,
+		undefined,
+	);
+	const tiltedBounds = computeSectionPlaneBounds(tilted, box);
+	// Tilting a tall box (z up to 100) by 45 deg increases projected V extent significantly
+	assert.ok(tiltedBounds.height > flatBounds.height);
+	// Verify every corner of the box projects inside [minU, maxU] x [minV, maxV]
+	const origin = new Vector3(...tilted.origin);
+	const xDir = new Vector3(...tilted.xDir);
+	const yDir = new Vector3(...tilted.yDir);
+	for (const x of [box.min.x, box.max.x]) {
+		for (const y of [box.min.y, box.max.y]) {
+			for (const z of [box.min.z, box.max.z]) {
+				const rel = new Vector3(x, y, z).sub(origin);
+				const u = rel.dot(xDir);
+				const v = rel.dot(yDir);
+				assert.ok(u >= tiltedBounds.minU && u <= tiltedBounds.maxU);
+				assert.ok(v >= tiltedBounds.minV && v <= tiltedBounds.maxV);
+			}
+		}
+	}
+
+	// 4. Material-dependent cross-section base colors with black hatch
+	const theme = getTheme();
+	const blueCut = deriveSectionColors({ color: '#3b82f6', opacity: 1, metalness: 0, roughness: 0.2 }, theme);
+	const darkCut = deriveSectionColors({ color: '#222428', opacity: 1, metalness: 0, roughness: 0.9 }, theme);
+	assert.ok(blueCut.base.b > blueCut.base.r);
+	assert.ok(darkCut.base.r < blueCut.base.b);
+	assert.equal(blueCut.hatch.getHex(), 0x000000);
+	assert.equal(darkCut.hatch.getHex(), 0x000000);
+
+	// 4b. Exact cut perimeter extraction (single plane & two simultaneous planes)
+	const cubeGeom = new BoxGeometry(10, 10, 10);
+	const zPlane = new Plane(new Vector3(0, 0, 1), 0); // z = 0 cuts cube in half -> 10x10 square (perimeter = 40)
+	const singlePerimeter = extractSectionCutPerimeter(cubeGeom, new Matrix4(), zPlane, []);
+	let totalLen = 0;
+	for (let i = 0; i < singlePerimeter.length; i += 6) {
+		totalLen += Math.hypot(
+			singlePerimeter[i + 3] - singlePerimeter[i],
+			singlePerimeter[i + 4] - singlePerimeter[i + 1],
+			singlePerimeter[i + 5] - singlePerimeter[i + 2],
+		);
+	}
+	assert.ok(Math.abs(totalLen - 40) < 1e-4, `Expected perimeter 40, got ${totalLen}`);
+
+	// Add a second perpendicular plane x = 0 keeping x >= 0 -> 5x10 rectangle on z = 0 (perimeter = 30, including crease along x = 0)
+	const xPlane = new Plane(new Vector3(1, 0, 0), 0);
+	const dualPerimeter = extractSectionCutPerimeter(cubeGeom, new Matrix4(), zPlane, [xPlane]);
+	let dualLen = 0;
+	for (let i = 0; i < dualPerimeter.length; i += 6) {
+		dualLen += Math.hypot(
+			dualPerimeter[i + 3] - dualPerimeter[i],
+			dualPerimeter[i + 4] - dualPerimeter[i + 1],
+			dualPerimeter[i + 5] - dualPerimeter[i + 2],
+		);
+	}
+	assert.ok(Math.abs(dualLen - 30) < 1e-4, `Expected dual-cut perimeter 30, got ${dualLen}`);
+	cubeGeom.dispose();
+
+	// 5. Project serialization & deletion planning with multiple sections
+	const project = {
+		...emptyProject(),
+		parameters: [{ name: 'offset', expression: '10' }],
+		construction: [
+			{ id: 2, name: 'Plane 1', mode: 'offsetPlane' as const, inputs: [{ kind: 'datum' as const, axis: 'XY' as const }], values: [5] },
+		],
+		sections: [
+			{
+				id: 3, name: 'Section 1', plane: { kind: 'datum' as const, axis: 'XY' as const },
+				distance: 10, angle1: 15, angle2: -10, flip: true, showHatch: true, showPlane: false,
+				expressions: { 'section-distance': 'offset' },
+			},
+			{
+				id: 4, name: 'Section 2', plane: { kind: 'construction' as const, id: 2 },
+				distance: 0, angle1: 0, angle2: 0, flip: false, showHatch: false, showPlane: true,
+			},
+		],
+		scene: {
+			bodies: { group: true, hidden: [] },
+			sketches: { group: true, hidden: [] },
+			sections: { group: true, hidden: [4] },
+			sketchVisibilityOverrides: [],
+		},
+	};
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.sections?.length, 2);
+	assert.equal(loaded.sections?.[0].expressions?.['section-distance'], 'offset');
+	assert.equal(loaded.sections?.[0].flip, true);
+	assert.equal(loaded.sections?.[0].showPlane, false);
+	assert.deepEqual(loaded.scene?.sections, { group: true, hidden: [4] });
+
+	// Direct deletion of Section 1 removes only Section 1
+	const delDirect = planDeletion(loaded, { kind: 'section', id: 3 }, new Map());
+	assert.deepEqual([...(delDirect?.sections ?? [])], [3]);
+	assert.equal(delDirect?.construction.size, 0);
+
+	// Deleting Plane 1 cascades to dependent Section 2
+	const delPlane = planDeletion(loaded, { kind: 'construction', id: 2 }, new Map());
+	assert.deepEqual([...(delPlane?.construction ?? [])], [2]);
+	assert.deepEqual([...(delPlane?.sections ?? [])], [4]);
 });

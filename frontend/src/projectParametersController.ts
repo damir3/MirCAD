@@ -2,6 +2,7 @@ import { ParametersDialog } from './parametersDialog';
 import { controlExpression, resolveFeature } from './featureParameters';
 import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type ProjectParameter } from './parameters';
 import type { SketchState } from './sketchProtocol';
+import { resolveSectionValues } from './section';
 import { resolvedRegion } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -78,6 +79,17 @@ export class ProjectParametersController {
 			const next = resolveFeature(feature, values);
 			const key = (result: typeof next) => JSON.stringify([result.error, { ...result.feature, expressions: undefined }]);
 			if (!feature.suppressed && key(previous) !== key(next)) needsRebuild = true;
+		}
+		for (const section of this.workspace.documents.project.sections ?? []) {
+			if (!section.expressions) continue;
+			section.expressions = Object.fromEntries(Object.entries(section.expressions)
+				.map(([field, expression]) => [field, renameExpression(expression, renames)]));
+			const resolved = resolveSectionValues(section, values);
+			if (!resolved.error) {
+				section.distance = resolved.distance;
+				section.angle1 = resolved.angle1;
+				section.angle2 = resolved.angle2;
+			}
 		}
 		if (renames.size) {
 			for (const field of Array.from(document.querySelectorAll<HTMLInputElement>('form input[data-numeric-step]'))) {

@@ -124,6 +124,14 @@
                 title="Construct Point" aria-label="Construct Point" aria-pressed="false" disabled></button>
             </div>
           </section>
+          <div class="toolbar-divider"></div>
+          <section class="toolbar-section">
+            <h2 class="toolbar-title">Analysis</h2>
+            <div class="toolbar-grid">
+              <button id="section-tool" class="tool-btn" type="button" data-icon="section"
+                title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
+            </div>
+          </section>
         </aside>
 
         <main class="cad-canvas-container" aria-label="Model">
@@ -153,6 +161,13 @@
                 <button id="construction-visibility" class="tree-eye" type="button" aria-label="Show construction" aria-pressed="true"></button>
               </div>
               <div id="construction-tree" class="tree-list"></div>
+            </section>
+            <section id="analysis-tree-section" class="tree-group" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Analysis</h2>
+                <button id="analysis-visibility" class="tree-eye" type="button" aria-label="Show analysis" aria-pressed="true"></button>
+              </div>
+              <div id="analysis-tree" class="tree-list"></div>
             </section>
             <section class="tree-group">
               <div class="tree-header">
@@ -200,6 +215,60 @@
               <button id="construction-rename" class="btn-header" type="button">Rename</button>
               <button id="construction-delete" class="btn-header" type="button">Delete</button>
             </div>
+            <form id="section-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="section"></span>
+                <span id="section-title">Section Analysis</span>
+              </h2>
+              <p id="section-hint" class="mircad-hint">Select an origin plane, construction plane or planar face.</p>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Plane</span>
+                <span class="mircad-profile-picker">
+                  <button id="section-plane-status" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select section face or plane" aria-pressed="true">Select</button>
+                  <button id="section-plane-clear" class="mircad-clear-btn" type="button"
+                    title="Clear plane" aria-label="Clear plane" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="section-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="section-distance" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="section-angle-1">Angle 1</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="section-angle-1" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="section-angle-2">Angle 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="section-angle-2" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="section-flip">
+                <span class="inspector-param-label">Flip</span>
+                <input id="section-flip" type="checkbox">
+              </label>
+              <label class="inspector-param-row" for="section-show-hatch">
+                <span class="inspector-param-label">Show Hatch</span>
+                <input id="section-show-hatch" type="checkbox" checked>
+              </label>
+              <label class="inspector-param-row" for="section-show-plane">
+                <span class="inspector-param-label">Show Plane</span>
+                <input id="section-show-plane" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="section-apply" class="btn-header primary" type="submit" disabled>Create</button>
+                <button id="section-cancel" class="btn-header" type="button">Cancel</button>
+              </div>
+              <p id="section-error" class="mircad-hint" role="status" hidden></p>
+            </form>
             <section id="body-material-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">
                 <span class="mircad-icon" data-icon="body"></span>

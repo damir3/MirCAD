@@ -444,7 +444,7 @@ export class MoveController {
 			window.clearTimeout(this.movePreviewTimer);
 			this.movePreviewTimer = undefined;
 			this.movePreviewWanted = this.movePreviewReady = undefined;
-			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'construct') this.workspace.view?.setTransformGizmo(undefined);
+			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section') this.workspace.view?.setTransformGizmo(undefined);
 			if (this.workspace.tool !== 'scale') {
 				if (!this.workspace.previewHold) this.workspace.view?.setMoveBodyPreview(undefined);
 				this.workspace.view?.setMovePointOverlay();

@@ -3,7 +3,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'sketchVisibilityOverrides' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'chooseSketch' | 'construction' | 'currentSketch' | 'defaultBodyName' | 'defaultFeatureName'
-	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'show'
+	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'sections' | 'show'
 	| 'sidebarTreePane' | 'sketchSession' | 'timeline' | 'updateHistoryButtons' | 'visibility'
 >;
 
@@ -15,6 +15,16 @@ export class ProjectCommands {
 		if (this.workspace.documents.isOpening) return;
 		const next = rawName.trim().slice(0, 120).trimEnd();
 		if (!next) return;
+		if (target.kind === 'section') {
+			const item = this.workspace.sections.sectionEntry(target.id);
+			if (!item || next === item.name) return;
+			const before = this.workspace.checkpoint();
+			item.name = next;
+			this.workspace.history.record(before);
+			this.workspace.sections.refreshSections();
+			this.workspace.updateHistoryButtons();
+			return;
+		}
 		if (target.kind === 'construction') {
 			const item = this.workspace.construction.constructionEntry(target.id);
 			if (!item || next === item.name) return;
@@ -80,6 +90,13 @@ export class ProjectCommands {
 		this.workspace.timeline.normalizeTimelineMarker();
 		this.workspace.documents.project.construction = this.workspace.documents.project.construction.filter(entry => !deletion.construction.has(entry.id));
 		for (const id of deletion.construction) this.workspace.visibility.construction.hidden.delete(id);
+		if (this.workspace.documents.project.sections) {
+			this.workspace.documents.project.sections = this.workspace.documents.project.sections.filter(entry => !deletion.sections.has(entry.id));
+		}
+		for (const id of deletion.sections) {
+			this.workspace.visibility.sections.hidden.delete(id);
+			if (this.workspace.sections.selectedSectionId === id) this.workspace.sections.selectedSectionId = undefined;
+		}
 		for (const id of deletion.sketches) {
 			this.workspace.sketchSession.states.delete(id);
 			this.workspace.modelBuild.removePlacement(id);

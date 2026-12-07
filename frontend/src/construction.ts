@@ -394,7 +394,7 @@ function readFace(value: unknown): FaceKey {
 	return { feature: readId(face.feature), role: face.role };
 }
 
-function readPlaneInput(value: unknown): PlaneInput {
+export function readPlaneInput(value: unknown): PlaneInput {
 	const input = readObject(value);
 	if (input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
 	if (input.kind === 'sketch') {

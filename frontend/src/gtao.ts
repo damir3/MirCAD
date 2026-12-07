@@ -16,11 +16,13 @@ import {
 	Object3D,
 	OrthographicCamera,
 	PerspectiveCamera,
+	Plane,
 	RawShaderMaterial,
 	RGBAFormat,
 	Scene,
 	UnsignedByteType,
 	Vector2,
+	Vector4,
 	WebGLRenderer,
 	WebGLRenderTarget,
 } from 'three';
@@ -45,6 +47,8 @@ void main() {
 }
 `;
 
+const MAX_GTAO_CLIP_PLANES = 16;
+
 // Single RGBA32F G-buffer: rgb = view-space unit normal, a = linear view-space Z (< 0 for solids, 0 for sky).
 const GBUFFER_VERTEX_SHADER = /* glsl */ `
 precision highp float;
@@ -52,14 +56,18 @@ precision highp float;
 in vec3 position;
 in vec3 normal;
 
+uniform mat4 modelMatrix;
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 uniform mat3 normalMatrix;
 
+out vec3 vWorldPos;
 out vec3 vViewNormal;
 out float vViewZ;
 
 void main() {
+	vec4 worldPos = modelMatrix * vec4( position, 1.0 );
+	vWorldPos = worldPos.xyz;
 	vec4 viewPos = modelViewMatrix * vec4( position, 1.0 );
 	vViewZ = viewPos.z;
 	vViewNormal = normalMatrix * normal;
@@ -70,11 +78,19 @@ void main() {
 const GBUFFER_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
+uniform int uClipPlaneCount;
+uniform vec4 uClipPlanes[${MAX_GTAO_CLIP_PLANES}];
+
+in vec3 vWorldPos;
 in vec3 vViewNormal;
 in float vViewZ;
 out vec4 fragColor;
 
 void main() {
+	for ( int i = 0; i < ${MAX_GTAO_CLIP_PLANES}; i++ ) {
+		if ( i >= uClipPlaneCount ) break;
+		if ( dot( uClipPlanes[i].xyz, vWorldPos ) + uClipPlanes[i].w < 0.0 ) discard;
+	}
 	float lenSq = dot( vViewNormal, vViewNormal );
 	vec3 n = lenSq > 1e-10 ? vViewNormal * inversesqrt( lenSq ) : vec3( 0.0, 0.0, 1.0 );
 	if ( !gl_FrontFacing ) n = -n;
@@ -459,6 +475,10 @@ export class GtaoPipeline {
 			glslVersion: GLSL3,
 			vertexShader: GBUFFER_VERTEX_SHADER,
 			fragmentShader: GBUFFER_FRAGMENT_SHADER,
+			uniforms: {
+				uClipPlaneCount: { value: 0 },
+				uClipPlanes: { value: Array.from({ length: MAX_GTAO_CLIP_PLANES }, () => new Vector4()) },
+			},
 			side: DoubleSide,
 			blending: NoBlending,
 		});
@@ -518,6 +538,16 @@ export class GtaoPipeline {
 	setEnabled(value: boolean): void {
 		this.enabled = value;
 		if (!value) this.disableForFrame();
+	}
+
+	setClippingPlanes(planes: readonly Plane[]): void {
+		const count = Math.min(planes.length, MAX_GTAO_CLIP_PLANES);
+		this.gbufferMaterial.uniforms.uClipPlaneCount.value = count;
+		const uniformPlanes = this.gbufferMaterial.uniforms.uClipPlanes.value as Vector4[];
+		for (let i = 0; i < count; i++) {
+			const plane = planes[i];
+			uniformPlanes[i].set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+		}
 	}
 
 	private disableForFrame(): void {

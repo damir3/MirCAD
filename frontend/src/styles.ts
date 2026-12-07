@@ -245,6 +245,25 @@ export const VIEWPORT_STYLES = {
 		},
 	},
 
+	sectionPlane: {
+		fill: { light: '#f59e0b', dark: '#fbbf24' },
+		border: { light: '#d97706', dark: '#fcd34d' },
+		selectedFill: { light: '#ea580c', dark: '#fb923c' },
+		selectedBorder: { light: '#c2410c', dark: '#fdba74' },
+		fillOpacity: { light: 0.11, dark: 0.14 },
+		selectedFillOpacity: { light: 0.18, dark: 0.22 },
+		borderOpacity: 0.85,
+		selectedBorderOpacity: 1,
+	},
+
+	sectionHatch: {
+		color: { light: '#000000', dark: '#ffffff' },
+		lineWidthPx: 0.5,
+		gapPx: 6,
+		perimeterColor: { light: '#000000', dark: '#ffffff' },
+		perimeterWidthPx: 1,
+	},
+
 	renderOrder: {
 		faceOverlay: 1,
 		bodyEdges: 2,
@@ -261,9 +280,10 @@ export const VIEWPORT_STYLES = {
 		hoverEdges: 13,
 		gizmoPlane: 78,
 		gizmoOutline: 79,
-		gizmoAnchor: 80,
 		gizmoShaft: 81,
 		gizmoCone: 82,
+		gizmoAnchorOutline: 83,
+		gizmoAnchor: 84,
 	},
 
 	previews: {

@@ -14,6 +14,7 @@ export class SceneVisibilityController {
 		bodies: { group: true, hidden: new Set<number>() },
 		sketches: { group: true, hidden: new Set<number>() },
 		construction: { group: true, hidden: new Set<number>() },
+		sections: { group: true, hidden: new Set<number>() },
 	};
 	private appliedExtrusionSketches: Map<number, Set<number>> | undefined = new Map();
 
@@ -61,7 +62,7 @@ export class SceneVisibilityController {
 	}
 
 	resetVisibility(scene?: ProjectScene): void {
-		for (const kind of ['bodies', 'sketches', 'construction'] as const) {
+		for (const kind of ['bodies', 'sketches', 'construction', 'sections'] as const) {
 			const saved = kind === 'construction' ? undefined : scene?.[kind];
 			this.visibility[kind].group = saved?.group ?? true;
 			this.visibility[kind].hidden = new Set(saved?.hidden);

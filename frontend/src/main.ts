@@ -20,6 +20,7 @@ import { LoftController } from './loftController';
 import { PrimitiveController } from './primitiveController';
 import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
+import { SectionController } from './sectionController';
 import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
 import { EdgeToolController } from './edgeToolController';
@@ -141,6 +142,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		camera: view?.captureCamera(),
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: [...sceneVisibility.visibility.bodies.hidden] },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
+		sections: { group: sceneVisibility.visibility.sections.group, hidden: [...sceneVisibility.visibility.sections.hidden] },
 		sketchVisibilityOverrides: [...sceneVisibility.sketchVisibilityOverrides],
 		timelineMarkerAfterId: timeline.timelineMarkerAfterId,
 	}),
@@ -217,7 +219,10 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		clearPreview: (...args) => workspaceRefresh.clearPreviewHold(...args),
 		syncSketchVisibility: (...args) => sceneVisibility.syncExtrudedSketchVisibility(...args),
 		refresh: (...args) => workspaceRefresh.updateInspector(...args),
-		refreshConstruction: () => construction.refreshConstruction(),
+		refreshConstruction: () => {
+			construction.refreshConstruction();
+			sections.refreshSections();
+		},
 		downloadStep: contents => download(contents, 'part.step', 'model/step'),
 	},
 );
@@ -304,7 +309,7 @@ function restoreFeatureExpressions(feature: Feature | undefined): void {
 const sketchFeatureIndex = (id: number | undefined) => findSketchFeatureIndex(documents.project, id);
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : documents.project.features.findIndex(feature => feature.id === id);
 
-const newId = () => Math.max(0, ...documents.project.sketches.map(sketch => sketch.id), ...documents.project.features.map(feature => feature.id), ...documents.project.construction.map(item => item.id)) + 1;
+const newId = () => Math.max(0, ...documents.project.sketches.map(sketch => sketch.id), ...documents.project.features.map(feature => feature.id), ...documents.project.construction.map(item => item.id), ...(documents.project.sections ?? []).map(item => item.id)) + 1;
 const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.project, id, documents.parameterValues);
 const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues);
 
@@ -371,6 +376,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 		case 'primitive': primitives.dragPoint(translation); break;
 		case 'extrude': extrusion.handleExtrudeDistance(1, translation[2]); break;
 		case 'construct': construction.dragPlacement(translation); break;
+		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
 		case 'move': moveToolController.dragTransform(translation, rotation, commit); break;
 	}
 }
@@ -447,6 +453,7 @@ const workspace: WorkspaceBindings = {
 	get modelWorker() { return modelWorker; },
 	get moveToolController() { return moveToolController; },
 	get scaleToolController() { return scaleToolController; },
+	get sections() { return sections; },
 	get newId() { return newId; },
 	get newSketch() { return newSketch; },
 	get newSketchSettings() { return newSketchSettings; },
@@ -576,6 +583,7 @@ const lofting: LoftController = new LoftController(workspace);
 const primitives: PrimitiveController = new PrimitiveController(workspace);
 const sweeping: SweepController = new SweepController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
+const sections: SectionController = new SectionController(workspace);
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
 const featureValueControls = createFeatureValueControls(
@@ -631,6 +639,7 @@ try {
 		draftToolController.handleDraftAngle.bind(draftToolController),
 		target => {
 			if (selection.tool === 'mirror') mirrorToolController.pickMirrorPlane(target);
+			else if (selection.tool === 'section') sections.pickPlane(target);
 			else draftToolController.pickDraftNeutral(target);
 		},
 		handleTransformChange,
@@ -853,6 +862,7 @@ bindWorkspaceKeyboard({
 	]),
 	escapeBeforeEditing: {
 		construct: () => construction.cancelConstruction(),
+		section: () => sections.cancelSection(),
 		primitive: () => primitives.cancelPrimitive(),
 		combine: () => combine.cancel(),
 	},
@@ -872,6 +882,7 @@ bindWorkspaceKeyboard({
 	},
 	apply: {
 		construct: { available: () => !construction.constructionApply.disabled, run: () => construction.applyConstruction() },
+		section: { available: () => !sections.sectionApply.disabled, run: () => sections.applySection() },
 		fillet: { available: () => !edgeTools.fillet.disabled, run: () => edgeTools.applyFillet() },
 		chamfer: { available: () => !edgeTools.chamfer.disabled, run: () => edgeTools.applyChamfer() },
 		pull: { available: () => !pullToolController.pullButton.disabled, run: () => pullToolController.applyPull() },

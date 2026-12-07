@@ -287,10 +287,10 @@ export class ConstructionController {
 					axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
 					arrowAnchor: 'tail',
 				});
-			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern') {
+			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
 				this.workspace.view?.setTransformGizmo(undefined);
 			}
-		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern') {
+		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
 			this.workspace.view?.setTransformGizmo(undefined);
 		}
 	}

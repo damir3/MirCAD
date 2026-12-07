@@ -9,12 +9,12 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'shellToolController' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'sections' | 'shellToolController' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -50,6 +50,25 @@ export class ModelSelectionController {
 	}
 
 	selectTreeTarget(target: ProjectItem): void {
+		if (this.tool === 'section' && this.workspace.sections.sectionDraft?.pickingPlane && target.kind === 'construction') {
+			this.workspace.sections.pickPlane({ kind: 'construction', id: target.id });
+			return;
+		}
+		if (target.kind === 'section') {
+			const entry = this.workspace.sections.sectionEntry(target.id);
+			if (!entry) return;
+			this.workspace.profiles.profileRequestSeq++;
+			this.tool = 'select';
+			this.selectedFeatureId = undefined;
+			this.currentUnion = undefined;
+			this.currentId = undefined;
+			this.sceneSelection = [];
+			this.selectedEdges = [];
+			this.workspace.construction.selectedConstructionId = undefined;
+			this.workspace.sections.selectedSectionId = entry.id;
+			this.workspace.updateInspector(false);
+			return;
+		}
 		if (this.tool === 'draft' && this.workspace.draftToolController.draftEdit?.pickingPlane && target.kind === 'construction') {
 			this.workspace.draftToolController.pickDraftNeutral({ kind: 'construction', id: target.id });
 			return;
@@ -174,6 +193,7 @@ export class ModelSelectionController {
 			}
 			this.workspace.profiles.profileRequestSeq++;
 			this.tool = 'select';
+			this.workspace.sections.selectedSectionId = undefined;
 			this.workspace.construction.selectConstruction(entry.id);
 			// Keep the button attached so the browser can dispatch a double click on it.
 			this.workspace.updateInspector(false);
@@ -184,6 +204,7 @@ export class ModelSelectionController {
 			return;
 		}
 		this.workspace.construction.selectedConstructionId = undefined;
+		this.workspace.sections.selectedSectionId = undefined;
 		if (target.kind === 'body') {
 			this.tool = 'select';
 			this.selectScenePicks([{ body: target.id }]);
@@ -224,6 +245,7 @@ export class ModelSelectionController {
 		this.workspace.profiles.profileSelection = [];
 		this.tool = 'select';
 		this.workspace.construction.selectedConstructionId = undefined;
+		this.workspace.sections.selectedSectionId = undefined;
 		// Keep the button attached so the browser can dispatch a double click on it.
 		this.workspace.updateInspector(false);
 	}
@@ -236,6 +258,7 @@ export class ModelSelectionController {
 		if (this.tool !== 'select') return;
 		this.workspace.bodyMaterials.commitMaterialHistory();
 		this.workspace.construction.selectedConstructionId = undefined;
+		this.workspace.sections.selectedSectionId = undefined;
 		if (!keepEdges) this.selectedEdges = [];
 		this.sceneSelection = next;
 		this.selectedRegions = undefined;
@@ -334,6 +357,7 @@ export class ModelSelectionController {
 
 	chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string, rebuildTree = true): void {
 		this.workspace.construction.selectedConstructionId = undefined;
+		this.workspace.sections.selectedSectionId = undefined;
 		this.workspace.profiles.profileRequestSeq++;
 		this.selectedEdges = [];
 		this.currentId = id;
