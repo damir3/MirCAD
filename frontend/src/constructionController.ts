@@ -122,6 +122,7 @@ export class ConstructionController {
 			case 'edgePoint': return 'Edge point';
 			case 'facePoint':
 			case 'faceCenter': return 'Face point';
+			case 'faceAxisCenter': return 'Surface center';
 			case 'position': return 'Point';
 		}
 	}
@@ -140,7 +141,7 @@ export class ConstructionController {
 			...(primitiveProfile.support ? [{ kind: 'face' as const, face: primitiveProfile.support }]
 				: primitiveProfile.plane && 'axis' in primitiveProfile.plane ? [{ kind: 'datum' as const, axis: primitiveProfile.plane.axis }] : []),
 			...(placementPoint ? [{ kind: 'position' as const, point: placementPoint, normal: [0, 0, 1] as Point3 }] : []),
-		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints')
+		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints' || draft.mode === 'twoPoints' || draft.mode === 'perpendicularFace')
 			? draft.inputs : [];
 		const references: ConstructionSelection | undefined = selected.length
 			? { datums: [], axes: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
@@ -173,7 +174,8 @@ export class ConstructionController {
 				case 'sketchPoint':
 				case 'edgePoint':
 				case 'facePoint':
-				case 'faceCenter': {
+				case 'faceCenter':
+				case 'faceAxisCenter': {
 					const point = resolver.resolvePoint(input)?.point.toArray();
 					if (point) references.points.push(point);
 					break;

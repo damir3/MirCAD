@@ -184,9 +184,10 @@ export const VIEWPORT_STYLES = {
 			gapSize: 0.8,
 		},
 		points: {
-			size: 4,
-			highlightedSize: 6,
-			opacity: 0.85,
+			size: 10,
+			highlightedSize: 12,
+			opacity: 1,
+			strokeColor: (t: Theme) => t.ui['bg-surface'],
 		},
 	},
 

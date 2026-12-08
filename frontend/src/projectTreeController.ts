@@ -4,6 +4,7 @@ import type { VisibilityGroup } from './visibility';
 import { defaultPlane } from './modelInputs';
 import { constructionModes, type ConstructionKind } from './construction';
 import { resolveFeature } from './featureParameters';
+import { holeDiameter } from './holeParameters';
 import { mircadIcons } from './icons';
 import { planDeletion, revolutionAngles } from './project';
 import type { Feature } from './project';
@@ -15,7 +16,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'bodyMaterials' | 'bodyName' | 'chooseSketch' | 'combine' | 'confirmDialog'
 	| 'construction' | 'currentId' | 'currentUnion' | 'deleteProjectItems' | 'documents' | 'draftToolController'
-	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName'
+	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName' | 'holeToolController'
 	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'pathPatternToolController' | 'patternToolController' | 'primitives' | 'pullToolController'
 	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
@@ -126,7 +127,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'section' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
+		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'section' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -911,7 +912,7 @@ export class ProjectTreeController {
 			const selected = this.featureSelected(saved);
 			const blocked = this.workspace.modelBuild.blockedFeatures.get(feature.id)
 				?? (this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id)
-					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'split_body' ? this.workspace.splitBodyToolController.missingTool : feature.kind === 'rectangular_pattern' ? this.workspace.patternToolController.missingPatternReference : feature.kind === 'circular_pattern' ? this.workspace.circularPatternToolController.missingReference : feature.kind === 'path_pattern' ? this.workspace.pathPatternToolController.missingReference : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
+					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'hole' ? this.workspace.holeToolController.missingReference : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'split_body' ? this.workspace.splitBodyToolController.missingTool : feature.kind === 'rectangular_pattern' ? this.workspace.patternToolController.missingPatternReference : feature.kind === 'circular_pattern' ? this.workspace.circularPatternToolController.missingReference : feature.kind === 'path_pattern' ? this.workspace.pathPatternToolController.missingReference : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
 					: undefined);
 			const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
 			let entry: { item: HTMLDivElement; main: HTMLButtonElement };
@@ -982,6 +983,12 @@ export class ProjectTreeController {
 				const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
 					+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
 				entry = this.treeItem(label, 'shell', selected, status ?? `${this.workspace.number.format(thickness)} mm`);
+				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
+			} else if (feature.kind === 'hole') {
+				const { tapType, size, pitch } = feature.settings;
+				const diameter = this.workspace.number.format(holeDiameter(feature.settings));
+				const detail = tapType === 'tapped' ? `M${size} × ${pitch}` : `Ø${diameter} mm`;
+				entry = this.treeItem(label, 'hole', selected, status ?? detail);
 				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
 			} else if (feature.kind === 'pull') {
 				entry = this.treeItem(label, 'pull', selected, status ?? `${this.workspace.number.format(feature.distance)} mm`);

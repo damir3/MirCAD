@@ -29,6 +29,7 @@ use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer
 use crate::draft::DraftFrame;
 use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
+use crate::hole::{self, HolePosition, HoleStep, MISSING_HOLE_REFERENCE};
 use crate::mirror::{self as mirror_tool, MirrorPlane, MirrorStep, mirror_body_geometry};
 #[cfg(test)]
 use crate::mirror::MirrorOperation;
@@ -445,6 +446,7 @@ pub enum Step {
     Chamfer(ChamferStep),
     Pull(PullStep),
     Shell(ShellStep),
+    Hole(HoleStep),
     Draft(DraftStep),
     Move(MoveStep),
     Scale(ScaleStep),
@@ -479,6 +481,7 @@ impl Step {
             Self::Chamfer(step) => step.id,
             Self::Pull(step) => step.id,
             Self::Shell(step) => step.id,
+            Self::Hole(step) => step.id,
             Self::Draft(step) => step.id,
             Self::Move(step) => step.id,
             Self::Scale(step) => step.id,
@@ -2059,6 +2062,14 @@ impl Part {
                 }
                 Err(error) => return Err(error),
             },
+            Step::Hole(step) => match self.hole(&step) {
+                Ok(body) => body,
+                Err(error) if error == MISSING_HOLE_REFERENCE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
             Step::Draft(step) => match self.draft_input(&step) {
                 Ok(input) => Self::draft_body(input, &step)?.0,
                 Err(error) if error == MISSING_DRAFT_FACE => {
@@ -2246,6 +2257,127 @@ impl Part {
             self.bodies.push(body);
         }
         Ok(())
+    }
+
+    pub(crate) fn hole(&self, step: &HoleStep) -> Result<ModelBody, String> {
+        let source = self.body(step.target)?;
+        let face_index = source
+            .face_keys()
+            .iter()
+            .position(|key| key.as_ref() == Some(&step.face))
+            .ok_or(MISSING_HOLE_REFERENCE)?;
+        let face = source.faces[face_index]
+            .clone()
+            .or_else(|| source.face_axes[face_index].as_ref()?.planar_face())
+            .ok_or(MISSING_HOLE_REFERENCE)?;
+        let frame = face.frame;
+        let world = |uv: Vec2| frame.origin + frame.x * uv.x + frame.y * uv.y;
+        let local = |point: Vec3| {
+            Vec2::new(
+                dot(point - frame.origin, frame.x),
+                dot(point - frame.origin, frame.y),
+            )
+        };
+        let base = &source.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read Hole input"))?;
+        let centers = match &step.position {
+            HolePosition::Face {
+                center,
+                references,
+                anchor,
+            } => {
+                let keys = source.edge_keys(&record);
+                let lines = references
+                    .iter()
+                    .map(|reference| {
+                        let index = keys
+                            .iter()
+                            .position(|key| key.as_ref() == Some(&reference.edge))
+                            .ok_or(MISSING_HOLE_REFERENCE)?;
+                        let edge = &record.edges[index];
+                        if !edge
+                            .uses
+                            .iter()
+                            .any(|usage| usage.face as usize == face_index)
+                        {
+                            return Err(MISSING_HOLE_REFERENCE);
+                        }
+                        let [a, b] =
+                            straight_edge_points(&record, edge).ok_or(MISSING_HOLE_REFERENCE)?;
+                        let a = local(a);
+                        let b = local(b);
+                        let len = (b.x - a.x).hypot(b.y - a.y);
+                        if len <= 1e-8
+                            || !reference.distance.is_finite()
+                            || reference.distance < 0.0
+                            || !reference.normal.x.is_finite()
+                            || !reference.normal.y.is_finite()
+                        {
+                            return Err("Invalid Hole reference distance or direction.");
+                        }
+                        let mut normal = Vec2::new((a.y - b.y) / len, (b.x - a.x) / len);
+                        if normal.x * reference.normal.x + normal.y * reference.normal.y < 0.0 {
+                            normal = normal * -1.0;
+                        }
+                        Ok((normal, a.x * normal.x + a.y * normal.y + reference.distance))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let center = anchor.map_or(*center, local);
+                vec![(
+                    "center",
+                    world(hole::reference_center(center, &lines)?),
+                    anchor.is_some(),
+                )]
+            }
+            HolePosition::Points { sites } => sites
+                .iter()
+                .map(|site| (site.key.as_str(), world(local(site.point)), true))
+                .collect(),
+        };
+        let mut seen = HashSet::new();
+        if centers.is_empty()
+            || centers
+                .iter()
+                .any(|(key, point, _)| key.is_empty() || !point.is_finite() || !seen.insert(*key))
+        {
+            return Err("Select distinct points on the Hole entry face.".into());
+        }
+        let (min, max) = base.bounds().map_err(at("Measure Hole target"))?;
+        let lead = (record.tolerance * 32.0).max(1e-4);
+        let mut tools = Vec::with_capacity(centers.len());
+        let mut profiles = Vec::with_capacity(centers.len());
+        for (key, point, snapped) in centers {
+            if profiles
+                .iter()
+                .any(|(_, other, _, _)| magnitude(point - *other) <= record.tolerance.max(1e-7))
+            {
+                return Err(
+                    "Two Hole centers coincide. Select a distinct point for each hole.".into(),
+                );
+            }
+            let (entry, axis) = hole_entry(base, &order, face_index, frame, point, step, snapped)?;
+            let corner = Vec3::new(
+                if axis.x >= 0.0 { max[0] } else { min[0] },
+                if axis.y >= 0.0 { max[1] } else { min[1] },
+                if axis.z >= 0.0 { max[2] } else { min[2] },
+            );
+            let profile = step.profile(dot(axis, corner - point) + lead, lead)?;
+            if step.thread_depth.is_some() || !matches!(step.seat, hole::HoleSeat::Simple) {
+                let probe = lead / 4.0;
+                let exit = base
+                    .fire_ray(&order, (entry + axis * probe).into(), axis.into())
+                    .map_err(at("Measure Hole material depth"))?;
+                let available = exit.map_or(0.0, |hit| probe + hit.distance);
+                step.check_material_depth(&profile, available, record.tolerance.max(1e-7))?;
+            }
+            tools.push(hole::cutter(&profile, point, frame.x, axis)?);
+            profiles.push((key, point, axis, profile));
+        }
+        let tool = union_all(tools).map_err(at("Combine Hole cutters"))?;
+        let mut result =
+            self.finish_feature(step.id, Operation::Cut, Some(step.target), tool, &[])?;
+        result.name_hole_faces(step.id, frame, &profiles)?;
+        Ok(result)
     }
 
     pub(crate) fn split_body(&self, step: &SplitBodyStep) -> Result<SplitBodyResult, String> {
@@ -2746,6 +2878,7 @@ impl Part {
                             role: format!("revolve:{role}"),
                             radii: [r0, r1],
                             span: [h0, h1],
+                            tapered: None,
                         });
                     }
                 }
@@ -3064,10 +3197,48 @@ impl Part {
     }
 }
 
+fn hole_entry(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    face: usize,
+    frame: Plane,
+    center: Vec3,
+    step: &HoleStep,
+    snapped: bool,
+) -> Result<(Vec3, Vec3), String> {
+    let normal = |point: Vec3| {
+        body.face_normal_at_point(order, face, point.into())
+            .map_err(at("Find Hole entry normal"))
+    };
+    if let Some(normal) = normal(center)? {
+        return Ok((center, Vec3::from(normal.value) * -1.0));
+    }
+    if snapped {
+        // A snap at the center of a round opening can still cut the surrounding entry face.
+        let diameter = match step.seat {
+            hole::HoleSeat::Simple => step.diameter,
+            hole::HoleSeat::Counterbore { diameter, .. }
+            | hole::HoleSeat::Countersink { diameter, .. } => diameter,
+        };
+        for fraction in [0.96, 0.72, 0.4] {
+            for i in 0..16 {
+                let angle = std::f64::consts::TAU * f64::from(i) / 16.0;
+                let radial = frame.x * angle.cos() + frame.y * angle.sin();
+                let point = center + radial * (diameter * fraction / 2.0);
+                if let Some(normal) = normal(point)? {
+                    return Ok((point, Vec3::from(normal.value) * -1.0));
+                }
+            }
+        }
+    }
+    Err("The Hole must enter material on the selected face.".into())
+}
+
 struct RevolvedSide {
     role: String,
     radii: [f64; 2],
     span: [f64; 2],
+    tapered: Option<bool>,
 }
 
 fn merge_half_revolution_caps(body: Body, plane: Plane) -> Result<Body, String> {
@@ -3692,6 +3863,96 @@ impl ModelBody {
         chamfer_edge_frame(&record, &indices, focus_pos).map(Some)
     }
 
+    fn name_hole_faces(
+        &mut self,
+        feature: u32,
+        frame: Plane,
+        profiles: &[(&str, Vec3, Vec3, Vec<(Vec2, &str)>)],
+    ) -> Result<(), String> {
+        let (record, order) = self.solid.body.to_record().map_err(at("Read Hole faces"))?;
+        let tolerance = record.tolerance.max(1e-5);
+        for (site, center, axis, profile) in profiles {
+            let mut sides = Vec::new();
+            let mut levels = Vec::new();
+            for segment in profile.windows(2).skip(1) {
+                let [(a, kind), (b, _)] = segment else {
+                    continue;
+                };
+                let role = format!("hole:{site}:{kind}");
+                if a.y == b.y {
+                    if a.y > 0.0 {
+                        levels.push((a.y, role));
+                    }
+                } else {
+                    sides.push(RevolvedSide {
+                        role,
+                        radii: [a.x, b.x],
+                        span: [a.y, b.y],
+                        tapered: Some((a.x - b.x).abs() > tolerance),
+                    });
+                }
+            }
+            self.name_revolution_faces_in_record(&record, feature, *center, *axis, &sides, &[]);
+            for (index, face) in record.faces.iter().enumerate() {
+                let Some(entry) = self.face_axes[index]
+                    .as_ref()
+                    .filter(|entry| entry.key.feature == feature && entry.planar)
+                else {
+                    continue;
+                };
+                if !face
+                    .loops
+                    .iter()
+                    .filter_map(|ring| match ring {
+                        Loop::Edges { edges } => Some(edges),
+                        _ => None,
+                    })
+                    .flatten()
+                    .any(|link| match &record.edges[link.edge as usize].curve {
+                        Curve::Circle { frame, .. } => {
+                            magnitude(cross(*axis, Vec3::from(frame.origin) - *center)) <= tolerance
+                        }
+                        _ => false,
+                    })
+                {
+                    continue;
+                }
+                let Some((level, role)) = levels.iter().find(|(level, _)| {
+                    (dot(*axis, entry.origin - *center) - level).abs() <= tolerance
+                }) else {
+                    continue;
+                };
+                let key = FaceKey {
+                    feature,
+                    role: role.clone(),
+                };
+                let named = oriented_face(
+                    &self.solid.body,
+                    &order,
+                    index,
+                    key,
+                    Plane {
+                        origin: *center + *axis * *level,
+                        ..frame
+                    },
+                )?;
+                if let Some(named) = named {
+                    self.face_axes[index] = Some(FaceAxis::from(&named));
+                    self.faces[index] = Some(named);
+                }
+            }
+        }
+        for (axis, named) in self.face_axes.iter_mut().zip(&self.edge_faces) {
+            if let (Some(axis), Some(key)) = (axis, named) {
+                if key.feature == feature {
+                    axis.key = key.clone();
+                }
+            }
+        }
+        populate_axis_boundaries(&record, &mut self.face_axes);
+        Ok(())
+    }
+
     fn name_revolution_faces(
         &mut self,
         feature: u32,
@@ -3708,6 +3969,19 @@ impl ModelBody {
             .body
             .to_record()
             .map_err(at("Read revolved edges"))?;
+        self.name_revolution_faces_in_record(&record, feature, origin, axis, sides, radial_faces);
+        Ok(())
+    }
+
+    fn name_revolution_faces_in_record(
+        &mut self,
+        record: &Brep,
+        feature: u32,
+        origin: Vec3,
+        axis: Vec3,
+        sides: &[RevolvedSide],
+        radial_faces: &[(String, Plane)],
+    ) {
         let tolerance = record.tolerance.max(1e-5);
         for (index, face) in record.faces.iter().enumerate() {
             let Some(entry) = self.face_axes[index]
@@ -3718,7 +3992,7 @@ impl ModelBody {
             };
             if entry.planar {
                 if entry.key.role.starts_with("radial:") {
-                    if let Some((role, _)) = matching_plane(&record, &face.surface, radial_faces) {
+                    if let Some((role, _)) = matching_plane(record, &face.surface, radial_faces) {
                         self.edge_faces[index] = Some(FaceKey {
                             feature,
                             role: role.clone(),
@@ -3749,9 +4023,22 @@ impl ModelBody {
             if circles.is_empty() {
                 continue;
             }
+            // A single trim circle at the drill shoulder can match both the wall and the tip.
+            let face_taper = match &face.surface {
+                Surface::Cone { .. } => Some(true),
+                Surface::Cylinder { .. } => Some(false),
+                _ => None,
+            };
             let mut matches = sides.iter().filter(|side| {
                 let [h0, h1] = side.span;
                 let [r0, r1] = side.radii;
+                if side
+                    .tapered
+                    .zip(face_taper)
+                    .is_some_and(|(expected, actual)| expected != actual)
+                {
+                    return false;
+                }
                 let (min_h, max_h) = (h0.min(h1), h0.max(h1));
                 let dh = h1 - h0;
                 circles.iter().all(|(r, h)| {
@@ -3774,7 +4061,6 @@ impl ModelBody {
                 });
             }
         }
-        Ok(())
     }
 
     fn name_extrusion_circles(

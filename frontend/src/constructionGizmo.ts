@@ -26,6 +26,11 @@ function pointText(point: Vector2): string {
 	return `${point.x},${point.y}`;
 }
 
+function samePoint(a: Point3, b: Point3): boolean {
+	const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+	return dx * dx + dy * dy + dz * dz < 1e-12;
+}
+
 function planeCorners(plane: SketchPlane, size: number): Point3[] {
 	return [sketchPoint(plane, [-size, -size]), sketchPoint(plane, [size, -size]),
 		sketchPoint(plane, [size, size]), sketchPoint(plane, [-size, size])];
@@ -187,7 +192,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 
 	function sync(size: () => number): void {
 		if (host.clientHeight < 1) return;
-		if (!items.length && !preview && !markers.length && !selectedPoints.length && !geometryLayer.hasChildNodes()
+		if (!items.length && !preview && !markers.length && !selectedPoints.length && !hover && !geometryLayer.hasChildNodes()
 			&& !markerLayer.hasChildNodes() && !handleLayer.hasChildNodes()) return;
 		getCamera().updateMatrixWorld();
 		extent = size();
@@ -195,23 +200,25 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		for (const item of items) addGeometry(item.geometry, item.selected || item.id === hoveredId || Boolean(item.reference), item.name, item.reference);
 		if (preview) addGeometry(preview, true);
 		markerLayer.replaceChildren();
-		for (const marker of markers) {
-			const dot = toScreen(marker);
-			if (!dot) continue;
-			if (marker === hover && gridSnap) {
-				createSvgRect(new Vec2(dot.x - 5, dot.y - 5), new Vec2(10, 10), { ...SNAP_GRID_ATTRS, rx: 1 }, markerLayer);
-			} else {
-				markerLayer.append(svgElement('circle', {
-					cx: String(dot.x), cy: String(dot.y), r: marker === hover ? '6' : '3.5',
-					class: marker === hover ? 'active' : '',
+		const drawn: Point3[] = [];
+		const addDot = (point: Point3, r: string, cls: string) => {
+			if ((hover && samePoint(point, hover)) || drawn.some(existing => samePoint(existing, point))) return;
+			const dot = toScreen(point);
+			if (!dot) return;
+			drawn.push(point);
+			markerLayer.append(svgElement('circle', { cx: String(dot.x), cy: String(dot.y), r, class: cls }));
+		};
+		for (const marker of markers) if (!selectedPoints.some(point => samePoint(point, marker))) addDot(marker, '3.5', '');
+		for (const point of selectedPoints) addDot(point, '5.5', 'construction-selected-point');
+		if (hover) {
+			const dot = toScreen(hover);
+			if (dot) {
+				if (gridSnap) createSvgRect(new Vec2(dot.x - 5, dot.y - 5), new Vec2(10, 10), { ...SNAP_GRID_ATTRS, rx: 1 }, markerLayer);
+				else markerLayer.append(svgElement('circle', {
+					cx: String(dot.x), cy: String(dot.y), r: '6',
+					class: selectedPoints.some(point => samePoint(point, hover!)) ? 'construction-selected-point active' : 'active',
 				}));
 			}
-		}
-		for (const point of selectedPoints) {
-			const dot = toScreen(point);
-			if (dot) markerLayer.append(svgElement('circle', {
-				cx: String(dot.x), cy: String(dot.y), r: '5.5', class: 'construction-selected-point',
-			}));
 		}
 
 		handleLayer.replaceChildren();

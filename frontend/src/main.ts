@@ -30,6 +30,7 @@ import { ShellController } from './shellController';
 import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { SplitBodyController } from './splitBodyController';
+import { HoleController } from './holeController';
 import { MoveController } from './moveController';
 import { ScaleController } from './scaleController';
 import { RectangularPatternController } from './rectangularPatternController';
@@ -329,6 +330,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
+	if (feature.kind === 'hole') return `Hole ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
 	if (feature.kind === 'rectangular_pattern') return `Rectangular Pattern ${index + 1}`;
@@ -458,6 +460,7 @@ const workspace: WorkspaceBindings = {
 	get loftOperationManual() { return lofting.loftOperationManual; },
 	get mirrorToolController() { return mirrorToolController; },
 	get splitBodyToolController() { return splitBodyToolController; },
+	get holeToolController() { return holeToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
 	get modelWorker() { return modelWorker; },
@@ -607,6 +610,7 @@ const shellToolController = new ShellController(workspace);
 const draftToolController = new DraftController(workspace);
 const mirrorToolController = new MirrorController(workspace);
 const splitBodyToolController = new SplitBodyController(workspace);
+const holeToolController = new HoleController(workspace);
 const patternToolController = new RectangularPatternController(workspace);
 const circularPatternToolController = new CircularPatternController(workspace);
 const pathPatternToolController = new PathPatternController(workspace);
@@ -687,6 +691,7 @@ try {
 			pathStart: (value, commit) => pathPatternToolController.handleStartDrag(value, commit),
 		},
 		target => splitBodyToolController.pickTool(target),
+		target => void holeToolController.pick(target),
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -750,6 +755,10 @@ modelWorker.connect(data => {
 	}
 	if (data.type === 'split-body-preview') {
 		splitBodyToolController.receiveSplitBodyPreview(data);
+		return;
+	}
+	if (data.type === 'hole-preview') {
+		holeToolController.receive(data);
 		return;
 	}
 	if (data.type === 'mirror-preview') {
@@ -832,6 +841,7 @@ modelWorker.connect(data => {
 	draftToolController.workerFailed();
 	mirrorToolController.workerFailed();
 	splitBodyToolController.workerFailed();
+	holeToolController.workerFailed();
 	patternToolController.workerFailed();
 	circularPatternToolController.workerFailed();
 	pathPatternToolController.workerFailed();
@@ -876,6 +886,7 @@ bindWorkspaceKeyboard({
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool],
+		['KeyH', holeToolController.toolButton],
 	]),
 	escapeBeforeEditing: {
 		construct: () => construction.cancelConstruction(),
@@ -891,6 +902,7 @@ bindWorkspaceKeyboard({
 		draft: () => button('cancel-draft').click(),
 		mirror: () => mirrorToolController.cancelMirror(),
 		splitBody: () => splitBodyToolController.cancelSplitBody(),
+		hole: () => holeToolController.cancel(),
 		pattern: () => patternToolController.cancelPattern(),
 		circularPattern: () => circularPatternToolController.cancelCircularPattern(),
 		pathPattern: () => pathPatternToolController.cancelPathPattern(),
@@ -907,6 +919,7 @@ bindWorkspaceKeyboard({
 		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
 		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
 		splitBody: { available: () => !splitBodyToolController.applyButton.disabled, run: () => splitBodyToolController.applySplitBody() },
+		hole: { available: () => !holeToolController.applyButton.disabled, run: () => holeToolController.apply() },
 		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
 		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },
 		pathPattern: { available: () => !pathPatternToolController.applyButton.disabled, run: () => pathPatternToolController.applyPathPattern() },

@@ -1,6 +1,7 @@
 mod chamfer;
 mod draft;
 mod fillet;
+mod hole;
 mod mirror;
 mod model;
 mod move_copy;
@@ -24,6 +25,7 @@ pub use timeline::{
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
+pub use hole::{HolePosition, HoleReference, HoleSeat, HoleSite, HoleStep};
 pub use mirror::{MirrorOperation, MirrorPlane, MirrorStep};
 pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
@@ -220,6 +222,21 @@ mod browser {
                 part.split_sources.insert(body.id, source_id);
                 part.bodies.push(body);
             }
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn preview_hole(&self, step: &str) -> Result<Model, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read Hole"))
+                .map_err(js_error)?;
+            let mut part = Part::default();
+            part.bodies
+                .push(self.part()?.hole(&step).map_err(js_error)?);
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -585,6 +602,8 @@ mod browser {
                 face_keys: Vec<Option<crate::FaceKey>>,
                 #[serde(rename = "faceAxes")]
                 face_axes: &'a [Option<FaceAxis>],
+                #[serde(rename = "roundCenters")]
+                round_centers: Vec<Option<solidcore_record::Vec3>>,
                 edges: Vec<Option<crate::EdgeKey>>,
                 #[serde(rename = "faceEdges")]
                 face_edges: Vec<Vec<u32>>,
@@ -612,6 +631,20 @@ mod browser {
                         faces: &body.faces,
                         face_keys: body.face_keys(),
                         face_axes: &body.face_axes,
+                        round_centers: record
+                            .faces
+                            .iter()
+                            .map(|face| match &face.surface {
+                                solidcore_record::brep::Surface::Sphere { frame, .. }
+                                | solidcore_record::brep::Surface::Torus { frame, .. } => {
+                                    Some(frame.origin.into())
+                                }
+                                solidcore_record::brep::Surface::BallPatch { center, .. } => {
+                                    Some((*center).into())
+                                }
+                                _ => None,
+                            })
+                            .collect(),
                         edges: body.edge_keys(&record),
                         face_edges: record
                             .faces

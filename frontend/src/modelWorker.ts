@@ -114,7 +114,7 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	if (faces.length !== 1) return {};
 	const mesh = readMesh(part, source.body, []);
 	const triangles = Array.from(mesh.faces).flatMap((index, triangle) => index === faces[0] ? [triangle * 3] : []);
-	return { sample: resolveBodyPoint(source, mesh, triangles, body) };
+	return { sample: resolveBodyPoint(source, mesh, triangles, { ...body, axis: body.faceAxes[faces[0]], center: body.roundCenters?.[faces[0]] }) };
 }
 
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
@@ -158,7 +158,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -213,6 +213,17 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					}
 					return;
 				}
+				if (data.type === 'hole-preview') {
+					const preview = part.preview_hole(JSON.stringify(data.step));
+					try {
+						const transfer: Transferable[] = [];
+						const mesh = readMesh(preview, data.step.target, transfer);
+						send({ type: 'hole-preview', request, mesh }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
 				const preview = part.preview_combine(JSON.stringify(data.step));
 				try {
 					const transfer: Transferable[] = [];
@@ -227,6 +238,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
 			else if (data.type === 'split-body-preview') send({ type: 'split-body-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}

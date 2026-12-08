@@ -269,6 +269,47 @@ test('SVGRenderer and HighlightManager render and highlight fixed reference poin
 	}
 });
 
+test('construction gizmo deduplicates coincident markers and keeps hovered and selected states on top', () => {
+	const previousDocument = globalThis.document;
+	globalThis.document = {
+		createElementNS: (_ns: string, tag: string) => new FakeSvgElement(tag),
+	} as unknown as Document;
+
+	try {
+		const host = new FakeSvgElement('div');
+		const camera = new OrthographicCamera(-40, 40, 30, -30, 1, 200);
+		camera.position.z = 100;
+		const gizmo = createConstructionGizmo(host as unknown as HTMLElement, () => camera, {} as OrbitControls<ViewportCamera>);
+		const markerLayer = host.children[0].children[1];
+
+		// Coincident sketch and body snap points must not draw an idle dot over the hovered point.
+		const sharedA = [0, 0, 0] as const;
+		const sharedB = [0, 0, 0] as const;
+		const other = [10, 0, 0] as const;
+		gizmo.setMarkers([sharedA, sharedB, other, [10, 0, 0]], sharedA);
+		gizmo.sync(() => 80);
+		assert.equal(markerLayer.children.length, 2);
+		assert.equal(markerLayer.children[0].getAttribute('r'), '3.5');
+		assert.equal(markerLayer.children[0].classList.contains('active'), false);
+		assert.equal(markerLayer.children[1].getAttribute('r'), '6');
+		assert.equal(markerLayer.children[1].classList.contains('active'), true);
+
+		// Selected points render as construction-selected-point and keep an active ring when hovered.
+		gizmo.setSelectedPoints([[0, 0, 0], [0, 0, 0], [10, 0, 0]]);
+		gizmo.setMarkers([sharedA, other], [10, 0, 0]);
+		gizmo.sync(() => 80);
+		assert.equal(markerLayer.children.length, 2);
+		assert.equal(markerLayer.children[0].getAttribute('r'), '5.5');
+		assert.equal(markerLayer.children[0].classList.contains('construction-selected-point'), true);
+		assert.equal(markerLayer.children[0].classList.contains('active'), false);
+		assert.equal(markerLayer.children[1].getAttribute('r'), '6');
+		assert.equal(markerLayer.children[1].classList.contains('construction-selected-point'), true);
+		assert.equal(markerLayer.children[1].classList.contains('active'), true);
+	} finally {
+		globalThis.document = previousDocument;
+	}
+});
+
 test('svg-sketcher disables pointer events on reference layers so select tool does not capture them', () => {
 	const css = readFileSync(resolve(process.cwd(), 'vendor/svg-sketcher/src/style.css'), 'utf8');
 	assert.match(css, /#cad-svg\s+\.reference-layer,\s*#cad-svg\s+\.reference-layer\s+\*\s*\{[^}]*pointer-events:\s*none\s*!important/s);

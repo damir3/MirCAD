@@ -2,6 +2,7 @@ import { resolveConstruction, type PointReference, type SnapPointReference } fro
 import { resolveSketchPoint } from './constructionSnap';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
+import { holeError, holeStep } from './holeParameters';
 import { sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
@@ -57,27 +58,28 @@ export async function prepareModelSteps(
 	let validatedPrefix = steps.length;
 	const block = (feature: Feature, message: string) => {
 		blocked.set(feature.id, message);
-		if (validateGeometry) chain.block(feature);
+		if (validateGeometry || feature.kind === 'hole') chain.block(feature);
 	};
 	const acceptFeature = async (feature: Feature, split = false): Promise<void> => {
 		const index = steps.length - 1;
-		const reusable = validateGeometry && !split && index === validatedPrefix
+		const checkGeometry = validateGeometry || feature.kind === 'hole';
+		const reusable = !split && index === validatedPrefix
 			&& JSON.stringify(steps[index]) === JSON.stringify(reusableSteps[index]);
 		if (reusable) validatedPrefix++;
-		if (split || (validateGeometry && !reusable)) {
+		if (split || (checkGeometry && !reusable)) {
 			if (!resolvingSplitBodies) {
 				resolvingSplitBodies = true;
 				context.preparing('body-ids');
 			}
 			try {
-				const ids = await context.bodyIds(steps, validateGeometry ? feature.id : undefined);
+				const ids = await context.bodyIds(steps, checkGeometry ? feature.id : undefined);
 				if (!context.isCurrent()) return;
 				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id));
 			} catch (error) {
 				if (!context.isCurrent()) return;
 				const message = error instanceof Error ? error.message : String(error);
 				steps.pop();
-				if (validateGeometry) block(feature, message);
+				if (checkGeometry) block(feature, message);
 				else incomplete = message;
 				return;
 			}
@@ -114,7 +116,7 @@ export async function prepareModelSteps(
 				const plane = 'axis' in profilePlane ? datumFrame(profilePlane) : profilePlane;
 				sketches.set(sketch.id, { id: sketch.id, plane, drawing: state.drawing, projection,
 					regions: state.regions.map((region, index) => ({ ...region, index })), constructionEdges: sketch.constructionEdges });
-			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'facePoint' || input.kind === 'face') {
+			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'facePoint' || input.kind === 'face') {
 				const key = JSON.stringify(input);
 				if (bodySources.has(key)) continue;
 				const result = await context.pointSource(input, steps);
@@ -176,8 +178,31 @@ export async function prepareModelSteps(
 				continue;
 			}
 		}
+		if (feature.kind === 'hole') {
+			const error = holeError(feature.settings);
+			if (error) {
+				block(feature, error);
+				continue;
+			}
+			let step;
+			try {
+				const resolver = points.length ? await pointResolver(feature) : undefined;
+				if (!context.isCurrent()) return;
+				step = holeStep(feature, point => resolver?.resolvePoint(point)?.point.toArray());
+			} catch {
+				if (!context.isCurrent()) return;
+			}
+			if (!step) {
+				block(feature, 'A Hole point is unavailable. Select it again.');
+				continue;
+			}
+			steps.push(step);
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
 		if (points.length) {
-			let located: Feature | undefined;
+			let located: Exclude<Feature, { kind: 'hole' }> | undefined;
 			try {
 				const resolver = await pointResolver(feature);
 				if (!context.isCurrent() || !resolver) return;

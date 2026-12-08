@@ -202,6 +202,21 @@ export interface SplitBodyStep {
 	extendTool: boolean;
 }
 
+export interface HoleStep {
+	kind: 'hole';
+	id: number;
+	target: number;
+	face: FaceKey;
+	position: Omit<Extract<import('./holeParameters').HolePlacement, { kind: 'face' }>, 'point'> & { anchor?: Point3 }
+		| { kind: 'points'; sites: { key: string; point: Point3 }[] };
+	diameter: number;
+	depth: number | null;
+	tipAngle: number | null;
+	threadDepth: number | null;
+	seat: { kind: 'simple' } | { kind: 'counterbore'; diameter: number; depth: number }
+		| { kind: 'countersink'; diameter: number; angle: number };
+}
+
 export interface SplitBodyPreviewBody {
 	id: number;
 	sourceBody: number;
@@ -853,6 +868,7 @@ export type ModelStep =
 	| ChamferStep
 	| PullStep
 	| ShellStep
+	| HoleStep
 	| DraftStep
 	| MoveStep
 	| ScaleStep
@@ -881,6 +897,7 @@ export interface BodySummary {
 	faces: ({ key: FaceKey } | null)[];
 	faceKeys: (FaceKey | null)[];
 	faceAxes: (FaceAxis | null)[];
+	roundCenters?: (Point3 | null)[];
 	faceEdges?: number[][];
 	edges: (EdgeKey | null)[];
 	straightEdges: ([Point3, Point3] | null)[];
@@ -1143,6 +1160,7 @@ export type ModelRequest =
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
+	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
 	| { type: 'circular-pattern-preview'; request: number; steps: ModelStep[]; step: CircularPatternStep }
@@ -1180,6 +1198,7 @@ export type ModelResult =
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
+	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'circular-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }

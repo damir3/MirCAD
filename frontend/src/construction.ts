@@ -58,6 +58,7 @@ export type AxisInput = ConstructionRef | { kind: 'edge' } & EdgePick
 export type SurfacePoint = { kind: 'position'; point: Point3; normal: Point3; plane?: PlaneInput };
 export type BodyPointReference = { body: number; face: FaceKey } & (
 	{ kind: 'faceCenter' }
+	| { kind: 'faceAxisCenter' }
 	| { kind: 'edgePoint'; edge: EdgePick['edge']; at: 'start' | 'end' | 'midpoint' | 'center' }
 	| { kind: 'facePoint'; triangle: number; triangleCount: number; weights: Point3 }
 );
@@ -202,7 +203,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			const geometry = item(input.id)?.geometry;
 			if (geometry?.kind === 'point') return { point: new Vector3(...geometry.point), normal: new Vector3(0, 0, 1) };
 		}
-		if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'facePoint' || input.kind === 'sketchPoint') {
+		if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'facePoint' || input.kind === 'sketchPoint') {
 			const sample = sources.point?.(input);
 			return sample && { point: new Vector3(...sample.point), normal: new Vector3(...sample.normal) };
 		}
@@ -455,7 +456,7 @@ export function readPointReference(value: unknown, allowConstruction = true): Po
 	if (input.kind === 'sketchPoint' && typeof input.sample === 'string' && input.sample) {
 		return { kind: 'sketchPoint', id: readId(input.id), sample: input.sample };
 	}
-	if (input.kind === 'faceCenter' || input.kind === 'edgePoint' || input.kind === 'facePoint') {
+	if (input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'edgePoint' || input.kind === 'facePoint') {
 		const face = readFace(input.face);
 		if (input.kind === 'edgePoint') {
 			const { at } = input;
@@ -473,7 +474,7 @@ export function readPointReference(value: unknown, allowConstruction = true): Po
 				|| Math.abs(weights[0] + weights[1] + weights[2] - 1) > 1e-6) throw new Error('Invalid face point.');
 			return { kind: 'facePoint', body, face, triangle, triangleCount, weights };
 		}
-		return { kind: 'faceCenter', body, face };
+		return { kind: input.kind, body, face };
 	}
 	if (input.kind === 'position') {
 		const normal = readVector(input.normal);
@@ -532,6 +533,7 @@ export function constructionDependents(items: readonly ConstructionItem[], remov
 			case 'face':
 			case 'faceAxis': return features.has(input.face.feature);
 			case 'faceCenter':
+			case 'faceAxisCenter':
 			case 'facePoint': return features.has(bodyOwner(input.body)) || features.has(input.face.feature);
 			case 'edge':
 			case 'edgePoint':

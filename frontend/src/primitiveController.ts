@@ -352,7 +352,7 @@ export class PrimitiveController {
 			this.primitivePointZ.value = '0';
 			draft.point = { kind: 'plane' };
 		} else if (reference.kind === 'construction' || reference.kind === 'sketchPoint'
-			|| reference.kind === 'edgePoint' || reference.kind === 'faceCenter' || reference.kind === 'facePoint'
+			|| reference.kind === 'edgePoint' || reference.kind === 'faceCenter' || reference.kind === 'faceAxisCenter' || reference.kind === 'facePoint'
 			|| (reference.kind === 'position' && reference.plane)) {
 			const resolved = this.workspace.constructionResolver().resolvePoint(reference);
 			if (!resolved) return;

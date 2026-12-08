@@ -835,6 +835,145 @@
   color: var(--text-secondary);
 }
 
+.hole-dimensions {
+  --hole-field-width: clamp(82px, 38%, 104px);
+  --inspector-control-height: 25px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--hole-field-width);
+  min-height: 134px;
+  margin-top: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.hole-section {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(100% - var(--hole-field-width));
+  height: 100%;
+  pointer-events: none;
+}
+
+.hole-section path {
+  fill: none;
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.hole-section .hole-section-material {
+  fill: color-mix(in srgb, var(--cad-icon-base-mid) 36%, var(--bg-surface));
+}
+
+.hole-section .hole-section-wall {
+  stroke: var(--cad-icon-stroke);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.hole-section-axis,
+.hole-section-thread {
+  stroke: var(--cad-icon-axis);
+  stroke-dasharray: 3 2;
+}
+
+.hole-dimensions[data-invalid] :is(.hole-section-material, .hole-section-wall) {
+  opacity: 0.55;
+}
+
+.hole-dimension-leader,
+.hole-dimension-guides {
+  stroke: var(--cad-icon-axis);
+}
+
+.hole-dimension-guides {
+  opacity: 0.7;
+}
+
+.hole-section .hole-dimension-measure {
+  stroke: var(--cad-icon-arrow);
+  stroke-width: 1.25;
+  marker-start: url(#hole-dimension-arrow);
+  marker-end: url(#hole-dimension-arrow);
+}
+
+.hole-section #hole-dimension-arrow path {
+  fill: var(--cad-icon-arrow);
+}
+
+.hole-dimension-fields {
+  display: flex;
+  grid-column: 2;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 5px 6px 0;
+}
+
+#model-shell .hole-dimension-field {
+  min-height: var(--inspector-control-height);
+  padding: 0;
+}
+
+#hole-settings .hole-dimension-field > .inspector-value-group {
+  flex: 1;
+}
+
+.hole-dimension-field .inspector-param-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#hole-settings .hole-dimension-field .inspector-value-display,
+.hole-dimension-readout {
+  justify-content: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding-inline: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface-elevated);
+}
+
+#hole-settings .hole-dimension-field .inspector-value-display:hover {
+  border-color: var(--cad-blue-border);
+  background: var(--bg-surface-hover);
+}
+
+.hole-dimension-field .inspector-value-display strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hole-dimension-readout {
+  display: flex;
+  align-items: center;
+  min-height: var(--inspector-control-height);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-family: monospace;
+  font-weight: 700;
+}
+
+.hole-dimensions:has([data-dimension="depth"]:is(:hover, :focus-within)) [data-dimension-drawing="depth"] path,
+.hole-dimensions:has([data-dimension="diameter"]:is(:hover, :focus-within)) [data-dimension-drawing="diameter"] path,
+.hole-dimensions:has([data-dimension="counterboreDiameter"]:is(:hover, :focus-within)) [data-dimension-drawing="counterboreDiameter"] path,
+.hole-dimensions:has([data-dimension="counterboreDepth"]:is(:hover, :focus-within)) [data-dimension-drawing="counterboreDepth"] path,
+.hole-dimensions:has([data-dimension="countersinkDiameter"]:is(:hover, :focus-within)) [data-dimension-drawing="countersinkDiameter"] path,
+.hole-dimensions:has([data-dimension="countersinkAngle"]:is(:hover, :focus-within)) [data-dimension-drawing="countersinkAngle"] path,
+.hole-dimensions:has([data-dimension="tipAngle"]:is(:hover, :focus-within)) [data-dimension-drawing="tipAngle"] path,
+.hole-dimensions:has([data-dimension="threadDepth"]:is(:hover, :focus-within)) [data-dimension-drawing="threadDepth"] path {
+  stroke: var(--cad-blue);
+  stroke-width: 1.65;
+  opacity: 1;
+}
+
 .mircad-profile-picker {
   display: inline-flex;
   align-items: center;
@@ -1582,7 +1721,7 @@
 }
 
 .mircad-construction-gizmo circle.active {
-  fill: var(--text-primary, white);
+  fill: var(--cad-blue);
   stroke: currentColor;
   stroke-width: 2px;
 }
@@ -1619,6 +1758,12 @@
   fill: var(--cad-blue);
   stroke: var(--bg-surface, #242424);
   stroke-width: 1.5px;
+}
+
+.mircad-construction-gizmo circle.construction-selected-point.active {
+  fill: var(--cad-blue);
+  stroke: currentColor;
+  stroke-width: 2.5px;
 }
 
 .mircad-transform-ring {
@@ -1663,6 +1808,27 @@
   stroke: var(--cad-blue);
   stroke-width: 2;
   stroke-dasharray: 6 4;
+}
+
+.mircad-hole-distance path {
+  fill: none;
+  stroke: var(--cad-icon-arrow);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4px;
+}
+
+.mircad-hole-distance text {
+  fill: var(--text-primary);
+  stroke: var(--bg-surface);
+  stroke-linejoin: round;
+  stroke-width: 4px;
+  paint-order: stroke;
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .mircad-move-point {

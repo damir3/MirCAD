@@ -14,7 +14,7 @@ type Workspace = Pick<WorkspaceBindings,
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;

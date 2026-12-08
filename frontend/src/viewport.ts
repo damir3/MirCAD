@@ -35,6 +35,9 @@ import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VI
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
 import { createNavigationCube } from './navigationCube';
 import type { Coordinates, ViewRect } from './sketchProtocol';
+import { isHoleCenter, type HoleCenterReference } from './holeParameters';
+import { createHoleGizmo, type HoleDistancePreview } from './holeGizmo';
+export type { HoleDistancePreview } from './holeGizmo';
 import { createViewportGrid } from './viewportGrid';
 
 export type { CameraProjection, SketchTransitionTarget } from './camera';
@@ -48,9 +51,24 @@ export type { PullGizmoState } from './pullGizmo';
 export type { RevolveGizmoState } from './revolveGizmo';
 export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
-type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace';
+type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction';
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
+
+export type HoleViewportPick =
+	| { kind: 'face'; pick: BodyPick; point: Point3; reference?: HoleCenterReference }
+	| { kind: 'edge'; pick: EdgePick }
+	| { kind: 'point'; reference?: HoleCenterReference; point: Point3 };
+
+interface HoleViewportPlacement {
+	face?: BodyPick;
+	edges: readonly EdgePick[];
+	points: readonly Point3[];
+	direction?: Point3;
+	dimensions: readonly HoleDistancePreview[];
+	multiple: boolean;
+}
 
 export type PatternAxisPick =
 	| { kind: 'global'; axis: GlobalAxis }
@@ -206,8 +224,18 @@ export function createViewport(
 	onFit: (direction?: Vector3) => void,
 	onPattern?: PatternViewportCallbacks,
 	onSplitToolPick?: (target: SplitToolPickTarget) => void,
+	onHolePick?: (target: HoleViewportPick) => void,
 ) {
-	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [] };
+	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [] };
+	let holeFace: BodyPick | undefined;
+	let holeEdges: readonly EdgePick[] = [];
+	let holePoints: readonly Point3[] = [];
+	let holeDirection: Point3 | undefined;
+	let holeDimensions: readonly HoleDistancePreview[] = [];
+	let holeMultiple = false;
+	let holeHover: Point3 | undefined;
+	let holeHoverMarkers: readonly Point3[] = [];
+	let holeSnapFace: BodyPick | undefined;
 	let revolveProfiles: readonly ProfilePick[] = [];
 	let revolveFaces: readonly BodyPick[] = [];
 	let revolvePlane: SketchPlane | undefined;
@@ -238,7 +266,9 @@ export function createViewport(
 	let excludedConstruction: ReadonlySet<number> = new Set();
 	let onConstructionPick: ((input: ConstructionViewportInput) => void) | undefined;
 	let pickMode: ViewportPickMode = 'select';
+	const isHoleMode = (mode = pickMode): boolean => mode === 'holeFace' || mode === 'holeEdge' || mode === 'holePoints';
 	const activeFaceTool = (): FaceTool | undefined => {
+		if (isHoleMode()) return 'hole';
 		if (pickMode === 'draftPlane') return 'draft';
 		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') return pickMode;
 	};
@@ -434,6 +464,8 @@ export function createViewport(
 		faceCenters: Map<number, Point3 | undefined>;
 		edgeFaces: readonly number[][];
 		snapPoints: Map<number, ReturnType<typeof bodySnapPoints>>;
+		holeSnapPoints: Map<number, ReturnType<typeof bodySnapPoints>>;
+		roundCenters: readonly (Point3 | null)[];
 		straightEdges: readonly ([Point3, Point3] | null)[];
 		arcCenters: readonly (Point3 | null)[];
 		namedPlanarFaces: ReadonlySet<number>;
@@ -449,6 +481,7 @@ export function createViewport(
 		points: Points<BufferGeometry, PointsMaterial>;
 		profiles: SketchRegionView[];
 		snapPoints: ReturnType<typeof sketchSnapPoints>;
+		holeSnapPoints: ReturnType<typeof sketchSnapPoints>;
 		axisLines: { id: string; points: [Point3, Point3] }[];
 		curves: { id: string; points: Point3[] }[];
 	}>();
@@ -470,6 +503,7 @@ export function createViewport(
 	moveTargetDot.setAttribute('r', '5');
 	moveTargetDot.style.display = 'none';
 	axisOverlay.append(axisLine, hoverAxisLine, moveVectorLine, moveOriginDot, moveTargetDot);
+	const holeGizmo = createHoleGizmo(axisOverlay, points => projectViewportSegment(points, host.clientWidth, host.clientHeight), paintAxis);
 	host.append(axisOverlay);
 	const revolvePreview = new Mesh(new BufferGeometry(), new MeshPhysicalMaterial({
 		...VIEWPORT_STYLES.solidMaterial,
@@ -577,7 +611,7 @@ export function createViewport(
 	let moveBodyPreviewVersion = 0;
 	let hoveredMovePreview = false;
 	let movePointOverlay: { origin?: Point3; target?: Point3 } = {};
-	let movePointHover: { point?: Point3; reference?: PointReference; markers: readonly Point3[]; marker?: Point3; face?: BodyPick; profile?: ProfilePick; constructionId?: number; movedPreview?: boolean; repick?: (x: number, y: number, radius: number) => typeof movePointHover } | undefined;
+	let movePointHover: ScenePointPick | undefined;
 	const profileIdleMaterial = new MeshBasicMaterial({
 		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -768,7 +802,7 @@ export function createViewport(
 	let patternOriginAxesVisible = true;
 	let hoveredProfile: ProfilePick | undefined;
 	const raycaster = new Raycaster();
-	let pointerStart: { id: number; x: number; y: number; construction?: ConstructionViewportInput } | undefined;
+	let pointerStart: { id: number; x: number; y: number; construction?: ConstructionViewportInput; movePoint?: ScenePointPick } | undefined;
 	let hoverPosition: { x: number; y: number; altKey: boolean } | undefined;
 	let hoverFrame = 0;
 
@@ -829,6 +863,25 @@ export function createViewport(
 		}, { min: 0.1, max: maxShellThickness }),
 	}));
 	const shellArrowDragging = () => shellArrows.find(({ gizmo }) => gizmo.isDragging())?.gizmo;
+
+	function setSketchPointTexture(target: PointsMaterial, fill: string, stroke: string): void {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 64;
+		const ctx = canvas.getContext('2d');
+		if (ctx) {
+			ctx.beginPath();
+			ctx.arc(32, 32, 22, 0, Math.PI * 2);
+			ctx.fillStyle = fill;
+			ctx.fill();
+			ctx.lineWidth = 7;
+			ctx.strokeStyle = stroke;
+			ctx.stroke();
+		}
+		target.map?.dispose();
+		target.map = Object.assign(new CanvasTexture(canvas), { colorSpace: SRGBColorSpace, needsUpdate: true });
+		target.color.set('#ffffff');
+		target.needsUpdate = true;
+	}
 
 	function makePlaneLabelTexture(text: string, color: string, halo: string): CanvasTexture {
 		const canvas = document.createElement('canvas');
@@ -926,6 +979,7 @@ export function createViewport(
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
+			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
 			|| (isTransformPointMode() && Boolean(movePointHover?.point))
 			|| (pickMode === 'construction' && Boolean(constructionHover?.input))
 			|| ((pickMode === 'patternConstruction' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternHoveredConstruction !== undefined)
@@ -1122,7 +1176,7 @@ export function createViewport(
 		];
 	}
 
-	function pickEdgeAt(x: number, y: number, radius: number, straightOnly = false): EdgePick | undefined {
+	function pickEdgeAt(x: number, y: number, radius: number, straightOnly = false, onFace?: BodyPick): EdgePick | undefined {
 		const rect = renderer.domElement.getBoundingClientRect();
 		const pointer = new Vector2(x - rect.left, y - rect.top);
 		camera.updateMatrixWorld();
@@ -1134,9 +1188,10 @@ export function createViewport(
 		let occludedDepth = Infinity;
 		let occludedPick: EdgePick | undefined;
 		for (const [body, { surface, mesh: { edgePoints, edgeOffsets }, edgeKeys, straightEdges }] of models) {
-			if (!surface.visible) continue;
+			if (!surface.visible || (onFace && body !== onFace.body)) continue;
+			const faceEdges = onFace?.face === undefined ? undefined : models.get(body)?.edgeFaces[onFace.face] ?? [];
 			for (const [i, edge] of edgeKeys.entries()) {
-				if (!edge || (straightOnly && !straightEdges[i])) continue;
+				if (!edge || (straightOnly && !straightEdges[i]) || (faceEdges && !faceEdges.includes(i))) continue;
 				const startOff = edgeOffsets[i];
 				const endOff = edgeOffsets[i + 1] - 1;
 				if (endOff <= startOff) continue;
@@ -1237,13 +1292,13 @@ export function createViewport(
 		const selections = pickMode === 'construction'
 			? constructionSelection?.edges ?? []
 			: (sweeping || patternPathActive) ? sweepEdges
-				: (active || isPatternMode()) ? selectedEdges : [];
+				: isHoleMode() ? holeEdges : (active || isPatternMode()) ? selectedEdges : [];
 		const chain = pickMode === 'edge' ? filletAutomatic : (sweeping || patternPathActive) ? sweepEdgeChain : [];
 		const polylines = (sweeping || patternPathActive) ? sweepSketchCurves
 			: ((pickMode === 'splitBody' || pickMode === 'splitTool') && splitToolCurve ? [splitToolCurve] : []);
 		paintEdges(selectedEdgeLine, selections, chain, polylines);
 		const hover = hoveredEdge;
-		const hoverEdges = hover && (active || pickMode === 'construction' || pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'patternAxis' || pickMode === 'circularAxis')
+		const hoverEdges = hover && (active || pickMode === 'holeEdge' || pickMode === 'construction' || pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'patternAxis' || pickMode === 'circularAxis')
 			&& !selections.some(edge => sameEdgePick(edge, hover)) ? [hover] : [];
 		const hoverPolys = (pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'splitTool') && hoveredSweepCurve ? [hoveredSweepCurve] : [];
 		paintEdges(hoverEdgeLine, hoverEdges, [], hoverPolys);
@@ -1459,7 +1514,7 @@ export function createViewport(
 		};
 	}
 
-		type ConstructionHit = {
+	type ConstructionHit = {
 		input?: ConstructionViewportInput;
 		face?: BodyPick;
 		datum?: DatumAxis;
@@ -1469,7 +1524,7 @@ export function createViewport(
 		markers?: readonly Point3[];
 		marker?: Point3;
 		gridSnap?: boolean;
-		repick?: (x: number, y: number, radius: number) => ConstructionHit;
+		repick?: ScenePointPick['repick'];
 	};
 	let constructionHover: ConstructionHit | undefined;
 	let primitivePlane: SketchPlane | undefined;
@@ -1550,35 +1605,18 @@ export function createViewport(
 			}
 			return;
 		}
-		const snap = mode === 'snapPoint' || pickingPoint;
-		if (snap && !preferFace) {
-			const existing = constructionHover?.repick?.(x, y, radius);
-			if (existing?.input) return existing;
-		}
-		const sketch = preferFace ? undefined : pickConstructionSketch(x, y, radius, hit?.point,
-			midplane && axis?.planar ? -1e-2 : 1e-2, constructPoint);
-		let sketchSurface: ConstructionHit | undefined;
-		if (sketch) {
-			const { data } = sketch.view;
-			const ref = { kind: 'sketch', id: data.id } as const;
-			if (pickingPlane) {
-				const region = data.regions?.find(region => region.index === sketch.profile?.regionIndex);
-				const reference = region
-					? { ...ref, region: { signature: region.signature, area: region.area, ...(region.boundary ? { boundary: region.boundary } : {}) } }
-					: ref;
-				return { input: reference, profile: sketch.profile };
-			}
-			const snapped = snap ? pickSnapPoint(x, y, radius, sketch.view.snapPoints, ref, data.plane, { profile: sketch.profile }) : undefined;
-			if (snapped && (snapped.input || (!primitivePoint && !constructPoint))) return snapped;
-			if (!constructPoint) {
-				const marker = sketch.point.toArray();
-				sketchSurface = { input: surfacePoint(marker, planeNormal(data.plane).toArray(), ref, data.plane), marker,
-					markers: [...(snapped?.markers ?? []), marker] };
-				if (!primitivePoint) return sketchSurface;
-			}
-		}
 		const ref = axis?.planar ? { kind: 'face', face: axis.key } as const : undefined;
 		if (pickingPlane) {
+			const sketch = preferFace ? undefined : pickConstructionSketch(x, y, radius, hit?.point, midplane && axis?.planar ? -1e-2 : 1e-2);
+			if (sketch) {
+				const { data } = sketch.view;
+				const sketchRef = { kind: 'sketch', id: data.id } as const;
+				const region = data.regions?.find(region => region.index === sketch.profile?.regionIndex);
+				const reference = region
+					? { ...sketchRef, region: { signature: region.signature, area: region.area, ...(region.boundary ? { boundary: region.boundary } : {}) } }
+					: sketchRef;
+				return { input: reference, profile: sketch.profile };
+			}
 			if (ref && hit) return { input: ref, face: hit.pick };
 			if (midplane && !preferFace) {
 				const datum = pickOriginPlaneAt(x, y);
@@ -1586,150 +1624,152 @@ export function createViewport(
 			}
 			return;
 		}
-		const frame = axis?.planar ? planeFromNormal(axis.origin, axis.direction) : undefined;
-		const snapped = snap && hit && faceIndex !== undefined && model
-			? pickSnapPoint(x, y, radius, bodySamples(hit.pick.body, faceIndex, model), ref, frame, { face: hit.pick })
-			: undefined;
-		if (constructPoint) {
-			if (snapped?.input) return snapped;
-			const surface = pickConstructionSketch(x, y, radius, hit?.point, 1e-2);
-			if (surface) {
-				const { id, plane } = surface.view.data;
-				const marker = surface.point.toArray();
-				const reference = surfacePoint(marker, planeNormal(plane).toArray(), { kind: 'sketch', id }, plane);
-				return { input: { kind: 'surfacePoint', reference }, profile: surface.profile, marker,
-					markers: [...(snapped?.markers ?? []), marker], repick: snapped?.repick };
-			}
-		} else if (snapped && (!primitivePoint || (snapped.input && (snapped.input.kind !== 'position' || snapped.input.plane)))) {
-			return snapped;
+		const picked = pickScenePoint(x, y, radius, {
+			hit, preferFace, plane: primitivePoint ? primitivePlane : undefined,
+			associativeOnly: primitivePoint, allowSurface: constructPoint || primitivePoint,
+			previous: constructionHover?.repick,
+		});
+		const hitResult = picked && {
+			face: picked.face, profile: picked.profile, marker: picked.marker, markers: picked.markers, repick: picked.repick,
+		};
+		if (picked?.snapped && picked.reference) return { ...hitResult, input: picked.reference };
+		if (!primitivePoint && !constructPoint) return hitResult;
+		if (primitivePoint) {
+			const planeHit = pickPlacementPlanePoint(x, y, primitivePlane, hitResult);
+			if (planeHit?.gridSnap) return planeHit;
+			return picked?.reference ? { ...hitResult, input: picked.reference } : planeHit;
 		}
-		const primitivePlacement = primitivePoint ? pickPlacementPlanePoint(x, y, primitivePlane, snapped) : undefined;
-		if (primitivePlacement?.gridSnap) return primitivePlacement;
-		if (sketchSurface) return sketchSurface;
-		if (!hit || faceIndex === undefined || !model) {
-			return constructPoint ? pickPlacementPlanePoint(x, y, XY_PLANE) : primitivePlacement;
-		}
-		const marker = hit.point.toArray();
-		const key = model.faceKeys[faceIndex];
-		const bodyRef = key && hit.triangle != null
-			? bodyPointReference(hit.pick.body, key, model.mesh, model.faceTriangles.get(faceIndex) ?? [], hit.triangle, hit.point)
-			: undefined;
-		if (primitivePoint && !bodyRef && !ref) return primitivePlacement;
-		const reference = bodyRef ?? surfacePoint(marker, hit.normal.toArray(), ref, frame);
-		const input: ConstructionViewportInput = constructPoint ? { kind: 'surfacePoint', reference } : reference;
-		return { input, face: hit.pick, marker, markers: [...(snapped?.markers ?? []), marker], repick: constructPoint ? snapped?.repick : undefined };
+		return picked?.reference
+			? { ...hitResult, input: { kind: 'surfacePoint', reference: picked.reference } }
+			: pickPlacementPlanePoint(x, y, XY_PLANE, hitResult);
 	}
 
-	function pickSnapPoint(x: number, y: number, radius: number, samples: ReturnType<typeof bodySnapPoints>,
-		ref: Parameters<typeof surfacePoint>[2], frame: SketchPlane | undefined, highlight: ConstructionHit): ConstructionHit {
+	type ScenePointSample = { point: Point3; reference?: PointReference; movedPreview?: boolean };
+	type ScenePointPick = Partial<ScenePointSample> & {
+		snapped?: boolean;
+		markers: readonly Point3[];
+		marker?: Point3;
+		face?: BodyPick;
+		profile?: ProfilePick;
+		constructionId?: number;
+		repick?: (x: number, y: number, radius: number) => ScenePointPick | undefined;
+	};
+
+	function nearestViewportSample<T extends { point: Point3 }>(x: number, y: number, radius: number, samples: readonly T[]): T | undefined {
+		if (!samples.length) return;
 		const rect = renderer.domElement.getBoundingClientRect();
 		const cursor = new Vector2(x - rect.left, y - rect.top);
-		let nearest = radius * radius;
-		let sample: typeof samples[number] | undefined;
+		camera.updateMatrixWorld();
+		let nearest = radius * radius, bestDepth = -Infinity;
+		let sample: T | undefined;
 		for (const candidate of samples) {
 			const screen = constructionGizmo.toScreen(candidate.point);
 			if (!screen) continue;
 			const distance = cursor.distanceToSquared(screen);
-			if (distance >= nearest) continue;
-			nearest = distance;
-			sample = candidate;
-		}
-		return { ...highlight, markers: samples.map(entry => entry.point), marker: sample?.point,
-			input: sample && (sample.reference ?? surfacePoint(sample.point, sample.normal, ref, frame)),
-			repick: (nextX, nextY, nextRadius) => pickSnapPoint(nextX, nextY, nextRadius, samples, ref, frame, highlight) };
-	}
-
-	function pickMovePointSnap(
-		x: number, y: number, radius: number,
-		samples: readonly { point: Point3; reference?: PointReference }[],
-		fallback: { point: Point3; reference?: PointReference } | undefined,
-		extra: Pick<NonNullable<typeof movePointHover>, 'face' | 'profile' | 'movedPreview'>,
-	): NonNullable<typeof movePointHover> {
-		const rect = renderer.domElement.getBoundingClientRect();
-		const cursor = new Vector2(x - rect.left, y - rect.top);
-		let nearest = radius * radius;
-		let snapped: typeof samples[number] | undefined;
-		for (const candidate of samples) {
-			const screen = constructionGizmo.toScreen(candidate.point);
-			if (!screen) continue;
-			const dist = cursor.distanceToSquared(screen);
-			if (dist < nearest) {
-				nearest = dist;
-				snapped = candidate;
+			if (distance >= radius * radius || (sample && distance > nearest + 1e-3)) continue;
+			const depth = tempClipPoint.set(...candidate.point).applyMatrix4(camera.matrixWorldInverse).z;
+			if (!sample || distance < nearest - 1e-3 || depth > bestDepth + 1e-4) {
+				nearest = distance; bestDepth = depth; sample = candidate;
 			}
 		}
-		const selected = snapped ?? fallback;
-		const markers = samples.map(entry => entry.point);
-		if (!snapped && fallback) markers.push(fallback.point);
-		return {
-			...extra,
-			...selected,
-			markers,
-			marker: selected?.point,
-			repick: (nextX, nextY, nextRadius) => {
-				const next = pickMovePointSnap(nextX, nextY, nextRadius, samples, undefined, extra);
-				return next.point ? next : undefined;
-			},
-		};
+		return sample;
 	}
 
-	function pickMovePointAt(x: number, y: number, preferFace: boolean, radius: number): NonNullable<typeof movePointHover> | undefined {
-		const rect = renderer.domElement.getBoundingClientRect();
-		const cursor = new Vector2(x - rect.left, y - rect.top);
-		if (!preferFace) {
+	function pickScenePoint(x: number, y: number, radius: number, options: {
+		hit?: ReturnType<typeof pickSurfaceAt>;
+		preferFace?: boolean;
+		constructionPoints?: boolean;
+		hole?: boolean;
+		extraFaces?: readonly (BodyPick | undefined)[];
+		plane?: SketchPlane;
+		includeFreeSketchPoints?: boolean;
+		associativeOnly?: boolean;
+		requireBodyRef?: boolean;
+		allowSurface?: boolean;
+		allowOrigin?: boolean;
+		previous?: ScenePointPick['repick'];
+	}): ScenePointPick | undefined {
+		const { preferFace = false, hole = false } = options;
+		if (options.constructionPoints && !preferFace) {
 			const id = constructionGizmo.pick(x, y, 'point', excludedConstruction, radius);
-			if (id !== undefined) {
-				const entry = constructionItems.find(item => item.id === id);
-				if (entry?.geometry.kind === 'point') {
-					return { point: entry.geometry.point, reference: { kind: 'construction', id }, markers: [], constructionId: id };
-				}
+			const entry = id !== undefined ? constructionItems.find(item => item.id === id) : undefined;
+			if (entry?.geometry.kind === 'point') {
+				return { point: entry.geometry.point, reference: { kind: 'construction', id: entry.id }, snapped: true, markers: [], constructionId: entry.id };
 			}
-			const existing = movePointHover?.repick?.(x, y, radius);
-			if (existing?.point) return existing;
 		}
-		const hit = pickSurfaceAt(x, y);
+		const hit = 'hit' in options ? options.hit : pickSurfaceAt(x, y);
 		const sketch = preferFace ? undefined : pickConstructionSketch(x, y, radius, hit?.point, 1e-2);
-		if (sketch) {
-			const { data } = sketch.view;
-			const point = sketch.point.toArray();
-			const ref = { kind: 'sketch', id: data.id } as const;
-			const reference = surfacePoint(point, planeNormal(data.plane).toArray(), ref, data.plane);
-			const samples = sketch.view.snapPoints.map(sample => sample.reference ? sample : {
-				...sample, reference: surfacePoint(sample.point, sample.normal, ref, data.plane),
-			});
-			return pickMovePointSnap(x, y, radius, samples, { point, reference }, { profile: sketch.profile });
-		}
-		if (hit && hit.pick.face !== undefined) {
-			const model = models.get(hit.pick.body);
-			if (model) {
-				const face = hit.pick.face;
-				const rawSamples = bodySamples(hit.pick.body, face, model).filter(sample => sample.reference);
-				const moved = hit.movedPreview && moveBodyPreview;
-				const samples = moved
-					? rawSamples.map(sample => ({
-						point: new Vector3(...sample.point).applyMatrix4(moved.matrix).toArray(),
-						reference: sample.reference,
-					}))
-					: rawSamples;
-				const key = model.faceKeys[face];
-				const point = moved ? hit.point.clone().applyMatrix4(moved.matrix.clone().invert()) : hit.point;
-				const reference = key && hit.triangle != null
-					? bodyPointReference(hit.pick.body, key, model.mesh, model.faceTriangles.get(face) ?? [], hit.triangle, point)
-					: undefined;
-				if (reference || samples.length) return pickMovePointSnap(x, y, radius, samples,
-					reference ? { point: hit.point.toArray(), reference } : undefined,
-					{ face: hit.pick, movedPreview: hit.movedPreview });
+		const faces = [hit?.pick, ...(options.extraFaces ?? [])].filter((pick, i, all): pick is BodyPick =>
+			pick?.face !== undefined && all.findIndex(other => samePick(pick, other)) === i);
+		const samples: ScenePointSample[] = [];
+		if (!preferFace) {
+			for (const view of sketches.values()) {
+				if (!view.group.visible) continue;
+				const source = hole ? view.holeSnapPoints : view.snapPoints;
+				const raw = activeClipPlanes.length ? source.filter(s => !isPointClipped(tempClipPoint.set(...s.point))) : source;
+				if (!raw.length) continue;
+				const active = view === sketch?.view || (options.plane && coplanarPlanes(view.data.plane, options.plane))
+					|| faces.some(face => faceCoplanarWithPlane(face, view.data.plane)) || Boolean(nearestViewportSample(x, y, radius, raw));
+				const chosen = active ? raw : options.includeFreeSketchPoints
+					? raw.filter(s => s.reference?.kind === 'sketchPoint' && s.reference.sample.startsWith('["point",')) : [];
+				const ref = { kind: 'sketch', id: view.data.id } as const;
+				for (const s of chosen) samples.push({ point: s.point, reference: s.reference ?? surfacePoint(s.point, s.normal, ref, view.data.plane) });
 			}
 		}
-		const originScreen = constructionGizmo.toScreen([0, 0, 0]);
-		if (originScreen && cursor.distanceToSquared(originScreen) <= radius * radius) {
-			const pt: Point3 = [0, 0, 0];
-			return { point: pt, markers: [pt], marker: pt };
+		const moved = hit?.movedPreview && moveBodyPreview ? moveBodyPreview : undefined;
+		for (const pick of faces) {
+			const model = models.get(pick.body);
+			if (!model?.surface.visible || pick.face === undefined) continue;
+			const axis = model.faceAxes[pick.face];
+			const faceRef = axis?.planar ? { kind: 'face', face: axis.key } as const : undefined;
+			const frame = axis?.planar ? planeFromNormal(axis.origin, axis.direction) : undefined;
+			const isMoved = Boolean(moved && hit && samePick(pick, hit.pick));
+			for (const s of bodySamples(pick.body, pick.face, model, hole)) {
+				const reference = s.reference ?? (options.requireBodyRef || hole ? undefined : surfacePoint(s.point, s.normal, faceRef, frame));
+				if (!reference || (options.associativeOnly && reference.kind === 'position' && !reference.plane)) continue;
+				samples.push({ point: isMoved ? new Vector3(...s.point).applyMatrix4(moved!.matrix).toArray() : s.point, reference, movedPreview: isMoved });
+			}
 		}
-		return undefined;
+		const extra = { face: sketch?.profile ? undefined : hit?.pick, profile: sketch?.profile };
+		const repick: ScenePointPick['repick'] = (nx, ny, nr) => {
+			const s = nearestViewportSample(nx, ny, nr, samples);
+			return s ? { ...extra, ...s, snapped: true, markers: samples.map(e => e.point), marker: s.point, repick } : undefined;
+		};
+		const snapped = nearestViewportSample(x, y, radius, samples);
+		if (snapped) return { ...extra, ...snapped, snapped: true, markers: samples.map(e => e.point), marker: snapped.point, repick };
+		const prev = !preferFace ? options.previous?.(x, y, radius) : undefined;
+		if (prev?.point) return prev;
+		let fallback: ScenePointSample | undefined;
+		if (options.allowSurface && sketch) {
+			const { id, plane } = sketch.view.data;
+			const point = sketch.point.toArray();
+			fallback = { point, reference: surfacePoint(point, planeNormal(plane).toArray(), { kind: 'sketch', id }, plane) };
+		} else if (options.allowSurface && hit && hit.pick.face !== undefined) {
+			const model = models.get(hit.pick.body);
+			const key = model?.faceKeys[hit.pick.face], axis = model?.faceAxes[hit.pick.face];
+			const faceRef = axis?.planar ? { kind: 'face', face: axis.key } as const : undefined;
+			const localHit = moved ? hit.point.clone().applyMatrix4(moved.matrix.clone().invert()) : hit.point;
+			const bodyRef = model && key && hit.triangle != null
+				? bodyPointReference(hit.pick.body, key, model.mesh, model.faceTriangles.get(hit.pick.face) ?? [], hit.triangle, localHit) : undefined;
+			const reference = bodyRef ?? (options.requireBodyRef || (options.associativeOnly && !faceRef) ? undefined
+				: surfacePoint(hit.point.toArray(), hit.normal.toArray(), faceRef, axis?.planar ? planeFromNormal(axis.origin, axis.direction) : undefined));
+			if (reference) fallback = { point: hit.point.toArray(), reference, movedPreview: hit.movedPreview };
+		}
+		if (fallback || samples.length) {
+			const markers = [...samples.map(e => e.point), ...(fallback ? [fallback.point] : [])];
+			return { ...extra, ...fallback, snapped: false, markers, marker: fallback?.point, repick };
+		}
+		if (options.allowOrigin && nearestViewportSample(x, y, radius, [{ point: [0, 0, 0] as Point3 }])) {
+			const pt: Point3 = [0, 0, 0];
+			return { point: pt, snapped: true, markers: [pt], marker: pt };
+		}
 	}
 
-	function pickConstructionSketch(x: number, y: number, radius: number, bodyPoint: Vector3 | undefined, bodyDepthTolerance: number, snapOnly = false) {
+	const pickMovePointAt = (x: number, y: number, preferFace: boolean, radius: number) => pickScenePoint(x, y, radius, {
+		preferFace, constructionPoints: true, requireBodyRef: true, allowSurface: true, allowOrigin: true, previous: movePointHover?.repick,
+	});
+
+	function pickConstructionSketch(x: number, y: number, radius: number, bodyPoint: Vector3 | undefined, bodyDepthTolerance: number) {
 		const ndc = pointerNdc(x, y);
 		if (!ndc) return;
 		camera.updateMatrixWorld();
@@ -1737,7 +1777,7 @@ export function createViewport(
 		const ray = raycaster.ray;
 		const far = bodyPoint ? ray.origin.distanceTo(bodyPoint) + bodyDepthTolerance : Infinity;
 		const views = [...sketches.values()].filter(view => view.group.visible);
-		const profile = snapOnly ? undefined : raycaster.intersectObjects(views.flatMap(view => view.profiles.map(item => item.mesh)), false)[0];
+		const profile = raycaster.intersectObjects(views.flatMap(view => view.profiles.map(item => item.mesh)), false)[0];
 		let nearest = far;
 		let result: { view: typeof views[number]; point: Vector3; profile?: ProfilePick } | undefined;
 		if (profile && profile.distance <= far) {
@@ -1753,16 +1793,11 @@ export function createViewport(
 		const threshold = radius * radius;
 		for (const view of views) {
 			const plane = view.data.plane;
-			const planeHit = snapOnly ? undefined
-				: ray.intersectPlane(new Plane().setFromNormalAndCoplanarPoint(planeNormal(plane), new Vector3(...plane.origin)), new Vector3());
-			if (!planeHit && !snapOnly) continue;
-			const nearPoint = view.snapPoints.find(({ point }) => {
-				const screen = constructionGizmo.toScreen(point);
-				return screen && screen.distanceToSquared(cursor) < threshold;
-			});
-			const sketchHit = snapOnly
-				? nearPoint && new Vector3(...nearPoint.point)
-				: planeHit;
+			const planeHit = ray.intersectPlane(new Plane().setFromNormalAndCoplanarPoint(planeNormal(plane), new Vector3(...plane.origin)), new Vector3());
+			const raw = activeClipPlanes.length
+				? view.snapPoints.filter(s => !isPointClipped(tempClipPoint.set(...s.point))) : view.snapPoints;
+			const nearPoint = nearestViewportSample(x, y, radius, raw);
+			const sketchHit = nearPoint ? new Vector3(...nearPoint.point) : planeHit;
 			if (!sketchHit) continue;
 			const depth = sketchHit.distanceTo(ray.origin);
 			if (depth > nearest || (result && view === result.view)) continue;
@@ -1801,6 +1836,38 @@ export function createViewport(
 
 	function pickAt(x: number, y: number): BodyPick | undefined {
 		return pickSurfaceAt(x, y)?.pick;
+	}
+
+	function pickHoleAt(x: number, y: number, radius: number, preferFace: boolean): { target?: HoleViewportPick; markers: Point3[] } {
+		if (pickMode === 'holeEdge') {
+			const edge = holeFace && pickEdgeAt(x, y, radius, true, holeFace);
+			return { target: edge ? { kind: 'edge', pick: edge } : undefined, markers: [] };
+		}
+		const hit = pickSurfaceAt(x, y);
+		const pickingFace = pickMode === 'holeFace';
+		if (pickingFace && (!hit || !isPlanarFace(hit.pick))) return { markers: [] };
+		if (!pickingFace && !holeFace) return { markers: [] };
+		const fallback: HoleViewportPick | undefined = hit && (pickingFace || (!holeMultiple && samePick(holeFace, hit.pick)))
+			? pickingFace ? { kind: 'face', pick: hit.pick, point: hit.point.toArray() } : { kind: 'point', point: hit.point.toArray() }
+			: undefined;
+		if ((pickingFace && holeMultiple) || (preferFace && !holeMultiple)) {
+			return { target: fallback, markers: fallback && !holeMultiple ? [fallback.point] : [] };
+		}
+		holeSnapFace = hit?.pick ?? holeSnapFace;
+		const picked = pickScenePoint(x, y, radius, {
+			hit, hole: true, extraFaces: [holeSnapFace, holeFace], includeFreeSketchPoints: !pickingFace,
+		});
+		const markers = [...(picked?.markers ?? [])];
+		const ref = picked?.snapped && picked.reference && picked.reference.kind !== 'construction' && picked.reference.kind !== 'position'
+			? picked.reference : undefined;
+		if (!picked?.point || !isHoleCenter(ref)) {
+			if (fallback) markers.push(fallback.point);
+			return { target: fallback, markers };
+		}
+		return {
+			target: fallback?.kind === 'face' ? { ...fallback, point: picked.point, reference: ref } : { kind: 'point', point: picked.point, reference: ref },
+			markers,
+		};
 	}
 
 	function pickRemovalAt(x: number, y: number, wholeBody: boolean): BodyPick | undefined {
@@ -2093,11 +2160,13 @@ export function createViewport(
 	function clearHover(): void {
 		hoverPosition = undefined;
 		draftPlaneHover = undefined;
-		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined || movePointHover !== undefined || patternHoveredConstruction !== undefined;
+		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined || movePointHover !== undefined || patternHoveredConstruction !== undefined || holeHover !== undefined;
 		hoveredSketchPlane = undefined;
 		constructionHover = undefined;
 		movePointHover = undefined;
 		patternHoveredConstruction = undefined;
+		holeHover = undefined;
+		holeHoverMarkers = [];
 		constructionGizmo.setMarkers([]);
 		const lineChanged = hoveredLine !== undefined || hoveredEdge !== undefined || hoveredSweepCurve !== undefined;
 		hoveredLine = undefined;
@@ -2190,6 +2259,14 @@ export function createViewport(
 				hoveredProfile = hit?.profile;
 				constructionGizmo.setMarkers(hit?.markers ?? [], hit?.marker,
 					hit?.input?.kind === 'construction' ? hit.input.id : undefined, hit?.gridSnap);
+			} else if (isHoleMode()) {
+				const { target, markers } = pickHoleAt(x, y, 11, altKey);
+				hovered = target?.kind === 'face' ? target.pick : undefined;
+				hoveredPlane = hoveredProfile = undefined;
+				hoveredEdge = target?.kind === 'edge' ? target.pick : undefined;
+				holeHover = target && target.kind !== 'edge' && !(pickMode === 'holeFace' && holeMultiple) ? target.point : undefined;
+				holeHoverMarkers = markers;
+				constructionGizmo.setMarkers(holeHoverMarkers, holeHover);
 			} else if (isTransformPointMode()) {
 				movePointHover = pickMovePointAt(x, y, altKey, 12);
 				hoveredPlane = undefined;
@@ -2298,7 +2375,7 @@ export function createViewport(
 			if (originAxisChanged) syncOriginAxisStyles();
 			const profSync = syncProfileHighlights();
 			syncCursor();
-			if (syncFaceHighlights() || planeChanged || originAxisChanged || profileChanged || profSync || arrowChanged || lineChanged || bodyHoverChanged || pickMode === 'construction' || isTransformPointMode()) render();
+			if (syncFaceHighlights() || planeChanged || originAxisChanged || profileChanged || profSync || arrowChanged || lineChanged || bodyHoverChanged || pickMode === 'construction' || isHoleMode() || isTransformPointMode()) render();
 		});
 	}
 
@@ -2390,9 +2467,12 @@ export function createViewport(
 		completedSceneClick = false;
 		const { clientX: x, clientY: y } = event;
 		if (event.button === 0) {
-			const construction = pickMode === 'construction'
-				? pickConstruction(x, y, event.altKey, event.pointerType === 'touch' ? 18 : 10)?.input : undefined;
-			pointerStart = { id: event.pointerId, x, y, construction };
+			const r = event.pointerType === 'touch' ? 18 : 10;
+			pointerStart = {
+				id: event.pointerId, x, y,
+				construction: pickMode === 'construction' ? pickConstruction(x, y, event.altKey, r)?.input : undefined,
+				movePoint: isTransformPointMode() ? pickMovePointAt(x, y, event.altKey, event.pointerType === 'touch' ? 18 : 12) : undefined,
+			};
 		}
 		clearHover();
 	});
@@ -2468,8 +2548,11 @@ export function createViewport(
 		if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4) {
 			if (pickMode === 'construction') {
 				if (start.construction) onConstructionPick?.(start.construction);
+			} else if (isHoleMode()) {
+				const { target } = pickHoleAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 18 : 11, event.altKey);
+				if (target) onHolePick?.(target);
 			} else if (isTransformPointMode()) {
-				const hit = pickMovePointAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 12);
+				const hit = start.movePoint ?? pickMovePointAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 12);
 				if (hit?.point) onMovePointPick(hit.point, hit.reference, hit.movedPreview);
 			} else if (pickMode === 'moveBody') {
 				const pick = pickAt(event.clientX, event.clientY);
@@ -2786,6 +2869,8 @@ export function createViewport(
 			? sketch.axisLines.find(line => line.id === selectedSketchLine)?.points : undefined;
 		paintAxis(axisLine, pickMode === 'select' ? sketchAxis : selectedAxis);
 		paintAxis(hoverAxisLine, hoveredLine);
+		if (isHoleMode()) holeGizmo.render(holePoints, holeDirection, sceneExtent() * 0.16, holeDimensions);
+		else holeGizmo.render([], undefined, 0, []);
 		const originScreen = movePointOverlay.origin ? constructionGizmo.toScreen(movePointOverlay.origin) : undefined;
 		const targetScreen = movePointOverlay.target ? constructionGizmo.toScreen(movePointOverlay.target) : undefined;
 		if (originScreen) {
@@ -3437,7 +3522,7 @@ export function createViewport(
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
-		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, edges: edgeKeys } of bodies) {
+		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys } of bodies) {
 			if (!mesh) continue;
 			const geometry = new BufferGeometry();
 			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
@@ -3460,7 +3545,7 @@ export function createViewport(
 			faces.forEach((face, index) => {
 				if (face) namedPlanarFaces.add(index);
 			});
-			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys });
+			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], roundCenters: roundCenters ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys });
 			scene.add(surface, edges);
 		}
 		if (preservedPattern?.kind === 'pending') showPendingPattern(preservedPattern);
@@ -3549,7 +3634,8 @@ export function createViewport(
 			profile.center = profileMeshCenter(profile.mesh.geometry);
 			if (profile.center) centers.set(profile.index, profile.center);
 		}
-		return { data, group, lines, construction, points, profiles, axisLines, curves, snapPoints: sketchSnapPoints(data, centers) };
+		return { data, group, lines, construction, points, profiles, axisLines, curves,
+			snapPoints: sketchSnapPoints(data, centers), holeSnapPoints: sketchSnapPoints(data, centers, isHoleCenter) };
 	}
 
 	function updateSketches(drawings: DisplaySketch[]): void {
@@ -3693,6 +3779,12 @@ export function createViewport(
 			movePointHover = undefined;
 			constructionGizmo.setMarkers([]);
 		}
+		if (!isHoleMode(mode) && (holeHover !== undefined || holeHoverMarkers.length > 0 || holeSnapFace !== undefined)) {
+			holeHover = holeSnapFace = undefined;
+			holeHoverMarkers = [];
+			constructionGizmo.setMarkers([]);
+		}
+		syncGizmoSelectedPoints();
 		if (mode !== 'shell') for (const { gizmo } of shellArrows) gizmo.setHoveredArrow(false);
 		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'select') hoveredProfile = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
@@ -3948,6 +4040,29 @@ export function createViewport(
 		}
 		syncFaceHighlights();
 		render();
+	}
+
+	function syncGizmoSelectedPoints(): void {
+		constructionGizmo.setSelectedPoints(isHoleMode() ? holePoints : (constructionSelection?.points ?? []));
+	}
+
+	function setHolePlacement(placement: HoleViewportPlacement | undefined): void {
+		holeFace = placement?.face;
+		holeEdges = placement?.edges ?? [];
+		holePoints = placement?.points ?? [];
+		holeDirection = placement?.direction;
+		holeDimensions = placement?.dimensions ?? [];
+		holeMultiple = placement?.multiple ?? false;
+		faceToolFaces.hole = holeFace ? [holeFace] : [];
+		if (!isHoleMode()) {
+			holeHover = holeSnapFace = undefined;
+			holeHoverMarkers = [];
+		} else constructionGizmo.setMarkers(holeHoverMarkers, holeHover);
+		syncGizmoSelectedPoints();
+		syncEdgeHighlights();
+		syncFaceHighlights();
+		render();
+		scheduleHover();
 	}
 
 	function setAxisPickSource(source: AxisPickSource): void {
@@ -4397,8 +4512,11 @@ export function createViewport(
 		syncPrimitivePreviewColor();
 		const sketchColor = resolveColor(VIEWPORT_STYLES.sketches.color, theme);
 		const highlightedSketchColor = resolveColor(VIEWPORT_STYLES.sketches.highlightedColor, theme);
-		for (const paint of [sketchLines, sketchConstruction, sketchPoints]) paint.color.set(sketchColor);
-		for (const paint of [highlightedLines, highlightedConstruction, highlightedPoints]) paint.color.set(highlightedSketchColor);
+		const sketchPointStroke = resolveColor(VIEWPORT_STYLES.sketches.points.strokeColor, theme);
+		for (const paint of [sketchLines, sketchConstruction]) paint.color.set(sketchColor);
+		for (const paint of [highlightedLines, highlightedConstruction]) paint.color.set(highlightedSketchColor);
+		setSketchPointTexture(sketchPoints, sketchColor, sketchPointStroke);
+		setSketchPointTexture(highlightedPoints, highlightedSketchColor, sketchPointStroke);
 		render();
 	}
 
@@ -4411,7 +4529,7 @@ export function createViewport(
 		if (constructionMode !== mode) {
 			pointerStart = undefined;
 			constructionHover = undefined;
-			constructionGizmo.setMarkers([]);
+			if (!isHoleMode()) constructionGizmo.setMarkers([]);
 		}
 		constructionMode = mode;
 		primitivePlane = placementPlane;
@@ -4420,7 +4538,7 @@ export function createViewport(
 		const updateSelection = Boolean(references || constructionSelection);
 		constructionSelection = references;
 		constructionItems = items;
-		constructionGizmo.setSelectedPoints(references?.points ?? []);
+		syncGizmoSelectedPoints();
 		constructionGizmo.setItems(items);
 		constructionGizmo.setPreview(preview?.geometry, preview?.handles ?? [], onDrag);
 		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && (mode === 'plane' || mode === 'midplane'));
@@ -4435,13 +4553,17 @@ export function createViewport(
 		scheduleHover();
 	}
 
-	function bodySamples(body: number, face: number, model: NonNullable<ReturnType<typeof models.get>>) {
-		let samples = model.snapPoints.get(face);
+	function bodySamples(body: number, face: number, model: NonNullable<ReturnType<typeof models.get>>, hole = false) {
+		const cache = hole ? model.holeSnapPoints : model.snapPoints;
+		let samples = cache.get(face);
 		if (!samples) {
 			const key = model.faceKeys[face];
+			const axis = model.faceAxes[face];
+			const center = model.roundCenters[face];
 			samples = bodySnapPoints(model.mesh, model.faceTriangles.get(face) ?? [], model.edgeFaces[face] ?? [], model.arcCenters,
-				key ? { body, face: key, edges: model.edgeKeys } : undefined);
-			model.snapPoints.set(face, samples);
+				key ? { body, face: key, edges: model.edgeKeys, axis, center } : undefined,
+				hole ? reference => isHoleCenter(reference) && (reference.kind !== 'faceCenter' || Boolean(axis?.planar)) : undefined);
+			cache.set(face, samples);
 		}
 		return activeClipPlanes.length
 			? samples.filter(sample => !isPointClipped(tempClipPoint.set(...sample.point)))
@@ -4457,7 +4579,7 @@ export function createViewport(
 		if (!model) return;
 		const faces = model.faceKeys.flatMap((key, index) => sameFace(key, reference.face) ? [index] : []);
 		if (faces.length === 1) return resolveBodyPoint(reference, model.mesh, model.faceTriangles.get(faces[0]) ?? [],
-			{ edges: model.edgeKeys, arcCenters: model.arcCenters });
+			{ edges: model.edgeKeys, arcCenters: model.arcCenters, axis: model.faceAxes[faces[0]], center: model.roundCenters[faces[0]] });
 	}
 
 	function faceCenter({ body, face }: BodyPick): Point3 | undefined {
@@ -4523,5 +4645,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

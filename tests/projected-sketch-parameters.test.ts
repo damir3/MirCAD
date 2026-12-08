@@ -33,6 +33,7 @@ import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type 
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { sameFace } from '../frontend/src/modelInputs';
+import { defaultHoleSettings, holeStep, isHoleCenter } from '../frontend/src/holeParameters';
 import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';
 
 const root = process.cwd();
@@ -395,12 +396,12 @@ test('sketchState derives exact boundary and circularSides from kernel curveIds 
 });
 
 
-function firstBodyData(steps: ModelStep[]) {
+function firstBodyData(steps: ModelStep[], bodyId = 1n) {
 	const part = rebuild_part(JSON.stringify(steps));
 	try {
 		assert.equal(part.failure(), undefined);
-		const [body] = JSON.parse(part.bodies(1n)) as BodySummary[];
-		const display = part.mesh(1n);
+		const [body] = JSON.parse(part.bodies(bodyId)) as BodySummary[];
+		const display = part.mesh(bodyId);
 		try {
 			const mesh = {
 				positions: display.positions(), normals: display.normals(), indices: display.indices(),
@@ -547,4 +548,111 @@ test('picked solid and sketch points follow upstream edits after a project round
 	const missing = await plan();
 	assert.match(missing.result!.blocked.get(5)!, /selected point is unavailable/i);
 	assert.ok(missing.steps.every(step => step.id !== 5 && step.id !== 6));
+});
+
+test('Hole rebuilds from saved sketch points and expression-driven tip and thread depths', async () => {
+	await ensureKernels();
+	const project = emptyProject();
+	const face = { feature: 1, role: 'end' };
+	const sketch = new SketchDocument();
+	const center = sketch.addPoint({ x: -5, y: 0 });
+	const other = sketch.addPoint({ x: 5, y: 0 });
+	const state = sketchState(sketch);
+	project.sketches.push({ id: 2, name: 'Hole centers', support: null, plane: { axis: 'XY', offset: 12 },
+		snapshot: state.snapshot, links: [], constructionEdges: [] });
+	project.features.push({ kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+		point: [0, 0, 0], shape: { type: 'box', length: 24, width: 20, height: 12 }, operation: 'new', target: null }, {
+		kind: 'hole', id: 3, face, target: 1, position: { kind: 'points', points: [center, other].map(point => ({
+			kind: 'sketchPoint', id: 2, sample: JSON.stringify(['point', point.id]),
+		})) },
+		settings: { ...defaultHoleSettings, tapType: 'tapped', drillPoint: 'angle', fullThreadDepth: false },
+		expressions: { 'hole-tip-angle': 'angle', 'hole-thread-depth': 'depth / 2' },
+	});
+	// Older projects used the sketch placement tag for a list of centers.
+	const saved = readProject(JSON.stringify(project).replace('"kind":"points"', '"kind":"sketch"'));
+	assert.deepEqual([...planDeletion(saved, { kind: 'sketch', id: 2 }, new Map())!.features], [3]);
+	const states = new Map([[2, state]]);
+	const edited = new SketchDocument();
+	const snapshot = state.snapshot as SketchSnapshot;
+	edited.restoreSnapshot({ ...snapshot, points: snapshot.points.map(point => point.id === center.id ? { ...point, x: -7 } : point) });
+	states.set(2, sketchState(edited));
+	async function plan() {
+		const steps: ModelStep[] = [];
+		const result = await prepareModelSteps({ project: saved, targetFeatures: saved.features,
+			steps, splitBodies: new Map(), applied: new Map(), reusableSteps: [] }, {
+			parameters: () => new Map([['angle', 135], ['depth', 8]]), sketchStates: states,
+			setSketchState: (id, value) => states.set(id, value), isCurrent: () => true, preparing: () => {},
+			solveProjection: async () => { throw new Error('Unexpected projection solve'); },
+			projectFace: async () => { throw new Error('Unexpected face projection'); },
+			pointSource: async () => { throw new Error('Unexpected body point query'); },
+			bodyIds: async prefix => {
+				const part = rebuild_part(JSON.stringify(prefix));
+				try {
+					assert.equal(part.failure(), undefined);
+					return Array.from(part.body_ids(), Number);
+				} finally { part.free(); }
+			},
+		});
+		return { steps, result };
+	}
+	const { steps, result } = await plan();
+	assert.equal(result?.blocked.size, 0);
+	const [, hole] = steps;
+	assert.ok(hole.kind === 'hole' && hole.position.kind === 'points');
+	assert.equal(hole.tipAngle, 135);
+	assert.equal(hole.threadDepth, 4);
+	assert.equal(hole.diameter, 5);
+	assert.deepEqual(hole.position.sites.map(site => site.point), [[-7, 0, 12], [5, 0, 12]]);
+	assert.equal(firstBodyData(steps).body.faceKeys.filter(key => key?.role.startsWith('hole:') && key.role.endsWith(':tip')).length, 2);
+	states.set(2, sketchState(new SketchDocument()));
+	const missing = await plan();
+	assert.match(missing.result!.blocked.get(3)!, /Hole point is unavailable/);
+	assert.deepEqual(missing.steps.map(step => step.id), [1]);
+});
+
+test('Hole and construction snaps share round centers and keep associative Single placement', async () => {
+	await ensureKernels();
+	const box: PrimitiveFeature = {
+		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+		shape: { type: 'box', length: 30, width: 20, height: 10 }, operation: 'new', target: null,
+	};
+	const source: PrimitiveFeature = { ...box, id: 2, point: [4, -3, 20],
+		shape: { type: 'cone', diameter: 8, topDiameter: 3, height: 6 } };
+	const { body, mesh } = firstBodyData([source], 2n);
+	const faceIndex = body.faceAxes.findIndex(axis => axis && !axis.planar);
+	assert.ok(faceIndex >= 0);
+	const face = body.faceKeys[faceIndex]!;
+	const triangles = faceTriangles(mesh.faces, faceIndex);
+	const geometry = { ...body, axis: body.faceAxes[faceIndex], center: body.roundCenters?.[faceIndex] };
+	const snaps = bodySnapPoints(mesh, triangles, body.faceEdges![faceIndex], body.arcCenters,
+		{ ...geometry, body: body.id, face }, isHoleCenter);
+	const axis = snaps.find(sample => sample.reference?.kind === 'faceAxisCenter');
+	assert.ok(axis && axis.reference?.kind === 'faceAxisCenter');
+	assert.ok(snaps.some(sample => sample.reference?.kind === 'edgePoint' && sample.reference.at === 'center'));
+	assert.ok(snaps.every(sample => isHoleCenter(sample.reference)));
+	assert.deepEqual(resolveBodyPoint(axis.reference, mesh, triangles, geometry)?.point, axis.point);
+	assert.ok(Math.hypot(axis.point[0] - 4, axis.point[1] + 3) < 1e-7);
+	assert.ok(axis.point[2] > 10);
+
+	const sphere = firstBodyData([{ ...source, shape: { type: 'sphere', radius: 3 } }], 2n);
+	const centerIndex = sphere.body.roundCenters?.findIndex(Boolean) ?? -1;
+	assert.ok(centerIndex >= 0);
+	assert.deepEqual(sphere.body.roundCenters![centerIndex], source.point);
+
+	const project = emptyProject();
+	project.features.push(box, source, { kind: 'hole', id: 3, target: 1, face: { feature: 1, role: 'end' },
+		position: { kind: 'face', center: [0, 0], references: [], point: axis.reference },
+		settings: { ...defaultHoleSettings, extent: 'through' } });
+	const saved = readProject(JSON.stringify(project));
+	assert.deepEqual([...planDeletion(saved, { kind: 'body', id: 2 }, new Map())!.features], [2, 3]);
+	const feature = saved.features[2];
+	assert.ok(feature.kind === 'hole');
+	const step = holeStep(feature, point => {
+		assert.deepEqual(point, axis.reference);
+		return axis.point;
+	});
+	assert.ok(step?.position.kind === 'face');
+	const target = firstBodyData([box, source, step]).body;
+	const wall = target.faceAxes.find(axis => axis?.key.role === 'hole:center:wall');
+	assert.ok(wall && Math.hypot(wall.origin[0] - 4, wall.origin[1] + 3) < 1e-7);
 });

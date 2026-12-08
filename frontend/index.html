@@ -69,6 +69,8 @@
                 title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false"></button>
               <button id="sweep-tool" class="tool-btn" type="button" data-icon="sweep"
                 title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
+              <button id="hole-tool" class="tool-btn" type="button" data-icon="hole"
+                title="Hole (H)" aria-label="Hole" aria-keyshortcuts="H" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -1567,6 +1569,173 @@
                 <button id="cancel-split-body" class="btn-header" type="button">Cancel</button>
               </div>
               <p id="split-body-preview-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="hole-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="hole"></span>Hole</h2>
+              <label class="inspector-param-row" id="hole-placement-row" for="hole-placement">
+                <span class="inspector-param-label">Placement</span>
+                <select id="hole-placement" class="mircad-field"><option value="single">Single</option><option value="multiple">Multiple</option></select>
+              </label>
+              <div class="inspector-param-row" id="hole-face-row">
+                <span class="inspector-param-label">Entry Face</span>
+                <span class="mircad-profile-picker">
+                  <button id="hole-pick-face" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-label="Select entry face" aria-pressed="false">Select</button>
+                  <button id="hole-clear-face" class="mircad-clear-btn" type="button" aria-label="Clear entry face" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="hole-points-row">
+                <span class="inspector-param-label">Centers</span>
+                <span class="mircad-profile-picker">
+                  <button id="hole-pick-points" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-label="Select Hole centers" aria-pressed="false">Select</button>
+                  <button id="hole-clear-points" class="mircad-clear-btn" type="button" aria-label="Clear Hole centers" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="hole-reference-1-row">
+                <span class="inspector-param-label">Reference 1</span>
+                <span class="mircad-profile-picker">
+                  <button id="hole-pick-reference-1" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-label="Select first reference edge" aria-pressed="false">Select</button>
+                  <button id="hole-clear-reference-1" class="mircad-clear-btn" type="button" aria-label="Clear reference 1" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="hole-reference-distance-1-row">
+                <label class="inspector-param-label" for="hole-reference-distance-1">Distance 1</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="hole-reference-distance-1" class="mircad-field" type="number" step="any" value="0">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="hole-reference-2-row">
+                <span class="inspector-param-label">Reference 2</span>
+                <span class="mircad-profile-picker">
+                  <button id="hole-pick-reference-2" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-label="Select second reference edge" aria-pressed="false">Select</button>
+                  <button id="hole-clear-reference-2" class="mircad-clear-btn" type="button" aria-label="Clear reference 2" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="hole-reference-distance-2-row">
+                <label class="inspector-param-label" for="hole-reference-distance-2">Distance 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="hole-reference-distance-2" class="mircad-field" type="number" step="any" value="0">
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" id="hole-type-row" for="hole-type">
+                <span class="inspector-param-label">Hole Type</span>
+                <select id="hole-type" class="mircad-field"><option value="simple">Simple</option><option value="counterbore">Counterbore</option><option value="countersink">Countersink</option></select>
+              </label>
+              <label class="inspector-param-row" id="hole-tap-type-row" for="hole-tap-type">
+                <span class="inspector-param-label">Tap Type</span>
+                <select id="hole-tap-type" class="mircad-field"><option value="plain">Plain</option><option value="clearance">Clearance</option><option value="tapped">Tapped</option></select>
+              </label>
+              <label class="inspector-param-row" id="hole-size-row" for="hole-size">
+                <span class="inspector-param-label">Metric Size</span>
+                <select id="hole-size" class="mircad-field"></select>
+              </label>
+              <label class="inspector-param-row" id="hole-fit-row" for="hole-fit">
+                <span class="inspector-param-label">Fit</span>
+                <select id="hole-fit" class="mircad-field"><option value="close">Close</option><option value="normal">Normal</option><option value="loose">Loose</option></select>
+              </label>
+              <label class="inspector-param-row" id="hole-pitch-row" for="hole-pitch">
+                <span class="inspector-param-label">Pitch</span>
+                <select id="hole-pitch" class="mircad-field"></select>
+              </label>
+              <label class="inspector-param-row" id="hole-override-row" for="hole-override">
+                <span class="inspector-param-label">Override Diameter</span>
+                <input id="hole-override" type="checkbox">
+              </label>
+              <label class="inspector-param-row" id="hole-extent-row" for="hole-extent">
+                <span class="inspector-param-label">Extent</span>
+                <select id="hole-extent" class="mircad-field"><option value="distance">Distance</option><option value="through">Through All</option></select>
+              </label>
+              <label class="inspector-param-row" id="hole-drill-point-row" for="hole-drill-point">
+                <span class="inspector-param-label">Drill Point</span>
+                <select id="hole-drill-point" class="mircad-field"><option value="flat">Flat</option><option value="angle">Angle</option></select>
+              </label>
+              <label class="inspector-param-row" id="hole-full-thread-depth-row" for="hole-full-thread-depth">
+                <span class="inspector-param-label">Full Thread Depth</span>
+                <input id="hole-full-thread-depth" type="checkbox" checked>
+              </label>
+              <div class="hole-dimensions" role="group" aria-label="Hole dimensions">
+                <svg class="hole-section" aria-hidden="true" preserveAspectRatio="none">
+                  <defs>
+                    <marker id="hole-dimension-arrow" viewBox="0 0 7 7" refX="6" refY="3.5"
+                      markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                      <path d="M0 0L7 3.5L0 7L2.5 3.5Z"></path>
+                    </marker>
+                  </defs>
+                  <path class="hole-section-material"></path>
+                  <path class="hole-section-wall"></path>
+                  <path class="hole-section-axis"></path>
+                  <path class="hole-section-thread"></path>
+                  <g class="hole-section-annotations"></g>
+                </svg>
+                <div class="hole-dimension-fields">
+                  <div class="inspector-param-row hole-dimension-field" id="hole-depth-row" data-dimension="depth">
+                    <label class="inspector-param-label" for="hole-depth">Depth</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-depth" class="mircad-field" type="number" step="any" value="10">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-counterbore-diameter-row" data-dimension="counterboreDiameter">
+                    <label class="inspector-param-label" for="hole-counterbore-diameter">Counterbore Ø</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-counterbore-diameter" class="mircad-field" type="number" step="any" value="10">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-countersink-diameter-row" data-dimension="countersinkDiameter">
+                    <label class="inspector-param-label" for="hole-countersink-diameter">Countersink Ø</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-countersink-diameter" class="mircad-field" type="number" step="any" value="10">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-counterbore-depth-row" data-dimension="counterboreDepth">
+                    <label class="inspector-param-label" for="hole-counterbore-depth">Counterbore Depth</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-counterbore-depth" class="mircad-field" type="number" step="any" value="3">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-countersink-angle-row" data-dimension="countersinkAngle">
+                    <label class="inspector-param-label" for="hole-countersink-angle">Countersink Angle</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-countersink-angle" class="mircad-field" type="number" step="any" value="90">
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-thread-depth-row" data-dimension="threadDepth">
+                    <label class="inspector-param-label" for="hole-thread-depth">Thread Depth</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-thread-depth" class="mircad-field" type="number" step="any" value="6">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-tip-angle-row" data-dimension="tipAngle">
+                    <label class="inspector-param-label" for="hole-tip-angle">Tip Angle</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-tip-angle" class="mircad-field" type="number" step="any" value="118">
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-diameter-row" data-dimension="diameter">
+                    <label class="inspector-param-label" for="hole-diameter">Diameter</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="hole-diameter" class="mircad-field" type="number" step="any" value="5">
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row hole-dimension-field" id="hole-catalog-diameter-row" data-dimension="diameter">
+                    <span class="inspector-param-label" id="hole-catalog-diameter-label">Diameter</span>
+                    <output id="hole-catalog-diameter" class="hole-dimension-readout" aria-labelledby="hole-catalog-diameter-label"></output>
+                  </div>
+                </div>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="hole-apply" class="btn-header primary" type="submit" disabled>Hole</button>
+                <button id="cancel-hole" class="btn-header" type="button">Cancel</button>
+              </div>
+              <p id="hole-status" class="mircad-hint" role="status" aria-live="polite"></p>
             </form>
             <form id="union-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">Union</h2>

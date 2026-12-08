@@ -2,7 +2,7 @@ import { type BufferGeometry, Triangle, Vector3 } from 'three';
 import { planeNormal, type BodyPointReference, type SnapPointReference, type SurfacePoint } from './construction';
 import { profileToWorldGeometry } from './extrudeGizmo';
 import { sameEdge, sketchPoint } from './modelProtocol';
-import type { BodySummary, DisplaySketch, FaceKey, ModelMesh, Point3 } from './modelProtocol';
+import type { BodySummary, DisplaySketch, FaceAxis, FaceKey, ModelMesh, Point3 } from './modelProtocol';
 import type { SketchDrawing, Coordinates, ProjectedEdge } from './sketchProtocol';
 
 type Sample = Pick<SurfacePoint, 'point' | 'normal'> & { reference?: SnapPointReference };
@@ -112,16 +112,35 @@ function bodySample(mesh: ModelMesh, triangles: readonly number[], facets: reado
 	return { point: point.toArray(), normal: normal.normalize().toArray() };
 }
 
+function faceAxisCenter(facets: readonly Triangle[], axis: FaceAxis | null | undefined): Vector3 | undefined {
+	if (!axis || axis.planar || !facets.length) return;
+	const origin = new Vector3(...axis.origin);
+	const direction = new Vector3(...axis.direction).normalize();
+	let start = Infinity, end = -Infinity;
+	for (const { a, b, c } of facets) {
+		for (const vertex of [a, b, c]) {
+			const along = vertex.dot(direction);
+			start = Math.min(start, along);
+			end = Math.max(end, along);
+		}
+	}
+	return origin.addScaledVector(direction, (start + end) / 2 - origin.dot(direction));
+}
+
+type BodySnapGeometry = { axis?: FaceAxis | null; center?: Point3 | null };
+
 export function bodySnapPoints(
 	mesh: ModelMesh,
 	triangles: readonly number[],
 	edges: readonly number[],
 	arcCenters?: readonly (Point3 | null)[],
-	source?: { body: number; face: FaceKey; edges: Readonly<BodySummary['edges']> },
+	source?: { body: number; face: FaceKey; edges: Readonly<BodySummary['edges']> } & BodySnapGeometry,
+	accept?: (reference: BodyPointReference | undefined) => boolean,
 ): Sample[] {
 	const facets = triangles.map(index => meshTriangle(mesh, index));
 	const points: Sample[] = [];
 	const add = (point: Vector3, reference?: BodyPointReference) => {
+		if (accept && !accept(reference)) return;
 		const existing = points.find(entry => point.distanceToSquared(new Vector3(...entry.point)) < 1e-12);
 		if (existing) {
 			existing.reference ??= reference;
@@ -138,6 +157,10 @@ export function bodySnapPoints(
 			if (point) add(point, source && key ? { kind: 'edgePoint', body: source.body, face: source.face, edge: key, at } : undefined);
 		}
 	}
+	if (source) {
+		const roundCenter = source.center ? new Vector3(...source.center) : faceAxisCenter(facets, source.axis);
+		if (roundCenter) add(roundCenter, { kind: 'faceAxisCenter', body: source.body, face: source.face });
+	}
 	const center = triangleCenter(facets);
 	if (center) add(center, source && { kind: 'faceCenter', body: source.body, face: source.face });
 	return points;
@@ -151,7 +174,7 @@ export function bodyPointReference(body: number, face: FaceKey, mesh: ModelMesh,
 	if (weights) return { kind: 'facePoint', body, face, triangle, triangleCount: triangles.length, weights: weights.toArray() };
 }
 
-export function resolveBodyPoint(reference: BodyPointReference, mesh: ModelMesh, triangles: readonly number[], body: { edges: Readonly<BodySummary['edges']>; arcCenters?: readonly (Point3 | null)[] }): Sample | undefined {
+export function resolveBodyPoint(reference: BodyPointReference, mesh: ModelMesh, triangles: readonly number[], body: { edges: Readonly<BodySummary['edges']>; arcCenters?: readonly (Point3 | null)[] } & BodySnapGeometry): Sample | undefined {
 	const facets = triangles.map(index => meshTriangle(mesh, index));
 	let point: Vector3 | undefined;
 	if (reference.kind === 'edgePoint') {
@@ -161,6 +184,8 @@ export function resolveBodyPoint(reference: BodyPointReference, mesh: ModelMesh,
 		point = bodyEdgePoints(mesh, index, body.arcCenters?.[index])[reference.at];
 	} else if (reference.kind === 'faceCenter') {
 		point = triangleCenter(facets);
+	} else if (reference.kind === 'faceAxisCenter') {
+		point = body.center ? new Vector3(...body.center) : faceAxisCenter(facets, body.axis);
 	} else if (facets.length === reference.triangleCount) {
 		const facet = facets[reference.triangle];
 		if (facet) {
@@ -226,11 +251,12 @@ function sketchSamples(data: SketchSnapSource, add: (point: Vector3, key?: strin
 	}
 }
 
-export function sketchSnapPoints(data: SketchSnapSource, centers: ReadonlyMap<number, Point3> = new Map()): Sample[] {
+export function sketchSnapPoints(data: SketchSnapSource, centers: ReadonlyMap<number, Point3> = new Map(), accept?: (reference: SnapPointReference | undefined) => boolean): Sample[] {
 	const normal = planeNormal(data.plane).toArray();
 	const points: Sample[] = [];
 	sketchSamples(data, (point, sample) => {
 		const ref = sample && !data.projectionError ? { kind: 'sketchPoint' as const, id: data.id, sample } : undefined;
+		if (accept && !accept(ref)) return;
 		const existing = points.find(entry => point.distanceToSquared(new Vector3(...entry.point)) < 1e-12);
 		if (existing) existing.reference ??= ref;
 		else points.push({ point: point.toArray(), normal, reference: ref });

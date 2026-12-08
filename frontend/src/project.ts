@@ -2,6 +2,7 @@ import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type Pr
 import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
+import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
@@ -148,6 +149,16 @@ export type FilletFeature = FilletStep & { name?: string; suppressed?: boolean }
 export type ChamferFeature = ChamferStep & { name?: string; suppressed?: boolean };
 export type DraftFeature = DraftStep & { name?: string; suppressed?: boolean };
 export type ShellFeature = ShellStep & { name?: string; suppressed?: boolean };
+export interface HoleFeature {
+	kind: 'hole';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	target: number;
+	face: FaceKey;
+	position: HolePlacement;
+	settings: HoleSettings;
+}
 export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
 export type MoveFeature = MoveStep & {
 	moveType?: MoveType;
@@ -183,15 +194,17 @@ export interface SplitBodyFeature {
 	suppressed?: boolean;
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature {
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
 		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
-		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch');
+		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch')
+		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature): Set<number> {
+	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
 	if (feature.kind === 'split_body') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
 	}
@@ -276,7 +289,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body') || feature.kind === 'primitive') && feature.operation === 'new')
+			const createsBody = (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -574,7 +587,7 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.kind !== 'split_body' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'hole' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.kind !== 'split_body' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -592,6 +605,7 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 			case 'faceAxis': return [input.face];
 			case 'edgePoint': return [input.face, { feature: bodyOwner(input.body), role: '' }, ...edgeSupports(input.edge)];
 			case 'facePoint':
+			case 'faceAxisCenter':
 			case 'faceCenter': return [input.face, { feature: bodyOwner(input.body), role: '' }];
 			case 'edge': return [{ feature: bodyOwner(input.body), role: '' }, ...edgeSupports(input.edge)];
 			case 'sketchPoint':
@@ -612,6 +626,8 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
 	if (feature.kind === 'shell') return feature.faces;
+	if (feature.kind === 'hole') return [feature.face,
+		...(feature.position.kind === 'face' ? feature.position.references.flatMap(ref => edgeSupports(ref.edge)) : [])];
 	if (feature.kind === 'draft') {
 		return feature.neutralPlane.kind === 'face' ? [...feature.faces, feature.neutralPlane.face] : feature.faces;
 	}
@@ -703,6 +719,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 }
 
 export function featurePointReferences(feature: Feature): PointReference[] {
+	if (feature.kind === 'hole') return [...holeCenterReferences(feature.position)];
 	if (feature.kind === 'move') {
 		const anchors = feature.moveType === 'point_to_point' ? [feature.originAnchor, feature.targetAnchor]
 			: feature.moveType === 'point_to_position' ? [feature.originAnchor] : [feature.pivotAnchor];
@@ -1088,7 +1105,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 					throw new Error('Invalid construction point dependency.');
 				}
 				if (input.kind === 'face' || input.kind === 'faceAxis' || input.kind === 'edgePoint'
-					|| input.kind === 'facePoint' || input.kind === 'faceCenter') readFace(input.face);
+					|| input.kind === 'facePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter') readFace(input.face);
 				if (input.kind === 'edge' || input.kind === 'edgePoint') readEdge(input.edge);
 				if ('body' in input) body(input.body);
 				if (input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') {
@@ -1100,6 +1117,37 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				throw new Error('Invalid construction point dependency.');
 			}
 			return reference;
+		}
+		if (kind === 'hole') {
+			const target = body(feature.target);
+			const face = readFace(feature.face);
+			const placement = object(feature.position);
+			const pair = (value: unknown): [number, number] => {
+				if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite)) throw new Error('Invalid Hole placement.');
+				return [value[0], value[1]];
+			};
+			let position: HolePlacement;
+			const readCenter = (value: unknown) => {
+				const ref = readFeaturePoint(value);
+				if (!ref || ref.kind === 'construction' || ref.kind === 'position' || !isHoleCenter(ref)) throw new Error('Invalid Hole center.');
+				return ref;
+			};
+			if (placement.kind === 'face' && Array.isArray(placement.references) && placement.references.length <= 2) {
+				position = { kind: 'face', center: pair(placement.center), references: placement.references.map(value => {
+					const ref = object(value);
+					const { distance } = ref;
+					const normal = pair(ref.normal);
+					if (typeof distance !== 'number' || !Number.isFinite(distance) || distance < 0 || Math.abs(Math.hypot(...normal) - 1) > 1e-5) {
+						throw new Error('Invalid Hole reference distance or direction.');
+					}
+					return { edge: readEdge(ref.edge), normal, distance };
+				}), ...(placement.point === undefined ? {} : { point: readCenter(placement.point) }) };
+			} else if ((placement.kind === 'points' || placement.kind === 'sketch') && Array.isArray(placement.points) && placement.points.length) {
+				position = { kind: 'points', points: placement.points.map(readCenter) };
+			} else throw new Error('Invalid Hole placement.');
+			const settings = readHoleSettings(object(feature.settings));
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, target, face, position, settings, suppressed, ...(customName ? { name: customName } : {}) };
 		}
 		if (kind === 'primitive') {
 			const shape = object(feature.shape);
