@@ -1,0 +1,185 @@
+import { constructionModes, type ConstructionItem, type ConstructionKind } from './construction';
+import { resolveFeature } from './featureParameters';
+import { holeDiameter } from './holeParameters';
+import { defaultPlane } from './modelInputs';
+import type { ChamferParameters, FilletParameters, RemovePick } from './modelProtocol';
+import type { PrimitiveTool } from './primitives';
+import { revolutionAngles, type Feature, type SketchFeature } from './project';
+import type { SketchState } from './sketchProtocol';
+
+export type TimelineIconName =
+	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer'
+	| 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
+	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine'
+	| ConstructionKind | PrimitiveTool;
+
+export interface TimelineItemPresentation {
+	icon: TimelineIconName;
+	label: string;
+	detail?: string;
+	status?: 'Suppressed' | 'Blocked' | 'Hidden' | 'Missing reference' | 'Projection error';
+	blockedReason?: string;
+}
+
+export interface FeaturePresentationContext {
+	parameterValues: ReadonlyMap<string, number>;
+	number: Intl.NumberFormat;
+	featureName: (feature: Feature, index: number) => string;
+	bodyName: (id: number) => string;
+	constructionName: (id: number) => string | undefined;
+	filletDetail: (parameters: FilletParameters) => string;
+	chamferDetail: (parameters: ChamferParameters) => string;
+	removeSelectionLabel: (selection: readonly RemovePick[]) => string;
+	blockedMessage: (feature: Feature) => string | undefined;
+}
+
+export function describeFeature(
+	saved: Feature,
+	index: number,
+	context: FeaturePresentationContext,
+): TimelineItemPresentation {
+	const feature = resolveFeature(saved, context.parameterValues).feature;
+	const label = context.featureName(saved, index);
+	const blockedReason = context.blockedMessage(feature);
+	const status = saved.suppressed ? 'Suppressed' : blockedReason ? 'Blocked' : undefined;
+
+	let icon: TimelineIconName;
+	let detail: string | undefined;
+
+	if (feature.kind === 'union' || feature.kind === 'combine') {
+		icon = 'combine';
+		detail = context.bodyName(feature.target);
+	} else if (feature.kind === 'split_body') {
+		icon = 'splitBody';
+		detail = feature.tool.kind === 'datum' ? feature.tool.axis
+			: feature.tool.kind === 'construction' ? (context.constructionName(feature.tool.id) ?? feature.tool.name ?? 'Plane')
+			: feature.tool.kind === 'frame' ? (feature.tool.name ?? 'Plane')
+			: feature.tool.kind === 'sketch' ? 'Sketch curve'
+			: 'Face';
+	} else if (feature.kind === 'fillet') {
+		icon = 'fillet';
+		detail = context.filletDetail(feature.parameters);
+	} else if (feature.kind === 'chamfer') {
+		icon = 'chamfer';
+		detail = context.chamferDetail(feature.parameters);
+	} else if (feature.kind === 'draft') {
+		icon = 'draft';
+		detail = `${context.number.format(feature.angle)}°`;
+	} else if (feature.kind === 'mirror') {
+		icon = 'mirror';
+		const planeLabel = feature.plane.kind === 'datum' ? feature.plane.axis
+			: feature.plane.kind === 'frame' ? (feature.plane.name ?? 'Plane')
+			: 'Face';
+		const opLabel = feature.operation === 'join' ? 'Join'
+			: feature.operation === 'cut' ? 'Cut'
+			: feature.operation === 'intersect' ? 'Intersect'
+			: 'New Body';
+		detail = `${planeLabel} · ${opLabel}`;
+	} else if (feature.kind === 'rectangular_pattern') {
+		icon = 'rectangularPattern';
+		const q1 = Math.abs(feature.spacing1) < 1e-9 ? 1 : feature.quantity1;
+		const q2 = Math.abs(feature.spacing2) < 1e-9 ? 1 : feature.quantity2;
+		detail = q2 > 1 ? `${q1}×${q2}` : `${q1}`;
+	} else if (feature.kind === 'circular_pattern') {
+		icon = 'circularPattern';
+		const dist = feature.distribution === 'full' ? '360°'
+			: `${context.number.format(feature.totalAngle)}°`;
+		detail = `${feature.quantity}× · ${dist}`;
+	} else if (feature.kind === 'path_pattern') {
+		icon = 'pathPattern';
+		detail = `${feature.quantity}× · ${context.number.format(feature.spacing)} mm`;
+	} else if (feature.kind === 'move') {
+		icon = 'move';
+		const dist = Math.hypot(...feature.translation);
+		const maxRot = Math.max(...feature.rotation.map(Math.abs));
+		const parts: string[] = [];
+		if (dist >= 1e-6) parts.push(`${context.number.format(dist)} mm`);
+		if (maxRot >= 1e-6) parts.push(`${context.number.format(maxRot)}°`);
+		if (feature.createCopy) parts.push('Copy');
+		detail = parts.join(' · ') || undefined;
+	} else if (feature.kind === 'scale') {
+		icon = 'scale';
+		detail = feature.scaleType === 'per_axis'
+			? `${context.number.format(feature.xScale)} × ${context.number.format(feature.yScale)} × ${context.number.format(feature.zScale)}`
+			: `${context.number.format(feature.scaleFactor)}×`;
+	} else if (feature.kind === 'remove') {
+		icon = 'remove';
+		detail = context.removeSelectionLabel(feature.selection);
+	} else if (feature.kind === 'shell') {
+		icon = 'shell';
+		const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
+			+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
+		detail = `${context.number.format(thickness)} mm`;
+	} else if (feature.kind === 'hole') {
+		icon = 'hole';
+		const { tapType, size, pitch } = feature.settings;
+		const diameter = context.number.format(holeDiameter(feature.settings));
+		detail = tapType === 'tapped' ? `M${size} × ${pitch}` : `Ø${diameter} mm`;
+	} else if (feature.kind === 'pull') {
+		icon = 'pull';
+		detail = `${context.number.format(feature.distance)} mm`;
+	} else if (feature.kind === 'revolution') {
+		icon = 'revolve';
+		const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
+		detail = sweep === undefined ? undefined : `${context.number.format(sweep)}°`;
+	} else if (feature.kind === 'loft') {
+		icon = 'loft';
+		detail = `${feature.sources.length} profiles`;
+	} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
+		icon = feature.kind === 'pipe' ? 'pipe' : feature.shape.type;
+	} else if (feature.kind === 'sweep') {
+		icon = 'sweep';
+	} else {
+		icon = 'extrude';
+		detail = feature.taperAngle
+			? `${context.number.format(feature.depth)} mm · ${context.number.format(feature.taperAngle)}°`
+			: `${context.number.format(feature.depth)} mm`;
+	}
+
+	return {
+		icon,
+		label,
+		detail,
+		status,
+		blockedReason,
+	};
+}
+
+export function describeSketch(
+	sketch: SketchFeature,
+	number: Intl.NumberFormat,
+	state: SketchState | undefined,
+	hidden: boolean,
+): TimelineItemPresentation {
+	const plane = sketch.plane ?? defaultPlane;
+	const detail = sketch.support ? 'Face'
+		: 'axis' in plane
+			? plane.offset ? `${plane.axis} · ${number.format(plane.offset)} mm` : plane.axis
+			: 'Plane';
+	const blockedReason = state?.projectionError;
+	const status = blockedReason ? 'Projection error' : hidden ? 'Hidden' : undefined;
+	return {
+		icon: 'sketch',
+		label: sketch.name,
+		detail,
+		status,
+		blockedReason,
+	};
+}
+
+export function describeConstruction(
+	item: ConstructionItem,
+	resolved: boolean,
+	hidden: boolean,
+	rolledBack: boolean,
+): TimelineItemPresentation {
+	const spec = constructionModes[item.mode];
+	const missing = !rolledBack && !resolved;
+	return {
+		icon: spec.kind,
+		label: item.name,
+		detail: spec.label,
+		status: missing ? 'Missing reference' : hidden ? 'Hidden' : undefined,
+		blockedReason: missing ? 'Missing reference' : undefined,
+	};
+}

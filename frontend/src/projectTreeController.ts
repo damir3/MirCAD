@@ -1,28 +1,22 @@
-import { createTimelineMarker } from './timelineMarkerView';
 import type { ProjectItem } from './project';
 import type { VisibilityGroup } from './visibility';
 import { defaultPlane } from './modelInputs';
 import { constructionModes, type ConstructionKind } from './construction';
-import { resolveFeature } from './featureParameters';
-import { holeDiameter } from './holeParameters';
 import { mircadIcons } from './icons';
-import { planDeletion, revolutionAngles } from './project';
-import type { Feature } from './project';
-import { type PrimitiveTool } from './primitives';
+import { planDeletion } from './project';
 import { type ContextMenuEntry } from './contextMenu';
 import { button, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'bodyMaterials' | 'bodyName' | 'chooseSketch' | 'combine' | 'confirmDialog'
-	| 'construction' | 'currentId' | 'currentUnion' | 'deleteProjectItems' | 'documents' | 'draftToolController'
-	| 'edgeTools' | 'editFeature' | 'editingFeatureIndex' | 'extrusion' | 'featureIndexById' | 'featureName' | 'holeToolController'
-	| 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
-	| 'circularPatternToolController' | 'moveToolController' | 'normalizeTimelineMarker' | 'number' | 'pathPatternToolController' | 'patternToolController' | 'primitives' | 'pullToolController'
-	| 'removeToolController' | 'revolution' | 'rollTimelineMarkerAfter' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
-	| 'selectedBody' | 'selectedFeatureId' | 'selectedSketch' | 'setTimelineMarkerCount' | 'shellToolController'
-	| 'sidebarTreePane' | 'sketchSession' | 'sweeping' | 'timelineActiveCount' | 'toggleFeatureSuppression'
-	| 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
+	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'bodyMaterials' | 'bodyName'
+	| 'chooseSketch' | 'combine' | 'confirmDialog' | 'construction' | 'currentId' | 'deleteProjectItems' | 'documents'
+	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
+	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
+	| 'removeToolController' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
+	| 'selectedBody' | 'selectedSketch' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
+	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
+	| 'extrusion' | 'revolution'
 >;
 
 interface ActiveRename {
@@ -35,7 +29,6 @@ interface ActiveRename {
 }
 
 export class ProjectTreeController {
-	private readonly tree = element('tree');
 	private readonly bodyTree = element('body-tree');
 	private readonly bodyTreeSection = element('body-tree-section');
 	private readonly sketchTree = element('sketch-tree');
@@ -44,11 +37,11 @@ export class ProjectTreeController {
 	private readonly sketchVisibility = button('sketch-visibility');
 	private readonly constructionVisibility = button('construction-visibility');
 	private readonly analysisVisibility = button('analysis-visibility');
-	private readonly timelineRollEnd = button('timeline-roll-end');
 	private readonly constructionTree = element('construction-tree');
 	private readonly constructionTreeSection = element('construction-tree-section');
 	private readonly analysisTree = element('analysis-tree');
 	private readonly analysisTreeSection = element('analysis-tree-section');
+	private readonly treeEmpty = element('sidebar-tree-empty');
 	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', feature: undefined } as const;
 	private activeRename: ActiveRename | undefined;
 	private updatingTree = false;
@@ -70,7 +63,6 @@ export class ProjectTreeController {
 			this.workspace.visibility.sections.group = !this.workspace.visibility.sections.group;
 			this.workspace.updateVisibility();
 		};
-		this.timelineRollEnd.onclick = () => this.workspace.setTimelineMarkerCount(this.workspace.documents.project.features.length);
 		this.workspace.sidebarTreePane.addEventListener('click', event => {
 			const target = event.target instanceof Element ? event.target : null;
 			const itemButton = target?.closest<HTMLButtonElement>('.tree-item-button');
@@ -83,7 +75,7 @@ export class ProjectTreeController {
 			const targetEl = event.target instanceof Element
 				? event.target
 				: event.target instanceof Node ? event.target.parentElement : null;
-			if (!targetEl || targetEl.closest('.tree-rename-row, .mircad-timeline-marker')) return;
+			if (!targetEl || targetEl.closest('.tree-rename-row')) return;
 			const row = targetEl.closest<HTMLElement>('.mircad-tree-row');
 			const target = this.treeTargetFromElement(row);
 			if (!row || !target) return;
@@ -112,22 +104,13 @@ export class ProjectTreeController {
 		this.sketchTree.ondblclick = event => {
 			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sketch]') : null;
 			if (!item) return;
-			const sketchId = Number(item.dataset.sketch);
-			if (this.workspace.currentId !== sketchId) this.workspace.chooseSketch(sketchId, 'all');
-			this.workspace.sketchSession.editSelected();
-		};
-		this.tree.ondblclick = event => {
-			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-feature]') : null;
-			if (!item) return;
-			const featureId = Number(item.dataset.feature);
-			const feature = this.workspace.documents.project.features.find(entry => entry.id === featureId);
-			if (feature) this.workspace.editFeature(feature);
+			this.editTreeTarget({ kind: 'sketch', id: Number(item.dataset.sketch) });
 		};
 	}
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'section' | 'remove' | 'combine' | ConstructionKind | PrimitiveTool,
+		icon: 'body' | 'sketch' | 'section' | ConstructionKind,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -178,11 +161,12 @@ export class ProjectTreeController {
 		this.workspace.updateVisibility();
 	}
 
-	private visibleTreeRow(row: HTMLElement, kind: VisibilityGroup, id: number, name: string): HTMLElement {
+	private visibleTreeRow(row: HTMLElement, kind: VisibilityGroup, id: number, name: string, rolledBack = false): HTMLElement {
 		const layer = this.workspace.visibility[kind];
 		const wrapper = document.createElement('div');
 		wrapper.className = 'mircad-tree-row';
 		wrapper.toggleAttribute('data-hidden', !layer.group || layer.hidden.has(id));
+		wrapper.toggleAttribute('data-rolled-back', rolledBack);
 		const eye = document.createElement('button');
 		eye.type = 'button';
 		eye.className = 'tree-eye';
@@ -193,27 +177,6 @@ export class ProjectTreeController {
 		return wrapper;
 	}
 
-	private featureTreeRow(row: HTMLElement, feature: Feature, rolledBack = false): HTMLElement {
-		const wrapper = document.createElement('div');
-		wrapper.className = 'mircad-tree-row';
-		wrapper.toggleAttribute('data-suppressed', feature.suppressed === true);
-		wrapper.toggleAttribute('data-rolled-back', rolledBack);
-		wrapper.toggleAttribute('data-blocked', this.workspace.modelBuild.blockedFeatures.has(feature.id) || this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id));
-		wrapper.append(row);
-		return wrapper;
-	}
-
-	private featureSelected(feature: Feature): boolean {
-		if (this.workspace.tool === 'circularPattern' && this.workspace.circularPatternToolController.selectedFeatureIds().includes(feature.id)) return true;
-		if (this.workspace.tool === 'pathPattern' && this.workspace.pathPatternToolController.selectedFeatureIds().includes(feature.id)) return true;
-		if (feature.kind === 'union') return this.workspace.currentUnion === feature;
-		if (feature.kind === 'revolution' && this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId === feature.id;
-		if (feature.kind === 'loft' && this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId === feature.id;
-		if (feature.kind === 'sweep' && this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId === feature.id;
-		if (feature.kind === 'extrusion' && this.workspace.tool === 'extrude') return this.workspace.extrusion.extrudeFeatureId === feature.id;
-		return this.workspace.selectedFeatureId === feature.id;
-	}
-
 	private updateConstructionTree(): void {
 		const resolver = this.workspace.construction.constructionResolver();
 		this.constructionTreeSection.hidden = !this.workspace.documents.project.construction.length;
@@ -221,13 +184,14 @@ export class ProjectTreeController {
 		this.constructionTree.replaceChildren(...this.workspace.documents.project.construction.map(entry => {
 			const spec = constructionModes[entry.mode];
 			const target: ProjectItem = { kind: 'construction', id: entry.id };
-			const { item, main } = this.treeItem(entry.name, spec.kind, this.workspace.construction.selectedConstructionId === entry.id,
-				resolver.item(entry.id) ? undefined : 'Missing reference');
+			const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(entry.id);
+			const meta = rolledBack ? 'Rolled back' : resolver.item(entry.id) ? undefined : 'Missing reference';
+			const { item, main } = this.treeItem(entry.name, spec.kind, this.workspace.construction.selectedConstructionId === entry.id, meta);
 			main.id = `construction-item-${entry.id}`;
 			main.dataset.construction = String(entry.id);
 			main.title = entry.name;
 			main.onclick = () => this.workspace.selectTreeTarget(target);
-			return this.visibleTreeRow(item, 'construction', entry.id, entry.name);
+			return this.visibleTreeRow(item, 'construction', entry.id, entry.name, rolledBack);
 		}));
 	}
 
@@ -262,7 +226,7 @@ export class ProjectTreeController {
 		if (target.kind === 'construction') return this.constructionTree.querySelector<HTMLButtonElement>(`[data-construction="${target.id}"]`);
 		if (target.kind === 'body') return this.bodyTree.querySelector<HTMLButtonElement>(`[data-body="${target.id}"]`);
 		if (target.kind === 'sketch') return this.sketchTree.querySelector<HTMLButtonElement>(`[data-sketch="${target.id}"]`);
-		return this.tree.querySelector<HTMLButtonElement>(`[data-feature="${target.id}"]`);
+		return null;
 	}
 
 	private targetSelected(target: ProjectItem): boolean {
@@ -270,11 +234,10 @@ export class ProjectTreeController {
 		if (target.kind === 'construction') return this.workspace.construction.selectedConstructionId === target.id;
 		if (target.kind === 'body') return this.workspace.sceneSelection.some(pick => pick.body === target.id);
 		if (target.kind === 'sketch') return this.workspace.selectedSketch() === target.id;
-		const feature = this.workspace.documents.project.features.find(entry => entry.id === target.id);
-		return Boolean(feature && this.featureSelected(feature));
+		return false;
 	}
 
-	refreshBodyLabels(bodyId: number): void {
+	refreshBodyLabels(_bodyId?: number): void {
 		if (this.workspace.tool === 'extrude') {
 			const target = this.workspace.extrusion.extrusionTarget.value ? Number(this.workspace.extrusion.extrusionTarget.value) : this.workspace.extrusion.currentExtrusion()?.target;
 			this.workspace.extrusion.setExtrusionTargets(this.workspace.extrusion.extrusionTargets(), target);
@@ -295,12 +258,6 @@ export class ProjectTreeController {
 			const label = this.bodyTree.querySelector<HTMLElement>(`[data-body="${body.id}"] .tree-name`);
 			if (label) label.textContent = this.workspace.bodyName(body.id);
 		}
-		this.workspace.documents.project.features.forEach(feature => {
-			if ((feature.kind !== 'union' && feature.kind !== 'combine') || feature.target !== bodyId) return;
-			if (feature.suppressed || this.workspace.modelBuild.blockedFeatures.has(feature.id)) return;
-			const meta = this.tree.querySelector<HTMLElement>(`[data-feature="${feature.id}"] .tree-meta`);
-			if (meta) meta.textContent = this.workspace.bodyName(bodyId);
-		});
 	}
 
 	private attachRenameSession(session: ActiveRename, mainBtn: HTMLButtonElement): void {
@@ -355,16 +312,12 @@ export class ProjectTreeController {
 		if (bodyEl) return { kind: 'body', id: Number(bodyEl.dataset.body) };
 		const sketchEl = row.querySelector<HTMLElement>('[data-sketch]');
 		if (sketchEl) return { kind: 'sketch', id: Number(sketchEl.dataset.sketch) };
-		const featureEl = row.querySelector<HTMLElement>('[data-feature]');
-		if (featureEl) return { kind: 'feature', id: Number(featureEl.dataset.feature) };
 		return undefined;
 	}
 
 	private selectedTreeTarget(): ProjectItem | undefined {
 		if (this.workspace.sections.selectedSectionId !== undefined) return { kind: 'section', id: this.workspace.sections.selectedSectionId };
 		if (this.workspace.construction.selectedConstructionId !== undefined) return { kind: 'construction', id: this.workspace.construction.selectedConstructionId };
-		const feature = this.workspace.documents.project.features.find(this.featureSelected.bind(this));
-		if (feature) return { kind: 'feature', id: feature.id };
 		const body = this.workspace.selectedBody();
 		if (body) return { kind: 'body', id: body.id };
 		const sketchId = this.workspace.selectedSketch();
@@ -439,16 +392,15 @@ export class ProjectTreeController {
 			return true;
 		}
 		if (target.kind === 'sketch') {
+			if (this.workspace.timeline.isItemRolledBackByMarker(target.id)) {
+				this.workspace.show('Roll the timeline marker past this sketch to edit it.');
+				return false;
+			}
 			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.id);
 			if (!sketch || sketch.snapshot === undefined) return false;
+			this.workspace.timeline.stopPlayback();
 			if (this.workspace.selectedSketch() !== sketch.id) this.workspace.chooseSketch(sketch.id, 'all');
 			this.workspace.sketchSession.editSelected();
-			return true;
-		}
-		if (target.kind === 'feature') {
-			const feature = this.workspace.documents.project.features.find(entry => entry.id === target.id);
-			if (!feature) return false;
-			this.workspace.editFeature(feature);
 			return true;
 		}
 		return false;
@@ -492,64 +444,14 @@ export class ProjectTreeController {
 	): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.parametersOpen()) return;
 		this.finishInlineRename(true, false);
+		this.workspace.timelineBar.finishRename(true, false);
 		const name = this.targetCurrentName(target);
 		if (name === undefined) return;
 		const items: ContextMenuEntry[] = [];
-		if (target.kind === 'feature') {
-			const feature = this.workspace.documents.project.features.find(entry => entry.id === target.id);
-			if (!feature) return;
-			const index = this.workspace.featureIndexById(feature.id);
-			const rolledBack = this.workspace.isFeatureRolledBackByMarker(feature.id);
-			const alreadyAtMarker = index + 1 === this.workspace.timelineActiveCount();
-			items.push(
-				{
-					kind: 'action',
-					id: 'edit',
-					label: 'Edit',
-					icon: mircadIcons.edit,
-					shortcut: 'Enter',
-					disabled: rolledBack,
-					title: rolledBack ? 'Roll timeline marker past this feature to edit' : undefined,
-					onSelect: () => this.editTreeTarget(target),
-				},
-				{
-					kind: 'action',
-					id: 'rename',
-					label: 'Rename',
-					icon: mircadIcons.rename,
-					shortcut: 'F2',
-					onSelect: () => this.startInlineRename(target),
-				},
-				{
-					kind: 'action',
-					id: 'suppress',
-					label: feature.suppressed ? 'Unsuppress' : 'Suppress',
-					icon: feature.suppressed ? mircadIcons.resume : mircadIcons.pause,
-					onSelect: () => this.workspace.toggleFeatureSuppression(feature),
-				},
-				{
-					kind: 'action',
-					id: 'roll-timeline-marker',
-					label: 'Roll timeline marker here',
-					icon: mircadIcons.timelineMarker,
-					disabled: alreadyAtMarker,
-					title: alreadyAtMarker ? 'Timeline marker is already here' : undefined,
-					onSelect: () => this.workspace.rollTimelineMarkerAfter(feature.id),
-				},
-				{ kind: 'separator' },
-				{
-					kind: 'action',
-					id: 'delete',
-					label: 'Delete',
-					icon: mircadIcons.remove,
-					shortcut: 'Del',
-					tone: 'danger',
-					onSelect: () => this.requestDeletion(target),
-				},
-			);
-		} else if (target.kind === 'sketch') {
+		if (target.kind === 'sketch') {
 			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.id);
 			if (!sketch) return;
+			const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(sketch.id);
 			items.push(
 				{
 					kind: 'action',
@@ -557,7 +459,8 @@ export class ProjectTreeController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
-					disabled: sketch.snapshot === undefined,
+					disabled: rolledBack || sketch.snapshot === undefined,
+					title: rolledBack ? 'Roll timeline marker past this sketch to edit' : undefined,
 					onSelect: () => this.editTreeTarget(target),
 				},
 				{
@@ -565,7 +468,8 @@ export class ProjectTreeController {
 					id: 'change-sketch-plane',
 					label: 'Change Sketch Plane',
 					icon: mircadIcons.plane,
-					disabled: sketch.snapshot === undefined || !this.workspace.view,
+					disabled: rolledBack || sketch.snapshot === undefined || !this.workspace.view,
+					title: rolledBack ? 'Roll timeline marker past this sketch to change its plane' : undefined,
 					onSelect: () => this.workspace.beginNewSketch(sketch),
 				},
 				{
@@ -588,6 +492,7 @@ export class ProjectTreeController {
 				},
 			);
 		} else if (target.kind === 'construction' || target.kind === 'section') {
+			const rolledBack = target.kind === 'construction' && this.workspace.timeline.isItemRolledBackByMarker(target.id);
 			items.push(
 				{
 					kind: 'action',
@@ -595,6 +500,8 @@ export class ProjectTreeController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
+					disabled: rolledBack,
+					title: rolledBack ? 'Roll timeline marker past this construction item to edit' : undefined,
 					onSelect: () => this.editTreeTarget(target),
 				},
 				{
@@ -654,10 +561,10 @@ export class ProjectTreeController {
 	handleTreeKeydown(event: KeyboardEvent): boolean {
 		if (this.workspace.documents.isOpening || this.activeRename) return false;
 		const targetEl = event.target instanceof Element ? event.target : null;
-		if (targetEl?.closest('.mircad-timeline-marker')) return false;
+		if (targetEl && this.workspace.timelineBar.contains(targetEl)) return false;
 		const inTreePane = Boolean(targetEl && this.workspace.sidebarTreePane.contains(targetEl));
 		const onTreeRowButton = Boolean(targetEl?.closest('.tree-item-button'));
-		const onTreeAuxButton = inTreePane && Boolean(targetEl?.closest('.tree-eye, .tree-timeline-reset'));
+		const onTreeAuxButton = inTreePane && Boolean(targetEl?.closest('.tree-eye'));
 		const onInteractiveOutside = !inTreePane && Boolean(targetEl?.closest('button, a, [role="separator"]'));
 
 		if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
@@ -724,7 +631,7 @@ export class ProjectTreeController {
 				}
 				return true;
 			}
-			if (target && (target.kind === 'sketch' || target.kind === 'feature' || target.kind === 'construction')) {
+			if (target && (target.kind === 'sketch' || target.kind === 'construction')) {
 				event.preventDefault();
 				if (!event.repeat) this.editTreeTarget(target);
 				return true;
@@ -737,7 +644,12 @@ export class ProjectTreeController {
 
 	startInlineRename(target = this.resolveRenameTarget()): void {
 		if (this.workspace.documents.isOpening || this.activeRename || !target) return;
+		if (target.kind === 'feature') {
+			this.workspace.timelineBar.startRename({ kind: 'feature', id: target.id });
+			return;
+		}
 		this.workspace.treeContextMenu.close(false);
+		this.workspace.timelineBar.finishRename(true, false);
 		const current = this.targetCurrentName(target);
 		const mainBtn = this.findTargetButton(target);
 		const itemEl = mainBtn?.closest<HTMLElement>('.tree-item');
@@ -818,21 +730,26 @@ export class ProjectTreeController {
 			if (canReuseSketches) {
 				const selectedId = this.workspace.selectedSketch();
 				for (const sketch of this.workspace.documents.project.sketches) {
-					const item = this.sketchTree.querySelector<HTMLElement>(`[data-sketch="${sketch.id}"]`)?.closest<HTMLElement>('.tree-item');
+					const row = this.sketchTree.querySelector<HTMLElement>(`[data-sketch="${sketch.id}"]`)?.closest<HTMLElement>('.mircad-tree-row');
+					const item = row?.querySelector<HTMLElement>('.tree-item');
 					item?.classList.toggle('selected', sketch.id === selectedId);
+					row?.toggleAttribute('data-rolled-back', this.workspace.timeline.isItemRolledBackByMarker(sketch.id));
 				}
 			} else {
 				this.sketchTree.replaceChildren(...this.workspace.documents.project.sketches.map(sketch => {
+					const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(sketch.id);
 					const plane = sketch.plane ?? defaultPlane;
-					const placement = sketch.support ? 'Face' : 'axis' in plane
-						? plane.offset ? `${plane.axis} · ${this.workspace.number.format(plane.offset)} mm` : plane.axis
-						: 'Plane';
+					const placement = rolledBack ? 'Rolled back'
+						: sketch.support ? 'Face'
+						: 'axis' in plane
+							? plane.offset ? `${plane.axis} · ${this.workspace.number.format(plane.offset)} mm` : plane.axis
+							: 'Plane';
 					const selected = sketch.id === this.workspace.selectedSketch();
 					const { item, main } = this.treeItem(sketch.name, 'sketch', selected, placement);
 					main.id = `sketch-item-${sketch.id}`;
 					main.dataset.sketch = String(sketch.id);
 					main.onclick = () => this.workspace.selectTreeTarget({ kind: 'sketch', id: sketch.id });
-					return this.visibleTreeRow(item, 'sketches', sketch.id, sketch.name);
+					return this.visibleTreeRow(item, 'sketches', sketch.id, sketch.name, rolledBack);
 				}));
 			}
 			const canReuseConstruction = !rebuildFeatures && this.constructionTree.children.length === this.workspace.documents.project.construction.length
@@ -841,8 +758,10 @@ export class ProjectTreeController {
 				this.constructionTreeSection.hidden = !this.workspace.documents.project.construction.length;
 				this.setEye(this.constructionVisibility, 'construction', this.workspace.visibility.construction.group);
 				for (const entry of this.workspace.documents.project.construction) {
-					const item = this.constructionTree.querySelector<HTMLElement>(`[data-construction="${entry.id}"]`)?.closest<HTMLElement>('.tree-item');
+					const row = this.constructionTree.querySelector<HTMLElement>(`[data-construction="${entry.id}"]`)?.closest<HTMLElement>('.mircad-tree-row');
+					const item = row?.querySelector<HTMLElement>('.tree-item');
 					item?.classList.toggle('selected', this.workspace.construction.selectedConstructionId === entry.id);
+					row?.toggleAttribute('data-rolled-back', this.workspace.timeline.isItemRolledBackByMarker(entry.id));
 				}
 			} else {
 				this.updateConstructionTree();
@@ -866,15 +785,10 @@ export class ProjectTreeController {
 			} else {
 				this.updateAnalysisTree();
 			}
-			if (rebuildFeatures) {
-				this.updateFeatureTree();
-			} else {
-				for (const feature of this.workspace.documents.project.features) {
-					const item = this.tree.querySelector<HTMLElement>(`[data-feature="${feature.id}"]`)?.closest<HTMLElement>('.tree-item');
-					const selected = this.featureSelected(feature);
-					item?.classList.toggle('selected', selected);
-				}
-			}
+			this.treeEmpty.hidden = !this.bodyTreeSection.hidden
+				|| !this.sketchTreeSection.hidden
+				|| !this.constructionTreeSection.hidden
+				|| !this.analysisTreeSection.hidden;
 			if (this.activeRename && !this.activeRename.settled) {
 				const mainBtn = this.findTargetButton(this.activeRename.target);
 				if (mainBtn && this.targetCurrentName(this.activeRename.target) !== undefined) {
@@ -887,149 +801,12 @@ export class ProjectTreeController {
 					this.activeRename.settled = true;
 					this.activeRename = undefined;
 				}
-			} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|sections-visibility-|body-item-|sketch-item-|feature-item-|construction-item-|section-item-|timeline-marker$|timeline-roll-end$)/.test(focus)) {
+			} else if (focus && /^(bodies-visibility-|sketches-visibility-|construction-visibility-|sections-visibility-|body-item-|sketch-item-|construction-item-|section-item-)/.test(focus)) {
 				const target = document.getElementById(focus) as HTMLElement | null;
 				if (target && !target.hidden) target.focus({ preventScroll: true });
 			}
 		} finally {
 			this.updatingTree = false;
 		}
-	}
-
-	private updateFeatureTree(): void {
-		this.workspace.normalizeTimelineMarker();
-		this.tree.classList.remove('is-dragging-timeline');
-		const rows: HTMLElement[] = [];
-		const editIndex = this.workspace.editingFeatureIndex();
-		const markerCount = this.workspace.timelineActiveCount();
-		const total = this.workspace.documents.project.features.length;
-		const rolledBackByMarker = markerCount < total;
-		this.timelineRollEnd.hidden = !rolledBackByMarker;
-		this.timelineRollEnd.disabled = !this.workspace.sketchSession.isReady || Boolean(this.workspace.documents.isOpening);
-		this.workspace.documents.project.features.forEach((saved, index) => {
-			const feature = resolveFeature(saved, this.workspace.documents.parameterValues).feature;
-			const label = this.workspace.featureName(saved, index);
-			const selected = this.featureSelected(saved);
-			const blocked = this.workspace.modelBuild.blockedFeatures.get(feature.id)
-				?? (this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id)
-					? (feature.kind === 'chamfer' ? this.workspace.edgeTools.missingChamferEdge : feature.kind === 'pull' ? this.workspace.pullToolController.missingPullFace : feature.kind === 'shell' ? this.workspace.shellToolController.missingShellFace : feature.kind === 'hole' ? this.workspace.holeToolController.missingReference : feature.kind === 'draft' ? this.workspace.draftToolController.missingDraftFace : feature.kind === 'mirror' ? this.workspace.mirrorToolController.missingMirrorPlane : feature.kind === 'split_body' ? this.workspace.splitBodyToolController.missingTool : feature.kind === 'rectangular_pattern' ? this.workspace.patternToolController.missingPatternReference : feature.kind === 'circular_pattern' ? this.workspace.circularPatternToolController.missingReference : feature.kind === 'path_pattern' ? this.workspace.pathPatternToolController.missingReference : feature.kind === 'move' ? this.workspace.moveToolController.missingMoveFace : this.workspace.edgeTools.missingFilletEdge)
-					: undefined);
-			const status = feature.suppressed ? 'Suppressed' : blocked ? 'Blocked' : undefined;
-			let entry: { item: HTMLDivElement; main: HTMLButtonElement };
-			if (feature.kind === 'union' || feature.kind === 'combine') {
-				entry = this.treeItem(label, 'combine', selected, status ?? this.workspace.bodyName(feature.target));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'split_body') {
-				const toolLabel = feature.tool.kind === 'datum' ? feature.tool.axis
-					: feature.tool.kind === 'construction' ? (this.workspace.construction.constructionEntry(feature.tool.id)?.name ?? feature.tool.name ?? 'Plane')
-					: feature.tool.kind === 'frame' ? (feature.tool.name ?? 'Plane')
-					: feature.tool.kind === 'sketch' ? 'Sketch curve'
-					: 'Face';
-				entry = this.treeItem(label, 'splitBody', selected, status ?? toolLabel);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'fillet') {
-				entry = this.treeItem(label, 'fillet', selected, status ?? this.workspace.edgeTools.filletDetail(feature.parameters));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'chamfer') {
-				entry = this.treeItem(label, 'chamfer', selected, status ?? this.workspace.edgeTools.chamferDetail(feature.parameters));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'draft') {
-				entry = this.treeItem(label, 'draft', selected, status ?? `${this.workspace.number.format(feature.angle)}°`);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'mirror') {
-				const planeLabel = feature.plane.kind === 'datum' ? feature.plane.axis : feature.plane.kind === 'frame' ? (feature.plane.name ?? 'Plane') : 'Face';
-				const opLabel = feature.operation === 'join' ? 'Join'
-					: feature.operation === 'cut' ? 'Cut'
-					: feature.operation === 'intersect' ? 'Intersect'
-					: 'New Body';
-				const detail = `${planeLabel} · ${opLabel}`;
-				entry = this.treeItem(label, 'mirror', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'rectangular_pattern') {
-				const q1 = Math.abs(feature.spacing1) < 1e-9 ? 1 : feature.quantity1;
-				const q2 = Math.abs(feature.spacing2) < 1e-9 ? 1 : feature.quantity2;
-				const detail = q2 > 1 ? `${q1}×${q2}` : `${q1}`;
-				entry = this.treeItem(label, 'rectangularPattern', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'circular_pattern') {
-				const dist = feature.distribution === 'full' ? '360°'
-					: `${this.workspace.number.format(feature.totalAngle)}°`;
-				const detail = `${feature.quantity}× · ${dist}`;
-				entry = this.treeItem(label, 'circularPattern', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'path_pattern') {
-				const detail = `${feature.quantity}× · ${this.workspace.number.format(feature.spacing)} mm`;
-				entry = this.treeItem(label, 'pathPattern', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'move') {
-				const dist = Math.hypot(...feature.translation);
-				const maxRot = Math.max(...feature.rotation.map(Math.abs));
-				const parts: string[] = [];
-				if (dist >= 1e-6) parts.push(`${this.workspace.number.format(dist)} mm`);
-				if (maxRot >= 1e-6) parts.push(`${this.workspace.number.format(maxRot)}°`);
-				if (feature.createCopy) parts.push('Copy');
-				entry = this.treeItem(label, 'move', selected, status ?? (parts.join(' · ') || undefined));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'scale') {
-				const detail = feature.scaleType === 'per_axis'
-					? `${this.workspace.number.format(feature.xScale)} × ${this.workspace.number.format(feature.yScale)} × ${this.workspace.number.format(feature.zScale)}`
-					: `${this.workspace.number.format(feature.scaleFactor)}×`;
-				entry = this.treeItem(label, 'scale', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'remove') {
-				entry = this.treeItem(label, 'remove', selected, status ?? this.workspace.removeToolController.removeSelectionLabel(feature.selection));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'shell') {
-				const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
-					+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
-				entry = this.treeItem(label, 'shell', selected, status ?? `${this.workspace.number.format(thickness)} mm`);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'hole') {
-				const { tapType, size, pitch } = feature.settings;
-				const diameter = this.workspace.number.format(holeDiameter(feature.settings));
-				const detail = tapType === 'tapped' ? `M${size} × ${pitch}` : `Ø${diameter} mm`;
-				entry = this.treeItem(label, 'hole', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'pull') {
-				entry = this.treeItem(label, 'pull', selected, status ?? `${this.workspace.number.format(feature.distance)} mm`);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'revolution') {
-				const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
-				entry = this.treeItem(label, 'revolve', selected, status ?? (sweep === undefined ? undefined : `${this.workspace.number.format(sweep)}°`));
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'loft') {
-				const detail = `${feature.sources.length} profiles`;
-				entry = this.treeItem(label, 'loft', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'primitive' || feature.kind === 'pipe') {
-				entry = this.treeItem(label, this.workspace.primitives.primitiveKind(feature), selected, status);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else if (feature.kind === 'sweep') {
-				entry = this.treeItem(label, 'sweep', selected, status);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			} else {
-				const detail = feature.taperAngle ? `${this.workspace.number.format(feature.depth)} mm · ${this.workspace.number.format(feature.taperAngle)}°` : `${this.workspace.number.format(feature.depth)} mm`;
-				entry = this.treeItem(label, 'extrude', selected, status ?? detail);
-				entry.main.onclick = () => this.workspace.selectTreeTarget({ kind: 'feature', id: feature.id });
-			}
-			entry.main.id = `feature-item-${feature.id}`;
-			entry.main.dataset.feature = String(feature.id);
-			if (blocked) entry.main.title = blocked;
-			const rowRolledBack = (editIndex >= 0 && index > editIndex) || index >= markerCount;
-			rows.push(this.featureTreeRow(entry.item, saved, rowRolledBack));
-		});
-		if (total > 0) {
-			rows.splice(markerCount, 0, createTimelineMarker(this.tree, markerCount, total, {
-				editingFeatureIndex: () => this.workspace.editingFeatureIndex(),
-				setCount: count => this.workspace.setTimelineMarkerCount(count),
-				isRolledBack: () => this.workspace.isTimelineRolledBack(),
-				featureCount: () => this.workspace.documents.project.features.length,
-				editorReady: () => this.workspace.sketchSession.isReady,
-				isOpening: () => this.workspace.documents.isOpening,
-				refresh: () => this.updateFeatureTree(),
-				menu: this.workspace.treeContextMenu,
-			}));
-		}
-		this.tree.replaceChildren(...rows);
 	}
 }

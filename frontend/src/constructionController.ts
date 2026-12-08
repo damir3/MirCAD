@@ -18,7 +18,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
-	| 'tool' | 'updateInspector' | 'view' | 'visibility'
+	| 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
 export class ConstructionController {
@@ -64,10 +64,14 @@ export class ConstructionController {
 	}
 
 	constructionResolver() {
-		return resolveConstruction(this.workspace.documents.project.construction, {
+		const activeConstruction = this.workspace.documents.project.construction.filter(
+			item => !this.workspace.timeline.isItemRolledBackByMarker(item.id),
+		);
+		return resolveConstruction(activeConstruction, {
 			point: ref => this.workspace.view?.resolveSnapPoint(ref),
 			datum: axis => datumFrame({ axis, offset: 0 }),
 			sketch: id => {
+				if (this.workspace.timeline.isItemRolledBackByMarker(id)) return;
 				const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === id);
 				return sketch && this.workspace.sketchPlaneFrame(sketch);
 			},
@@ -190,7 +194,8 @@ export class ConstructionController {
 					? new Set(this.workspace.pathPatternToolController.selectedConstructionIds())
 					: undefined;
 		const items: ConstructionDisplay[] = this.workspace.visibility.construction.group ? this.workspace.documents.project.construction.flatMap(item => {
-			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)) return [];
+			if (item.id === draft?.id || this.workspace.visibility.construction.hidden.has(item.id)
+				|| this.workspace.timeline.isItemRolledBackByMarker(item.id)) return [];
 			const result = resolver.item(item.id);
 			return result ? [{ id: item.id, name: item.name, geometry: result.geometry,
 				selected: item.id === this.selectedConstructionId || Boolean(patternSelected?.has(item.id)),
@@ -443,8 +448,13 @@ export class ConstructionController {
 
 	beginConstruction(kind: ConstructionKind, entry?: ConstructionItem): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if (entry && this.workspace.timeline.isItemRolledBackByMarker(entry.id)) {
+			this.workspace.show('Roll the timeline marker past this construction item to edit it.');
+			return;
+		}
 		if (this.workspace.tool === 'construct' && this.constructionDraft && this.constructionDraft.id === entry?.id
 			&& constructionModes[this.constructionDraft.mode].kind === kind) return;
+		this.workspace.timeline.stopPlayback();
 		this.workspace.finishInlineRename(true, false);
 		this.workspace.profileRequestSeq++;
 		const mode = entry?.mode ?? this.constructionModeIds.find(id => constructionModes[id].kind === kind)!;
@@ -480,7 +490,7 @@ export class ConstructionController {
 		if (previous) this.workspace.documents.project.construction[this.workspace.documents.project.construction.indexOf(previous)] = entry;
 		else {
 			this.workspace.visibility.construction.hidden.delete(id);
-			this.workspace.documents.project.construction.push(entry);
+			this.workspace.timeline.insertConstruction(entry);
 		}
 		this.workspace.history.record(before);
 		this.workspace.tool = 'select';

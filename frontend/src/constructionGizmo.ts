@@ -52,6 +52,8 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 	let gridSnap = false;
 	let extent = 1;
 	let hoveredId: number | undefined;
+	let externalHoveredId: number | undefined;
+	let externalGhost: ConstructionDisplay | undefined;
 	let onDrag: ((index: number, amount: number, start: boolean) => void) | undefined;
 	let drag: { id: number; move: (event: PointerEvent) => void } | undefined;
 	const ray = new Raycaster();
@@ -192,12 +194,17 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 
 	function sync(size: () => number): void {
 		if (host.clientHeight < 1) return;
-		if (!items.length && !preview && !markers.length && !selectedPoints.length && !hover && !geometryLayer.hasChildNodes()
+		if (!items.length && !externalGhost && !preview && !markers.length && !selectedPoints.length && !hover && !geometryLayer.hasChildNodes()
 			&& !markerLayer.hasChildNodes() && !handleLayer.hasChildNodes()) return;
 		getCamera().updateMatrixWorld();
 		extent = size();
 		geometryLayer.replaceChildren();
-		for (const item of items) addGeometry(item.geometry, item.selected || item.id === hoveredId || Boolean(item.reference), item.name, item.reference);
+		let ghostDrawn = false;
+		for (const item of items) {
+			if (externalGhost && item.id === externalGhost.id) ghostDrawn = true;
+			addGeometry(item.geometry, item.selected || item.id === hoveredId || item.id === externalHoveredId || Boolean(item.reference), item.name, item.reference);
+		}
+		if (externalGhost && !ghostDrawn) addGeometry(externalGhost.geometry, true, externalGhost.name, false);
 		if (preview) addGeometry(preview, true);
 		markerLayer.replaceChildren();
 		const drawn: Point3[] = [];
@@ -283,6 +290,10 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			if (!next) finishDrag();
 		},
 		setSelectedPoints: (next: readonly Point3[]) => { selectedPoints = next; },
+		setExternalHover: (id?: number, ghost?: ConstructionDisplay) => {
+			externalHoveredId = id;
+			externalGhost = ghost;
+		},
 		setMarkers: (next: readonly Point3[], highlighted?: Point3, id?: number, isGridSnap = false) => {
 			markers = next;
 			hover = highlighted;

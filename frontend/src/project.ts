@@ -227,6 +227,7 @@ export interface Project {
 	features: Feature[];
 	construction: ConstructionItem[];
 	sections?: SectionItem[];
+	timelineOrder?: number[];
 	bodyNames?: Record<number, string>;
 	bodyMaterials?: Record<number, BodyMaterial>;
 }
@@ -1941,6 +1942,23 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		const expressions = readExpressions(object(entries[index]).expressions, featureInputIds(feature));
 		if (expressions) feature.expressions = expressions;
 	}
+	let timelineOrder: number[] | undefined;
+	if (!legacy && data.timelineOrder !== undefined) {
+		if (!Array.isArray(data.timelineOrder)) throw new Error('Invalid timeline order.');
+		const timelineIds = new Set<number>([
+			...sketches.map(sketch => sketch.id),
+			...construction.map(item => item.id),
+			...features.map(feature => feature.id),
+		]);
+		const seen = new Set<number>();
+		timelineOrder = [];
+		for (const entry of data.timelineOrder) {
+			const entryId = id(entry);
+			if (!timelineIds.has(entryId) || seen.has(entryId)) throw new Error('Invalid timeline order.');
+			seen.add(entryId);
+			timelineOrder.push(entryId);
+		}
+	}
 	return migrateParameters({
 		...emptyProject(),
 		sketches,
@@ -1948,6 +1966,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		construction,
 		sections,
 		parameters: readParameters(data.parameters),
+		...(timelineOrder?.length ? { timelineOrder } : {}),
 		...(bodyNames ? { bodyNames } : {}),
 		...(bodyMaterials ? { bodyMaterials } : {}),
 		scene: readProjectScene(data.scene),

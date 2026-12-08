@@ -259,7 +259,7 @@ export class CircularPatternController {
 			? this.previewConstruction : [];
 	}
 
-	private patternableFeatureIds(): Set<number> {
+	patternableFeatureIds(): Set<number> {
 		const editIndex = this.circularEdit?.feature
 			? this.workspace.documents.project.features.indexOf(this.circularEdit.feature)
 			: this.workspace.documents.project.features.length;
@@ -875,7 +875,7 @@ export class CircularPatternController {
 		} else if (ready && !hasObjects) {
 			this.workspace.show(isBodies ? 'Select bodies to pattern in the viewport or tree.'
 				: isFaces ? 'Select faces to pattern in the 3D viewport.'
-				: isFeatures ? 'Select features in the Operations tree or click their faces in 3D.'
+				: isFeatures ? 'Select features in the timeline or click their faces in 3D.'
 				: 'Select construction planes, axes, or points.');
 		} else if (ready && !edit.axis) {
 			this.workspace.show('Select a rotation axis.');

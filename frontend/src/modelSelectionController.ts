@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -50,6 +50,11 @@ export class ModelSelectionController {
 	}
 
 	selectTreeTarget(target: ProjectItem): void {
+		if (this.tool !== 'select'
+			&& (target.kind === 'construction' || target.kind === 'sketch')
+			&& this.workspace.timeline.isItemRolledBackByMarker(target.id)) {
+			return;
+		}
 		if (this.tool === 'section' && this.workspace.sections.sectionDraft?.pickingPlane && target.kind === 'construction') {
 			this.workspace.sections.pickPlane({ kind: 'construction', id: target.id });
 			return;

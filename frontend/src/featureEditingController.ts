@@ -101,6 +101,7 @@ export class FeatureEditingController {
 
 	editFeature(feature: Feature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		this.workspace.timeline.stopPlayback();
 		if (this.workspace.timeline.isFeatureRolledBackByMarker(feature.id)) {
 			this.workspace.show('Roll the timeline marker past this feature to edit it.');
 			return;

@@ -1,10 +1,11 @@
 import type { DeletionPlan, ProjectItem } from './project';
+import { removeTimelineOrderIds } from './timelineModel';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'sketchVisibilityOverrides' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'chooseSketch' | 'construction' | 'currentSketch' | 'defaultBodyName' | 'defaultFeatureName'
 	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'sections' | 'show'
-	| 'sidebarTreePane' | 'sketchSession' | 'timeline' | 'updateHistoryButtons' | 'visibility'
+	| 'sidebarTreePane' | 'sketchSession' | 'timeline' | 'timelineBar' | 'updateHistoryButtons' | 'visibility'
 >;
 
 export class ProjectCommands {
@@ -32,6 +33,8 @@ export class ProjectCommands {
 			item.name = next;
 			this.workspace.history.record(before);
 			this.workspace.construction.refreshConstruction();
+			this.workspace.projectTree.updateTree(true);
+			this.workspace.timelineBar.update(true);
 			this.workspace.updateHistoryButtons();
 			return;
 		}
@@ -41,6 +44,8 @@ export class ProjectCommands {
 			const before = this.workspace.checkpoint();
 			sketch.name = next;
 			this.workspace.history.record(before);
+			this.workspace.projectTree.updateTree(true);
+			this.workspace.timelineBar.update(true);
 			this.workspace.updateHistoryButtons();
 			this.workspace.sketchSession.renameLoaded(sketch.id, next);
 			return;
@@ -54,6 +59,7 @@ export class ProjectCommands {
 			if (next === this.workspace.defaultFeatureName(feature, index)) delete feature.name;
 			else feature.name = next;
 			this.workspace.history.record(before);
+			this.workspace.timelineBar.update(true);
 			this.workspace.updateHistoryButtons();
 			return;
 		}
@@ -70,16 +76,24 @@ export class ProjectCommands {
 		this.workspace.history.record(before);
 		this.workspace.updateHistoryButtons();
 		this.workspace.projectTree.refreshBodyLabels(target.id);
+		this.workspace.timelineBar.refreshBodyLabels(target.id);
 	}
 
 	deleteProjectItems(deletion: DeletionPlan, name: string): void {
+		this.workspace.timeline.stopPlayback();
 		const before = this.workspace.checkpoint();
-		if (typeof this.workspace.timeline.timelineMarkerAfterId === 'number' && deletion.features.has(this.workspace.timeline.timelineMarkerAfterId)) {
-			const markerIndex = this.workspace.featureIndexById(this.workspace.timeline.timelineMarkerAfterId);
+		const removedTimelineIds = new Set<number>([
+			...deletion.features,
+			...deletion.sketches,
+			...deletion.construction,
+		]);
+		if (typeof this.workspace.timeline.timelineMarkerAfterId === 'number' && removedTimelineIds.has(this.workspace.timeline.timelineMarkerAfterId)) {
+			const entries = this.workspace.timeline.entries();
+			const markerIndex = entries.findIndex(entry => entry.id === this.workspace.timeline.timelineMarkerAfterId);
 			let previousId: number | null = null;
 			for (let i = markerIndex - 1; i >= 0; i--) {
-				if (!deletion.features.has(this.workspace.documents.project.features[i].id)) {
-					previousId = this.workspace.documents.project.features[i].id;
+				if (!removedTimelineIds.has(entries[i].id)) {
+					previousId = entries[i].id;
 					break;
 				}
 			}
@@ -87,8 +101,9 @@ export class ProjectCommands {
 		}
 		this.workspace.documents.project.sketches = this.workspace.documents.project.sketches.filter(sketch => !deletion.sketches.has(sketch.id));
 		this.workspace.documents.project.features = this.workspace.documents.project.features.filter(feature => !deletion.features.has(feature.id));
-		this.workspace.timeline.normalizeTimelineMarker();
 		this.workspace.documents.project.construction = this.workspace.documents.project.construction.filter(entry => !deletion.construction.has(entry.id));
+		removeTimelineOrderIds(this.workspace.documents.project, removedTimelineIds);
+		this.workspace.timeline.normalizeTimelineMarker();
 		for (const id of deletion.construction) this.workspace.visibility.construction.hidden.delete(id);
 		if (this.workspace.documents.project.sections) {
 			this.workspace.documents.project.sections = this.workspace.documents.project.sections.filter(entry => !deletion.sections.has(entry.id));
@@ -122,7 +137,10 @@ export class ProjectCommands {
 			// Discard results from the previous timeline while the new one is prepared.
 			this.workspace.modelBuild.discardResults();
 		}
-		this.workspace.sidebarTreePane.focus({ preventScroll: true });
+		const deletedFromTimeline = this.workspace.timelineBar.contains(document.activeElement)
+			|| (deletion.features.size > 0 && !deletion.bodies.size && !deletion.sections.size);
+		if (deletedFromTimeline) this.workspace.timelineBar.focusTrack();
+		else this.workspace.sidebarTreePane.focus({ preventScroll: true });
 		this.workspace.show(`Deleted “${name}”.`);
 		void this.workspace.modelBuild.rebuild();
 	}

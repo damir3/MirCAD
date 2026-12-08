@@ -11,7 +11,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -39,6 +39,7 @@ export class WorkspaceRefreshController {
 	}
 
 	updateInspector(rebuildFeatures = true): void {
+		if (this.workspace.tool !== 'select') this.workspace.timeline.stopPlayback();
 		if (this.workspace.tool !== 'select' && this.previewHold) this.clearPreviewHold(false);
 		if (this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.construction.constructionEntry(this.workspace.construction.selectedConstructionId)) this.workspace.construction.selectedConstructionId = undefined;
 		if (this.workspace.sections.selectedSectionId !== undefined && !this.workspace.sections.sectionEntry(this.workspace.sections.selectedSectionId)) this.workspace.sections.selectedSectionId = undefined;
@@ -195,6 +196,7 @@ export class WorkspaceRefreshController {
 		this.workspace.sections.syncForm();
 		this.workspace.sections.refreshSections();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
+		this.workspace.timelineBar.update(rebuildFeatures);
 		this.syncFeatureRollback();
 	}
 

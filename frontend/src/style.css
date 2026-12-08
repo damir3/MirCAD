@@ -388,111 +388,552 @@
   color: var(--cad-red);
 }
 
-.tree-timeline-reset {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid var(--cad-blue-border);
-  border-radius: 4px;
-  background: var(--cad-blue-soft);
-  color: var(--cad-blue);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+.tree-empty {
+  margin: 4px 0 0;
+  padding: 12px 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: center;
 }
 
-.tree-timeline-reset:hover {
+/* --- BOTTOM TIMELINE / CONSTRUCTION HISTORY --- */
+.cad-timeline {
+  --timeline-height: 36px;
+  position: relative;
+  flex: none;
+  height: var(--timeline-height);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background-color: var(--bg-surface);
+  border-top: 1px solid var(--border-color);
+  z-index: 9;
+}
+
+.timeline-transport {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.timeline-transport-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.timeline-transport-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+#timeline-play {
+  width: 28px;
+  height: 28px;
+}
+
+#timeline-play svg {
+  width: 21px;
+  height: 21px;
+}
+
+.timeline-transport-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.timeline-transport-btn:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+.timeline-transport-btn.active,
+.timeline-transport-btn.is-rolled-back:not(:disabled) {
+  background: var(--cad-blue-soft);
+  border-color: var(--cad-blue-border);
+  color: var(--cad-blue);
+}
+
+.timeline-transport-btn.active:hover:not(:disabled),
+.timeline-transport-btn.is-rolled-back:hover:not(:disabled) {
   background: var(--cad-blue-soft-hover);
   border-color: var(--cad-blue);
 }
 
-.tree-timeline-reset:focus-visible {
-  outline: 2px solid var(--cad-blue);
-  outline-offset: 1px;
-}
-
-.tree-timeline-reset:disabled {
-  opacity: 0.4;
+.timeline-transport-btn:disabled {
+  opacity: 0.32;
   cursor: not-allowed;
   pointer-events: none;
 }
 
-.mircad-timeline-marker {
+.timeline-divider {
+  width: 1px;
+  height: 18px;
+  flex-shrink: 0;
+  background: var(--border-color);
+}
+
+.timeline-track-wrap {
   position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 6px;
-  margin: 1px 0;
-  cursor: ns-resize;
-  touch-action: none;
-  user-select: none;
-  outline: none;
 }
 
-.mircad-timeline-marker::before {
+.timeline-track-wrap::before,
+.timeline-track-wrap::after {
   content: '';
   position: absolute;
-  inset-inline: 2px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  opacity: 0.65;
-  transition: background-color 0.12s ease, opacity 0.12s ease, height 0.12s ease;
+  top: 2px;
+  bottom: 2px;
+  width: 20px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 3;
 }
 
-.mircad-timeline-marker::after {
-  content: '';
-  position: relative;
-  width: 26px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  box-shadow: 0 0 0 2px var(--bg-surface);
-  transition: background-color 0.12s ease, transform 0.12s ease, width 0.12s ease;
+.timeline-track-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--bg-surface), transparent);
 }
 
-.mircad-timeline-marker[data-rolled-back]::before,
-.mircad-timeline-marker:hover::before,
-.mircad-timeline-marker:focus-visible::before,
-.mircad-timeline-marker.is-dragging::before {
-  background: var(--cad-blue);
+.timeline-track-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--bg-surface), transparent);
+}
+
+.timeline-track-wrap[data-overflow-left]::before,
+.timeline-track-wrap[data-overflow-right]::after {
   opacity: 1;
 }
 
-.mircad-timeline-marker[data-rolled-back]::after,
-.mircad-timeline-marker:hover::after,
-.mircad-timeline-marker:focus-visible::after,
-.mircad-timeline-marker.is-dragging::after {
-  background: var(--cad-blue);
-  width: 34px;
+.timeline-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
 }
 
-.mircad-timeline-marker:focus-visible::after {
-  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--cad-blue-border);
+.timeline-track:focus {
+  outline: none;
+}
+
+.timeline-track::-webkit-scrollbar {
+  height: 4px;
+}
+
+.timeline-track::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.timeline-track::-webkit-scrollbar-thumb {
+  background-color: var(--border-color);
+  border-radius: 999px;
+}
+
+.timeline-track[data-picking-features] {
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--cad-blue-border);
+  background: color-mix(in srgb, var(--cad-blue-soft) 35%, transparent);
+}
+
+.timeline-node {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.timeline-node:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-color);
+}
+
+.timeline-node.selected {
+  background: var(--cad-blue-soft);
+  border-color: var(--cad-blue);
+}
+
+.timeline-node.is-context-open:not(.selected) {
+  background: var(--bg-surface-hover);
+  border-color: var(--cad-blue-border);
+}
+
+.timeline-node.is-context-open.selected {
+  border-color: var(--cad-blue);
+}
+
+.timeline-node[data-editing] {
+  background: var(--cad-blue-soft);
+  border-color: var(--cad-blue);
+  box-shadow: 0 0 0 1px var(--cad-blue);
+}
+
+.timeline-node[data-blocked] {
+  border-color: color-mix(in srgb, var(--cad-red) 65%, transparent);
+  background: color-mix(in srgb, var(--cad-red-soft) 55%, transparent);
+}
+
+.timeline-node[data-blocked]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--cad-red);
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+  pointer-events: none;
+}
+
+.timeline-node[data-suppressed] .timeline-node-icon {
+  opacity: 0.45;
+  filter: saturate(0.2);
+}
+
+.timeline-node[data-suppressed]::before {
+  content: '';
+  position: absolute;
+  width: 18px;
+  height: 1.5px;
+  background: var(--text-muted);
+  transform: rotate(-45deg);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timeline-node[data-hidden] .timeline-node-icon {
+  opacity: 0.52;
+  filter: saturate(0.35);
+}
+
+.timeline-node[data-rolled-back] {
+  opacity: 0.4;
+}
+
+.timeline-node[data-rolled-back] .timeline-node-icon {
+  filter: saturate(0.3);
+}
+
+.timeline-node[data-pick-disabled] {
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+.timeline-node[data-kind="sketch"] .timeline-node-button::after,
+.timeline-node[data-kind="construction"] .timeline-node-button::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 1px;
+  height: 2px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.timeline-node[data-kind="sketch"] .timeline-node-button::after {
+  background: var(--cad-blue);
+  opacity: 0.65;
+}
+
+.timeline-node[data-kind="construction"] .timeline-node-button::after {
+  background: var(--gizmo-axis-stroke, #f4a428);
+  opacity: 0.85;
+}
+
+.timeline-node-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.timeline-node-button:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+.timeline-node-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timeline-node-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mircad-timeline-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: 10px;
+  margin: 0;
+  color: var(--cad-blue);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  z-index: 4;
+  transition: color 0.12s ease, filter 0.12s ease;
+}
+
+.mircad-timeline-marker svg {
+  display: block;
+  width: 10px;
+  height: 100%;
+  filter: drop-shadow(0 0 1px var(--bg-surface));
+  pointer-events: none;
+}
+
+.mircad-timeline-marker:hover,
+.mircad-timeline-marker.is-dragging {
+  color: var(--cad-blue-bright, var(--cad-blue));
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--cad-blue) 45%, transparent));
+}
+
+.mircad-timeline-marker:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+  border-radius: 3px;
 }
 
 .mircad-timeline-marker.is-dragging {
   cursor: grabbing;
-  z-index: 5;
+  z-index: 8;
 }
 
-.mircad-timeline-marker.is-dragging::before {
-  height: 3px;
-}
-
-#tree.is-dragging-timeline,
-#tree.is-dragging-timeline * {
+#timeline-track.is-dragging-timeline,
+#timeline-track.is-dragging-timeline * {
   cursor: grabbing !important;
 }
 
-#tree.is-dragging-timeline .mircad-tree-row {
+#timeline-track.is-dragging-timeline .timeline-node {
   pointer-events: none;
+}
+
+.timeline-counter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 20px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-surface-elevated);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.timeline-counter-btn.is-rolled-back {
+  border-color: var(--cad-blue-border);
+  background: var(--cad-blue-soft);
+  color: var(--cad-blue);
+  cursor: pointer;
+}
+
+.timeline-counter-btn.is-rolled-back:hover:not(:disabled) {
+  background: var(--cad-blue-soft-hover);
+  border-color: var(--cad-blue);
+}
+
+.timeline-counter-btn:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+}
+
+.mircad-timeline-tooltip,
+.mircad-timeline-drag-badge {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 1150;
+  pointer-events: none;
+  padding: 6px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.22), 0 2px 6px -1px rgba(15, 23, 42, 0.1);
+  max-width: min(280px, calc(100vw - 16px));
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.1s ease, transform 0.1s ease;
+}
+
+.mircad-timeline-drag-badge {
+  padding: 4px 8px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-color: var(--cad-blue-border);
+}
+
+:root[data-theme="dark"] .mircad-timeline-tooltip,
+:root[data-theme="dark"] .mircad-timeline-drag-badge,
+:root[data-theme="dark"] .mircad-timeline-rename {
+  border-color: var(--border-strong);
+  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.5), 0 2px 8px -1px rgba(0, 0, 0, 0.35);
+}
+
+@starting-style {
+  .mircad-timeline-tooltip:not([hidden]),
+  .mircad-timeline-rename:not([hidden]) {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.mircad-timeline-tooltip-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mircad-timeline-tooltip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mircad-timeline-tooltip-index {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.mircad-timeline-tooltip-detail {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
+.mircad-timeline-tooltip-status {
+  margin-top: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mircad-timeline-tooltip-status.is-error {
+  color: var(--cad-red);
+}
+
+.mircad-timeline-tooltip-status.is-editing {
+  color: var(--cad-blue);
+}
+
+.mircad-timeline-rename {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 1210;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 220px;
+  max-width: calc(100vw - 16px);
+  padding: 5px 8px;
+  border: 1px solid var(--cad-blue);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.22), 0 0 0 1px var(--cad-blue);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.1s ease, transform 0.1s ease;
+}
+
+.timeline-rename-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.timeline-rename-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.timeline-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 2px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  user-select: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mircad-timeline-tooltip,
+  .mircad-timeline-rename {
+    transition: none;
+  }
 }
 
 .mircad-context-menu {
@@ -1612,6 +2053,34 @@
   color: var(--text-secondary);
 }
 
+.mircad-viewport-status {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 8px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  background: transparent;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.mircad-viewport-status #status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mircad-viewport-status .footer-status {
+  flex-shrink: 0;
+}
+
 #status[data-error] {
   color: var(--cad-red);
 }
@@ -1658,6 +2127,16 @@
     height: min(52vh, 420px);
     border: 0;
     border-top: 1px solid var(--border-color);
+  }
+
+  .cad-timeline {
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .timeline-transport-btn {
+    width: 24px;
+    height: 24px;
   }
 }
 

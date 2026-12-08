@@ -1,6 +1,7 @@
 import type { SegmentedControl } from './dom';
 import type { InspectorView } from './inspectorView';
 import type { ProjectTreeController } from './projectTreeController';
+import type { TimelineBarController } from './timelineBarController';
 import type { TimelineController } from './timelineController';
 import type { SceneVisibility } from './visibility';
 import type { ProfileSelectionController } from './profileSelectionController';
@@ -191,6 +192,7 @@ export interface WorkspaceBindings {
 	readonly sweepPath: SweepPathRef[];
 	readonly syncPrimitive: () => void;
 	readonly timeline: TimelineController;
+	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
 	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section';

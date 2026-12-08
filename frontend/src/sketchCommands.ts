@@ -9,7 +9,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'chooseSketch' | 'confirmDialog' | 'construction' | 'currentId' | 'currentSketch'
 	| 'currentUnion' | 'documents' | 'extrusion' | 'history' | 'modelBuild' | 'modelWorker' | 'newId' | 'newSketch'
 	| 'pickedFace' | 'planarFaceKey' | 'primitives' | 'profiles' | 'reattach' | 'sceneSelection' | 'selectedEdges'
-	| 'selectedFeatureId' | 'show' | 'sketchFeatureIndex' | 'sketchProjectionSteps' | 'sketchSession' | 'tool'
+	| 'selectedFeatureId' | 'show' | 'sketchFeatureIndex' | 'sketchProjectionSteps' | 'sketchSession' | 'timeline' | 'tool'
 	| 'updateInspector' | 'updateSketchViewport'
 >;
 
@@ -19,6 +19,7 @@ export class SketchCommands {
 	constructor(private readonly workspace: Workspace) {
 		this.workspace.newSketch.onclick = () => {
 			if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+			this.workspace.timeline.stopPlayback();
 			const key = this.workspace.pickedFace();
 			if (key) {
 				this.addSketch(key);
@@ -94,7 +95,7 @@ export class SketchCommands {
 			id, name: `Sketch ${this.workspace.documents.project.sketches.length + 1}`, support, plane,
 			snapshot: undefined, links: [], constructionEdges: [],
 		};
-		this.workspace.documents.project.sketches.push(sketch);
+		this.workspace.timeline.insertSketch(sketch);
 		this.workspace.chooseSketch(sketch.id);
 		this.workspace.sketchSession.openNewSketch(sketch);
 	}
@@ -161,6 +162,11 @@ export class SketchCommands {
 
 	beginNewSketch(sketch?: SketchFeature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model') return;
+		if (sketch && this.workspace.timeline.isItemRolledBackByMarker(sketch.id)) {
+			this.workspace.show('Roll the timeline marker past this sketch to edit it.');
+			return;
+		}
+		this.workspace.timeline.stopPlayback();
 		this.workspace.profiles.profileRequestSeq++;
 		this.workspace.tool = 'sketch';
 		this.sketchPlaneEdit = sketch;

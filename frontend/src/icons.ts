@@ -41,7 +41,11 @@ import section from './assets/icons/section.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
+import timelineEnd from './assets/icons/timeline-end.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
+import timelineNext from './assets/icons/timeline-next.svg?raw';
+import timelinePrev from './assets/icons/timeline-prev.svg?raw';
+import timelineStart from './assets/icons/timeline-start.svg?raw';
 
 import circularPattern from '../../vendor/svg-sketcher/src/assets/icons/circular-pattern.svg?raw';
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
@@ -100,6 +104,10 @@ export const mircadIcons = {
 	resume,
 	edit,
 	rename,
+	timelineStart,
+	timelinePrev,
+	timelineNext,
+	timelineEnd,
 	timelineMarker,
 	export: exportStep,
 	fit,

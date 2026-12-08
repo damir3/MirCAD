@@ -141,6 +141,13 @@
         <main class="cad-canvas-container" aria-label="Model">
           <div id="viewport" class="mircad-viewport"></div>
           <p id="view-notice" class="mircad-view-notice" hidden></p>
+          <div class="mircad-viewport-status">
+            <span id="status" role="status">Loading SVG Sketcher…</span>
+            <div class="footer-status">
+              <span id="offline-status" hidden>Available offline</span>
+              <output id="build-time" hidden></output>
+            </div>
+          </div>
         </main>
 
         <aside id="model-sidebar" class="cad-sidebar mircad-sidebar" aria-label="Inspector">
@@ -173,14 +180,7 @@
               </div>
               <div id="analysis-tree" class="tree-list"></div>
             </section>
-            <section class="tree-group">
-              <div class="tree-header">
-                <h2 class="tree-title">Features</h2>
-                <button id="timeline-roll-end" class="tree-timeline-reset" type="button"
-                  title="Roll timeline marker to end" hidden>Roll to end</button>
-              </div>
-              <div id="tree" class="tree-list"></div>
-            </section>
+            <p id="sidebar-tree-empty" class="tree-empty" hidden>No bodies, sketches, or construction geometry yet.</p>
           </div>
 
           <div id="sidebar-splitter" class="mircad-sidebar-splitter" role="separator"
@@ -1753,13 +1753,25 @@
         </aside>
       </div>
 
-      <footer class="cad-footer">
-        <span id="status" role="status">Loading SVG Sketcher…</span>
-        <div class="footer-status">
-          <span id="offline-status" hidden>Available offline</span>
-          <output id="build-time" hidden></output>
+      <section id="timeline-bar" class="cad-timeline" aria-label="Construction history timeline">
+        <div class="timeline-transport" role="group" aria-label="Timeline playback controls">
+          <button id="timeline-start" class="timeline-transport-btn" type="button" data-icon="timelineStart"
+            title="Move to start" aria-label="Move to start" disabled></button>
+          <button id="timeline-prev" class="timeline-transport-btn" type="button" data-icon="timelinePrev"
+            title="Previous step" aria-label="Previous step" disabled></button>
+          <button id="timeline-play" class="timeline-transport-btn" type="button" data-icon="resume"
+            title="Play construction history" aria-label="Play construction history" aria-pressed="false" disabled></button>
+          <button id="timeline-next" class="timeline-transport-btn" type="button" data-icon="timelineNext"
+            title="Next step" aria-label="Next step" disabled></button>
+          <button id="timeline-end" class="timeline-transport-btn" type="button" data-icon="timelineEnd"
+            title="Move to end" aria-label="Move to end" disabled></button>
         </div>
-      </footer>
+        <div class="timeline-divider" aria-hidden="true"></div>
+        <div id="timeline-track-wrap" class="timeline-track-wrap">
+          <div id="timeline-track" class="timeline-track" tabindex="-1" aria-label="Construction history"></div>
+        </div>
+        <button id="timeline-counter" class="timeline-counter-btn" type="button" hidden></button>
+      </section>
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>

@@ -132,6 +132,12 @@ export interface ConstructionSelection {
 	points: Point3[];
 }
 
+export type ExternalHoverTarget =
+	| { kind: 'feature'; faces: readonly BodyPick[]; bodies: readonly number[] }
+	| { kind: 'sketch'; id: number; revealHidden?: boolean }
+	| { kind: 'construction'; id: number; ghost?: ConstructionDisplay }
+	| undefined;
+
 const ORIGIN_POINT = new Vector3(0, 0, 0);
 const XY_PLANE = datumFrame({ axis: 'XY', offset: 0 });
 const DEFAULT_VIEW_DIRECTION = new Vector3(1, -1, 1).normalize();
@@ -263,6 +269,7 @@ export function createViewport(
 	let constructionMode: ConstructionViewportPickMode | undefined;
 	let constructionItems: readonly ConstructionDisplay[] = [];
 	let hasConstruction = false;
+	let externalHover: ExternalHoverTarget;
 	let excludedConstruction: ReadonlySet<number> = new Set();
 	let onConstructionPick: ((input: ConstructionViewportInput) => void) | undefined;
 	let pickMode: ViewportPickMode = 'select';
@@ -1014,7 +1021,8 @@ export function createViewport(
 					? constructionSelection?.sketches.some(({ id, region }) => id === ref.sketchId && (region === undefined || region === ref.regionIndex))
 					: (pickingProfiles || pickMode === 'axis' || pickMode === 'sweepPath') ? profiles.some(entry => sameProfilePick(entry, ref))
 						: selecting && ref.sketchId === selectedSketch && (selectedRegions === 'all' || selectedRegions === ref.regionIndex);
-				const isHov = (pickingProfiles || selecting || pickMode === 'construction') && !isSel && sameProfilePick(hoveredProfile, ref);
+				const isHov = ((pickingProfiles || selecting || pickMode === 'construction') && !isSel && sameProfilePick(hoveredProfile, ref))
+					|| (!isSel && externalHover?.kind === 'sketch' && externalHover.id === ref.sketchId);
 				const highlighted = isSel || isHov;
 				if (!mesh.visible) {
 					mesh.visible = true;
@@ -2147,10 +2155,14 @@ export function createViewport(
 		const activePlaneFace = faceTool === 'draft' ? draftNeutralFace
 			: (pickMode === 'mirror' || pickMode === 'mirrorPlane') ? mirrorPlaneFace
 				: (pickMode === 'splitBody' || pickMode === 'splitTool') ? splitToolFace : undefined;
-		const hoverActive = isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody'
+		const pointerHoverActive = isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody'
 			? []
 			: hovered && !combineSelected && !samePick(hovered, activePlaneFace) && !activeSelections.some(entry => samePick(hovered, entry)) ? [hovered] : [];
-		const hoverTransform = isTransformPointMode() && movePointHover?.movedPreview ? moveBodyPreview?.matrix : undefined;
+		const externalFaces = externalHover?.kind === 'feature' ? externalHover.faces : [];
+		const hoverActive = externalFaces.length
+			? [...pointerHoverActive, ...externalFaces.filter(face => !pointerHoverActive.some(entry => samePick(entry, face)))]
+			: pointerHoverActive;
+		const hoverTransform = !externalFaces.length && isTransformPointMode() && movePointHover?.movedPreview ? moveBodyPreview?.matrix : undefined;
 		const hoverChanged = paintOverlays(hoverOverlay, hoverActive, hoverTransform);
 		const selectionChanged = paintOverlays(selectedOverlay, activeSelections);
 		const neutralChanged = paintOverlays(draftNeutralOverlay, activePlaneFace ? [activePlaneFace] : []);
@@ -3510,6 +3522,8 @@ export function createViewport(
 	}
 
 	function clear(): void {
+		externalHover = undefined;
+		constructionGizmo.setExternalHover(undefined, undefined);
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels();
@@ -3668,7 +3682,10 @@ export function createViewport(
 			surface.visible = bodiesVisible && !hiddenBodies.has(id);
 			edges.visible = surface.visible;
 		}
-		for (const [id, { group }] of sketches) group.visible = sketchesVisible && !hiddenSketches.has(id);
+		for (const [id, { group }] of sketches) {
+			const ghostSketch = externalHover?.kind === 'sketch' && externalHover.id === id && Boolean(externalHover.revealHidden);
+			group.visible = (sketchesVisible && !hiddenSketches.has(id)) || ghostSketch;
+		}
 	}
 
 	function setVisibility(bodies: boolean, sketches: boolean, bodiesHidden: ReadonlySet<number>, sketchesHidden: ReadonlySet<number>): void {
@@ -3693,7 +3710,8 @@ export function createViewport(
 	function syncSelection(): void {
 		for (const [id, { surface, edges }] of models) {
 			const bodySelected = pickMode !== 'extrude' && selection.some(pick => pick.body === id && pick.face === undefined);
-			const bodyHovered = hoveredBody() === id && !hoveredMovePreview;
+			const externalBodyHovered = externalHover?.kind === 'feature' && externalHover.bodies.includes(id);
+			const bodyHovered = (hoveredBody() === id && !hoveredMovePreview) || externalBodyHovered;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
 			const baseMaterial = surfaceMaterialFor(id);
 			surface.material = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : baseMaterial;
@@ -3710,7 +3728,8 @@ export function createViewport(
 		syncFaceHighlights();
 		syncProfileHighlights();
 		for (const [id, { lines, construction, points }] of sketches) {
-			const selected = id === selectedSketch || (pickMode === 'construction'
+			const externalSketchHovered = externalHover?.kind === 'sketch' && externalHover.id === id;
+			const selected = id === selectedSketch || externalSketchHovered || (pickMode === 'construction'
 				&& constructionSelection?.sketches.some(sketch => sketch.id === id && sketch.region === undefined));
 			lines.material = selected ? highlightedLines : sketchLines;
 			construction.material = selected ? highlightedConstruction : sketchConstruction;
@@ -4645,5 +4664,31 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	function sameExternalHover(a: ExternalHoverTarget, b: ExternalHoverTarget): boolean {
+		if (a === b) return true;
+		if (!a || !b || a.kind !== b.kind) return false;
+		if (a.kind === 'sketch' && b.kind === 'sketch') return a.id === b.id && Boolean(a.revealHidden) === Boolean(b.revealHidden);
+		if (a.kind === 'construction' && b.kind === 'construction') return a.id === b.id && a.ghost?.id === b.ghost?.id;
+		if (a.kind === 'feature' && b.kind === 'feature') {
+			return a.bodies.length === b.bodies.length
+				&& a.faces.length === b.faces.length
+				&& a.bodies.every((id, index) => id === b.bodies[index])
+				&& a.faces.every((pick, index) => samePick(pick, b.faces[index]));
+		}
+		return false;
+	}
+
+	function setExternalHover(target: ExternalHoverTarget): void {
+		if (sameExternalHover(externalHover, target)) return;
+		externalHover = target;
+		constructionGizmo.setExternalHover(
+			target?.kind === 'construction' ? target.id : undefined,
+			target?.kind === 'construction' ? target.ghost : undefined,
+		);
+		syncVisibility();
+		syncSelection();
+		render();
+	}
+
+	return { setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

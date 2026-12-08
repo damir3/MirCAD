@@ -11,6 +11,7 @@ import { FeatureEditingController } from './featureEditingController';
 import { SceneVisibilityController } from './sceneVisibilityController';
 import { InspectorView } from './inspectorView';
 import { ProjectTreeController } from './projectTreeController';
+import { TimelineBarController } from './timelineBarController';
 import { TimelineController } from './timelineController';
 import { ProjectParametersController } from './projectParametersController';
 import { ProfileSelectionController } from './profileSelectionController';
@@ -114,6 +115,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 	canRestore: direction => !(direction === 'undo' ? undo.disabled : redo.disabled),
 	commitMaterialHistory: () => bodyMaterials.commitMaterialHistory(),
 	closeInteractions: () => {
+		timelineBar.closeInteractions();
 		treeContextMenu.close(false);
 		projectTree.finishInlineRename(false, false);
 		bodyMaterials.materialEditBefore = undefined;
@@ -241,7 +243,10 @@ const sketchSession: SketchSession = new SketchSession(
 		planeFrame: (...args) => workspaceViewport.planeFrame(...args),
 		sketchFeatureIndex: id => sketchFeatureIndex(id),
 		projectionSteps: sketchProjectionSteps,
-		finishRename: () => projectTree.finishInlineRename(true, false),
+		finishRename: () => {
+			timelineBar.closeInteractions();
+			projectTree.finishInlineRename(true, false);
+		},
 		closeMenu: () => treeContextMenu.close(false),
 		historyChanged: updateHistoryButtons,
 		refresh: (...args) => workspaceRefresh.updateInspector(...args),
@@ -394,7 +399,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 
 const workspaceViewport = new WorkspaceViewport(
 	() => view, modelBuild, sketchSession,
-	() => documents.project.sketches,
+	() => documents.project.sketches.filter(sketch => !timeline.isItemRolledBackByMarker(sketch.id)),
 	() => selection.tool === 'select'
 		? selection.currentUnion ?? documents.project.features.find(feature => feature.id === selection.selectedFeatureId)
 		: undefined,
@@ -444,7 +449,10 @@ const workspace: WorkspaceBindings = {
 	get featureValueControls() { return featureValueControls; },
 	fieldNumber,
 	findBodyPickForFace: (...args) => profiles.findBodyPickForFace(...args),
-	finishInlineRename: (...args) => projectTree.finishInlineRename(...args),
+	finishInlineRename: (commit, restoreFocus) => {
+		projectTree.finishInlineRename(commit, restoreFocus);
+		timelineBar.finishRename(commit, restoreFocus);
+	},
 	hasEdge: (...args) => selection.hasEdge(...args),
 	hasFace: (...args) => selection.hasFace(...args),
 	get history() { return history; },
@@ -554,7 +562,21 @@ const workspace: WorkspaceBindings = {
 	sketchProjection: (...args) => workspaceViewport.projection(...args),
 	sketchProjectionSteps,
 	get sketchSession() { return sketchSession; },
-	startInlineRename: (...args) => projectTree.startInlineRename(...args),
+	startInlineRename: target => {
+		if (target) {
+			if (target.kind === 'feature') {
+				timelineBar.startRename({ kind: 'feature', id: target.id });
+			} else {
+				projectTree.startInlineRename(target);
+			}
+			return;
+		}
+		const timelineTarget = timelineBar.contains(document.activeElement)
+			? timelineBar.resolveRenameTarget()
+			: (!sidebarTreePane.contains(document.activeElement) ? timelineBar.selectedFeatureTarget() : undefined);
+		if (timelineTarget) timelineBar.startRename(timelineTarget);
+		else projectTree.startInlineRename();
+	},
 	straightBodyEdge: (...args) => selection.straightBodyEdge(...args),
 	get sweepFeatureId() { return sweeping.sweepFeatureId; },
 	get sweeping() { return sweeping; },
@@ -562,6 +584,7 @@ const workspace: WorkspaceBindings = {
 	get sweepPath() { return sweeping.sweepPath; },
 	syncPrimitive: (...args) => primitives.syncPrimitive(...args),
 	get timeline() { return timeline; },
+	get timelineBar() { return timelineBar; },
 	timelineActiveCount: (...args) => timeline.timelineActiveCount(...args),
 	toggleFeatureSuppression: (...args) => timeline.toggleFeatureSuppression(...args),
 	get tool() { return selection.tool; },
@@ -587,6 +610,7 @@ const sceneVisibility: SceneVisibilityController = new SceneVisibilityController
 
 const projectTree: ProjectTreeController = new ProjectTreeController(workspace);
 const timeline: TimelineController = new TimelineController(workspace);
+const timelineBar: TimelineBarController = new TimelineBarController(workspace);
 const projectParameters: ProjectParametersController = new ProjectParametersController(workspace);
 
 const profiles: ProfileSelectionController = new ProfileSelectionController(workspace);
@@ -879,8 +903,8 @@ bindWorkspaceKeyboard({
 		primitive: index => primitives.selectCylinderMode(index),
 	},
 	restoreHistory,
-	rename: () => projectTree.startInlineRename(),
-	treeKeydown: event => projectTree.handleTreeKeydown(event),
+	rename: () => workspace.startInlineRename(),
+	treeKeydown: event => timelineBar.handleKeydown(event) || projectTree.handleTreeKeydown(event),
 	fit: () => workspaceViewport.fit(),
 	resetSelection: () => selection.chooseSketch(selection.currentId),
 	shortcuts: new Map([

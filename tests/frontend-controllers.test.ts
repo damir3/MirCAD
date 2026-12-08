@@ -20,6 +20,9 @@ import { getTheme } from '../vendor/svg-sketcher/src/theme/themeController';
 import { mircadIcons } from '../frontend/src/icons';
 import { SketchEditorClient, type SketchEditorEvent } from '../frontend/src/sketchEditorClient';
 import type { EditorEvent, EditorRequest, SketchState } from '../frontend/src/sketchProtocol';
+import { describeConstruction, describeFeature, describeSketch } from '../frontend/src/featurePresentation';
+import { TimelineController } from '../frontend/src/timelineController';
+import { countActiveFeatures, deriveTimelineOrder, resolveFeatureHoverGeometry, resolveTimelineEntries } from '../frontend/src/timelineModel';
 
 const noop = () => {};
 
@@ -1334,4 +1337,228 @@ test('split body round-trips all tool kinds, tracks split bodies, resolves tools
 	const bad = structuredClone(project);
 	(bad.features[1] as { bodies: number[] }).bodies = [];
 	assert.throws(() => readProject(JSON.stringify(bad)), /Select at least one body to split/);
+});
+
+test('unified timeline derives dependency-safe order across sketches, construction, and features and round-trips timelineOrder', () => {
+	const emptySnapshot = { points: [], constraints: [] };
+	const project = readProject(JSON.stringify({
+		...emptyProject(),
+		sketches: [
+			{ id: 1, name: 'Sketch 1', support: null, plane: { axis: 'XY', offset: 0 }, snapshot: emptySnapshot, links: [], constructionEdges: [] },
+			{ id: 4, name: 'Sketch 2', support: { feature: 2, role: 'end' }, snapshot: emptySnapshot, links: [], constructionEdges: [] },
+		],
+		construction: [
+			{ id: 3, name: 'Plane 1', mode: 'offsetPlane', inputs: [{ kind: 'face', face: { feature: 2, role: 'end' } }], values: [5] },
+		],
+		features: [
+			{ kind: 'extrusion', id: 2, sketch: 1, operation: 'new', target: null, depth: 10, reverse: false, region: null },
+			{ kind: 'split_body', id: 5, bodies: [2], tool: { kind: 'construction', id: 3, name: 'Plane 1' }, extendTool: true },
+		],
+	}));
+
+	// Legacy project without timelineOrder derives [Sketch 1, Extrude 2, Plane 3, Sketch 4, Split 5].
+	assert.deepEqual(deriveTimelineOrder(project), [1, 2, 3, 4, 5]);
+	assert.deepEqual(resolveTimelineEntries(project), [
+		{ kind: 'sketch', id: 1 },
+		{ kind: 'feature', id: 2 },
+		{ kind: 'construction', id: 3 },
+		{ kind: 'sketch', id: 4 },
+		{ kind: 'feature', id: 5 },
+	]);
+	assert.equal(countActiveFeatures(resolveTimelineEntries(project), 1), 0);
+	assert.equal(countActiveFeatures(resolveTimelineEntries(project), 2), 1);
+	assert.equal(countActiveFeatures(resolveTimelineEntries(project), 4), 1);
+	assert.equal(countActiveFeatures(resolveTimelineEntries(project), 5), 2);
+
+	// Explicit timelineOrder round-trips cleanly through readProject.
+	const withOrder = readProject(JSON.stringify({
+		...project,
+		timelineOrder: [1, 2, 4, 3, 5],
+	}));
+	assert.deepEqual(withOrder.timelineOrder, [1, 2, 4, 3, 5]);
+	assert.deepEqual(resolveTimelineEntries(withOrder).map(e => e.id), [1, 2, 4, 3, 5]);
+
+	// Malformed timelineOrder is rejected.
+	assert.throws(() => readProject(JSON.stringify({ ...project, timelineOrder: [1, 1] })), /Invalid timeline order/);
+	assert.throws(() => readProject(JSON.stringify({ ...project, timelineOrder: [999] })), /Invalid timeline order/);
+});
+
+test('TimelineController handles unified rollback, mid-history insertion, transport, and async playback', async () => {
+	const emptySnapshot = { points: [], constraints: [] };
+	const project = emptyProject();
+	let inspectorUpdates = 0;
+	let rebuilds = 0;
+	let playbackNotifications = 0;
+
+	const workspace = {
+		checkpoint: () => ({ project: structuredClone(project), version: 0, sketch: undefined }),
+		construction: { selectedConstructionId: undefined },
+		currentUnion: undefined,
+		documents: { project, isOpening: false },
+		extrusion: { extrudeFeatureId: undefined, extrusionTarget: { value: '' }, currentExtrusion: () => undefined, extrusionTargets: () => [], setExtrusionTargets: noop },
+		featureIndexById: (id: number | undefined) => id === undefined ? -1 : project.features.findIndex(f => f.id === id),
+		featureName: (feature: { name?: string; kind: string }, index: number) => feature.name ?? `${feature.kind} ${index + 1}`,
+		finishInlineRename: noop,
+		history: { record: noop },
+		lofting: { loftTarget: { value: '' }, setLoftTargets: noop },
+		modelBuild: {
+			bodies: [],
+			buildSequence: 0,
+			rolledBackFeatureId: undefined,
+			whenPrepared: Promise.resolve(),
+			rebuild: () => { rebuilds++; workspace.modelBuild.buildSequence++; return Promise.resolve(); },
+			clearDiagnostic: noop,
+		},
+		profiles: { profileRequestSeq: 0, profileSelection: [] },
+		revolution: { revolveTarget: { value: '' }, setRevolveTargets: noop },
+		sceneSelection: [],
+		selectedEdges: [],
+		show: noop,
+		sketchSession: { isReady: true, phase: 'model' as const },
+		sweeping: { sweepTarget: { value: '' }, setSweepTargets: noop },
+		tool: 'select' as const,
+		treeContextMenu: { close: noop },
+		updateInspector: () => { inspectorUpdates++; },
+		updateUnion: noop,
+	};
+
+	const timeline = new TimelineController(workspace as unknown as ConstructorParameters<typeof TimelineController>[0]);
+	timeline.setPlaybackListener(() => { playbackNotifications++; });
+
+	// Insert Sketch 1 -> Feature 2 -> Construction 3 at end of timeline.
+	timeline.insertSketch({ id: 1, name: 'Sketch 1', support: null, plane: { axis: 'XY', offset: 0 }, snapshot: emptySnapshot, links: [], constructionEdges: [] });
+	timeline.insertFeature({ kind: 'extrusion', id: 2, sketch: 1, operation: 'new', target: null, depth: 10, reverse: false, region: null });
+	timeline.insertConstruction({ id: 3, name: 'Plane 1', mode: 'offsetPlane', inputs: [{ kind: 'datum', axis: 'XY' }], values: [15] });
+	assert.deepEqual(timeline.entries().map(e => `${e.kind}:${e.id}`), ['sketch:1', 'feature:2', 'construction:3']);
+	assert.equal(timeline.timelineSlotCount(), 3);
+	assert.equal(timeline.timelineActiveCount(), 1);
+	assert.equal(timeline.isTimelineRolledBack(), false);
+
+	// Roll back right after Sketch 1 -> Feature 2 and Construction 3 are rolled back; active features drop from 1 to 0.
+	timeline.rollTimelineMarkerAfter(1);
+	assert.equal(timeline.timelineSlotCount(), 1);
+	assert.equal(timeline.timelineActiveCount(), 0);
+	assert.equal(timeline.isItemRolledBackByMarker(1), false);
+	assert.equal(timeline.isItemRolledBackByMarker(2), true);
+	assert.equal(timeline.isItemRolledBackByMarker(3), true);
+	assert.equal(rebuilds, 1);
+	assert.match(timeline.timelineStatusMessage() ?? '', /Sketch 1.*1\/3/);
+
+	// Insert Construction 4 while rolled back -> placed right after Sketch 1, before Feature 2.
+	timeline.insertConstruction({ id: 4, name: 'Plane 2', mode: 'offsetPlane', inputs: [{ kind: 'datum', axis: 'XY' }], values: [5] });
+	assert.deepEqual(timeline.entries().map(e => `${e.kind}:${e.id}`), ['sketch:1', 'construction:4', 'feature:2', 'construction:3']);
+	assert.equal(timeline.timelineMarkerAfterId, 4);
+	assert.equal(timeline.timelineSlotCount(), 2);
+
+	// Transport commands: rollToStart, stepForward, rollToEnd, rollTimelineMarkerBefore.
+	timeline.rollToStart();
+	assert.equal(timeline.timelineSlotCount(), 0);
+	timeline.stepForward();
+	assert.equal(timeline.timelineSlotCount(), 1);
+	timeline.rollTimelineMarkerBefore(3);
+	assert.equal(timeline.timelineSlotCount(), 3);
+	assert.equal(timeline.timelineActiveCount(), 1);
+	timeline.rollToEnd();
+	assert.equal(timeline.timelineMarkerAfterId, undefined);
+	assert.equal(timeline.timelineSlotCount(), 4);
+
+	// Playback from end restarts from 0 and advances through all 4 items to the end.
+	await timeline.startPlayback(1);
+	assert.equal(timeline.isPlaying, false);
+	assert.equal(timeline.timelineSlotCount(), 4);
+	assert.ok(playbackNotifications >= 2);
+	assert.ok(inspectorUpdates > 0);
+});
+
+test('resolveFeatureHoverGeometry and featurePresentation report faces, fallback bodies, and item statuses', () => {
+	const boxFeature = {
+		kind: 'primitive' as const,
+		id: 10,
+		operation: 'new' as const,
+		target: null,
+		plane: { axis: 'XY' as const, offset: 0 },
+		shape: { type: 'box' as const, width: 10, depth: 10, height: 10 },
+	};
+	const filletFeature = {
+		kind: 'fillet' as const,
+		id: 11,
+		edges: [{ body: 10, edge: { feature: 10, signature: 'e0', index: 0 } }],
+		parameters: { radius: 2 },
+	};
+	const moveFeature = {
+		kind: 'move' as const,
+		id: 12,
+		object: 'bodies' as const,
+		moveType: 'translate' as const,
+		bodies: [10],
+		faces: [],
+		translation: [5, 0, 0] as const,
+		rotation: [0, 0, 0] as const,
+		createCopy: false,
+	};
+
+	const bodies = [{
+		id: 10,
+		faces: [
+			{ key: { feature: 10, role: 'top' } },
+			{ key: { feature: 10, role: 'bottom' } },
+			{ key: { feature: 11, role: 'fillet:0' } },
+		],
+		faceKeys: [
+			{ feature: 10, role: 'top' },
+			{ feature: 10, role: 'bottom' },
+			{ feature: 11, role: 'fillet:0' },
+		],
+		faceAxes: [null, null, null],
+		edges: [],
+		straightEdges: [],
+	}];
+
+	// Fillet highlights its specific face without highlighting the whole body.
+	const filletHover = resolveFeatureHoverGeometry(filletFeature, bodies, new Map(), []);
+	assert.deepEqual(filletHover, { faces: [{ body: 10, face: 2 }], bodies: [] });
+
+	// Move falls back to highlighting the surviving moved body.
+	const moveHover = resolveFeatureHoverGeometry(moveFeature, bodies, new Map(), []);
+	assert.deepEqual(moveHover, { faces: [], bodies: [10] });
+
+	// Suppressed or blocked feature highlights nothing.
+	assert.deepEqual(resolveFeatureHoverGeometry({ ...filletFeature, suppressed: true }, bodies, new Map(), []), { faces: [], bodies: [] });
+	assert.deepEqual(resolveFeatureHoverGeometry(filletFeature, bodies, new Map(), [], true), { faces: [], bodies: [] });
+
+	// Presentation descriptions across feature, sketch, and construction.
+	const num = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+	const boxInfo = describeFeature(boxFeature, 0, {
+		parameterValues: new Map(),
+		number: num,
+		featureName: () => 'Box 1',
+		bodyName: id => `Body ${id}`,
+		constructionName: () => undefined,
+		filletDetail: () => '2 mm',
+		chamferDetail: () => '1 mm',
+		removeSelectionLabel: () => '1 body',
+		blockedMessage: () => undefined,
+	});
+	assert.equal(boxInfo.icon, 'box');
+	assert.equal(boxInfo.label, 'Box 1');
+
+	const sketchInfo = describeSketch(
+		{ id: 1, name: 'Sketch 1', support: null, plane: { axis: 'XY', offset: 10 }, snapshot: {}, links: [], constructionEdges: [] },
+		num,
+		undefined,
+		true,
+	);
+	assert.equal(sketchInfo.icon, 'sketch');
+	assert.equal(sketchInfo.detail, 'XY · 10 mm');
+	assert.equal(sketchInfo.status, 'Hidden');
+
+	const missingPlane = describeConstruction(
+		{ id: 3, name: 'Plane 1', mode: 'offsetPlane', inputs: [], values: [0] },
+		false,
+		false,
+		false,
+	);
+	assert.equal(missingPlane.icon, 'plane');
+	assert.equal(missingPlane.status, 'Missing reference');
+	assert.equal(missingPlane.blockedReason, 'Missing reference');
 });
