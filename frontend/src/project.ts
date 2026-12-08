@@ -1999,6 +1999,20 @@ function disambiguateRegions(state: SketchState, candidates: Region[], ref: Regi
 	return indexed && best.includes(indexed) ? indexed : undefined;
 }
 
+function boundaryContains(saved: string, candidate: string): boolean {
+	const savedRings = saved.split('|').map(ring => ring.split(',').filter(Boolean));
+	const candRings = candidate.split('|').map(ring => new Set(ring.split(',').filter(Boolean)));
+	if (savedRings.length !== candRings.length) return false;
+	if (!savedRings[0].every(id => candRings[0].has(id))) return false;
+	const used = new Set<number>();
+	for (let i = 1; i < savedRings.length; i++) {
+		const match = candRings.findIndex((set, idx) => idx > 0 && !used.has(idx) && savedRings[i].every(id => set.has(id)));
+		if (match < 0) return false;
+		used.add(match);
+	}
+	return true;
+}
+
 export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {
 	if (!state) return undefined;
 	if (ref === null) return state.regions[0];
@@ -2013,5 +2027,18 @@ export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | 
 		matching = state.regions.filter(region => region.signature === canonical);
 	}
 	if (matching.length === 1) return matching[0];
-	return disambiguateRegions(state, matching, ref);
+	if (matching.length > 1) return disambiguateRegions(state, matching, ref);
+	if (ref.boundary && ref.center) {
+		const [x, y] = ref.center;
+		const areaTol = Math.max(1e-4, Math.abs(ref.area) * 0.01);
+		const compatible = state.regions.filter(region => {
+			if (!region.boundary || !boundaryContains(ref.boundary!, region.boundary)) return false;
+			if (Math.abs(region.area - ref.area) > areaTol) return false;
+			const [cx, cy] = profileCentroid2D(region.profile);
+			return Math.hypot(x - cx, y - cy) < 1e-2;
+		});
+		if (compatible.length === 1) return compatible[0];
+		if (compatible.length > 1) return disambiguateRegions(state, compatible, ref);
+	}
+	return undefined;
 }

@@ -5958,10 +5958,84 @@ fn merge_circular_arcs(lp: Loop2) -> Loop2 {
     Loop2 { segs: merged }
 }
 
+fn simplify_straight_segment(seg: Seg2) -> Seg2 {
+    let straight_basis = |a: Vec2, b: Vec2| -> Option<(f64, f64, f64)> {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = dx.hypot(dy);
+        if !len.is_finite() || len <= EXTRUDE_TOLERANCE {
+            return None;
+        }
+        Some((dx / len, dy / len, len))
+    };
+    match seg {
+        Seg2::Cubic { p0, p1, p2, p3 } => {
+            let Some((ux, uy, len)) = straight_basis(p0, p3) else {
+                return seg;
+            };
+            let off = |p: Vec2| ((p.x - p0.x) * uy - (p.y - p0.y) * ux).abs();
+            let proj = |p: Vec2| ((p.x - p0.x) * ux + (p.y - p0.y) * uy) / len;
+            let (t1, t2) = (proj(p1), proj(p2));
+            let (t1c, t2c) = (t1.clamp(0.0, 1.0), t2.clamp(0.0, 1.0));
+            let monotone = t1 >= -1e-7
+                && t2 <= 1.0 + 1e-7
+                && (t2 >= t1 - 1e-7 || (t1c - t2c) * (t1c - t2c) <= t1c * (1.0 - t2c) + 1e-12);
+            if off(p1) <= EXTRUDE_TOLERANCE && off(p2) <= EXTRUDE_TOLERANCE && monotone {
+                Seg2::Line { a: p0, b: p3 }
+            } else {
+                seg
+            }
+        }
+        Seg2::Conic { a, apex, b, w } if w.is_finite() && w > 0.0 => {
+            let Some((ux, uy, len)) = straight_basis(a, b) else {
+                return seg;
+            };
+            let off = ((apex.x - a.x) * uy - (apex.y - a.y) * ux).abs();
+            let t = ((apex.x - a.x) * ux + (apex.y - a.y) * uy) / len;
+            if off <= EXTRUDE_TOLERANCE && (-1e-7..=1.0 + 1e-7).contains(&t) {
+                Seg2::Line { a, b }
+            } else {
+                seg
+            }
+        }
+        Seg2::Bezier { n, p } => {
+            let count = usize::from(n) + 1;
+            if !(2..=p.len()).contains(&count) {
+                return seg;
+            }
+            let (a, b) = (p[0], p[count - 1]);
+            let Some((ux, uy, len)) = straight_basis(a, b) else {
+                return seg;
+            };
+            let mut prev_t = 0.0;
+            for &pt in &p[1..count - 1] {
+                let off = ((pt.x - a.x) * uy - (pt.y - a.y) * ux).abs();
+                let t = ((pt.x - a.x) * ux + (pt.y - a.y) * uy) / len;
+                if off > EXTRUDE_TOLERANCE || t < prev_t - 1e-7 || t > 1.0 + 1e-7 {
+                    return seg;
+                }
+                prev_t = prev_t.max(t);
+            }
+            Seg2::Line { a, b }
+        }
+        _ => seg,
+    }
+}
+
+fn normalize_loop(lp: Loop2) -> Loop2 {
+    merge_circular_arcs(Loop2 {
+        segs: lp
+            .segs
+            .into_iter()
+            .map(simplify_straight_segment)
+            .collect(),
+    })
+}
+
 fn normalize_region(region: Region2) -> Region2 {
     Region2 {
-        outer: merge_circular_arcs(region.outer),
-        holes: region.holes.into_iter().map(merge_circular_arcs).collect(),
+        outer: normalize_loop(region.outer),
+        holes: region.holes.into_iter().map(normalize_loop).collect(),
     }
 }
 
@@ -13368,5 +13442,84 @@ mod tests {
         assert_eq!(multi.bodies.len(), 4);
         assert_eq!(multi.split_sources.get(&split_body_id(1, 3, 1)), Some(&1));
         assert_eq!(multi.split_sources.get(&split_body_id(2, 3, 2)), Some(&2));
+    }
+
+    #[test]
+    fn extrudes_multiple_regions_with_collinear_zero_handle_cubics() {
+        // Two adjacent rectangles sharing x = 10, where the shared and outer edges use
+        // straight cubic Béziers with zero endpoint handles (p1 == p0, p2 == p3, or one-sided).
+        let left = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 0.0),
+                        b: Vec2::new(10.0, 0.0),
+                    },
+                    Seg2::Cubic {
+                        p0: Vec2::new(10.0, 0.0),
+                        p1: Vec2::new(10.0, 0.0),
+                        p2: Vec2::new(10.0, 10.0),
+                        p3: Vec2::new(10.0, 10.0),
+                    },
+                    Seg2::Cubic {
+                        p0: Vec2::new(10.0, 10.0),
+                        p1: Vec2::new(7.5, 10.0),
+                        p2: Vec2::new(0.0, 10.0),
+                        p3: Vec2::new(0.0, 10.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 10.0),
+                        b: Vec2::new(0.0, 0.0),
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let right = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: Vec2::new(10.0, 0.0),
+                        b: Vec2::new(20.0, 0.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(20.0, 0.0),
+                        b: Vec2::new(20.0, 10.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(20.0, 10.0),
+                        b: Vec2::new(10.0, 10.0),
+                    },
+                    Seg2::Cubic {
+                        p0: Vec2::new(10.0, 10.0),
+                        p1: Vec2::new(10.0, 10.0),
+                        p2: Vec2::new(10.0, 0.0),
+                        p3: Vec2::new(10.0, 0.0),
+                    },
+                ],
+            },
+            holes: vec![],
+        };
+        let step = Step::Extrusion(ExtrusionStep {
+            id: 1,
+            support: None,
+            plane: None,
+            profile: None,
+            profiles: vec![left, right],
+            faces: vec![],
+            depth: 5.0,
+            taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
+            operation: Operation::New,
+            target: None,
+            reverse: false,
+            sides: vec![],
+            circular_sides: vec![],
+        });
+        let part = Part::build(vec![step]).unwrap();
+        let body = part.body(1).unwrap();
+        assert!(body.solid.body.is_manifold_solid().unwrap());
+        assert!((body.solid.volume().unwrap() - 1000.0).abs() < 1e-3);
+        assert!(!body.solid.mesh().unwrap().triangles.is_empty());
     }
 }

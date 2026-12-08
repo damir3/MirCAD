@@ -656,3 +656,71 @@ test('Hole and construction snaps share round centers and keep associative Singl
 	const wall = target.faceAxes.find(axis => axis?.key.role === 'hole:center:wall');
 	assert.ok(wall && Math.hypot(wall.origin[0] - 4, wall.origin[1] + 3) < 1e-7);
 });
+
+test('spline cusp crossing a line preserves both regions and extrudes zero-handle cubics', async () => {
+	await ensureKernels();
+	const doc = new SketchDocument();
+	doc.withDeferredSolve(() => {
+		const a = doc.addPoint({ x: 10, y: -1 });
+		const b = doc.addPoint({ x: 10, y: 2 });
+		const c = doc.addPoint({ x: 0, y: 0 });
+		const d = doc.addPoint({ x: 0, y: 1 });
+		doc.addLine(a.id, b.id);
+		doc.addLine(c.id, d.id);
+		const fitPts = [];
+		for (let i = 0; i <= 9; i++) fitPts.push(doc.addPoint({ x: i, y: 0 }));
+		fitPts.push(doc.addPoint({ x: 10.03, y: 0 }));
+		for (let i = 0; i <= 10; i++) fitPts.push(doc.addPoint({ x: 9 - i * 0.9, y: 1 }));
+		const spline = doc.addFitSpline(fitPts.map(pt => pt.id));
+		for (let i = 0; i < spline.tangentLineIds.length; i++) {
+			const line = doc.lines.get(spline.tangentLineIds[i]);
+			const pt = fitPts[i];
+			if (!line) continue;
+			line.isAutomaticSplineHandle = false;
+			const p1 = doc.points.get(line.p1Id);
+			const p2 = doc.points.get(line.p2Id);
+			if (p1) { p1.x = pt.x; p1.y = pt.y; }
+			if (p2) { p2.x = pt.x; p2.y = pt.y; }
+		}
+	});
+	const state = sketchState(doc);
+	assert.equal(state.regions.length, 2);
+	const [main, sliver] = state.regions;
+	assert.ok(main.boundary?.includes('Line-1'), `expected main boundary to include Line-1, got ${main.boundary}`);
+	assert.ok(sliver.boundary?.includes('Line-1'), `expected sliver boundary to include Line-1, got ${sliver.boundary}`);
+
+	// Verify saved refs missing the newly-recovered Line-1 boundary still resolve via superset fallback.
+	const staleRef: RegionRef = {
+		signature: 'line,cubic',
+		area: main.area,
+		boundary: main.boundary!.split(',').filter(id => id !== 'Line-1').join(','),
+		center: profileCentroid2D(main.profile),
+		index: 0,
+	};
+	assert.equal(resolvedRegion(state, staleRef), main);
+
+	const step = {
+		kind: 'extrusion',
+		id: 1,
+		support: null,
+		plane: xyPlane,
+		profile: null,
+		profiles: [main.profile, sliver.profile],
+		faces: [],
+		depth: 5,
+		taperAngle: 0,
+		operation: 'new',
+		target: null,
+		reverse: false,
+		sides: [...main.sides, ...sliver.sides],
+		circularSides: [],
+	};
+	const part = rebuild_part(JSON.stringify([step]));
+	assert.equal(part.failure(), undefined, `extrude failed: ${part.failure()}`);
+	const bodies = JSON.parse(part.bodies()) as Array<{ id: number }>;
+	assert.equal(bodies.length, 1);
+	const mesh = part.mesh(BigInt(bodies[0].id));
+	assert.ok(mesh.indices().length > 0);
+	mesh.free();
+	part.free();
+});
