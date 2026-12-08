@@ -1,8 +1,8 @@
 import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
-import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SweepPathRef } from './project';
+import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -156,6 +156,30 @@ export function resolveSweepPath(
 		...edgePicks.map(({ body, edge }): SweepPathStep => ({ kind: 'edge', body, edge })),
 	];
 	return { curves, edgePicks, pathSteps };
+}
+
+export function resolveSplitBodyTool(
+	tool: SplitBodyFeatureTool,
+	resolveConstructionPlane: (id: number) => SketchPlane | undefined,
+	resolveSketchCurve: (sketchId: number, curveId: string) => { plane: SketchPlane; segments: import('./sketchProtocol').Segment[] } | undefined,
+): SplitBodyStepTool | undefined {
+	if (tool.kind === 'datum' || tool.kind === 'face' || tool.kind === 'frame') return tool;
+	if (tool.kind === 'construction') {
+		const plane = resolveConstructionPlane(tool.id) ?? tool.plane;
+		return plane ? { kind: 'frame', plane, ...(tool.name ? { name: tool.name } : {}) } : undefined;
+	}
+	const resolved = resolveSketchCurve(tool.sketch, tool.curve);
+	return resolved ? { kind: 'sketch', support: null, plane: resolved.plane, segments: resolved.segments } : undefined;
+}
+
+export function splitBodyStep(
+	feature: Pick<SplitBodyFeature, 'id' | 'bodies' | 'tool' | 'extendTool'>,
+	resolveConstructionPlane: (id: number) => SketchPlane | undefined,
+	resolveSketchCurve: (sketchId: number, curveId: string) => { plane: SketchPlane; segments: import('./sketchProtocol').Segment[] } | undefined,
+): SplitBodyStep | undefined {
+	const tool = resolveSplitBodyTool(feature.tool, resolveConstructionPlane, resolveSketchCurve);
+	if (!tool) return;
+	return { kind: 'split_body', id: feature.id, bodies: [...feature.bodies], tool, extendTool: feature.extendTool };
 }
 
 export function sketchFeatureIndex(project: Project, sketch: number | undefined): number {

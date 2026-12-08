@@ -2,8 +2,8 @@ import { resolveConstruction, type PointReference, type SnapPointReference } fro
 import { resolveSketchPoint } from './constructionSnap';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
-import { sketchPoint, splitBodyOwner } from './modelProtocol';
-import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane } from './modelProtocol';
+import { sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
+import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
@@ -188,12 +188,23 @@ export async function prepareModelSteps(
 				} else if ((feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference) {
 					const point = resolve(feature.pointReference);
 					if (point) located = { ...feature, point };
+				} else if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
+					const geometry = resolver.item(feature.tool.id)?.geometry;
+					const plane = geometry?.kind === 'plane' ? geometry.plane : feature.tool.plane;
+					if (plane) {
+						located = {
+							...feature,
+							tool: { kind: 'frame', plane, ...(feature.tool.name ? { name: feature.tool.name } : {}) },
+						};
+					}
 				}
 			} catch {
 				if (!context.isCurrent()) return;
 			}
 			if (!located) {
-				block(feature, 'The selected point is unavailable. Select a point again.');
+				block(feature, feature.kind === 'split_body'
+					? 'The selected splitting plane is unavailable. Select a splitting tool again.'
+					: 'The selected point is unavailable. Select a point again.');
 				if (!validateGeometry) chain.block(feature);
 				continue;
 			}
@@ -210,6 +221,65 @@ export async function prepareModelSteps(
 			const { kind, id, target, tools, operation, offset, keepTools } = feature;
 			steps.push({ kind, id, target, tools, operation, offset, keepTools });
 			await acceptFeature(feature, operation === 'intersect');
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'split_body') {
+			let stepTool: SplitBodyStepTool | undefined;
+			if (feature.tool.kind === 'datum' || feature.tool.kind === 'frame' || feature.tool.kind === 'face') {
+				stepTool = feature.tool;
+			} else if (feature.tool.kind === 'construction') {
+				if (feature.tool.plane) {
+					stepTool = { kind: 'frame', plane: feature.tool.plane, ...(feature.tool.name ? { name: feature.tool.name } : {}) };
+				}
+			} else if (feature.tool.kind === 'sketch') {
+				const sketchTool = feature.tool;
+				const sketch = project.sketches.find(entry => entry.id === sketchTool.sketch);
+				let state = sketch ? context.sketchStates.get(sketch.id) : undefined;
+				let projection = sketch ? applied.get(sketch.id)?.projection : undefined;
+				if (sketch && state && (sketch.support || sketch.links.length) && !projection) {
+					if (!resolvingProjection) {
+						resolvingProjection = true;
+						context.preparing('projection');
+					}
+					if (sketch.support) {
+						try {
+							projection = await context.projectFace(sketch.support, sketchProjectionSteps(project, sketch.id, steps));
+							if (!context.isCurrent()) return;
+							state = await context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges);
+							if (!context.isCurrent()) return;
+							applied.set(sketch.id, { support: sketch.support, projection });
+							if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
+								context.setSketchState(sketch.id, state);
+								sketch.snapshot = state.snapshot;
+							}
+						} catch {
+							if (!context.isCurrent()) return;
+							projection = undefined;
+						}
+					}
+				}
+				if (sketch && state && !state.projectionError) {
+					const placement = projection?.frame ?? sketch.plane ?? defaultPlane;
+					const plane = 'axis' in placement ? datumFrame(placement) : placement;
+					const entry = sketchCurves(state.drawing, projection).get(sketchTool.curve);
+					if (entry) {
+						stepTool = { kind: 'sketch', support: null, plane, segments: entry.segments };
+					}
+				}
+			}
+			if (!stepTool) {
+				const message = `Operation ${feature.id}: The splitting tool is unavailable.`;
+				if (validateGeometry) {
+					block(feature, message);
+					continue features;
+				}
+				incomplete = message;
+				break;
+			}
+			steps.push({ kind: 'split_body', id: feature.id, bodies: feature.bodies, tool: stepTool, extendTool: feature.extendTool });
+			await acceptFeature(feature, true);
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
 			continue;

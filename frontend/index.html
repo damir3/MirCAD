@@ -104,6 +104,8 @@
                 title="Shell" aria-label="Shell" aria-pressed="false"></button>
               <button id="combine-tool" class="tool-btn" type="button" data-icon="combine"
                 title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
+              <button id="split-body-tool" class="tool-btn" type="button" data-icon="splitBody"
+                title="Split" aria-label="Split" aria-pressed="false" disabled></button>
               <button id="move-tool" class="tool-btn" type="button" data-icon="move"
                 title="Move / Copy (M)" aria-label="Move / Copy" aria-keyshortcuts="M" aria-pressed="false"></button>
               <button id="scale-tool" class="tool-btn" type="button" data-icon="scale"
@@ -1535,6 +1537,36 @@
                 <button id="cancel-combine" class="btn-header" type="button">Cancel</button>
               </div>
               <p id="combine-preview-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="split-body-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="splitBody"></span>Split</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Bodies to Split</span>
+                <span class="mircad-profile-picker">
+                  <button id="split-body-pick-bodies" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select bodies to split" aria-pressed="true">Select bodies</button>
+                  <button id="split-body-clear-bodies" class="mircad-clear-btn" type="button"
+                    title="Clear bodies" aria-label="Clear bodies to split" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Splitting Tool</span>
+                <span class="mircad-profile-picker">
+                  <button id="split-body-pick-tool" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select splitting tool" aria-pressed="false">Select tool</button>
+                  <button id="split-body-clear-tool" class="mircad-clear-btn" type="button"
+                    title="Clear splitting tool" aria-label="Clear splitting tool" hidden>&times;</button>
+                </span>
+              </div>
+              <label id="split-body-extend-row" class="inspector-param-row" for="split-body-extend">
+                <span class="inspector-param-label">Extend Splitting Tool</span>
+                <input id="split-body-extend" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="split-body" class="btn-header primary" type="submit" disabled>Split</button>
+                <button id="cancel-split-body" class="btn-header" type="button">Cancel</button>
+              </div>
+              <p id="split-body-preview-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="union-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">Union</h2>

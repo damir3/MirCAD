@@ -72,6 +72,22 @@ export class BodyMaterialController {
 		this.workspace.view?.setBodyMaterials(this.workspace.documents.project.bodyMaterials);
 	}
 
+	inheritSplitMaterials(bodies: readonly { id: number; sourceBody?: number }[]): void {
+		const materials = this.workspace.documents.project.bodyMaterials;
+		if (!materials) return;
+		let changed = false;
+		for (const body of bodies) {
+			if (body.sourceBody === undefined || body.sourceBody === body.id) continue;
+			if (materials[body.id]) continue;
+			const source = materials[body.sourceBody];
+			if (source) {
+				materials[body.id] = { ...source };
+				changed = true;
+			}
+		}
+		if (changed) this.syncViewportBodyMaterials();
+	}
+
 	commitMaterialHistory(): void {
 		if (!this.materialEditBefore) return;
 		const before = this.materialEditBefore;

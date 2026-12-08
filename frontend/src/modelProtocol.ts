@@ -188,6 +188,27 @@ export interface MirrorPreviewBody {
 	mesh: ModelMesh;
 }
 
+export type SplitBodyStepTool =
+	| { kind: 'datum'; axis: DatumAxis }
+	| { kind: 'frame'; plane: SketchPlane; name?: string }
+	| ({ kind: 'face' } & FacePick)
+	| { kind: 'sketch'; support: FaceKey | null; plane: ProfilePlane | null; segments: Segment[] };
+
+export interface SplitBodyStep {
+	kind: 'split_body';
+	id: number;
+	bodies: number[];
+	tool: SplitBodyStepTool;
+	extendTool: boolean;
+}
+
+export interface SplitBodyPreviewBody {
+	id: number;
+	sourceBody: number;
+	mesh: ModelMesh;
+	seamEdges: number[];
+}
+
 export type PatternObject = 'bodies' | 'faces';
 export type PatternObjectType = PatternObject | 'construction';
 export type PatternDirection = 'one_direction' | 'symmetric';
@@ -841,6 +862,7 @@ export type ModelStep =
 	| PathPatternStep
 	| RemoveStep
 	| CombineStep
+	| SplitBodyStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -854,6 +876,8 @@ export interface ModelMesh {
 
 export interface BodySummary {
 	id: number;
+	sourceBody?: number;
+	seamEdges?: number[];
 	faces: ({ key: FaceKey } | null)[];
 	faceKeys: (FaceKey | null)[];
 	faceAxes: (FaceAxis | null)[];
@@ -1118,6 +1142,7 @@ export type ModelRequest =
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
+	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
 	| { type: 'circular-pattern-preview'; request: number; steps: ModelStep[]; step: CircularPatternStep }
@@ -1154,6 +1179,7 @@ export type ModelResult =
 	| { type: 'body-ids-error'; request: number; message: string }
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
+	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'circular-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }

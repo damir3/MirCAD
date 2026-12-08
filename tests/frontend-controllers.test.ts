@@ -4,16 +4,16 @@ import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMat
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
-import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, evaluateSampledPath, isIdentityScale, perpendicularPatternAxis, resolvedScaleFactors, reverseSampledPath, validScaleFactors, type SampledPath } from '../frontend/src/modelProtocol';
+import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, evaluateSampledPath, isIdentityScale, perpendicularPatternAxis, resolvedScaleFactors, reverseSampledPath, validScaleFactors, type SampledPath } from '../frontend/src/modelProtocol';
 import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
 import { bodySnapPoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { constructionPickMode, readConstruction, resolveConstruction } from '../frontend/src/construction';
-import { datumFrame } from '../frontend/src/modelInputs';
+import { datumFrame, resolveSplitBodyTool } from '../frontend/src/modelInputs';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
 import { dimensionId } from '../frontend/src/primitives';
-import { emptyProject, FeatureChain, planDeletion, readProject } from '../frontend/src/project';
+import { emptyProject, FeatureChain, featureSupports, planDeletion, readProject } from '../frontend/src/project';
 import { adjustAnchorOffsetForAngles, computeSectionPlaneBounds, gizmoToSectionValues, normalizeSectionAngle, resolveSectionPlane, sectionClipPlane, sectionGizmoFrame } from '../frontend/src/section';
 import { deriveSectionColors, extractSectionCutPerimeter } from '../frontend/src/sectionRenderer';
 import { getTheme } from '../vendor/svg-sketcher/src/theme/themeController';
@@ -1141,4 +1141,197 @@ test('section gizmo stays rigidly locked to plane yaw/pitch axes across arbitrar
 			}
 		}
 	}
+});
+
+test('split body round-trips all tool kinds, tracks split bodies, resolves tools, and plans deletions', () => {
+	assert.ok(mircadIcons.splitBody.includes('<svg'));
+
+	const project = emptyProject();
+	project.sketches.push({
+		id: 10,
+		name: 'Split Sketch',
+		snapshot: { points: [], constraints: [] },
+		links: [],
+		support: null,
+		plane: { axis: 'XY', offset: 0 },
+		constructionEdges: [],
+	});
+	project.construction.push({
+		id: 20,
+		name: 'Mid Plane',
+		mode: 'offsetPlane',
+		inputs: [{ kind: 'datum', axis: 'YZ' }],
+		values: [5],
+	});
+	const splitId = (owner: number, extraIndex: number) => 2 ** 32 + owner * 2 ** 20 + extraIndex;
+	const createdBySplit2 = splitId(2, 0);
+
+	project.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 20, width: 20, height: 10 },
+		},
+		{
+			kind: 'split_body', id: 2, bodies: [1], tool: { kind: 'datum', axis: 'YZ' }, extendTool: true,
+		},
+		{
+			kind: 'split_body', id: 3, bodies: [createdBySplit2],
+			tool: { kind: 'construction', id: 20, name: 'Mid Plane', plane: { origin: [5, 0, 0], x_dir: [0, 1, 0], y_dir: [0, 0, 1] } },
+			extendTool: true,
+		},
+		{
+			kind: 'split_body', id: 4, bodies: [1],
+			tool: { kind: 'face', body: createdBySplit2, face: { feature: 1, role: 'top' } },
+			extendTool: false,
+		},
+		{
+			kind: 'split_body', id: 5, bodies: [1],
+			tool: { kind: 'sketch', sketch: 10, curve: 'seg-1' },
+			extendTool: true,
+		},
+	);
+
+	// 1. Round-trip serialization preserves all 4 tool kinds and accepts references to split-created bodies
+	const loaded = readProject(JSON.stringify(project));
+	assert.equal(loaded.features.length, 5);
+	assert.equal(loaded.features[1].kind, 'split_body');
+	assert.equal(loaded.features[2].kind, 'split_body');
+	assert.equal(loaded.features[3].kind, 'split_body');
+	assert.equal(loaded.features[4].kind, 'split_body');
+	assert.equal(loaded.features[3].kind === 'split_body' && loaded.features[3].extendTool, false);
+	assert.equal(defaultBodyName(createdBySplit2), 'Body 2.2');
+
+	// 1b. Split body default naming uses <name>-1, <name>-2, <name>-3 (including chained & multi-body splits)
+	const singleSplit = emptyProject();
+	singleSplit.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 20, width: 20, height: 10 },
+		},
+		{ kind: 'split_body', id: 2, bodies: [1], tool: { kind: 'datum', axis: 'YZ' }, extendTool: true },
+	);
+	assert.equal(projectBodyName(singleSplit, 1), 'Body 1-1');
+	assert.equal(projectBodyName(singleSplit, splitId(2, 0)), 'Body 1-2');
+	assert.equal(projectBodyName(singleSplit, splitId(2, 1)), 'Body 1-3');
+	// Rolled back before split feature 2 -> original name restored
+	assert.equal(projectBodyName(singleSplit, 1, new Map(), { activeFeatureIds: new Set([1]) }), 'Body 1');
+	// Chained split on Body 1-2
+	singleSplit.features.push(
+		{ kind: 'split_body', id: 3, bodies: [splitId(2, 0)], tool: { kind: 'datum', axis: 'XZ' }, extendTool: true },
+	);
+	assert.equal(projectBodyName(singleSplit, 1), 'Body 1-1');
+	assert.equal(projectBodyName(singleSplit, splitId(2, 0)), 'Body 1-2-1');
+	assert.equal(projectBodyName(singleSplit, splitId(3, 0)), 'Body 1-2-2');
+	// Multi-body split names each source's pieces independently
+	const multiSplit = emptyProject();
+	multiSplit.features.push(
+		{
+			kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{
+			kind: 'primitive', id: 2, support: null, plane: { axis: 'XY', offset: 0 }, point: [20, 0, 0],
+			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
+		},
+		{ kind: 'split_body', id: 3, bodies: [1, 2], tool: { kind: 'datum', axis: 'XZ' }, extendTool: true },
+	);
+	const multiCtx = {
+		activeFeatureIds: new Set([1, 2, 3]),
+		bodies: [
+			{ id: 1 }, { id: 2 },
+			{ id: splitId(3, 0), sourceBody: 1 },
+			{ id: splitId(3, 1), sourceBody: 2 },
+		],
+	};
+	assert.equal(projectBodyName(multiSplit, 1, new Map(), multiCtx), 'Body 1-1');
+	assert.equal(projectBodyName(multiSplit, splitId(3, 0), new Map(), multiCtx), 'Body 1-2');
+	assert.equal(projectBodyName(multiSplit, 2, new Map(), multiCtx), 'Body 2-1');
+	assert.equal(projectBodyName(multiSplit, splitId(3, 1), new Map(), multiCtx), 'Body 2-2');
+
+	// ModelBuildCoordinator.receive preserves sourceBody so live body naming matches each fragment's source
+	const emptySummary = (id: number, sourceBody?: number) => ({
+		id, ...(sourceBody === undefined ? {} : { sourceBody }),
+		faces: [], faceKeys: [], faceAxes: [], edges: [], straightEdges: [],
+	});
+	const coordinator = new ModelBuildCoordinator({
+		send: noop,
+		projectFace: async () => { throw new Error('Unexpected'); },
+		pointSource: async () => { throw new Error('Unexpected'); },
+		bodyIds: async () => [],
+	}, () => multiSplit, () => new Map(), () => false, {
+		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => multiSplit.features.length, status: () => undefined,
+	}, {
+		states: new Map(), setState: noop, solveProjection: async () => { throw new Error('Unexpected'); }, updateDrafts: async () => {},
+	}, {
+		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
+		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop, downloadStep: noop,
+	});
+	coordinator.receive({
+		type: 'mesh',
+		revision: coordinator.revision,
+		bodies: [
+			emptySummary(1),
+			emptySummary(2),
+			emptySummary(splitId(3, 0), 1),
+			emptySummary(splitId(3, 1), 2),
+		],
+		placements: [],
+		blockedFillets: [],
+	});
+	const liveCtx = { activeFeatureIds: new Set([1, 2, 3]), bodies: coordinator.bodies };
+	assert.equal(projectBodyName(multiSplit, 1, new Map(), liveCtx), 'Body 1-1');
+	assert.equal(projectBodyName(multiSplit, splitId(3, 0), new Map(), liveCtx), 'Body 1-2');
+	assert.equal(projectBodyName(multiSplit, 2, new Map(), liveCtx), 'Body 2-1');
+	assert.equal(projectBodyName(multiSplit, splitId(3, 1), new Map(), liveCtx), 'Body 2-2');
+
+	// 2. FeatureChain tracks split-created bodies and validates missing inputs
+	const chain = new FeatureChain();
+	chain.add(loaded.features[0]);
+	assert.equal(chain.missingInput(loaded.features[1], featureSupports(loaded, loaded.features[1])), undefined);
+	chain.add(loaded.features[1], [createdBySplit2]);
+	assert.ok(chain.bodies.has(createdBySplit2));
+	assert.equal(chain.missingInput(loaded.features[2], featureSupports(loaded, loaded.features[2])), undefined);
+	assert.equal(chain.missingInput(loaded.features[3], featureSupports(loaded, loaded.features[3])), undefined);
+	assert.equal(chain.missingInput(loaded.features[4], featureSupports(loaded, loaded.features[4])), undefined);
+
+	// 3. Associative tool resolution prefers live construction plane over stored fallback
+	const livePlane = { origin: [8, 0, 0] as const, x_dir: [0, 1, 0] as const, y_dir: [0, 0, 1] as const };
+	const resolvedConstruction = resolveSplitBodyTool(
+		{ kind: 'construction', id: 20, name: 'Mid Plane', plane: { origin: [5, 0, 0], x_dir: [0, 1, 0], y_dir: [0, 0, 1] } },
+		id => id === 20 ? livePlane : undefined,
+		() => undefined,
+	);
+	assert.deepEqual(resolvedConstruction, { kind: 'frame', plane: livePlane, name: 'Mid Plane' });
+
+	const resolvedSketch = resolveSplitBodyTool(
+		{ kind: 'sketch', sketch: 10, curve: 'seg-1' },
+		() => undefined,
+		(sketchId, curveId) => sketchId === 10 && curveId === 'seg-1'
+			? { plane: { origin: [0, 0, 0], x_dir: [1, 0, 0], y_dir: [0, 1, 0] }, segments: [{ type: 'line', a: [0, 0], b: [10, 0] }] }
+			: undefined,
+	);
+	assert.equal(resolvedSketch?.kind, 'sketch');
+	assert.equal(resolvedSketch?.kind === 'sketch' && resolvedSketch.segments.length, 1);
+
+	// 4. Deletion cascade removes dependent split_body features for construction planes, sketches, and split bodies
+	const splitMap = new Map<number, number[]>([[2, [createdBySplit2]], [3, [splitId(3, 0)]]]);
+	const delPlane = planDeletion(loaded, { kind: 'construction', id: 20 }, splitMap);
+	assert.ok(delPlane?.features.has(3));
+	assert.ok(delPlane?.bodies.has(splitId(3, 0)));
+	assert.ok(!delPlane?.features.has(2));
+
+	const delSketch = planDeletion(loaded, { kind: 'sketch', id: 10 }, splitMap);
+	assert.ok(delSketch?.features.has(5));
+	assert.ok(!delSketch?.features.has(2));
+
+	const delSplitBody = planDeletion(loaded, { kind: 'body', id: createdBySplit2 }, splitMap);
+	assert.ok(delSplitBody?.features.has(2));
+	assert.ok(delSplitBody?.features.has(3));
+	assert.ok(delSplitBody?.features.has(4));
+
+	// 5. Reject malformed split_body definitions
+	const bad = structuredClone(project);
+	(bad.features[1] as { bodies: number[] }).bodies = [];
+	assert.throws(() => readProject(JSON.stringify(bad)), /Select at least one body to split/);
 });

@@ -29,6 +29,7 @@ import { PullController } from './pullController';
 import { ShellController } from './shellController';
 import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
+import { SplitBodyController } from './splitBodyController';
 import { MoveController } from './moveController';
 import { ScaleController } from './scaleController';
 import { RectangularPatternController } from './rectangularPatternController';
@@ -214,7 +215,10 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		clearEdgeSelection: () => { selection.selectedEdges = []; },
 		pruneEdgeSelection: () => { selection.selectedEdges = selection.selectedEdges.filter(selection.hasEdge.bind(selection)); },
 		clearScene: () => view?.clear(),
-		showBodies: bodies => view?.update(bodies),
+		showBodies: bodies => {
+			bodyMaterials.inheritSplitMaterials(bodies);
+			view?.update(bodies);
+		},
 		releasePreview: () => { workspaceRefresh.previewHold = false; },
 		clearPreview: (...args) => workspaceRefresh.clearPreviewHold(...args),
 		syncSketchVisibility: (...args) => sceneVisibility.syncExtrudedSketchVisibility(...args),
@@ -310,12 +314,17 @@ const sketchFeatureIndex = (id: number | undefined) => findSketchFeatureIndex(do
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : documents.project.features.findIndex(feature => feature.id === id);
 
 const newId = () => Math.max(0, ...documents.project.sketches.map(sketch => sketch.id), ...documents.project.features.map(feature => feature.id), ...documents.project.construction.map(item => item.id), ...(documents.project.sections ?? []).map(item => item.id)) + 1;
-const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.project, id, documents.parameterValues);
-const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues);
+const bodyNameContext = () => ({
+	activeFeatureIds: new Set(modelBuild.builtSteps.map(step => step.id)),
+	bodies: modelBuild.bodies,
+});
+const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.project, id, documents.parameterValues, new Set(), bodyNameContext());
+const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues, bodyNameContext());
 
 function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'union') return `Union ${index + 1}`;
 	if (feature.kind === 'combine') return `Combine ${index + 1}`;
+	if (feature.kind === 'split_body') return `Split ${index + 1}`;
 	if (feature.kind === 'fillet') return `Fillet ${index + 1}`;
 	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
@@ -448,6 +457,7 @@ const workspace: WorkspaceBindings = {
 	get lofting() { return lofting; },
 	get loftOperationManual() { return lofting.loftOperationManual; },
 	get mirrorToolController() { return mirrorToolController; },
+	get splitBodyToolController() { return splitBodyToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
 	get modelWorker() { return modelWorker; },
@@ -596,6 +606,7 @@ const pullToolController = new PullController(workspace);
 const shellToolController = new ShellController(workspace);
 const draftToolController = new DraftController(workspace);
 const mirrorToolController = new MirrorController(workspace);
+const splitBodyToolController = new SplitBodyController(workspace);
 const patternToolController = new RectangularPatternController(workspace);
 const circularPatternToolController = new CircularPatternController(workspace);
 const pathPatternToolController = new PathPatternController(workspace);
@@ -675,6 +686,7 @@ try {
 			pickPath: target => pathPatternToolController.pickPath(target),
 			pathStart: (value, commit) => pathPatternToolController.handleStartDrag(value, commit),
 		},
+		target => splitBodyToolController.pickTool(target),
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -734,6 +746,10 @@ modelWorker.connect(data => {
 	}
 	if (data.type === 'combine-preview') {
 		combine.receive(data);
+		return;
+	}
+	if (data.type === 'split-body-preview') {
+		splitBodyToolController.receiveSplitBodyPreview(data);
 		return;
 	}
 	if (data.type === 'mirror-preview') {
@@ -815,6 +831,7 @@ modelWorker.connect(data => {
 	extrusion.workerFailed();
 	draftToolController.workerFailed();
 	mirrorToolController.workerFailed();
+	splitBodyToolController.workerFailed();
 	patternToolController.workerFailed();
 	circularPatternToolController.workerFailed();
 	pathPatternToolController.workerFailed();
@@ -873,6 +890,7 @@ bindWorkspaceKeyboard({
 		shell: () => button('cancel-shell').click(),
 		draft: () => button('cancel-draft').click(),
 		mirror: () => mirrorToolController.cancelMirror(),
+		splitBody: () => splitBodyToolController.cancelSplitBody(),
 		pattern: () => patternToolController.cancelPattern(),
 		circularPattern: () => circularPatternToolController.cancelCircularPattern(),
 		pathPattern: () => pathPatternToolController.cancelPathPattern(),
@@ -888,6 +906,7 @@ bindWorkspaceKeyboard({
 		pull: { available: () => !pullToolController.pullButton.disabled, run: () => pullToolController.applyPull() },
 		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
 		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
+		splitBody: { available: () => !splitBodyToolController.applyButton.disabled, run: () => splitBodyToolController.applySplitBody() },
 		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
 		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },
 		pathPattern: { available: () => !pathPatternToolController.applyButton.disabled, run: () => pathPatternToolController.applyPathPattern() },

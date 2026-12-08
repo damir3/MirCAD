@@ -1,5 +1,5 @@
 import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType } from './modelProtocol';
+import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { readSections, type SectionItem } from './section';
@@ -167,15 +167,34 @@ export type PathPatternFeature = Omit<PathPatternStep, 'path'> & { path: SweepPa
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
+export type SplitBodyFeatureTool =
+	| { kind: 'datum'; axis: DatumAxis }
+	| { kind: 'construction'; id: number; plane?: SketchPlane; name?: string }
+	| { kind: 'frame'; plane: SketchPlane; name?: string }
+	| ({ kind: 'face' } & FacePick)
+	| { kind: 'sketch'; sketch: number; curve: string };
+export interface SplitBodyFeature {
+	kind: 'split_body';
+	id: number;
+	name?: string;
+	bodies: number[];
+	tool: SplitBodyFeatureTool;
+	extendTool: boolean;
+	suppressed?: boolean;
+}
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature {
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
-		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern';
+		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
+		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch');
 }
 
-export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature): Set<number> {
+	if (feature.kind === 'split_body') {
+		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
+	}
 	const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
 	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
@@ -257,7 +276,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = (((usesSketches && feature.kind !== 'path_pattern') || feature.kind === 'primitive') && feature.operation === 'new')
+			const createsBody = (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -273,9 +292,13 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 					? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
 					: feature.kind === 'move'
 						? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
-						: feature.kind === 'scale'
-							? feature.bodies.some(missing)
-						: feature.kind === 'mirror'
+							: feature.kind === 'scale'
+								? feature.bodies.some(missing)
+							: feature.kind === 'split_body'
+								? feature.bodies.some(missing)
+									|| (feature.tool.kind === 'face' && missing(feature.tool.body))
+									|| (feature.tool.kind === 'construction' && removedConstruction.has(feature.tool.id))
+							: feature.kind === 'mirror'
 							? feature.bodies.some(missing)
 								|| (feature.plane.kind === 'face' && missing(feature.plane.body))
 								|| (feature.target != null && missing(feature.target))
@@ -348,6 +371,10 @@ export class FeatureChain {
 			case 'remove': return feature.selection.map(pick => pick.body);
 			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
 			case 'scale': return feature.bodies;
+			case 'split_body': return [
+				...feature.bodies,
+				...(feature.tool.kind === 'face' ? [feature.tool.body] : []),
+			];
 			case 'mirror': return [
 				...feature.bodies,
 				...(feature.plane.kind === 'face' ? [feature.plane.body] : []),
@@ -386,6 +413,7 @@ export class FeatureChain {
 		switch (feature.kind) {
 			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
+			case 'split_body': outputs = feature.bodies; break;
 			case 'mirror': outputs = feature.operation === 'new' ? [] : (feature.target != null ? [feature.target] : feature.bodies); break;
 			case 'rectangular_pattern': outputs = feature.object === 'bodies' && feature.operation === 'new' ? [] : (feature.object === 'bodies' ? (feature.target != null ? [feature.target] : feature.bodies) : feature.faces.map(pick => pick.body)); break;
 			case 'circular_pattern':
@@ -433,6 +461,14 @@ export class FeatureChain {
 		if (feature.kind === 'scale') {
 			const missing = feature.bodies.find(id => !this.bodies.has(id));
 			return missing !== undefined ? `Target ${defaultBodyName(missing)} is unavailable.` : undefined;
+		}
+		if (feature.kind === 'split_body') {
+			const missing = feature.bodies.find(id => !this.bodies.has(id));
+			if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
+			if (feature.tool.kind === 'face' && !this.bodies.has(feature.tool.body)) {
+				return `The splitting tool's ${defaultBodyName(feature.tool.body)} is unavailable.`;
+			}
+			return undefined;
 		}
 		if (feature.kind === 'mirror') {
 			const missing = feature.bodies.find(id => !this.bodies.has(id));
@@ -538,7 +574,7 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.operation === 'new') {
+		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.kind !== 'split_body' && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -589,6 +625,15 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
 	if (feature.kind === 'scale') return [];
+	if (feature.kind === 'split_body') {
+		const tool = feature.tool;
+		if (tool.kind === 'face') return [tool.face];
+		if (tool.kind === 'sketch') {
+			const support = project.sketches.find(sketch => sketch.id === tool.sketch)?.support;
+			return support ? [support] : [];
+		}
+		return [];
+	}
 	if (feature.kind === 'mirror') {
 		return feature.plane.kind === 'face' ? [feature.plane.face] : [];
 	}
@@ -662,6 +707,9 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 		const anchors = feature.moveType === 'point_to_point' ? [feature.originAnchor, feature.targetAnchor]
 			: feature.moveType === 'point_to_position' ? [feature.originAnchor] : [feature.pivotAnchor];
 		return anchors.flatMap(anchor => anchor ? [anchor.reference] : []);
+	}
+	if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
+		return [{ kind: 'construction', id: feature.tool.id }];
 	}
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
 }
@@ -967,6 +1015,49 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}), target, tools, operation,
 				offset: operation === 'cut' ? offset : 0, keepTools, suppressed,
+			};
+		}
+		if (kind === 'split_body') {
+			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to split.');
+			const splitBodies = feature.bodies.map(body);
+			if (new Set(splitBodies).size !== splitBodies.length) throw new Error('Duplicate split body.');
+			const reference = object(feature.tool);
+			let tool: SplitBodyFeatureTool;
+			if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
+				tool = { kind: 'datum', axis: reference.axis };
+			} else if (reference.kind === 'construction') {
+				const constructionId = id(reference.id);
+				if (!construction.some(item => item.id === constructionId)) throw new Error('Split Body refers to an unknown construction plane.');
+				let plane: SketchPlane | undefined;
+				if (reference.plane !== undefined) {
+					const parsed = readPlane(reference.plane);
+					if ('axis' in parsed) throw new Error('Invalid Split Body plane.');
+					plane = parsed;
+				}
+				tool = { kind: 'construction', id: constructionId, ...(plane ? { plane } : {}), ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
+			} else if (reference.kind === 'frame') {
+				const frame = readPlane(reference.plane);
+				if ('axis' in frame) throw new Error('Invalid Split Body plane.');
+				tool = { kind: 'frame', plane: frame, ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
+			} else if (reference.kind === 'face') {
+				const faceObj = object(reference.face);
+				if (typeof faceObj.role !== 'string') throw new Error('Invalid Split Body face.');
+				tool = { kind: 'face', body: body(reference.body), face: { feature: id(faceObj.feature), role: faceObj.role } };
+			} else if (reference.kind === 'sketch') {
+				const sketchId = id(reference.sketch);
+				if (!sketches.some(entry => entry.id === sketchId)) throw new Error('Split Body refers to an unknown sketch.');
+				if (typeof reference.curve !== 'string' || !reference.curve) throw new Error('Invalid Split Body sketch curve.');
+				tool = { kind: 'sketch', sketch: sketchId, curve: reference.curve };
+			} else {
+				throw new Error('Invalid Split Body tool.');
+			}
+			const extendTool = feature.extendTool ?? true;
+			if (typeof extendTool !== 'boolean') throw new Error('Invalid Extend Splitting Tool setting.');
+			priorFeatures.add(featureId);
+			priorSplitFeatures.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				bodies: splitBodies, tool, extendTool, suppressed,
 			};
 		}
 		function readFace(value: unknown): FaceKey {

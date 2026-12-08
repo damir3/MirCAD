@@ -39,6 +39,7 @@ import move from './assets/icons/move.svg?raw';
 import scale from './assets/icons/scale.svg?raw';
 import section from './assets/icons/section.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
+import splitBody from './assets/icons/split-body.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
 
@@ -77,6 +78,7 @@ export const mircadIcons = {
 	chamfer,
 	pull,
 	combine,
+	splitBody,
 	loft,
 	sweep,
 	hole,

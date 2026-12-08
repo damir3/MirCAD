@@ -1,7 +1,7 @@
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
-import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
+import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
-import { revolutionAngles, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
+import { revolutionAngles, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature, type SplitBodyFeature } from './project';
 
 interface NumericInput {
 	id: string;
@@ -212,20 +212,75 @@ export function resolveFeature(feature: Feature, values: ReadonlyMap<string, num
 	return error ? { feature, error } : { feature: resolved };
 }
 
+export interface BodyNameContext {
+	activeFeatureIds?: ReadonlySet<number>;
+	bodies?: readonly { id: number; sourceBody?: number }[];
+}
+
 export function projectDefaultBodyName(
 	project: Project,
 	id: number,
 	parameterValues: ReadonlyMap<string, number> = new Map(),
 	seen = new Set<number>(),
+	context?: BodyNameContext,
+	beforeFeatureId?: number,
 ): string {
 	if (seen.has(id)) return defaultBodyName(id);
 	seen.add(id);
+
+	const limit = beforeFeatureId === undefined
+		? project.features.length
+		: (() => {
+			const idx = project.features.findIndex(feature => feature.id === beforeFeatureId);
+			return idx >= 0 ? idx : project.features.length;
+		})();
+	const isActiveSplit = (feature: Feature): feature is SplitBodyFeature =>
+		feature.kind === 'split_body'
+		&& !feature.suppressed
+		&& (!context?.activeFeatureIds || context.activeFeatureIds.has(feature.id));
+
 	const ownerId = bodyOwner(id);
-	const saved = project.features.find(
-		(feature): feature is RectangularPatternFeature | CircularPatternFeature | PathPatternFeature =>
-			(feature.kind === 'rectangular_pattern' || feature.kind === 'circular_pattern' || feature.kind === 'path_pattern') && feature.id === ownerId,
-	);
-	if (!saved) return defaultBodyName(id);
+	const ownerIndex = project.features.findIndex(feature => feature.id === ownerId);
+	const ownerFeature = ownerIndex >= 0 ? project.features[ownerIndex] : undefined;
+
+	let baseName: string;
+	if (ownerFeature?.kind === 'split_body' && splitBodyOwner(id) === ownerId && ownerFeature.bodies.length) {
+		const sourceId = context?.bodies?.find(body => body.id === id)?.sourceBody ?? ownerFeature.bodies[0];
+		let pieceNumber = splitBodyIndex(id) + 1;
+		if (context?.bodies) {
+			const siblings = context.bodies
+				.filter(body => splitBodyOwner(body.id) === ownerId && body.sourceBody === sourceId)
+				.map(body => body.id)
+				.sort((a, b) => a - b);
+			const siblingIdx = siblings.indexOf(id);
+			if (siblingIdx >= 0) pieceNumber = siblingIdx + 2;
+		}
+		const sourceBase = projectDefaultBodyName(project, sourceId, parameterValues, new Set(seen), context, ownerId);
+		baseName = `${sourceBase}-${pieceNumber}`;
+	} else if (ownerFeature && (ownerFeature.kind === 'rectangular_pattern' || ownerFeature.kind === 'circular_pattern' || ownerFeature.kind === 'path_pattern')) {
+		baseName = patternBodyName(project, ownerFeature, id, parameterValues, seen, context);
+	} else {
+		baseName = defaultBodyName(id);
+	}
+
+	const startIndex = ownerIndex >= 0 ? ownerIndex + 1 : 0;
+	for (let i = startIndex; i < limit; i++) {
+		const feature = project.features[i];
+		if (isActiveSplit(feature) && feature.bodies.includes(id)) {
+			baseName = `${baseName}-1`;
+		}
+	}
+	return baseName;
+}
+
+function patternBodyName(
+	project: Project,
+	saved: RectangularPatternFeature | CircularPatternFeature | PathPatternFeature,
+	id: number,
+	parameterValues: ReadonlyMap<string, number>,
+	seen: Set<number>,
+	context?: BodyNameContext,
+): string {
 	const resolved = resolveFeature(saved, parameterValues).feature;
 	if (resolved.kind === 'circular_pattern' || resolved.kind === 'path_pattern') {
 		if (resolved.object !== 'bodies' || resolved.operation !== 'new' || !resolved.bodies.length) {
@@ -235,7 +290,7 @@ export function projectDefaultBodyName(
 		const instanceIndex = Math.floor(flatIndex / resolved.bodies.length);
 		const bodyIndex = flatIndex % resolved.bodies.length;
 		const sourceId = resolved.bodies[bodyIndex];
-		const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, seen);
+		const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, new Set(seen), context, saved.id);
 		if (resolved.kind === 'circular_pattern') {
 			const activeInstances = computeCircularPatternInstances({
 				distribution: resolved.distribution,
@@ -280,7 +335,7 @@ export function projectDefaultBodyName(
 	}).filter(item => !item.suppressed);
 	const instance = activeInstances[instanceIndex];
 	if (!instance) return defaultBodyName(id);
-	const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, seen);
+	const base = project.bodyNames?.[sourceId] ?? projectDefaultBodyName(project, sourceId, parameterValues, new Set(seen), context, saved.id);
 	const suffix = q1 > 1 && q2 > 1 ? `-${instance.i}-${instance.j}`
 		: q1 > 1 ? `-${instance.i}`
 		: `-${instance.j}`;
@@ -291,8 +346,9 @@ export function projectBodyName(
 	project: Project,
 	id: number,
 	parameterValues: ReadonlyMap<string, number> = new Map(),
+	context?: BodyNameContext,
 ): string {
-	return project.bodyNames?.[id] ?? projectDefaultBodyName(project, id, parameterValues);
+	return project.bodyNames?.[id] ?? projectDefaultBodyName(project, id, parameterValues, new Set(), context);
 }
 
 export function numericFieldValue(field: HTMLInputElement, values: ReadonlyMap<string, number>): number {

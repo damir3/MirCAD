@@ -305,6 +305,11 @@ export const VIEWPORT_STYLES = {
 			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
 		},
+		splitSeam: {
+			color: { light: '#dc2626', dark: '#f87171' },
+			linewidth: 3,
+			opacity: 0.95,
+		},
 		patternPending: {
 			color: (t: Theme) => t.ui['cad-blue'],
 			opacity: 0.35,

@@ -9,12 +9,12 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'sections' | 'shellToolController' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -80,6 +80,16 @@ export class ModelSelectionController {
 			}
 			if (target.kind === 'construction') {
 				this.workspace.mirrorToolController.pickMirrorPlane({ kind: 'construction', id: target.id });
+				return;
+			}
+		}
+		if (this.tool === 'splitBody') {
+			if (target.kind === 'body') {
+				this.workspace.splitBodyToolController.pickBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.splitBodyToolController.pickTool({ kind: 'construction', id: target.id });
 				return;
 			}
 		}
@@ -281,6 +291,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'mirror') {
 			if (target?.kind === 'face') this.workspace.mirrorToolController.pickMirrorBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'splitBody') {
+			if (target?.kind === 'face') this.workspace.splitBodyToolController.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'pattern') {

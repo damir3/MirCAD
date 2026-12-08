@@ -18,6 +18,7 @@ import type { PullController } from './pullController';
 import type { ShellController } from './shellController';
 import type { DraftController } from './draftController';
 import type { MirrorController } from './mirrorController';
+import type { SplitBodyController } from './splitBodyController';
 import type { MoveController } from './moveController';
 import type { ScaleController } from './scaleController';
 import type { RectangularPatternController } from './rectangularPatternController';
@@ -94,6 +95,7 @@ export interface WorkspaceBindings {
 	readonly lofting: LoftController;
 	readonly loftOperationManual: boolean;
 	readonly mirrorToolController: MirrorController;
+	readonly splitBodyToolController: SplitBodyController;
 	readonly modelBuild: ModelBuildCoordinator;
 	readonly modelShell: HTMLElement;
 	readonly modelWorker: ModelWorkerClient;
@@ -189,7 +191,7 @@ export interface WorkspaceBindings {
 	readonly timeline: TimelineController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

@@ -11,7 +11,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sketchSession' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -45,6 +45,7 @@ export class WorkspaceRefreshController {
 		const constructing = this.workspace.tool === 'construct';
 		const sectioning = this.workspace.tool === 'section';
 		const combining = this.workspace.tool === 'combine';
+		const splitting = this.workspace.tool === 'splitBody';
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
 		const circularPatterning = this.workspace.tool === 'circularPattern';
@@ -106,6 +107,8 @@ export class WorkspaceRefreshController {
 					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
 				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
 					available: available && (combining || (this.workspace.modelBuild.bodies.length >= 2 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+				{ button: this.workspace.splitBodyToolController.splitBodyTool, panel: this.workspace.splitBodyToolController.splitBodySettings, active: splitting,
+					available: available && (splitting || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
 					available: available && Boolean(this.workspace.view) },
 			],
@@ -148,6 +151,8 @@ export class WorkspaceRefreshController {
 			? [{ body: this.workspace.combine.selection.target }]
 			: mirroring && this.workspace.mirrorToolController.mirrorEdit
 				? this.workspace.mirrorToolController.mirrorEdit.bodies.map(body => ({ body }))
+				: splitting && this.workspace.splitBodyToolController.splitEdit
+					? this.workspace.splitBodyToolController.splitEdit.bodies.map(body => ({ body }))
 				: patterning && this.workspace.patternToolController.patternEdit?.object === 'bodies'
 					? this.workspace.patternToolController.patternEdit.bodies.map(body => ({ body }))
 					: circularPatterning && this.workspace.circularPatternToolController.circularEdit?.object === 'bodies'
@@ -174,6 +179,7 @@ export class WorkspaceRefreshController {
 		this.workspace.shellToolController.syncShell();
 		this.workspace.draftToolController.syncDraft();
 		this.workspace.mirrorToolController.syncMirror();
+		this.workspace.splitBodyToolController.syncSplitBody();
 		this.workspace.patternToolController.syncPattern();
 		this.workspace.circularPatternToolController.syncCircularPattern();
 		this.workspace.pathPatternToolController.syncPathPattern();
@@ -205,6 +211,7 @@ export class WorkspaceRefreshController {
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
 			case 'mirror': return this.workspace.mirrorToolController.mirrorEdit?.pickingPlane ? 'mirrorPlane' : 'mirror';
+			case 'splitBody': return this.workspace.splitBodyToolController.splitEdit?.picking === 'tool' ? 'splitTool' : 'splitBody';
 			case 'pattern': {
 				const edit = this.workspace.patternToolController.patternEdit;
 				if (!edit) return 'select';

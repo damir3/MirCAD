@@ -148,7 +148,9 @@ export class ModelBuildCoordinator {
 			this.completeRevision = data.failure || rolledBack ? undefined : data.revision;
 			this.baseRevision = data.failure ? undefined : data.revision;
 			if (!rolledBack) this.blockedFillets = data.blockedFillets;
-			this.currentBodies = data.bodies.map(({ id, faces, faceKeys, faceAxes, edges, straightEdges }) => ({ id, faces, faceKeys, faceAxes, edges, straightEdges }));
+			this.currentBodies = data.bodies.map(({ id, sourceBody, faces, faceKeys, faceAxes, edges, straightEdges }) => ({
+				id, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, edges, straightEdges,
+			}));
 			if (!rolledBack) this.display.pruneEdgeSelection();
 			this.display.clearSelection();
 			for (const placed of data.placements) {

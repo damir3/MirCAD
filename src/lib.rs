@@ -11,6 +11,7 @@ mod pull;
 mod remove;
 mod scale;
 mod shell;
+mod split_body;
 mod timeline;
 
 pub use timeline::{
@@ -37,6 +38,7 @@ pub use pull::PullFrame;
 pub use remove::{RemovePick, RemoveStep};
 pub use scale::{ScaleStep, ScaleType};
 pub use shell::{ShellDirection, ShellFrame, ShellParameters};
+pub use split_body::{SplitBodyStep, SplitTool};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -195,6 +197,29 @@ mod browser {
                 .map_err(js_error)?;
             let mut part = Part::default();
             part.bodies = self.part()?.combine(&step).map_err(js_error)?;
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        pub fn preview_split_body(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::SplitBodyStep = serde_json::from_str(step)
+                .map_err(model::at("Read Split Body"))
+                .map_err(js_error)?;
+            let result = self.part()?.split_body(&step).map_err(js_error)?;
+            let mut part = Part::default();
+            part.split_seam_edges = result.seam_edges;
+            for body in result.updated {
+                part.split_sources.insert(body.id, body.id);
+                part.bodies.push(body);
+            }
+            for (body, source_id) in result.created {
+                part.split_sources.insert(body.id, source_id);
+                part.bodies.push(body);
+            }
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -551,6 +576,10 @@ mod browser {
             #[derive(Serialize)]
             struct DisplayBody<'a> {
                 id: BodyId,
+                #[serde(rename = "sourceBody", skip_serializing_if = "Option::is_none")]
+                source_body: Option<BodyId>,
+                #[serde(rename = "seamEdges", skip_serializing_if = "Option::is_none")]
+                seam_edges: Option<&'a [usize]>,
                 faces: &'a [Option<NamedFace>],
                 #[serde(rename = "faceKeys")]
                 face_keys: Vec<Option<crate::FaceKey>>,
@@ -578,6 +607,8 @@ mod browser {
                         .map_err(js_error)?;
                     Ok(DisplayBody {
                         id: body.id,
+                        source_body: part.split_sources.get(&body.id).copied(),
+                        seam_edges: part.split_seam_edges.get(&body.id).map(Vec::as_slice),
                         faces: &body.faces,
                         face_keys: body.face_keys(),
                         face_axes: &body.face_axes,

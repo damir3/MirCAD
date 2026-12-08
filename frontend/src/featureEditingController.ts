@@ -9,7 +9,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
-	| 'sketchPlaneEdit' | 'sketchSession' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
+	| 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
 export class FeatureEditingController {
@@ -67,6 +67,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'scale') return this.workspace.scaleToolController.scaleEdit?.feature?.id;
 		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
 		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
+		if (this.workspace.tool === 'splitBody') return this.workspace.splitBodyToolController.splitEdit?.feature?.id;
 		return this.workspace.currentUnion?.id;
 	}
 
@@ -92,6 +93,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'scale') return this.workspace.tool === 'scale' && this.workspace.scaleToolController.scaleEdit?.feature === feature;
 		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
 		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
+		if (feature.kind === 'split_body') return this.workspace.tool === 'splitBody' && this.workspace.splitBodyToolController.splitEdit?.feature === feature;
 		return feature.kind === 'fillet' && this.workspace.tool === 'fillet' && this.workspace.edgeTools.filletFeature === feature;
 	}
 
@@ -141,6 +143,8 @@ export class FeatureEditingController {
 			this.workspace.removeToolController.beginRemove(feature);
 		} else if (feature.kind === 'combine') {
 			this.workspace.combine.begin(feature);
+		} else if (feature.kind === 'split_body') {
+			this.workspace.splitBodyToolController.beginSplitBody(feature);
 		} else {
 			this.workspace.selectedFeatureId = undefined;
 			this.workspace.selectedEdges = [];

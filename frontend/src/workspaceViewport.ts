@@ -154,6 +154,8 @@ export class WorkspaceViewport {
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 					: feature.kind === 'scale'
 						? feature.bodies
+					: feature.kind === 'split_body'
+						? feature.bodies
 					: feature.kind === 'mirror'
 						? (feature.operation === 'new' ? [feature.id] : feature.bodies)
 						: feature.kind === 'rectangular_pattern'
