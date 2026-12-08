@@ -259,7 +259,7 @@ export const VIEWPORT_STYLES = {
 	sectionHatch: {
 		color: { light: '#000000', dark: '#ffffff' },
 		lineWidthPx: 0.5,
-		gapPx: 6,
+		gapPx: 5,
 		perimeterColor: { light: '#000000', dark: '#ffffff' },
 		perimeterWidthPx: 1,
 	},

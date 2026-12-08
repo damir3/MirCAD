@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Quaternion, Scene, Vector3 } from 'three';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
@@ -14,7 +14,7 @@ import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelW
 import { PatternGhosts } from '../frontend/src/patternGhosts';
 import { dimensionId } from '../frontend/src/primitives';
 import { emptyProject, FeatureChain, planDeletion, readProject } from '../frontend/src/project';
-import { adjustAnchorOffsetForAngles, computeSectionPlaneBounds, resolveSectionPlane, sectionClipPlane } from '../frontend/src/section';
+import { adjustAnchorOffsetForAngles, computeSectionPlaneBounds, gizmoToSectionValues, normalizeSectionAngle, resolveSectionPlane, sectionClipPlane, sectionGizmoFrame } from '../frontend/src/section';
 import { deriveSectionColors, extractSectionCutPerimeter } from '../frontend/src/sectionRenderer';
 import { getTheme } from '../vendor/svg-sketcher/src/theme/themeController';
 import { mircadIcons } from '../frontend/src/icons';
@@ -670,14 +670,27 @@ test('point snapping includes arc and circle centers on bodies and sketches', ()
 });
 
 test('section analysis resolves plane transforms, bbox-adaptive bounds, expressions, persistence, and deletion', () => {
-	// 1. Datum plane with expressions, angles, distance, and flip
+	// 1. Angle wrapping modulo 360
+	assert.equal(normalizeSectionAngle(0), 0);
+	assert.equal(normalizeSectionAngle(-0), 0);
+	assert.equal(normalizeSectionAngle(360), 0);
+	assert.equal(normalizeSectionAngle(-360), 0);
+	assert.equal(normalizeSectionAngle(375), 15);
+	assert.equal(normalizeSectionAngle(-375), -15);
+	assert.equal(normalizeSectionAngle(720), 0);
+	assert.equal(normalizeSectionAngle(-461), -101);
+	assert.equal(gizmoToSectionValues({ translation: [0, 0, 0], rotation: [405, -461, 0] }, false).angle1, -101);
+	assert.equal(gizmoToSectionValues({ translation: [0, 0, 0], rotation: [405, -461, 0] }, false).angle2, 45);
+
+	// 1b. Datum plane with expressions, yaw (Angle 1), pitch (Angle 2), distance, and flip
 	const xy = datumFrame({ axis: 'XY', offset: 0 });
+	const xz = datumFrame({ axis: 'XZ', offset: 0, z_up: true });
 	const params = new Map([['cutDepth', 12], ['tilt', 30]]);
 	const resolvedDatum = resolveSectionPlane(
 		{
 			id: 10,
 			name: 'Section 1',
-			plane: { kind: 'datum', axis: 'XY' },
+			plane: { kind: 'datum', axis: 'XZ' },
 			distance: 0,
 			angle1: 0,
 			angle2: 0,
@@ -686,32 +699,55 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 			showPlane: true,
 			expressions: { 'section-distance': 'cutDepth / 2', 'section-angle-1': 'tilt' },
 		},
-		xy,
+		xz,
 		undefined,
 		params,
 	);
 	assert.equal(resolvedDatum.distance, 6);
 	assert.equal(resolvedDatum.angle1, 30);
 	assert.equal(resolvedDatum.angle2, 0);
-	// Normal rotated 30 deg around +X: (0, -sin(30), cos(30))
-	assert.ok(Math.abs(resolvedDatum.normal[0]) < 1e-6);
-	assert.ok(Math.abs(resolvedDatum.normal[1] - (-0.5)) < 1e-6);
-	assert.ok(Math.abs(resolvedDatum.normal[2] - Math.cos(Math.PI / 6)) < 1e-6);
-	// Origin shifts along the rotated normal by distance=6
-	assert.ok(Math.abs(resolvedDatum.origin[0]) < 1e-6);
-	assert.ok(Math.abs(resolvedDatum.origin[1] - (-3)) < 1e-6);
-	assert.ok(Math.abs(resolvedDatum.origin[2] - 6 * Math.cos(Math.PI / 6)) < 1e-6);
+	// Angle 1 = yaw (+30 deg around world +Z): XZ normal (0,-1,0) -> (sin(30), -cos(30), 0), xDir stays horizontal (z=0)
+	assert.ok(Math.abs(resolvedDatum.normal[0] - 0.5) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.normal[1] - (-Math.cos(Math.PI / 6))) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.normal[2]) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.xDir[2]) < 1e-12);
+	// Origin shifts along the outward arrow (-normal) by distance=6
+	assert.ok(Math.abs(resolvedDatum.origin[0] - (-3)) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.origin[1] - 6 * Math.cos(Math.PI / 6)) < 1e-6);
+	assert.ok(Math.abs(resolvedDatum.origin[2]) < 1e-6);
 
-	// Rotating from (distance=10, angle1=0) -> angle1=45 with anchor adjustment keeps origin fixed at (0,0,10),
-	// AND then moving distance from 10 -> 15 moves origin strictly +5 along the 45° rotated normal!
-	const anchor = adjustAnchorOffsetForAngles('datum', xy, undefined, 10, 0, 0, 45, 0);
+	// Verify Angle 2 = pitch (+30 deg around horizontal xDir): XZ normal (0,-1,0) -> (0, -cos(30), -sin(30)), xDir stays +X (horizontal)
+	const resolvedAngle2 = resolveSectionPlane(
+		{ id: 14, name: 'A2', plane: { kind: 'datum', axis: 'XZ' }, distance: 0, angle1: 0, angle2: 30, flip: false, showHatch: true, showPlane: true },
+		xz, undefined,
+	);
+	assert.ok(Math.abs(resolvedAngle2.normal[0]) < 1e-6);
+	assert.ok(Math.abs(resolvedAngle2.normal[1] - (-Math.cos(Math.PI / 6))) < 1e-6);
+	assert.ok(Math.abs(resolvedAngle2.normal[2] - (-0.5)) < 1e-6);
+	assert.ok(Math.abs(resolvedAngle2.xDir[0] - 1) < 1e-6 && Math.abs(resolvedAngle2.xDir[1]) < 1e-6 && Math.abs(resolvedAngle2.xDir[2]) < 1e-12);
+
+	// Combined (angle1=45 yaw, angle2=45 pitch): horizontal axis xDir stays strictly horizontal (z === 0)
+	const combined = resolveSectionPlane(
+		{ id: 15, name: 'Both', plane: { kind: 'datum', axis: 'XZ' }, distance: 0, angle1: 45, angle2: 45, flip: false, showHatch: true, showPlane: true },
+		xz, undefined,
+	);
+	assert.ok(Math.abs(combined.xDir[2]) < 1e-12);
+	assert.ok(Math.abs(combined.xDir[0] - Math.SQRT1_2) < 1e-6);
+	assert.ok(Math.abs(combined.xDir[1] - Math.SQRT1_2) < 1e-6);
+
+	// Rotating from (distance=-10, angle2=0) -> angle2=45 on XY with anchor adjustment keeps origin fixed at (0,0,10),
+	// AND then moving distance from -10 -> -15 moves origin strictly +5 along the 45° rotated normal (or -5 along outward arrow)!
+	const anchor = adjustAnchorOffsetForAngles(
+		{ plane: { kind: 'datum', axis: 'XY' }, anchorOffset: undefined, distance: -10, flip: false, angle1: 0, angle2: 0 },
+		xy, 0, 45,
+	);
 	const rotatedInPlace = resolveSectionPlane(
-		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: 10, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
+		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: -10, angle1: 0, angle2: 45, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
 		xy, undefined,
 	);
 	assert.ok(Math.hypot(rotatedInPlace.origin[0], rotatedInPlace.origin[1], rotatedInPlace.origin[2] - 10) < 1e-6);
 	const draggedAlongTilted = resolveSectionPlane(
-		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: 15, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
+		{ id: 13, name: 'Rot', plane: { kind: 'datum', axis: 'XY' }, distance: -15, angle1: 0, angle2: 45, flip: false, showHatch: true, showPlane: true, anchorOffset: anchor },
 		xy, undefined,
 	);
 	const moveDelta = new Vector3(...draggedAlongTilted.origin).sub(new Vector3(...rotatedInPlace.origin));
@@ -722,7 +758,7 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 		{
 			id: 11,
 			name: 'Section Flipped',
-			plane: { kind: 'datum', axis: 'XY' },
+			plane: { kind: 'datum', axis: 'XZ' },
 			distance: 6,
 			angle1: 30,
 			angle2: 0,
@@ -730,20 +766,20 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 			showHatch: false,
 			showPlane: true,
 		},
-		xy,
+		xz,
 		undefined,
 	);
+	assert.ok(Math.abs(flipped.cutNormal[0] + resolvedDatum.cutNormal[0]) < 1e-6);
 	assert.ok(Math.abs(flipped.cutNormal[1] + resolvedDatum.cutNormal[1]) < 1e-6);
-	assert.ok(Math.abs(flipped.cutNormal[2] + resolvedDatum.cutNormal[2]) < 1e-6);
 
-	// 2. Planar face orients inward so body stays visible at distance=0 and positive distance slices into body
+	// 2. Planar face orients inward so body stays visible at distance=0 and negative distance slices into body (matching outward arrow)
 	const topFacePlane = { origin: [0, 0, 20] as [number, number, number], x_dir: [1, 0, 0] as [number, number, number], y_dir: [0, 1, 0] as [number, number, number] };
 	const resolvedFace = resolveSectionPlane(
 		{
 			id: 12,
 			name: 'Face Section',
 			plane: { kind: 'face', face: { feature: 1, role: 'top' } },
-			distance: 5,
+			distance: -5,
 			angle1: 0,
 			angle2: 0,
 			flip: false,
@@ -754,9 +790,10 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 		[10, 15, 20],
 	);
 	assert.deepEqual(resolvedFace.pivot, [10, 15, 20]);
-	// Inward normal is (0, 0, -1), so distance=5 puts origin at z=15
+	// Inward normal is (0, 0, -1), outward arrow is (0, 0, +1), so distance=-5 puts origin at z=15 and gizmo popup matches sidebar (-5)
 	assert.ok(Math.abs(resolvedFace.normal[2] - (-1)) < 1e-6);
 	assert.ok(Math.abs(resolvedFace.origin[2] - 15) < 1e-6);
+	assert.equal(sectionGizmoFrame(resolvedFace).translation[2], -5);
 	const clip = sectionClipPlane(resolvedFace);
 	// Point inside body below cut (z=5) is kept (>= 0); point above cut (z=18) is clipped (< 0)
 	assert.ok(clip.distanceToPoint(new Vector3(10, 15, 5)) > 0);
@@ -769,7 +806,7 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 		box,
 	);
 	const tilted = resolveSectionPlane(
-		{ id: 2, name: 'Tilted', plane: { kind: 'datum', axis: 'XY' }, distance: 0, angle1: 45, angle2: 0, flip: false, showHatch: true, showPlane: true },
+		{ id: 2, name: 'Tilted', plane: { kind: 'datum', axis: 'XY' }, distance: 0, angle1: 0, angle2: 45, flip: false, showHatch: true, showPlane: true },
 		xy,
 		undefined,
 	);
@@ -870,4 +907,238 @@ test('section analysis resolves plane transforms, bbox-adaptive bounds, expressi
 	const delPlane = planDeletion(loaded, { kind: 'construction', id: 2 }, new Map());
 	assert.deepEqual([...(delPlane?.construction ?? [])], [2]);
 	assert.deepEqual([...(delPlane?.sections ?? [])], [4]);
+});
+
+test('section horizontal axis stays strictly horizontal regardless of angle1 (yaw) and angle2 (pitch)', () => {
+	const planeConfigs = [
+		{ name: 'datum XY', plane: { kind: 'datum' as const, axis: 'XY' as const }, base: datumFrame({ axis: 'XY', offset: 0, z_up: true }), expectedNormal: new Vector3(0, 0, 1) },
+		{ name: 'datum XZ', plane: { kind: 'datum' as const, axis: 'XZ' as const }, base: datumFrame({ axis: 'XZ', offset: 0, z_up: true }), expectedNormal: new Vector3(0, -1, 0) },
+		{ name: 'datum YZ', plane: { kind: 'datum' as const, axis: 'YZ' as const }, base: datumFrame({ axis: 'YZ', offset: 0, z_up: true }), expectedNormal: new Vector3(1, 0, 0) },
+		{
+			name: 'vertical +X face',
+			plane: { kind: 'face' as const, face: { feature: 1, role: 'side' } },
+			base: { origin: [5, -20, 5] as [number, number, number], x_dir: [0, 1, 0] as [number, number, number], y_dir: [0, 0, 1] as [number, number, number] },
+			expectedNormal: new Vector3(-1, 0, 0),
+		},
+		{
+			name: '45-deg sloped face',
+			plane: { kind: 'face' as const, face: { feature: 2, role: 'bevel' } },
+			base: { origin: [0, 0, 0] as [number, number, number], x_dir: [0, 1, 0] as [number, number, number], y_dir: [-Math.SQRT1_2, 0, Math.SQRT1_2] as [number, number, number] },
+			expectedNormal: new Vector3(-Math.SQRT1_2, 0, -Math.SQRT1_2),
+		},
+		{
+			name: 'top horizontal face',
+			plane: { kind: 'face' as const, face: { feature: 3, role: 'top' } },
+			base: { origin: [0, 0, 10] as [number, number, number], x_dir: [1, 0, 0] as [number, number, number], y_dir: [0, 1, 0] as [number, number, number] },
+			expectedNormal: new Vector3(0, 0, -1),
+		},
+	];
+
+	const yaws = [-180, -135, -101, -90, -45, 0, 17, 30, 45, 90, 135];
+	const pitches = [-90, -60, -45, -30, 0, 22.5, 30, 45, 60, 89, 90, 120];
+
+	for (const cfg of planeConfigs) {
+		const atZero = resolveSectionPlane(
+			{ id: 1, name: cfg.name, plane: cfg.plane, distance: 0, angle1: 0, angle2: 0, flip: false, showHatch: true, showPlane: true },
+			cfg.base, undefined,
+		);
+		assert.ok(new Vector3(...atZero.normal).distanceTo(cfg.expectedNormal) < 1e-6, `${cfg.name}: base normal mismatch at (0,0)`);
+
+		for (const angle1 of yaws) {
+			for (const angle2 of pitches) {
+				for (const flip of [false, true]) {
+					const resolved = resolveSectionPlane(
+						{ id: 1, name: cfg.name, plane: cfg.plane, distance: 0, angle1, angle2, flip, showHatch: true, showPlane: true },
+						cfg.base, undefined,
+					);
+					const x = new Vector3(...resolved.xDir);
+					const y = new Vector3(...resolved.yDir);
+					const n = new Vector3(...resolved.normal);
+					// Horizontal axis must stay strictly horizontal (z === 0) for every (angle1, angle2)
+					assert.ok(
+						Math.abs(x.z) < 1e-12,
+						`${cfg.name} (angle1=${angle1}, angle2=${angle2}, flip=${flip}): xDir.z=${x.z} must be 0`,
+					);
+					assert.ok(Math.abs(x.length() - 1) < 1e-6);
+					assert.ok(Math.abs(y.length() - 1) < 1e-6);
+					assert.ok(Math.abs(n.length() - 1) < 1e-6);
+					assert.ok(x.clone().cross(y).distanceTo(n) < 1e-6);
+				}
+			}
+		}
+	}
+});
+
+test('section gizmo stays rigidly locked to plane yaw/pitch axes across arbitrary sequential drags', () => {
+	const ringPoint = (u: Vector3, v: Vector3, deg: number): Vector3 => {
+		const rad = (deg * Math.PI) / 180;
+		return u.clone().multiplyScalar(Math.cos(rad)).addScaledVector(v, Math.sin(rad));
+	};
+
+	const planeConfigs = [
+		{ name: 'datum XY', plane: { kind: 'datum' as const, axis: 'XY' as const }, base: datumFrame({ axis: 'XY', offset: 0, z_up: true }), pivot: undefined },
+		{ name: 'datum XZ', plane: { kind: 'datum' as const, axis: 'XZ' as const }, base: datumFrame({ axis: 'XZ', offset: 0, z_up: true }), pivot: undefined },
+		{ name: 'datum YZ', plane: { kind: 'datum' as const, axis: 'YZ' as const }, base: datumFrame({ axis: 'YZ', offset: 0, z_up: true }), pivot: undefined },
+		{
+			name: 'vertical +X face',
+			plane: { kind: 'face' as const, face: { feature: 1, role: 'side' } },
+			base: { origin: [5, -20, 5] as [number, number, number], x_dir: [0, 1, 0] as [number, number, number], y_dir: [0, 0, 1] as [number, number, number] },
+			pivot: [5, -20, 5] as [number, number, number],
+		},
+		{
+			name: '45-deg sloped face',
+			plane: { kind: 'face' as const, face: { feature: 2, role: 'bevel' } },
+			base: { origin: [0, 0, 0] as [number, number, number], x_dir: [0, 1, 0] as [number, number, number], y_dir: [-Math.SQRT1_2, 0, Math.SQRT1_2] as [number, number, number] },
+			pivot: [0, 0, 0] as [number, number, number],
+		},
+	];
+
+	const dragSequences: readonly (readonly { axis: 'x' | 'y'; delta: number }[])[] = [
+		// Single-axis large drag including -101 deg and wrapping past +-360 deg
+		[{ axis: 'y', delta: -101 }],
+		[{ axis: 'x', delta: -101 }],
+		[{ axis: 'y', delta: 405 }, { axis: 'x', delta: -390 }],
+		// Sequential pitch (x) and yaw (y) drags in both orders
+		[
+			{ axis: 'x', delta: 30 },
+			{ axis: 'y', delta: -101 },
+			{ axis: 'x', delta: 25 },
+			{ axis: 'y', delta: 60 },
+		],
+		[
+			{ axis: 'y', delta: 90 },
+			{ axis: 'x', delta: -45 },
+			{ axis: 'y', delta: -101 },
+			{ axis: 'x', delta: 30 },
+		],
+	];
+
+	for (const cfg of planeConfigs) {
+		for (const flip of [false, true]) {
+			for (const sequence of dragSequences) {
+				let distance = 12;
+				let angle1 = 0;
+				let angle2 = 0;
+				let anchorOffset: [number, number, number] | undefined;
+
+				const resolveCurrent = () => resolveSectionPlane(
+					{
+						id: 1, name: cfg.name, plane: cfg.plane,
+						distance, angle1, angle2, flip, showHatch: true, showPlane: true,
+						anchorOffset,
+					},
+					cfg.base, cfg.pivot,
+				);
+
+				const initial = resolveCurrent();
+				const fixedOrigin = new Vector3(...initial.origin);
+
+				for (const step of sequence) {
+					const before = resolveCurrent();
+					const gizmoBefore = sectionGizmoFrame(before);
+					const bx = new Vector3(...gizmoBefore.axes.x);
+					const by = new Vector3(...gizmoBefore.axes.y);
+					const bz = new Vector3(...gizmoBefore.axes.z);
+					const bxRingAxis = new Vector3(...gizmoBefore.rotateRingBases.x.axis);
+					const bxRingU = new Vector3(...gizmoBefore.rotateRingBases.x.u);
+					const bxRingV = new Vector3(...gizmoBefore.rotateRingBases.x.v);
+					const byRingAxis = new Vector3(...gizmoBefore.rotateRingBases.y.axis);
+					const byRingU = new Vector3(...gizmoBefore.rotateRingBases.y.u);
+					const byRingV = new Vector3(...gizmoBefore.rotateRingBases.y.v);
+
+					// 1. Gizmo frames are orthonormal; horizontal axis has z === 0; arrow points along -cutNormal
+					assert.ok(Math.abs(bx.z) < 1e-12);
+					assert.ok(bx.clone().cross(by).distanceTo(bz.clone().negate()) < 1e-6);
+					assert.ok(bz.distanceTo(new Vector3(...before.cutNormal).negate()) < 1e-6);
+					assert.ok(bxRingU.clone().cross(bxRingV).distanceTo(bxRingAxis) < 1e-6);
+					assert.ok(bxRingAxis.distanceTo(bx) < 1e-6);
+					assert.ok(byRingU.clone().cross(byRingV).distanceTo(byRingAxis) < 1e-6);
+					assert.ok(byRingAxis.distanceTo(new Vector3(0, 0, 1)) < 1e-6);
+
+					// 2. Simulate TransformGizmo drag on `step.axis` by `step.delta` degrees
+					// x-ring (Angle 2 = pitch): rotateRingBases.x; y-ring (Angle 1 = yaw): rotateRingBases.y
+					const dragU = step.axis === 'x' ? bxRingU : byRingU;
+					const dragV = step.axis === 'x' ? bxRingV : byRingV;
+					const nextGizmoRot: [number, number, number] = [...gizmoBefore.rotation];
+					nextGizmoRot[step.axis === 'x' ? 0 : 1] += step.delta;
+					const mapped = gizmoToSectionValues({ translation: gizmoBefore.translation, rotation: nextGizmoRot }, flip);
+
+					anchorOffset = adjustAnchorOffsetForAngles(
+						{ plane: cfg.plane, anchorOffset, distance, flip, angle1, angle2 },
+						cfg.base, mapped.angle1, mapped.angle2,
+					);
+					angle1 = mapped.angle1;
+					angle2 = mapped.angle2;
+
+					const after = resolveCurrent();
+					const gizmoAfter = sectionGizmoFrame(after);
+					const ax = new Vector3(...gizmoAfter.axes.x);
+					const ay = new Vector3(...gizmoAfter.axes.y);
+					const az = new Vector3(...gizmoAfter.axes.z);
+					const axRingU = new Vector3(...gizmoAfter.rotateRingBases.x.u);
+					const axRingV = new Vector3(...gizmoAfter.rotateRingBases.x.v);
+					const ayRingU = new Vector3(...gizmoAfter.rotateRingBases.y.u);
+					const ayRingV = new Vector3(...gizmoAfter.rotateRingBases.y.v);
+
+					// 3. Horizontal axis ALWAYS remains strictly horizontal (z === 0)
+					assert.ok(Math.abs(ax.z) < 1e-12);
+					if (step.axis === 'x') {
+						// Pitch (Angle 2): rotates around horizontal side xAxis -> xAxis stays 100% invariant
+						assert.ok(ax.distanceTo(bx) < 1e-6, `${cfg.name} flip=${flip}: x-side drifted during pitch drag`);
+						assert.ok(Math.abs(az.dot(bz) - Math.cos((step.delta * Math.PI) / 180)) < 1e-6);
+					} else {
+						// Yaw (Angle 1): rotates around vertical +Z -> xAxis rotates by exact delta in XY plane
+						assert.ok(Math.abs(ax.dot(bx) - Math.cos((step.delta * Math.PI) / 180)) < 1e-6);
+					}
+
+					// 4. Drag handle 3D point (45° + delta in locked drag-start frame) equals post-release idle handle (45° in rotated frame)
+					const handleDuringDrag = ringPoint(dragU, dragV, 45 + step.delta);
+					const afterU = step.axis === 'x' ? axRingU : ayRingU;
+					const afterV = step.axis === 'x' ? axRingV : ayRingV;
+					const handleAfterRelease = ringPoint(afterU, afterV, 45);
+					assert.ok(
+						handleDuringDrag.distanceTo(handleAfterRelease) < 1e-6,
+						`${cfg.name} flip=${flip} axis=${step.axis} delta=${step.delta}: handle jumped by ${handleDuringDrag.distanceTo(handleAfterRelease)}`,
+					);
+
+					// 5. Both rotation handle dots (45°) lie strictly ON the section plane (perpendicular to cutNormal): red along yDir, green along xAxis
+					const redIdle = ringPoint(axRingU, axRingV, 45);
+					const greenIdle = ringPoint(ayRingU, ayRingV, 45);
+					assert.ok(Math.abs(redIdle.dot(az)) < 1e-6, 'red pitch handle must lie on the section plane');
+					assert.ok(redIdle.distanceTo(ay) < 1e-6, 'red pitch handle must align with plane yDir');
+					assert.ok(Math.abs(greenIdle.dot(az)) < 1e-6, 'green yaw handle must lie on the section plane');
+					assert.ok(greenIdle.distanceTo(ax) < 1e-6, 'green yaw handle must align with plane xAxis');
+
+					// 6. Origin pivot dot stays strictly stationary during rotation even with distance != 0
+					assert.ok(new Vector3(...after.origin).distanceTo(fixedOrigin) < 1e-6);
+				}
+
+				// 7. After arbitrary sequential rotations, dragging distance arrow moves strictly along arrow axis (-cutNormal)
+				// and gizmo popup translation[2] ALWAYS equals section distance for both flip=false and flip=true!
+				const beforeMove = resolveCurrent();
+				const gizmoMove = sectionGizmoFrame(beforeMove);
+				assert.equal(gizmoMove.translation[2], distance);
+				const nextGizmoTrans: [number, number, number] = [gizmoMove.translation[0], gizmoMove.translation[1], gizmoMove.translation[2] + 7];
+				distance = gizmoToSectionValues({ translation: nextGizmoTrans, rotation: gizmoMove.rotation }, flip).distance;
+				assert.equal(distance, beforeMove.distance + 7);
+				const afterMove = resolveCurrent();
+				assert.equal(sectionGizmoFrame(afterMove).translation[2], distance);
+				const moveDelta = new Vector3(...afterMove.origin).sub(new Vector3(...beforeMove.origin));
+				const expectedMove = new Vector3(...gizmoMove.axes.z).multiplyScalar(7);
+				assert.ok(moveDelta.distanceTo(expectedMove) < 1e-6);
+
+				// 8. Flipping with negated distance keeps plane origin strictly stationary while popup & sidebar stay equal
+				const flippedSection = resolveSectionPlane(
+					{
+						id: 1, name: cfg.name, plane: cfg.plane,
+						distance: -distance, angle1, angle2, flip: !flip, showHatch: true, showPlane: true,
+						anchorOffset,
+					},
+					cfg.base, cfg.pivot,
+				);
+				assert.ok(new Vector3(...flippedSection.origin).distanceTo(new Vector3(...afterMove.origin)) < 1e-6);
+				assert.equal(sectionGizmoFrame(flippedSection).translation[2], -distance);
+			}
+		}
+	}
 });

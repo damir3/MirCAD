@@ -1,4 +1,4 @@
-import { Box3, Plane, Quaternion, Vector3 } from 'three';
+import { Box3, Plane, Vector3 } from 'three';
 import { planeNormal, readPlaneInput, type ConstructionItem, type PlaneInput } from './construction';
 import { type Expressions, numericValue, readExpressions } from './parameters';
 import type { Point3, SketchPlane } from './modelProtocol';
@@ -29,6 +29,8 @@ export interface ResolvedSection {
 	name: string;
 	pivot: Point3;
 	origin: Point3;
+	/** Horizontal (yaw-only) plane normal `xDir × +Z`, before pitching by Angle 2. */
+	yawNormal: Point3;
 	xDir: Point3;
 	yDir: Point3;
 	normal: Point3;
@@ -55,16 +57,11 @@ export interface SectionPlaneBounds {
 	centerV: number;
 }
 
-export function defaultSectionDefinition(plane: PlaneInput): SectionDefinition {
-	return {
-		plane,
-		distance: 0,
-		angle1: 0,
-		angle2: 0,
-		flip: false,
-		showHatch: true,
-		showPlane: true,
-	};
+/** Wraps an angle in degrees modulo 360 into (-360, 360), rounded to 2 decimals with ±360/-0 normalized to 0. */
+export function normalizeSectionAngle(value: number): number {
+	const wrapped = Math.round((value % 360) * 100) / 100;
+	if (Math.abs(wrapped) >= 360 - 1e-6 || Math.abs(wrapped) < 1e-6) return 0;
+	return wrapped;
 }
 
 export function resolveSectionValues(
@@ -72,18 +69,18 @@ export function resolveSectionValues(
 	parameterValues: ReadonlyMap<string, number>,
 ): { distance: number; angle1: number; angle2: number; error?: string } {
 	let distance = section.distance;
-	let angle1 = section.angle1;
-	let angle2 = section.angle2;
+	let angle1 = normalizeSectionAngle(section.angle1);
+	let angle2 = normalizeSectionAngle(section.angle2);
 	if (!section.expressions) return { distance, angle1, angle2 };
 	try {
 		if (section.expressions['section-distance'] !== undefined) {
 			distance = numericValue(section.expressions['section-distance'], parameterValues);
 		}
 		if (section.expressions['section-angle-1'] !== undefined) {
-			angle1 = numericValue(section.expressions['section-angle-1'], parameterValues);
+			angle1 = normalizeSectionAngle(numericValue(section.expressions['section-angle-1'], parameterValues));
 		}
 		if (section.expressions['section-angle-2'] !== undefined) {
-			angle2 = numericValue(section.expressions['section-angle-2'], parameterValues);
+			angle2 = normalizeSectionAngle(numericValue(section.expressions['section-angle-2'], parameterValues));
 		}
 		return { distance, angle1, angle2 };
 	} catch (error) {
@@ -96,6 +93,114 @@ export function resolveSectionValues(
 	}
 }
 
+/**
+ * Extracts the base plane's world `(yaw0, pitch0)` in radians so that:
+ * - `xDir(yaw) = (cos(yaw), sin(yaw), 0)` is strictly horizontal (`xDir.z === 0`) for ALL planes and ALL angles.
+ * - `yawNormal(yaw) = (sin(yaw), -cos(yaw), 0) = xDir × WORLD_Z` is horizontal.
+ * - `yDir(yaw, pitch) = cos(pitch) * WORLD_Z + sin(pitch) * yawNormal`
+ * - `normal(yaw, pitch) = -sin(pitch) * WORLD_Z + cos(pitch) * yawNormal` matches the base plane's normal at `(angle1 = 0, angle2 = 0)`.
+ */
+function basePlaneYawPitch(
+	planeKind: PlaneInput['kind'],
+	basePlane: SketchPlane,
+): { yaw0: number; pitch0: number; x0: Vector3; y0: Vector3; z0: Vector3 } {
+	const rawX = new Vector3(...basePlane.x_dir).normalize();
+	const rawY = new Vector3(...basePlane.y_dir).normalize();
+	// For a solid planar face, orient the default section direction inward into the body
+	// so the body stays visible at distance = 0 and positive distance slices into it.
+	const xIn = planeKind === 'face' ? rawX.clone().negate() : rawX.clone();
+	const n0 = xIn.clone().cross(rawY).normalize();
+
+	const pitch0 = -Math.asin(Math.max(-1, Math.min(1, n0.z)));
+	const horiz = Math.hypot(n0.x, n0.y);
+	const yaw0 = horiz > 1e-6
+		? Math.atan2(n0.x, -n0.y)
+		: Math.atan2(xIn.y, xIn.x);
+
+	const { xDir: x0, yDir: y0, normal: z0 } = evalYawPitchFrame(yaw0, pitch0);
+	return { yaw0, pitch0, x0, y0, z0 };
+}
+
+function evalYawPitchFrame(
+	yawRad: number,
+	pitchRad: number,
+): { xDir: Vector3; yDir: Vector3; normal: Vector3; yawNormal: Vector3 } {
+	const cy = Math.cos(yawRad);
+	const sy = Math.sin(yawRad);
+	const cp = Math.cos(pitchRad);
+	const sp = Math.sin(pitchRad);
+
+	// Horizontal axis stays strictly in the world XY plane (z === 0) for every (yaw, pitch).
+	const xDir = new Vector3(cy, sy, 0);
+	const yawNormal = new Vector3(sy, -cy, 0);
+	const yDir = new Vector3(sp * sy, -sp * cy, cp);
+	const normal = new Vector3(cp * sy, -cp * cy, -sp);
+	return { xDir, yDir, normal, yawNormal };
+}
+
+export interface SectionGizmoFrame {
+	axes: { x: Point3; y: Point3; z: Point3 };
+	rotateRingBases: {
+		x: { axis: Point3; u: Point3; v: Point3 };
+		y: { axis: Point3; u: Point3; v: Point3 };
+	};
+	translation: [number, number, number];
+	rotation: [number, number, number];
+}
+
+/**
+ * Builds the 3D gizmo frame attached to the resolved section plane:
+ * - `Angle 1` (`yaw`, green `y`-ring): rotates around world vertical `+Z`, rotated +45° so its idle handle (45°) lies strictly on the plane along `±xDir`.
+ * - `Angle 2` (`pitch`, red `x`-ring): rotates around horizontal side `±xDir`, rotated -45° so its idle handle (45°) lies strictly on the plane along `yDir`.
+ * - `Distance` (blue `z`-arrow): points along `-cutNormal` (outward from the cut face).
+ */
+export function sectionGizmoFrame(
+	section: Pick<ResolvedSection, 'yawNormal' | 'xDir' | 'yDir' | 'cutNormal' | 'flip' | 'distance' | 'angle1' | 'angle2'>,
+): SectionGizmoFrame {
+	const flipped = section.flip;
+	const sign = flipped ? -1 : 1;
+	const xVec = new Vector3(...section.xDir).normalize();
+	if (flipped) xVec.negate();
+	const yVec = new Vector3(...section.yDir).normalize();
+	const cutVec = new Vector3(...section.cutNormal).normalize();
+	const arrowVec = cutVec.clone().negate();
+	const yawCutVec = new Vector3(...section.yawNormal).normalize();
+	if (flipped) yawCutVec.negate();
+
+	// Rotate red (x) ring basis by -45° around xAxis so 45° handle = (u + v) / sqrt(2) = yVec (on the plane)
+	const xRingU = yVec.clone().sub(cutVec).normalize();
+	const xRingV = yVec.clone().add(cutVec).normalize();
+	// Rotate green (y) ring basis by +45° around +Z so 45° handle = (u + v) / sqrt(2) = xVec (on the plane)
+	const yRingU = yawCutVec.clone().add(xVec).normalize();
+	const yRingV = xVec.clone().sub(yawCutVec).normalize();
+
+	const xAxis = xVec.toArray();
+	const yAxis = yVec.toArray();
+	const arrowAxis = arrowVec.toArray();
+	return {
+		axes: { x: xAxis, y: yAxis, z: arrowAxis },
+		rotateRingBases: {
+			x: { axis: xAxis, u: xRingU.toArray(), v: xRingV.toArray() },
+			y: { axis: [0, 0, 1], u: yRingU.toArray(), v: yRingV.toArray() },
+		},
+		translation: [0, 0, section.distance],
+		rotation: [section.angle2 * sign, section.angle1, 0],
+	};
+}
+
+/** Maps gizmo `{ translation, rotation }` back to section `{ distance, angle1 (yaw), angle2 (pitch) }`. */
+export function gizmoToSectionValues(
+	next: { translation: Point3; rotation: Point3 },
+	flip: boolean,
+): { distance: number; angle1: number; angle2: number } {
+	const sign = flip ? -1 : 1;
+	return {
+		distance: next.translation[2],
+		angle1: normalizeSectionAngle(next.rotation[1]),
+		angle2: normalizeSectionAngle(next.rotation[0] * sign),
+	};
+}
+
 export function resolveSectionPlane(
 	section: SectionDefinition & { id: number; name: string },
 	basePlane: SketchPlane,
@@ -103,8 +208,6 @@ export function resolveSectionPlane(
 	parameterValues: ReadonlyMap<string, number> = new Map(),
 ): ResolvedSection {
 	const { distance, angle1, angle2, error } = resolveSectionValues(section, parameterValues);
-	const rawX = new Vector3(...basePlane.x_dir).normalize();
-	const rawY = new Vector3(...basePlane.y_dir).normalize();
 	const rawNormal = planeNormal(basePlane);
 
 	// Project pivot onto base plane; for origin/construction planes pivotPoint is omitted and basePlane.origin is used.
@@ -115,23 +218,11 @@ export function resolveSectionPlane(
 		pivot = baseOrigin.clone().add(delta.addScaledVector(rawNormal, -delta.dot(rawNormal)));
 	}
 
-	// For a solid planar face, orient the default section direction inward into the body
-	// so the body stays visible at distance = 0 and positive distance slices into it.
-	// Negating X preserves a right-handed basis (X × Y = -rawNormal).
-	const x0 = section.plane.kind === 'face' ? rawX.clone().negate() : rawX.clone();
-	const y0 = rawY.clone();
-	const z0 = x0.clone().cross(y0).normalize();
+	const { yaw0, pitch0, x0, y0, z0 } = basePlaneYawPitch(section.plane.kind, basePlane);
+	const yawRad = yaw0 + (angle1 * Math.PI) / 180;
+	const pitchRad = pitch0 + (angle2 * Math.PI) / 180;
+	const { xDir, yDir, normal, yawNormal } = evalYawPitchFrame(yawRad, pitchRad);
 
-	const rad1 = (angle1 * Math.PI) / 180;
-	const rad2 = (angle2 * Math.PI) / 180;
-	const q1 = new Quaternion().setFromAxisAngle(x0, rad1);
-	const y1 = y0.clone().applyQuaternion(q1).normalize();
-	const q2 = new Quaternion().setFromAxisAngle(y1, rad2);
-	const q = q2.multiply(q1);
-
-	const xDir = x0.clone().applyQuaternion(q).normalize();
-	const yDir = y1.clone().normalize();
-	const normal = xDir.clone().cross(yDir).normalize();
 	const anchor = section.anchorOffset;
 	const origin = pivot.clone();
 	if (anchor) {
@@ -140,14 +231,15 @@ export function resolveSectionPlane(
 			.addScaledVector(y0, anchor[1])
 			.addScaledVector(z0, anchor[2]);
 	}
-	origin.addScaledVector(normal, distance);
 	const cutNormal = section.flip ? normal.clone().negate() : normal.clone();
+	origin.addScaledVector(cutNormal, -distance);
 
 	return {
 		id: section.id,
 		name: section.name,
 		pivot: pivot.toArray(),
 		origin: origin.toArray(),
+		yawNormal: yawNormal.toArray(),
 		xDir: xDir.toArray(),
 		yDir: yDir.toArray(),
 		normal: normal.toArray(),
@@ -167,33 +259,19 @@ export function resolveSectionPlane(
  * 3D origin (gizmo pivot dot) stays strictly stationary during rotation.
  */
 export function adjustAnchorOffsetForAngles(
-	planeKind: PlaneInput['kind'],
+	section: Pick<SectionDefinition, 'plane' | 'anchorOffset' | 'distance' | 'flip' | 'angle1' | 'angle2'>,
 	basePlane: SketchPlane,
-	currentAnchor: Point3 | undefined,
-	distance: number,
-	oldAngle1: number,
-	oldAngle2: number,
-	newAngle1: number,
-	newAngle2: number,
+	nextAngle1: number,
+	nextAngle2: number,
 ): Point3 | undefined {
-	if (Math.abs(distance) < 1e-9) return currentAnchor;
-	const rawX = new Vector3(...basePlane.x_dir).normalize();
-	const rawY = new Vector3(...basePlane.y_dir).normalize();
-	const x0 = planeKind === 'face' ? rawX.clone().negate() : rawX.clone();
-	const y0 = rawY.clone();
-	const z0 = x0.clone().cross(y0).normalize();
+	if (Math.abs(section.distance) < 1e-9) return section.anchorOffset;
+	const { yaw0, pitch0, x0, y0, z0 } = basePlaneYawPitch(section.plane.kind, basePlane);
 
-	const normalFor = (a1: number, a2: number): Vector3 => {
-		const q1 = new Quaternion().setFromAxisAngle(x0, (a1 * Math.PI) / 180);
-		const y1 = y0.clone().applyQuaternion(q1).normalize();
-		const q2 = new Quaternion().setFromAxisAngle(y1, (a2 * Math.PI) / 180);
-		const q = q2.multiply(q1);
-		const x = x0.clone().applyQuaternion(q).normalize();
-		return x.cross(y1).normalize();
-	};
+	const oldNormal = evalYawPitchFrame(yaw0 + (section.angle1 * Math.PI) / 180, pitch0 + (section.angle2 * Math.PI) / 180).normal;
+	const newNormal = evalYawPitchFrame(yaw0 + (nextAngle1 * Math.PI) / 180, pitch0 + (nextAngle2 * Math.PI) / 180).normal;
 
-	const delta = normalFor(oldAngle1, oldAngle2).sub(normalFor(newAngle1, newAngle2)).multiplyScalar(distance);
-	const base = currentAnchor ?? [0, 0, 0];
+	const delta = newNormal.sub(oldNormal).multiplyScalar(section.flip ? -section.distance : section.distance);
+	const base = section.anchorOffset ?? [0, 0, 0];
 	const next: Point3 = [
 		base[0] + delta.dot(x0),
 		base[1] + delta.dot(y0),
@@ -308,12 +386,7 @@ export function readSections(
 		if (plane.kind === 'construction' && !constructionById.has(plane.id)) {
 			throw new Error('Invalid section construction reference.');
 		}
-		const distance = item.distance === undefined ? 0 : item.distance;
-		const angle1 = item.angle1 === undefined ? 0 : item.angle1;
-		const angle2 = item.angle2 === undefined ? 0 : item.angle2;
-		const flip = item.flip === undefined ? false : item.flip;
-		const showHatch = item.showHatch === undefined ? true : item.showHatch;
-		const showPlane = item.showPlane === undefined ? true : item.showPlane;
+		const { distance, angle1, angle2, flip, showHatch, showPlane } = item;
 		if (typeof distance !== 'number' || !Number.isFinite(distance)
 			|| typeof angle1 !== 'number' || !Number.isFinite(angle1)
 			|| typeof angle2 !== 'number' || !Number.isFinite(angle2)
@@ -336,8 +409,8 @@ export function readSections(
 			name: item.name.trim().slice(0, 120),
 			plane,
 			distance,
-			angle1,
-			angle2,
+			angle1: normalizeSectionAngle(angle1),
+			angle2: normalizeSectionAngle(angle2),
 			flip,
 			showHatch,
 			showPlane,

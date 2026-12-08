@@ -20,6 +20,8 @@ export interface TransformGizmoState {
 	origin: Point3;
 	/** Optional orthonormal frame axes (defaults to world X, Y, Z). */
 	axes?: { x: Point3; y: Point3; z: Point3 };
+	/** Optional per-axis rotation ring basis overrides (each must be right-handed: u × v = axis). */
+	rotateRingBases?: Partial<Record<TransformAxis, { axis: Point3; u: Point3; v: Point3 }>>;
 	/** Current translation values [x, y, z] in mm. */
 	translation: [number, number, number];
 	/** Current rotation values [x, y, z] in degrees. */
@@ -118,7 +120,7 @@ function snapRotateAngle(rawDeg: number, disableSnap: boolean): { angle: number;
 			return { angle: cleanZero(nearest), snapped: true };
 		}
 	}
-	return { angle: cleanZero(Math.round(rawDeg * 2) / 2), snapped: false };
+	return { angle: cleanZero(Math.round(rawDeg)), snapped: false };
 }
 
 function sameTarget(a: TransformTarget | undefined, b: TransformTarget | undefined): boolean {
@@ -684,9 +686,18 @@ export function createTransformGizmo(
 				continue;
 			}
 			const spec = ROTATE_SPEC[axis];
-			const uDir = basisVectors[spec.u];
-			const vDir = basisVectors[spec.v];
 			const isDraggingThis = rotateDrag?.axis === axis;
+			const ringOverride = state.rotateRingBases?.[axis];
+			const uDir = isDraggingThis
+				? rotateDrag!.uDir
+				: ringOverride
+					? new Vector3(...ringOverride.u).normalize()
+					: basisVectors[spec.u];
+			const vDir = isDraggingThis
+				? rotateDrag!.vDir
+				: ringOverride
+					? new Vector3(...ringOverride.v).normalize()
+					: basisVectors[spec.v];
 			const isHoveredThis = hoveredRotate === axis;
 			const isExpanded = isDraggingThis || isHoveredThis;
 			const isDimmed = activeRotate !== undefined && activeRotate !== axis;
@@ -694,7 +705,7 @@ export function createTransformGizmo(
 			const idx = AXIS_INDEX[axis];
 			const currentAngle = state.rotation[idx];
 			const zeroDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG - rotateDrag!.startRotation[idx] : ROTATE_IDLE_MID_DEG;
-			const handleDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG + rotateDrag!.accumulatedDelta : ROTATE_IDLE_MID_DEG;
+			const handleDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG + (currentAngle - rotateDrag!.startRotation[idx]) : ROTATE_IDLE_MID_DEG;
 
 			const trackD = isExpanded
 				? buildArcPath(tempOrigin, uDir, vDir, rotRadius, 0, 360, width, height, 5)
@@ -1047,9 +1058,10 @@ export function createTransformGizmo(
 			event.stopPropagation();
 			readBasis();
 			const spec = ROTATE_SPEC[axis];
-			const uDir = basisVectors[spec.u].clone();
-			const vDir = basisVectors[spec.v].clone();
-			const axisDir = basisVectors[axis].clone();
+			const ringOverride = state.rotateRingBases?.[axis];
+			const uDir = ringOverride ? new Vector3(...ringOverride.u).normalize() : basisVectors[spec.u].clone();
+			const vDir = ringOverride ? new Vector3(...ringOverride.v).normalize() : basisVectors[spec.v].clone();
+			const axisDir = ringOverride ? new Vector3(...ringOverride.axis).normalize() : basisVectors[axis].clone();
 			const origin = tempOrigin.clone();
 			const width = host.clientWidth;
 			const height = host.clientHeight;
