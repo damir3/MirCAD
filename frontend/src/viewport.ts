@@ -31,6 +31,7 @@ import { SectionRenderer, type SectionRenderBody } from './sectionRenderer';
 import { GtaoPipeline } from './gtao';
 import type { BodyMaterial } from './materials';
 import { TriplanarTextureManager, type TriplanarUniforms } from './textures';
+import { attachThreadNormals } from './threadNormals';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
 import { createNavigationCube } from './navigationCube';
@@ -39,6 +40,7 @@ import { isHoleCenter, type HoleCenterReference } from './holeParameters';
 import { createHoleGizmo, type HoleDistancePreview } from './holeGizmo';
 export type { HoleDistancePreview } from './holeGizmo';
 import { createViewportGrid } from './viewportGrid';
+import type { LocatedThreadGuide, ThreadGuide } from './modelProtocol';
 
 export type { CameraProjection, SketchTransitionTarget } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
@@ -51,9 +53,9 @@ export type { PullGizmoState } from './pullGizmo';
 export type { RevolveGizmoState } from './revolveGizmo';
 export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
-type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole';
+type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -231,8 +233,9 @@ export function createViewport(
 	onPattern?: PatternViewportCallbacks,
 	onSplitToolPick?: (target: SplitToolPickTarget) => void,
 	onHolePick?: (target: HoleViewportPick) => void,
+	onThreadPick?: (pick: BodyPick, point: Point3, addOnly: boolean) => void,
 ) {
-	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [] };
+	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [] };
 	let holeFace: BodyPick | undefined;
 	let holeEdges: readonly EdgePick[] = [];
 	let holePoints: readonly Point3[] = [];
@@ -276,6 +279,7 @@ export function createViewport(
 	const isHoleMode = (mode = pickMode): boolean => mode === 'holeFace' || mode === 'holeEdge' || mode === 'holePoints';
 	const activeFaceTool = (): FaceTool | undefined => {
 		if (isHoleMode()) return 'hole';
+		if (pickMode === 'thread') return 'thread';
 		if (pickMode === 'draftPlane') return 'draft';
 		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') return pickMode;
 	};
@@ -399,6 +403,8 @@ export function createViewport(
 		opacity: VIEWPORT_STYLES.body.edges.opacity,
 		toneMapped: false,
 	});
+	const threadPreviews = new Map<number, LineSegments>();
+	const cosmeticThreadPreviews = new Map<number, ThreadGuide[]>();
 	const selectedMaterial = material.clone();
 	const selectedBodyEdges = edgeMaterial.clone();
 	const bodyHoverMaterial = material.clone();
@@ -410,7 +416,12 @@ export function createViewport(
 	const combineEdges = edgeMaterial.clone();
 	combineEdges.opacity = 0.85;
 	let bodyMaterialSpecs: Readonly<Record<number, BodyMaterial>> = {};
-	const bodyMaterials = new Map<number, { material: MeshPhysicalMaterial; uniforms?: TriplanarUniforms }>();
+	const bodyMaterials = new Map<number, {
+		material: MeshPhysicalMaterial;
+		custom: boolean;
+		uniforms?: TriplanarUniforms;
+		threadNormals?: ReturnType<typeof attachThreadNormals>;
+	}>();
 	const triplanarTextures = new TriplanarTextureManager(renderer.capabilities.getMaxAnisotropy(), () => {
 		for (const [id, entry] of bodyMaterials) {
 			const spec = bodyMaterialSpecs[id];
@@ -433,33 +444,48 @@ export function createViewport(
 		if (transparencyChanged) target.needsUpdate = true;
 	}
 
-	function surfaceMaterialFor(id: number): MeshPhysicalMaterial {
+	function surfaceMaterialFor(id: number, highlight?: MeshPhysicalMaterial): MeshPhysicalMaterial {
 		const spec = bodyMaterialSpecs[id];
-		if (!spec) {
+		const guides = cosmeticThreadPreviews.get(id) ?? models.get(id)?.threads;
+		const hasThreads = Boolean(guides?.length);
+		if (!spec && !hasThreads) {
 			const existing = bodyMaterials.get(id);
 			if (existing) {
 				existing.material.dispose();
 				bodyMaterials.delete(id);
 			}
-			return material;
+			return highlight ?? material;
 		}
-		const wantsTexture = Boolean(spec.texture);
+		const wantsTexture = Boolean(spec?.texture);
 		let entry = bodyMaterials.get(id);
-		if (entry && Boolean(entry.uniforms) !== wantsTexture) {
+		if (entry && (entry.custom !== Boolean(spec) || Boolean(entry.uniforms) !== wantsTexture || Boolean(entry.threadNormals) !== hasThreads)) {
 			entry.material.dispose();
 			bodyMaterials.delete(id);
 			entry = undefined;
 		}
 		if (!entry) {
-			entry = wantsTexture
+			const base = wantsTexture
 				? triplanarTextures.createMaterial()
-				: { material: new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial }) };
+				: { material: material.clone() };
+			entry = { ...base, custom: Boolean(spec), ...(hasThreads ? { threadNormals: attachThreadNormals(base.material) } : {}) };
 			entry.material.clippingPlanes = activeClipPlanes.length ? activeClipPlanes : null;
 			bodyMaterials.set(id, entry);
 		}
-		applyBodyMaterialSpec(entry.material, spec);
-		if (entry.uniforms) triplanarTextures.applyUniforms(entry.uniforms, spec);
-		return entry.material;
+		if (spec) {
+			applyBodyMaterialSpec(entry.material, spec);
+			if (entry.uniforms) triplanarTextures.applyUniforms(entry.uniforms, spec);
+		} else {
+			entry.material.color.copy(material.color);
+		}
+		if (entry.threadNormals && guides) {
+			const geometry = faceToolPreviews.get(id)?.surface.geometry ?? models.get(id)?.surface.geometry;
+			const bounds = geometry?.boundingBox;
+			const diagonal = bounds ? bounds.min.distanceTo(bounds.max) : 1;
+			entry.threadNormals(guides, Math.max(diagonal * 0.001, 0.001));
+			if (highlight) entry.material.color.copy(highlight.color);
+			return entry.material;
+		}
+		return highlight ?? entry.material;
 	}
 
 	const models = new Map<number, {
@@ -477,6 +503,7 @@ export function createViewport(
 		arcCenters: readonly (Point3 | null)[];
 		namedPlanarFaces: ReadonlySet<number>;
 		faceKeys: DisplayBody['faceKeys'];
+		threads?: readonly ThreadGuide[];
 		faceAxes: readonly (FaceAxis | null)[];
 		edgeKeys: readonly (EdgeKey | null)[];
 	}>();
@@ -987,6 +1014,7 @@ export function createViewport(
 			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
+			|| (pickMode === 'thread' && hovered !== undefined)
 			|| (isTransformPointMode() && Boolean(movePointHover?.point))
 			|| (pickMode === 'construction' && Boolean(constructionHover?.input))
 			|| ((pickMode === 'patternConstruction' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternHoveredConstruction !== undefined)
@@ -2279,6 +2307,10 @@ export function createViewport(
 				holeHover = target && target.kind !== 'edge' && !(pickMode === 'holeFace' && holeMultiple) ? target.point : undefined;
 				holeHoverMarkers = markers;
 				constructionGizmo.setMarkers(holeHoverMarkers, holeHover);
+			} else if (pickMode === 'thread') {
+				hovered = pickAt(x, y);
+				if (hovered?.face === undefined || isPlanarFace(hovered)) hovered = undefined;
+				hoveredPlane = hoveredProfile = hoveredEdge = undefined;
 			} else if (isTransformPointMode()) {
 				movePointHover = pickMovePointAt(x, y, altKey, 12);
 				hoveredPlane = undefined;
@@ -2563,6 +2595,9 @@ export function createViewport(
 			} else if (isHoleMode()) {
 				const { target } = pickHoleAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 18 : 11, event.altKey);
 				if (target) onHolePick?.(target);
+			} else if (pickMode === 'thread') {
+				const hit = pickSurfaceAt(event.clientX, event.clientY);
+				if (hit?.pick.face !== undefined) onThreadPick?.(hit.pick, hit.point.toArray(), event.shiftKey);
 			} else if (isTransformPointMode()) {
 				const hit = start.movePoint ?? pickMovePointAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 12);
 				if (hit?.point) onMovePointPick(hit.point, hit.reference, hit.movedPreview);
@@ -2784,6 +2819,7 @@ export function createViewport(
 		sweepPreviewEdges.visible = showSweepPreview && sweepPreviewEdges.geometry.hasAttribute('position');
 		// Render the tentative result in place, retaining the source body for picking.
 		const originals: NonNullable<ReturnType<typeof models.get>>[] = [];
+		for (const [body, preview] of threadPreviews) preview.visible = pickMode === 'thread' && Boolean(models.get(body)?.surface.visible);
 		const hideOriginal = (model: NonNullable<ReturnType<typeof models.get>> | undefined) => {
 			if (!model || !model.surface.visible) return;
 			originals.push(model);
@@ -3458,10 +3494,13 @@ export function createViewport(
 	function releaseFaceToolPreviews(): void {
 		heldPreviews.delete('faceTool');
 		faceToolPreviewMode = undefined;
-		if (!faceToolPreviews.size) return;
+		const hadCosmeticThreads = cosmeticThreadPreviews.size > 0;
+		if (!faceToolPreviews.size && !hadCosmeticThreads) return;
 		for (const preview of faceToolPreviews.values()) releaseSolidPreview(preview);
 		faceToolPreviews.clear();
+		cosmeticThreadPreviews.clear();
 		faceToolPreviewVersion++;
+		if (hadCosmeticThreads) syncSelection();
 	}
 
 	function releaseHeldPreviews(rerender = false): void {
@@ -3508,7 +3547,7 @@ export function createViewport(
 			splitBodyPreview = undefined;
 		}
 		if (!isPatternMode()) releasePatternPreview();
-		if (!activeFaceTool() && faceToolPreviews.size) {
+		if (!activeFaceTool() && (faceToolPreviews.size || cosmeticThreadPreviews.size)) {
 			releaseFaceToolPreviews();
 		}
 		if (!isTransformPreviewMode() && moveBodyPreview) {
@@ -3536,14 +3575,14 @@ export function createViewport(
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
-		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys } of bodies) {
+		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys, threads } of bodies) {
 			if (!mesh) continue;
 			const geometry = new BufferGeometry();
 			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
 			geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
 			geometry.setIndex(new BufferAttribute(mesh.indices, 1));
 			geometry.computeBoundingBox();
-			const surface = new Mesh(geometry, surfaceMaterialFor(id));
+			const surface = new Mesh(geometry, material);
 			surface.visible = bodiesVisible && !hiddenBodies.has(id);
 			surface.userData.body = id;
 			const edges = new LineSegments(new EdgesGeometry(geometry, VIEWPORT_STYLES.body.edges.thresholdAngle), edgeMaterial);
@@ -3559,7 +3598,7 @@ export function createViewport(
 			faces.forEach((face, index) => {
 				if (face) namedPlanarFaces.add(index);
 			});
-			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], roundCenters: roundCenters ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys });
+			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], roundCenters: roundCenters ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys, threads });
 			scene.add(surface, edges);
 		}
 		if (preservedPattern?.kind === 'pending') showPendingPattern(preservedPattern);
@@ -3713,8 +3752,10 @@ export function createViewport(
 			const externalBodyHovered = externalHover?.kind === 'feature' && externalHover.bodies.includes(id);
 			const bodyHovered = (hoveredBody() === id && !hoveredMovePreview) || externalBodyHovered;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
-			const baseMaterial = surfaceMaterialFor(id);
-			surface.material = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : baseMaterial;
+			const highlight = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : undefined;
+			surface.material = surfaceMaterialFor(id, highlight);
+			const preview = cosmeticThreadPreviews.has(id) ? faceToolPreviews.get(id) : undefined;
+			if (preview) preview.surface.material = surface.material;
 			edges.material = bodyHovered ? bodyHoverEdges : bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
 		}
 		if (moveBodyPreview) {
@@ -3984,6 +4025,53 @@ export function createViewport(
 		render();
 	}
 
+	function threadMarkerGeometry(guides: readonly ThreadGuide[]): BufferGeometry {
+		const coordinates: number[] = [];
+		for (const guide of guides) {
+			const axis = new Vector3(...guide.axis), radial = new Vector3(...guide.radial);
+			const tangent = axis.clone().cross(radial), start = new Vector3(...guide.start);
+			const point = new Vector3();
+			const push = (z: number, angle: number) => {
+				const wall = guide.crestRadius + z * guide.slope;
+				const r = wall + (guide.internal ? -1 : 1) * Math.max(0.015, wall * 0.002);
+				point.copy(start).addScaledVector(axis, z)
+					.addScaledVector(radial, r * Math.cos(angle)).addScaledVector(tangent, r * Math.sin(angle));
+				coordinates.push(point.x, point.y, point.z);
+			};
+			const mark = (z: number, segments: number, dashed = false) => {
+				for (let i = 0; i < segments; i += dashed ? 2 : 1) {
+					push(z, i / segments * 2 * Math.PI);
+					push(z, (i + 1) / segments * 2 * Math.PI);
+				}
+			};
+			mark(0, 48);
+			mark(guide.length, 48);
+			if (guide.gauge !== null && guide.gauge > 0 && guide.gauge < guide.length) mark(guide.gauge, 48, true);
+		}
+		return new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(coordinates), 3));
+	}
+
+	function setThreadGuides(guides: readonly LocatedThreadGuide[] = []): void {
+		if (!guides.length && !threadPreviews.size) return;
+		for (const preview of threadPreviews.values()) {
+			scene.remove(preview);
+			preview.geometry.dispose();
+		}
+		threadPreviews.clear();
+		const byBody = new Map<number, ThreadGuide[]>();
+		for (const { body, guide } of guides) {
+			const group = byBody.get(body);
+			if (group) group.push(guide);
+			else byBody.set(body, [guide]);
+		}
+		for (const [body, group] of byBody) {
+			const preview = new LineSegments(threadMarkerGeometry(group), edgeMaterial);
+			threadPreviews.set(body, preview);
+			scene.add(preview);
+		}
+		render();
+	}
+
 	function holdToolPreview(kind: ToolPreviewKind, options?: { hiddenTools?: readonly number[] }): void {
 		if (kind === 'extrude') {
 			extrudeGizmo.holdPreview();
@@ -4029,12 +4117,23 @@ export function createViewport(
 		render();
 	}
 
-	function setFaceToolPreview(mode?: FaceTool, bodies: readonly Pick<PullPreviewBody, 'id' | 'mesh' | 'faceMap'>[] = []): void {
-		if (!bodies.length && (!faceToolPreviews.size || (mode !== undefined && mode !== faceToolPreviewMode))) return;
+	function setFaceToolPreview(
+		mode?: FaceTool,
+		bodies: readonly Pick<PullPreviewBody, 'id' | 'mesh' | 'faceMap'>[] = [],
+		cosmeticGuides: readonly LocatedThreadGuide[] = [],
+	): void {
+		const hasPreview = bodies.length > 0 || cosmeticGuides.length > 0;
+		if (!hasPreview && ((!faceToolPreviews.size && !cosmeticThreadPreviews.size) || (mode !== undefined && mode !== faceToolPreviewMode))) return;
 		releaseFaceToolPreviews();
-		faceToolPreviewMode = bodies.length ? mode : undefined;
+		faceToolPreviewMode = hasPreview ? mode : undefined;
+		for (const { body, guide } of cosmeticGuides) {
+			const group = cosmeticThreadPreviews.get(body);
+			if (group) group.push(guide);
+			else cosmeticThreadPreviews.set(body, [...(models.get(body)?.threads ?? []), guide]);
+		}
 		for (const { id, mesh, faceMap } of bodies) {
 			const base = makeSolidPreview(mesh);
+			if (cosmeticThreadPreviews.has(id)) base.surface.geometry.computeBoundingBox();
 			const faceTriangles = new Map<number, number[]>();
 			mesh.faces.forEach((face, triangle) => {
 				const group = faceTriangles.get(face);
@@ -4057,6 +4156,7 @@ export function createViewport(
 				reverseFaceMap,
 			});
 		}
+		if (cosmeticThreadPreviews.size) syncSelection();
 		syncFaceHighlights();
 		render();
 	}
@@ -4536,6 +4636,7 @@ export function createViewport(
 		for (const paint of [highlightedLines, highlightedConstruction]) paint.color.set(highlightedSketchColor);
 		setSketchPointTexture(sketchPoints, sketchColor, sketchPointStroke);
 		setSketchPointTexture(highlightedPoints, highlightedSketchColor, sketchPointStroke);
+		if (bodyMaterials.size) syncSelection();
 		render();
 	}
 
@@ -4656,7 +4757,7 @@ export function createViewport(
 		bodyMaterialSpecs = next ?? {};
 		syncSelection();
 		for (const [id, entry] of bodyMaterials) {
-			if (!bodyMaterialSpecs[id]) {
+			if (!bodyMaterialSpecs[id] && !entry.threadNormals) {
 				entry.material.dispose();
 				bodyMaterials.delete(id);
 			}
@@ -4690,5 +4791,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

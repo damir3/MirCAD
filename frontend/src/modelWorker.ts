@@ -158,7 +158,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -224,6 +224,26 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					}
 					return;
 				}
+				if (data.type === 'thread-face') {
+					const face = JSON.parse(part.thread_face(JSON.stringify(data.pick)));
+					send({ type: 'thread-face', request, face });
+					return;
+				}
+				if (data.type === 'thread-preview') {
+					if (!cached) {
+						clearProjectionBase();
+						projectionBase = { part, steps };
+					}
+					const preview = part.preview_thread(JSON.stringify(data.step));
+					try {
+						const transfer: Transferable[] = [];
+						const bodies = Array.from(preview.body_ids(), id => ({ id: Number(id), mesh: readDisplayMesh(preview.mesh(id), transfer) }));
+						send({ type: 'thread-preview', request, guides: JSON.parse(preview.guides()), bodies }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
 				const preview = part.preview_combine(JSON.stringify(data.step));
 				try {
 					const transfer: Transferable[] = [];
@@ -233,12 +253,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					preview.free();
 				}
 			} finally {
-				if (!cached) part.free();
+				if (!cached && projectionBase?.part !== part) part.free();
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
 			else if (data.type === 'split-body-preview') send({ type: 'split-body-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'thread-face' || data.type === 'thread-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else send({ type: 'combine-preview', request, failure: error instanceof Error ? error.message : String(error) });
 		}
@@ -548,7 +569,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body';
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);

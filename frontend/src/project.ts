@@ -3,6 +3,8 @@ import type { CircularAxis, CircularDistribution, CircularPatternObject, Circula
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
+import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
+import type { ThreadReference } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
@@ -159,6 +161,14 @@ export interface HoleFeature {
 	position: HolePlacement;
 	settings: HoleSettings;
 }
+export interface ThreadFeature {
+	kind: 'thread';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	faces: ThreadReference[];
+	settings: ThreadSettings;
+}
 export type PullFeature = PullStep & { name?: string; suppressed?: boolean };
 export type MoveFeature = MoveStep & {
 	moveType?: MoveType;
@@ -194,7 +204,7 @@ export interface SplitBodyFeature {
 	suppressed?: boolean;
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
@@ -302,8 +312,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			const missing = (body: number) => removedFeatures.has(bodyOwner(body));
 			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
 				? feature.edges.some(edge => missing(edge.body))
-				: feature.kind === 'pull' || feature.kind === 'remove'
-					? (feature.kind === 'pull' ? feature.faces : feature.selection).some(pick => missing(pick.body))
+				: feature.kind === 'pull' || feature.kind === 'remove' || feature.kind === 'thread'
+					? (feature.kind === 'remove' ? feature.selection : feature.faces).some(pick => missing(pick.body))
 					: feature.kind === 'move'
 						? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
 							: feature.kind === 'scale'
@@ -381,7 +391,8 @@ export class FeatureChain {
 		switch (feature.kind) {
 			case 'fillet':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
-			case 'pull': return feature.faces.map(pick => pick.body);
+			case 'pull':
+			case 'thread': return feature.faces.map(pick => pick.body);
 			case 'remove': return feature.selection.map(pick => pick.body);
 			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
 			case 'scale': return feature.bodies;
@@ -435,6 +446,7 @@ export class FeatureChain {
 			case 'fillet':
 			case 'chamfer':
 			case 'pull':
+			case 'thread':
 			case 'remove': outputs = this.inputBodies(feature); break;
 			case 'combine': outputs = feature.keepTools ? [feature.target] : this.inputBodies(feature); break;
 			case 'union': outputs = this.inputBodies(feature); break;
@@ -460,8 +472,8 @@ export class FeatureChain {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
-		if (feature.kind === 'pull' || feature.kind === 'remove') {
-			const missing = (feature.kind === 'pull' ? feature.faces : feature.selection).find(({ body }) => !this.bodies.has(body));
+		if (feature.kind === 'pull' || feature.kind === 'remove' || feature.kind === 'thread') {
+			const missing = (feature.kind === 'remove' ? feature.selection : feature.faces).find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
 		if (feature.kind === 'move') {
@@ -588,7 +600,7 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
-		} else if (feature.kind !== 'fillet' && feature.kind !== 'chamfer' && feature.kind !== 'pull' && feature.kind !== 'shell' && feature.kind !== 'hole' && feature.kind !== 'draft' && feature.kind !== 'scale' && feature.kind !== 'split_body' && feature.operation === 'new') {
+		} else if ('operation' in feature && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -627,6 +639,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
 	if (feature.kind === 'shell') return feature.faces;
+	if (feature.kind === 'thread') return feature.faces.flatMap(({ face, startEdge }) => [face, ...(startEdge ? edgeSupports(startEdge) : [])]);
 	if (feature.kind === 'hole') return [feature.face,
 		...(feature.position.kind === 'face' ? feature.position.references.flatMap(ref => edgeSupports(ref.edge)) : [])];
 	if (feature.kind === 'draft') {
@@ -1118,6 +1131,28 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 				throw new Error('Invalid construction point dependency.');
 			}
 			return reference;
+		}
+		if (kind === 'thread') {
+			const rawSettings = object(feature.settings);
+			const settings = readThreadSettings(rawSettings);
+			const rawFaces = feature.faces === undefined ? [{
+				body: feature.target, face: feature.face, startEdge: feature.startEdge,
+				internal: rawSettings.internal, reverse: rawSettings.reverse,
+			}] : feature.faces;
+			if (!Array.isArray(rawFaces)) throw new Error('Invalid Thread face selection.');
+			const faces: ThreadReference[] = rawFaces.map(value => {
+				const pick = object(value);
+				const { internal, reverse } = pick;
+				if (typeof internal !== 'boolean' || typeof reverse !== 'boolean') throw new Error('Invalid Thread face settings.');
+				return { body: body(pick.body), face: readFace(pick.face), internal, reverse,
+					startEdge: pick.startEdge === undefined ? undefined : readEdge(pick.startEdge) };
+			});
+			const keys = new Set(faces.map(pick => JSON.stringify([pick.body, pick.face.feature, pick.face.role])));
+			if (keys.size !== faces.length) throw new Error('A thread face can only be selected once.');
+			const error = threadError(settings, faces);
+			if (error) throw new Error(error);
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), faces, settings, suppressed };
 		}
 		if (kind === 'hole') {
 			const target = body(feature.target);

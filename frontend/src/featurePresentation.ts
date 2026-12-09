@@ -1,6 +1,7 @@
 import { constructionModes, type ConstructionItem, type ConstructionKind } from './construction';
 import { resolveFeature } from './featureParameters';
 import { holeDiameter } from './holeParameters';
+import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
 import type { ChamferParameters, FilletParameters, RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
@@ -9,7 +10,7 @@ import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer'
-	| 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
+	| 'pull' | 'shell' | 'hole' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine'
 	| ConstructionKind | PrimitiveTool;
 
@@ -110,6 +111,13 @@ export function describeFeature(
 		const thickness = (feature.direction === 'outside' ? 0 : feature.insideThickness)
 			+ (feature.direction === 'inside' ? 0 : feature.outsideThickness);
 		detail = `${context.number.format(thickness)} mm`;
+	} else if (feature.kind === 'thread') {
+		icon = 'thread';
+		const { designation, fit, left, diameterOffset } = feature.settings;
+		const labels = new Set(feature.faces.map(face => threadEntryForWall(designation, face.internal)?.label ?? designation));
+		const fitLabel = fit === 'basic' || fit === 'custom' ? '' : `–${fit.replace('/', ' / ')}`;
+		const offsetLabel = fit === 'custom' && diameterOffset !== undefined ? ` · Offset ${context.number.format(diameterOffset)} mm` : '';
+		detail = `${[...labels].join(' / ')}${fitLabel}${left ? ' LH' : ''}${offsetLabel}`;
 	} else if (feature.kind === 'hole') {
 		icon = 'hole';
 		const { tapType, size, pitch } = feature.settings;

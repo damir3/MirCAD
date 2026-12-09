@@ -291,7 +291,7 @@ export function resolveFeatureHoverGeometry(
 	const tracked = new Set<number>(
 		feature.kind === 'fillet' || feature.kind === 'chamfer'
 			? feature.edges.map(edge => edge.body)
-			: feature.kind === 'pull'
+			: feature.kind === 'pull' || feature.kind === 'thread'
 				? feature.faces.map(face => face.body)
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))

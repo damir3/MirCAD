@@ -21,7 +21,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'applyRename' | 'beginNewSketch' | 'bodyName' | 'chooseSketch' | 'circularPatternToolController'
 	| 'confirmDialog' | 'construction' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'editFeature' | 'editingFeatureId' | 'extrusion' | 'featureIndexById' | 'featureName'
-	| 'finishInlineRename' | 'holeToolController' | 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack'
+	| 'finishInlineRename' | 'holeToolController' | 'threadToolController' | 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack'
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'moveToolController' | 'number'
 	| 'parametersOpen' | 'pathPatternToolController' | 'patternToolController' | 'primitives'
 	| 'pullToolController' | 'removeToolController' | 'requestDeletion' | 'revolution'
@@ -335,6 +335,7 @@ export class TimelineBarController {
 			case 'pull': return this.workspace.pullToolController.missingPullFace;
 			case 'shell': return this.workspace.shellToolController.missingShellFace;
 			case 'hole': return this.workspace.holeToolController.missingReference;
+			case 'thread': return this.workspace.threadToolController.missingReference;
 			case 'draft': return this.workspace.draftToolController.missingDraftFace;
 			case 'mirror': return this.workspace.mirrorToolController.missingMirrorPlane;
 			case 'split_body': return this.workspace.splitBodyToolController.missingTool;

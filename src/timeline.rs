@@ -61,6 +61,10 @@ use crate::shell::{ShellParameters, hollow};
 use crate::split_body::{
     self as split_tool, MISSING_SPLIT_TOOL, SplitBodyStep, SplitTool,
 };
+use crate::thread::{
+    self, LocatedThreadGuide, MISSING_THREAD_REFERENCE, ThreadFace, ThreadOperation, ThreadSpan,
+    ThreadStep, ThreadStock,
+};
 
 pub type BodyId = u64;
 
@@ -447,6 +451,7 @@ pub enum Step {
     Pull(PullStep),
     Shell(ShellStep),
     Hole(HoleStep),
+    Thread(ThreadOperation),
     Draft(DraftStep),
     Move(MoveStep),
     Scale(ScaleStep),
@@ -482,6 +487,7 @@ impl Step {
             Self::Pull(step) => step.id,
             Self::Shell(step) => step.id,
             Self::Hole(step) => step.id,
+            Self::Thread(step) => step.id(),
             Self::Draft(step) => step.id,
             Self::Move(step) => step.id,
             Self::Scale(step) => step.id,
@@ -521,6 +527,7 @@ pub struct NamedFace {
 #[derive(Default)]
 pub struct Part {
     pub bodies: Vec<ModelBody>,
+    cosmetic_threads: Vec<ThreadStep>,
     used_ids: HashSet<u32>,
     pub(crate) blocked_fillets: Vec<u32>,
     pub(crate) split_sources: HashMap<BodyId, BodyId>,
@@ -2070,6 +2077,37 @@ impl Part {
                 }
                 Err(error) => return Err(error),
             },
+            Step::Thread(operation) => {
+                let id = operation.id();
+                let steps = operation.steps();
+                match self.threads(&steps) {
+                    Ok((guides, updated)) => {
+                        self.cosmetic_threads.extend(
+                            steps
+                                .into_iter()
+                                .zip(guides)
+                                .filter(|(step, _)| !step.modeled)
+                                .filter_map(|(step, located)| {
+                                    match updated.iter().find(|body| body.id == step.target) {
+                                        Some(body) => body.cosmetic_thread(step, &located.guide),
+                                        None => Some(step),
+                                    }
+                                }),
+                        );
+                        for body in updated {
+                            let target = self
+                                .bodies
+                                .iter_mut()
+                                .find(|target| target.id == body.id)
+                                .unwrap();
+                            *target = body;
+                        }
+                    }
+                    Err(error) if error == MISSING_THREAD_REFERENCE => self.blocked_fillets.push(id),
+                    Err(error) => return Err(error),
+                }
+                return Ok(());
+            }
             Step::Draft(step) => match self.draft_input(&step) {
                 Ok(input) => Self::draft_body(input, &step)?.0,
                 Err(error) if error == MISSING_DRAFT_FACE => {
@@ -2257,6 +2295,113 @@ impl Part {
             self.bodies.push(body);
         }
         Ok(())
+    }
+
+    pub(crate) fn thread_face(&self, target: BodyId, face: &FaceKey) -> Result<ThreadFace, String> {
+        let source = self.body(target).map_err(|_| MISSING_THREAD_REFERENCE)?;
+        let keys = source.face_keys();
+        let mut indices = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(index, key)| (key.as_ref() == Some(face)).then_some(index));
+        let index = indices.next().ok_or(MISSING_THREAD_REFERENCE)?;
+        if indices.next().is_some() {
+            return Err(MISSING_THREAD_REFERENCE.into());
+        }
+        let base = &source.solid.body;
+        let (record, order) = base.to_record().map_err(at("Read the thread wall"))?;
+        ThreadFace::measure(base, &record, &order, index, &source.edge_keys(&record))
+    }
+
+    fn thread_span(&self, step: &ThreadStep) -> Result<(ThreadSpan, ThreadStock), String> {
+        let support = self.thread_face(step.target, &step.face)?;
+        let (span, stock) = support.span(step)?;
+        thread::check_span(&span, stock.threaded_radii(span.length))?;
+        Ok((span, stock))
+    }
+
+    pub(crate) fn threads(
+        &self,
+        steps: &[ThreadStep],
+    ) -> Result<(Vec<LocatedThreadGuide>, Vec<ModelBody>), String> {
+        #[derive(Default)]
+        struct ThreadTools {
+            sizing: Vec<(Body, BooleanOp)>,
+            grooves: Vec<Body>,
+        }
+
+        let feature = steps
+            .first()
+            .ok_or("Select at least one wall for Thread.")?
+            .id;
+        let mut seen = HashSet::new();
+        let mut guides = Vec::with_capacity(steps.len());
+        let mut prepared = Vec::with_capacity(steps.len());
+        let mut groups = std::collections::BTreeMap::<BodyId, ThreadTools>::new();
+        for step in steps {
+            if !seen.insert((step.target, &step.face)) {
+                return Err("A thread face can only be selected once.".into());
+            }
+            let (guide, stock) = self.thread_span(step)?;
+            prepared.push((step, guide, stock));
+            guides.push(LocatedThreadGuide {
+                body: step.target,
+                guide,
+            });
+        }
+        for (step, guide, stock) in prepared {
+            let group = groups.entry(step.target).or_default();
+            group
+                .sizing
+                .extend(thread::sizing_tools(&guide, step.profile, &stock)?);
+            if step.modeled {
+                group
+                    .grooves
+                    .push(thread::bounded_groove(&guide, step.profile)?);
+            }
+        }
+        let mut updated = Vec::with_capacity(groups.len());
+        for (id, ThreadTools { sizing, grooves }) in groups {
+            if sizing.is_empty() && grooves.is_empty() {
+                continue;
+            }
+            let source = self.body(id)?;
+            let base = &source.solid.body;
+            let (_, order) = base.to_record().map_err(at("Read the thread target"))?;
+            // Finish preparing every wall's diameter before cutting any helical grooves.
+            let (additions, reductions): (Vec<_>, Vec<_>) = sizing
+                .into_iter()
+                .partition(|(_, operation)| matches!(operation, BooleanOp::Union));
+            let (body, history) = recorded_into(base, &order, Made::Plain, || {
+                let mut target = base.copy()?;
+                for (tool, operation) in additions.into_iter().chain(reductions) {
+                    target = boolean(target, tool, operation)?.ok_or(Error::Empty)?;
+                }
+                for groove in grooves {
+                    target = boolean(target, groove, BooleanOp::Subtract)?.ok_or(Error::Empty)?;
+                }
+                Ok(target)
+            })
+            .map_err(at("Cut the thread"))?;
+            updated.push(finish_body(id, body, Some((source, &history)), feature, &[])?);
+        }
+        Ok((guides, updated))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn thread_guides(&self, body: BodyId) -> Vec<ThreadSpan> {
+        self.cosmetic_threads
+            .iter()
+            .filter(|step| step.target == body)
+            .filter_map(|step| {
+                let support = self.thread_face(step.target, &step.face).ok()?;
+                let (mut span, stock) = support.span(step).ok()?;
+                let radii = stock.threaded_radii(span.length);
+                span.crest_radius = radii[0];
+                span.slope = (radii[1] - radii[0]) / span.length;
+                Some(span)
+            })
+            .collect()
     }
 
     pub(crate) fn hole(&self, step: &HoleStep) -> Result<ModelBody, String> {
@@ -3289,6 +3434,31 @@ impl ModelBody {
             }
         }
         keys
+    }
+
+    fn cosmetic_thread(&self, mut step: ThreadStep, guide: &ThreadSpan) -> Option<ThreadStep> {
+        let body = &self.solid.body;
+        let (record, order) = body.to_record().ok()?;
+        let edges = self.edge_keys(&record);
+        let tolerance = (record.tolerance * 4.0).max(step.profile.pitch * 1e-4);
+        // Diameter changes can replace the selected wall and its rims in the B-rep.
+        let (face, support, reverse, offset) = self
+            .face_keys()
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, face)| {
+                let face = face?;
+                let support = ThreadFace::measure(body, &record, &order, index, &edges).ok()?;
+                let (reverse, offset) = support.locate_span(guide, tolerance)?;
+                Some((face, support, reverse, offset))
+            })?;
+        let length = dot(support.ends[1] - support.ends[0], guide.axis).abs();
+        step.face = face;
+        step.start_edge = support.edge_keys[usize::from(reverse)].first().cloned();
+        step.reverse = reverse;
+        step.offset = offset;
+        step.length = Some(guide.length.min(length - offset));
+        Some(step)
     }
 
     fn pull(&self, step: &PullStep, faces: &[&FaceKey]) -> Result<Option<PulledBody>, String> {

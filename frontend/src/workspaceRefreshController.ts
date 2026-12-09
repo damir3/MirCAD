@@ -5,7 +5,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
-	| 'pathPatternToolController'
+	| 'pathPatternToolController' | 'threadToolController'
 	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'inspector'
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
@@ -48,6 +48,7 @@ export class WorkspaceRefreshController {
 		const combining = this.workspace.tool === 'combine';
 		const splitting = this.workspace.tool === 'splitBody';
 		const drilling = this.workspace.tool === 'hole';
+		const threading = this.workspace.tool === 'thread';
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
 		const circularPatterning = this.workspace.tool === 'circularPattern';
@@ -113,6 +114,8 @@ export class WorkspaceRefreshController {
 					available: available && (splitting || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.holeToolController.toolButton, panel: this.workspace.holeToolController.form, active: drilling,
 					available: available && (drilling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+				{ button: this.workspace.threadToolController.toolButton, panel: this.workspace.threadToolController.form, active: threading,
+					available: available && (threading || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
 					available: available && Boolean(this.workspace.view) },
 			],
@@ -185,6 +188,7 @@ export class WorkspaceRefreshController {
 		this.workspace.mirrorToolController.syncMirror();
 		this.workspace.splitBodyToolController.syncSplitBody();
 		this.workspace.holeToolController.sync();
+		this.workspace.threadToolController.sync();
 		this.workspace.patternToolController.syncPattern();
 		this.workspace.circularPatternToolController.syncCircularPattern();
 		this.workspace.pathPatternToolController.syncPathPattern();
@@ -219,6 +223,7 @@ export class WorkspaceRefreshController {
 			case 'mirror': return this.workspace.mirrorToolController.mirrorEdit?.pickingPlane ? 'mirrorPlane' : 'mirror';
 			case 'splitBody': return this.workspace.splitBodyToolController.splitEdit?.picking === 'tool' ? 'splitTool' : 'splitBody';
 			case 'hole': return this.workspace.holeToolController.pickMode();
+			case 'thread': return 'thread';
 			case 'pattern': {
 				const edit = this.workspace.patternToolController.patternEdit;
 				if (!edit) return 'select';

@@ -13,6 +13,7 @@ mod remove;
 mod scale;
 mod shell;
 mod split_body;
+mod thread;
 mod timeline;
 
 pub use timeline::{
@@ -41,6 +42,7 @@ pub use remove::{RemovePick, RemoveStep};
 pub use scale::{ScaleStep, ScaleType};
 pub use shell::{ShellDirection, ShellFrame, ShellParameters};
 pub use split_body::{SplitBodyStep, SplitTool};
+pub use thread::{ThreadOperation, ThreadProfile, ThreadStep, ThreadTarget};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -137,6 +139,32 @@ mod browser {
 
         pub fn metadata(&self) -> String {
             self.metadata.clone()
+        }
+    }
+
+    #[wasm_bindgen]
+    pub struct ThreadPreview {
+        bodies: Vec<crate::timeline::ModelBody>,
+        guides: String,
+    }
+
+    #[wasm_bindgen]
+    impl ThreadPreview {
+        pub fn body_ids(&self) -> Vec<BodyId> {
+            self.bodies.iter().map(|body| body.id).collect()
+        }
+
+        pub fn mesh(&self, id: BodyId) -> Result<DisplayMesh, JsError> {
+            let body = self
+                .bodies
+                .iter()
+                .find(|body| body.id == id)
+                .ok_or_else(|| JsError::new("No thread preview for this body"))?;
+            body.solid.mesh().map(DisplayMesh).map_err(js_error)
+        }
+
+        pub fn guides(&self) -> String {
+            self.guides.clone()
         }
     }
 
@@ -243,6 +271,27 @@ mod browser {
                 fillet_chain: Vec::new(),
                 pull_meta: Vec::new(),
             })
+        }
+
+        pub fn thread_face(&self, pick: &str) -> Result<String, JsError> {
+            let pick: crate::FacePick = serde_json::from_str(pick)
+                .map_err(model::at("Read Thread pick"))
+                .map_err(js_error)?;
+            let info = self.part()?.thread_face(pick.body, &pick.face).map_err(js_error)?;
+            serde_json::to_string(&info)
+                .map_err(model::at("Write Thread face"))
+                .map_err(js_error)
+        }
+
+        pub fn preview_thread(&self, step: &str) -> Result<ThreadPreview, JsError> {
+            let step: crate::ThreadOperation = serde_json::from_str(step)
+                .map_err(model::at("Read Thread"))
+                .map_err(js_error)?;
+            let (guides, bodies) = self.part()?.threads(&step.steps()).map_err(js_error)?;
+            let guides = serde_json::to_string(&guides)
+                .map_err(model::at("Write Thread preview"))
+                .map_err(js_error)?;
+            Ok(ThreadPreview { bodies, guides })
         }
 
         pub fn preview_mirror(&self, step: &str) -> Result<Model, JsError> {
@@ -611,6 +660,8 @@ mod browser {
                 straight_edges: Vec<Option<[solidcore_record::Vec3; 2]>>,
                 #[serde(rename = "arcCenters")]
                 arc_centers: Vec<Option<solidcore_record::Vec3>>,
+                #[serde(skip_serializing_if = "Vec::is_empty")]
+                threads: Vec<crate::thread::ThreadSpan>,
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
@@ -631,6 +682,7 @@ mod browser {
                         faces: &body.faces,
                         face_keys: body.face_keys(),
                         face_axes: &body.face_axes,
+                        threads: part.thread_guides(body.id),
                         round_centers: record
                             .faces
                             .iter()

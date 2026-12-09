@@ -28,12 +28,13 @@ import {
 } from '../integration/sketcher-projection.ts';
 import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
-import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef } from '../frontend/src/project.ts';
-import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep } from '../frontend/src/modelProtocol.ts';
+import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
+import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { sameFace } from '../frontend/src/modelInputs';
 import { defaultHoleSettings, holeStep, isHoleCenter } from '../frontend/src/holeParameters';
+import { threadStep } from '../frontend/src/threadParameters';
 import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';
 
 const root = process.cwd();
@@ -51,6 +52,132 @@ async function ensureKernels(): Promise<void> {
 	setGeometryKernel(createWasmGeometryKernel(sketcherBindings as never));
 	initialized = true;
 }
+
+test('Thread applies custom clearance to undersized holes and an oversized shaft in one operation', async () => {
+	await ensureKernels();
+	const stock: ModelStep[] = [
+		{ kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			shape: { type: 'cylinder', diameter: 20, height: 5 }, operation: 'new', target: null },
+		{ kind: 'primitive', id: 2, support: null, plane: { axis: 'XY', offset: 0 }, point: [25, 0, 0],
+			shape: { type: 'cylinder', diameter: 5, height: 5 }, operation: 'new', target: null },
+		{ kind: 'hole', id: 3, target: 1, face: { feature: 1, role: 'end' }, diameter: 2.5, depth: null, tipAngle: null,
+			threadDepth: null, seat: { kind: 'simple' }, position: { kind: 'points', sites: [
+				{ key: 'left', point: [-4, 0, 5] }, { key: 'right', point: [4, 0, 5] },
+			] } },
+	];
+	const part = rebuild_part(JSON.stringify(stock));
+	try {
+		assert.equal(part.failure(), undefined);
+		const summaries: BodySummary[] = JSON.parse(part.bodies());
+		const faces = summaries.flatMap(body => body.faceKeys.flatMap(face => {
+			if (!face) return [];
+			let support: ThreadFaceInfo;
+			try { support = JSON.parse(part.thread_face(JSON.stringify({ body: body.id, face }))); }
+			catch { return []; }
+			if (support.internal !== (body.id === 1)) return [];
+			return [{ body: body.id, face, reverse: false, internal: support.internal }];
+		}));
+		assert.deepEqual(faces.map(face => face.body), [1, 1, 2]);
+		const feature: ThreadFeature = { kind: 'thread', id: 4, faces, settings: {
+			catalog: 1, designation: 'iso:M4×0.7', fit: 'custom', diameterOffset: 0.2, modeled: true, left: false, offset: 1, length: 1.6,
+		} };
+		const step = threadStep(feature);
+		assert.ok(step);
+		const preview = part.preview_thread(JSON.stringify(step));
+		try {
+			assert.deepEqual(Array.from(preview.body_ids(), Number), [1, 2]);
+			const guides: { body: number; guide: { crestRadius: number } }[] = JSON.parse(preview.guides());
+			assert.deepEqual(guides.map(({ body }) => body), [1, 1, 2]);
+			assert.deepEqual(guides.map(({ guide }) => guide.crestRadius),
+				step.targets.map(({ profile }) => profile.crestDiameter / 2));
+			assert.equal(guides[2].guide.crestRadius, 1.9);
+			for (const body of preview.body_ids()) {
+				const mesh = preview.mesh(body);
+				try { assert.ok(mesh.indices().length > 0); } finally { mesh.free(); }
+			}
+		} finally { preview.free(); }
+		assert.equal(part.append_step(JSON.stringify(step)), undefined);
+		assert.equal(part.step().match(/MANIFOLD_SOLID_BREP/g)?.length, 2);
+		const cosmetic = rebuild_part(JSON.stringify(stock));
+		try {
+			const cosmeticStep = JSON.stringify({ ...step, modeled: false });
+			const preview = cosmetic.preview_thread(cosmeticStep);
+			try {
+				assert.deepEqual(Array.from(preview.body_ids(), Number), [1, 2]);
+			} finally { preview.free(); }
+			assert.equal(cosmetic.append_step(cosmeticStep), undefined);
+			assert.equal(cosmetic.failure(), undefined);
+			const bodies: BodySummary[] = JSON.parse(cosmetic.bodies());
+			assert.deepEqual(bodies.map(body => body.threads?.length), [2, 1]);
+			const configuredRadii = step.targets.map(({ profile }) => profile.crestDiameter / 2);
+			const rounded = (value: number) => Math.round(value * 1e8) / 1e8;
+			const guides = bodies.flatMap(body => body.threads ?? []);
+			assert.deepEqual(guides.map(guide => rounded(guide.crestRadius)), configuredRadii.map(rounded));
+			assert.deepEqual(guides.map(guide => rounded(guide.length)), [1.6, 1.6, 1.6]);
+			const smoothWalls = bodies.flatMap(body => body.faceKeys.flatMap(face => {
+				if (!face) return [];
+				let support: ThreadFaceInfo;
+				try { support = JSON.parse(cosmetic.thread_face(JSON.stringify({ body: body.id, face }))); }
+				catch { return []; }
+				return support.internal === (body.id === 1) ? [support] : [];
+			}));
+			assert.deepEqual(smoothWalls.map(({ radii }) => rounded(radii[0])), configuredRadii.map(rounded));
+			assert.deepEqual(smoothWalls.map(({ ends }) => Math.abs(ends[0][2] - ends[1][2])), [5, 5, 5]);
+			const move = { kind: 'move', id: 5, object: 'bodies', bodies: [2], pivot: [0, 0, 0], translation: [0, 0, 8] };
+			assert.equal(cosmetic.append_step(JSON.stringify(move)), undefined);
+			const [moved]: BodySummary[] = JSON.parse(cosmetic.bodies(2n));
+			assert.equal(moved.threads?.length, 1);
+			assert.equal(rounded(moved.threads![0].start[2] - guides[2].start[2]), 8);
+		} finally { cosmetic.free(); }
+	} finally { part.free(); }
+});
+
+test('The display mesh of a partial M10 thread stays outside the shaft core', async () => {
+	await ensureKernels();
+	const stock: ModelStep[] = [
+		{ kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+			shape: { type: 'box', length: 75, width: 50, height: 10 }, operation: 'new', target: null },
+		{ kind: 'primitive', id: 2, support: null, plane: { axis: 'XY', offset: 10 }, point: [15, 20, 10],
+			shape: { type: 'cylinder', diameter: 5, height: 10 }, operation: 'join', target: 1 },
+	];
+	const part = rebuild_part(JSON.stringify(stock));
+	try {
+		assert.equal(part.failure(), undefined);
+		const [body]: BodySummary[] = JSON.parse(part.bodies());
+		const [wall] = body.faceKeys.flatMap(face => {
+			if (!face) return [];
+			try {
+				const support: ThreadFaceInfo = JSON.parse(part.thread_face(JSON.stringify({ body: 1, face })));
+				return [{ face, support }];
+			} catch { return []; }
+		});
+		assert.ok(wall);
+		const feature: ThreadFeature = {
+			kind: 'thread', id: 3,
+			faces: [{ body: 1, face: wall.face, internal: false, reverse: wall.support.ends[0][2] > wall.support.ends[1][2] }],
+			settings: { catalog: 1, designation: 'iso:M10×1.5', fit: 'basic', modeled: true, left: false, offset: 3, length: 6 },
+		};
+		const step = threadStep(feature);
+		assert.ok(step);
+		assert.equal(part.append_step(JSON.stringify(step)), undefined);
+		const mesh = part.mesh(1n);
+		try {
+			const positions = mesh.positions();
+			const indices = mesh.indices();
+			const { crestDiameter, depth } = step.targets[0].profile;
+			const rootRadius = crestDiameter / 2 - depth;
+			let nearest = Infinity;
+			for (let i = 0; i < indices.length; i += 3) {
+				const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+				if (![a, b, c].every(vertex => positions[vertex + 2] > 13.05 && positions[vertex + 2] < 18.95)) continue;
+				const x = (positions[a] + positions[b] + positions[c]) / 3;
+				const y = (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3;
+				nearest = Math.min(nearest, Math.hypot(x - 15, y - 20));
+			}
+			assert.ok(Number.isFinite(nearest) && nearest >= rootRadius - 0.08, `Triangle inside the shaft core at radius ${nearest}`);
+		} finally { mesh.free(); }
+	} finally { part.free(); }
+});
 
 function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {
 	return {

@@ -22,6 +22,8 @@ import { SketchEditorClient, type SketchEditorEvent } from '../frontend/src/sket
 import type { EditorEvent, EditorRequest, SketchState } from '../frontend/src/sketchProtocol';
 import { describeConstruction, describeFeature, describeSketch } from '../frontend/src/featurePresentation';
 import { TimelineController } from '../frontend/src/timelineController';
+import { nearestThreadEntry, threadEntries, threadEntry, threadMajorDiameter } from '../frontend/src/threadCatalog';
+import { threadError, threadStep } from '../frontend/src/threadParameters';
 import { countActiveFeatures, deriveTimelineOrder, resolveFeatureHoverGeometry, resolveTimelineEntries } from '../frontend/src/timelineModel';
 
 const noop = () => {};
@@ -145,25 +147,31 @@ test('the editor client checks the iframe window and origin before dispatching o
 	assert.equal((await pending).state, state);
 });
 
-test('opening a document commits only the matching successful sketch solve', async () => {
-	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
-	const opened: string[] = [];
-	const controller = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
+function documentWorkspace(setName: (name: string) => void): ConstructorParameters<typeof DocumentController>[1] {
+	return {
 		editorReady: () => true,
 		inModelMode: () => true,
 		canSave: () => true,
 		canRestore: () => true,
 		commitMaterialHistory: noop,
 		closeInteractions: noop,
-		setName: name => opened.push(name),
+		setName,
 		beginSave: () => noop,
 		confirmReplace: async () => 'discard',
-		captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] } }),
+		captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
 		changed: noop,
 		opened: noop,
 		created: noop,
 		show: noop,
-	}, () => requests.length + 1, request => requests.push(request));
+	};
+}
+
+test('opening a document commits only the matching successful sketch solve', async () => {
+	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
+	const opened: string[] = [];
+	const controller = new DocumentController({
+		pickProjectFile: async () => null, download: noop,
+	}, documentWorkspace(name => opened.push(name)), () => requests.length + 1, request => requests.push(request));
 	const original = controller.project;
 	const open = () => controller.open({ name: 'example.mircad', text: async () => JSON.stringify(emptyProject()) } as File);
 	await open();
@@ -179,6 +187,36 @@ test('opening a document commits only the matching successful sketch solve', asy
 	assert.notEqual(controller.project, original);
 	assert.equal(controller.isOpening, false);
 	assert.deepEqual(opened, ['example']);
+});
+
+test('a project downloads directly when the save picker is unavailable', async () => {
+	const names: string[] = [];
+	const downloads: string[] = [];
+	const controller = new DocumentController({
+		pickProjectFile: async () => undefined,
+		download: (_contents, name) => downloads.push(name),
+	}, documentWorkspace(name => names.push(name)), () => 1, noop);
+	controller.history.record(controller.history.checkpoint(controller.project, undefined));
+
+	assert.equal(await controller.save(), false);
+	assert.deepEqual(downloads, ['Untitled.mircad']);
+	assert.deepEqual(names, []);
+	assert.equal(controller.history.dirty, true);
+});
+
+test('saving through the file picker applies the saved file name to the document title', async () => {
+	const names: string[] = [];
+	const handle = {
+		name: 'Assembly.MIRCAD',
+		createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+	} as FileSystemFileHandle;
+	const controller = new DocumentController({
+		pickProjectFile: async () => handle,
+		download: () => assert.fail('Expected the selected file to be written directly'),
+	}, documentWorkspace(name => names.push(name)), () => 1, noop);
+
+	assert.equal(await controller.save(), true);
+	assert.deepEqual(names, ['Assembly']);
 });
 
 test('completing an obsolete build plan leaves the latest geometry and worker revision intact', async () => {
@@ -220,6 +258,71 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [] });
 	model.receive({ type: 'mesh', revision: model.revision - 1, bodies: [], placements: [], blockedFillets: [], failure: 'Outdated error' });
 	assert.equal(model.solidRevision, model.revision);
+});
+
+test('Thread preserves its reference and class and resolves the saved length expression', () => {
+	const project = emptyProject();
+	const face = { feature: 1, role: 'wall' };
+	const rim = { feature: 1, role: 'top' };
+	const startEdge = { faces: [rim, face] as [typeof face, typeof face] };
+	const first = { kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+		operation: 'new', target: null, shape: { type: 'cylinder', diameter: 8, height: 20 } };
+	const legacy = { kind: 'thread', id: 2, target: 1, face, startEdge, expressions: { 'thread-length': 'length' },
+		settings: { catalog: 1, designation: 'iso:M8×1.25', fit: '6g', internal: false, modeled: true,
+			left: true, reverse: true, offset: 1, length: 8 } };
+	const loaded = readProject(JSON.stringify({ ...project, features: [first, legacy] }));
+	const feature = loaded.features[1];
+	assert.equal(feature.kind, 'thread');
+	assert.deepEqual(feature.faces, [{ body: 1, face, startEdge, internal: false, reverse: true }]);
+	assert.equal(feature.settings.fit, '6g');
+	assert.deepEqual(planDeletion(loaded, { kind: 'body', id: 1 }, new Map())?.features, new Set([1, 2]));
+	const resolved = resolveFeature(feature, new Map([['length', 12]]));
+	assert.equal(resolved.error, undefined);
+	assert.equal(resolved.feature.kind, 'thread');
+	const step = threadStep(resolved.feature);
+	assert.equal(step?.length, 12);
+	assert.equal(step?.targets[0].profile.crestDiameter, 7.971);
+	assert.equal(step?.left, true);
+	assert.deepEqual(threadEntries('iso_coarse', false).filter(entry => entry.label.startsWith('M8×')).map(entry => entry.label), ['M8×1.25']);
+	assert.deepEqual(threadEntries('iso_fine', false).filter(entry => entry.label.startsWith('M8×')).map(entry => entry.label), ['M8×1', 'M8×0.75']);
+	assert.equal(threadEntry('iso:M8×1', false)?.series, 'iso_fine');
+	assert.equal(nearestThreadEntry(threadEntries('iso_coarse', true), 5)?.label, 'M5×0.8');
+	const currentM8 = threadMajorDiameter(threadEntry('iso:M8×1.25', true)!);
+	assert.equal(nearestThreadEntry(threadEntries('iso_fine', true), currentM8, 'major')?.label, 'M8×1');
+	assert.equal(nearestThreadEntry(threadEntries('unc', false), currentM8, 'major')?.label, '5/16-18 UNC');
+	const pipeEntries = threadEntries('npt', false);
+	assert.equal(nearestThreadEntry(pipeEntries, 11.95)?.label, '1/8-27 NPT');
+	assert.equal(nearestThreadEntry(pipeEntries, 11.95, 'major')?.label, '1/4-18 NPT');
+	const fine = { ...feature, settings: { ...feature.settings, designation: 'iso:M8×1' } };
+	assert.equal(threadStep(fine)?.targets[0]?.profile.pitch, 1);
+	assert.ok(threadEntries('bspt', true).some(entry => entry.label === 'Rc 1/2' && entry.profile.taper === 1 / 16));
+	assert.ok(threadEntries('bspt', true).some(entry => entry.label === 'Rp 1/2' && entry.profile.taper === 0));
+	const second = { ...first, id: 3, point: [20, 0, 0] };
+	const twoFaces = [...feature.faces, { body: 3, face: { feature: 3, role: 'bore' }, internal: true, reverse: false }];
+	const multiple = { ...feature, id: 4, faces: twoFaces, settings: { ...feature.settings, fit: '6G/6g' as const } };
+	const reloaded = readProject(JSON.stringify({ ...project, features: [first, second, multiple] }));
+	const threads = reloaded.features[2];
+	assert.equal(threads.kind, 'thread');
+	assert.equal(threads.settings.fit, '6G/6g');
+	assert.deepEqual(JSON.parse(JSON.stringify(threads.faces)), JSON.parse(JSON.stringify(twoFaces)));
+	const targets = threadStep(threads)?.targets;
+	assert.deepEqual(targets?.map(pick => [pick.target, pick.internal, pick.reverse]), [[1, false, true], [3, true, false]]);
+	const insideDiameter = threadEntry(threads.settings.designation, true)!.profile.crestDiameter;
+	assert.deepEqual(targets?.map(({ profile }) => profile.crestDiameter), [7.971, insideDiameter + 0.029]);
+	assert.deepEqual(planDeletion(reloaded, { kind: 'body', id: 3 }, new Map())?.features, new Set([3, 4]));
+
+	const custom = { ...multiple, expressions: { 'thread-diameter-offset': 'clearance' },
+		settings: { ...multiple.settings, fit: 'custom' as const, diameterOffset: 0.1, length: null, flipStart: true } };
+	const withCustom = readProject(JSON.stringify({ ...project, features: [first, second, custom] })).features[2];
+	assert.equal(withCustom.kind, 'thread');
+	assert.equal(withCustom.settings.diameterOffset, 0.1);
+	assert.equal(withCustom.settings.flipStart, true);
+	const adjusted = resolveFeature(withCustom, new Map([['clearance', 0.2]]));
+	assert.equal(adjusted.error, undefined);
+	assert.equal(adjusted.feature.kind, 'thread');
+	assert.deepEqual(threadStep(adjusted.feature)?.targets.map(({ profile }) => profile.crestDiameter), [7.8, insideDiameter + 0.2]);
+	assert.match(threadError({ ...withCustom.settings, diameterOffset: -0.2 }, twoFaces) ?? '', /nonnegative/);
+	assert.match(threadError({ ...withCustom.settings, diameterOffset: 8 }, twoFaces) ?? '', /too large/);
 });
 
 test('mirror features round-trip through project serialization, track dependencies, and plan deletions', () => {

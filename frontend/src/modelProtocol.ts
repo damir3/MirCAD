@@ -217,6 +217,51 @@ export interface HoleStep {
 		| { kind: 'countersink'; diameter: number; angle: number };
 }
 
+export interface ThreadReference extends FacePick {
+	startEdge?: EdgeKey;
+	reverse: boolean;
+	internal: boolean;
+}
+
+export interface ThreadStep {
+	kind: 'thread';
+	id: number;
+	targets: (Omit<ThreadReference, 'body'> & {
+		target: number;
+		profile: import('./threadCatalog').ThreadProfile;
+	})[];
+	offset: number;
+	length: number | null;
+	modeled: boolean;
+	left: boolean;
+}
+
+export interface ThreadFaceInfo {
+	ends: [Point3, Point3];
+	radii: [number, number];
+	edgeKeys: [EdgeKey[], EdgeKey[]];
+	internal: boolean;
+	radial: Point3;
+}
+
+export interface ThreadGuide {
+	start: Point3;
+	axis: Point3;
+	radial: Point3;
+	length: number;
+	crestRadius: number;
+	slope: number;
+	internal: boolean;
+	left: boolean;
+	pitch: number;
+	gauge: number | null;
+}
+
+export interface LocatedThreadGuide {
+	body: number;
+	guide: ThreadGuide;
+}
+
 export interface SplitBodyPreviewBody {
 	id: number;
 	sourceBody: number;
@@ -869,6 +914,7 @@ export type ModelStep =
 	| PullStep
 	| ShellStep
 	| HoleStep
+	| ThreadStep
 	| DraftStep
 	| MoveStep
 	| ScaleStep
@@ -891,6 +937,7 @@ export interface ModelMesh {
 }
 
 export interface BodySummary {
+	threads?: ThreadGuide[];
 	id: number;
 	sourceBody?: number;
 	seamEdges?: number[];
@@ -1161,6 +1208,8 @@ export type ModelRequest =
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
+	| { type: 'thread-face'; request: number; steps: ModelStep[]; pick: FacePick }
+	| { type: 'thread-preview'; request: number; steps: ModelStep[]; step: ThreadStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
 	| { type: 'pattern-preview'; request: number; steps: ModelStep[]; step: RectangularPatternStep }
 	| { type: 'circular-pattern-preview'; request: number; steps: ModelStep[]; step: CircularPatternStep }
@@ -1199,6 +1248,8 @@ export type ModelResult =
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'thread-face'; request: number; face?: ThreadFaceInfo; failure?: string }
+	| { type: 'thread-preview'; request: number; guides?: LocatedThreadGuide[]; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'circular-pattern-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }

@@ -15,6 +15,7 @@ import eye from './assets/icons/eye.svg?raw';
 import extrude from './assets/icons/extrude.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
+import thread from './assets/icons/thread.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
@@ -86,6 +87,7 @@ export const mircadIcons = {
 	loft,
 	sweep,
 	hole,
+	thread,
 	draft,
 	mirror,
 	rectangularPattern,

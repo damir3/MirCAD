@@ -1,4 +1,5 @@
 import type { EdgeKey, HoleStep, Point3, SketchPlane } from './modelProtocol';
+import { metricThreadSizes } from './threadCatalog';
 import type { HoleFeature } from './project';
 import type { Coordinates } from './sketchProtocol';
 import type { SnapPointReference } from './construction';
@@ -75,22 +76,16 @@ type MetricSize = {
 };
 
 // ISO 273 clearance diameters. Cutting tap drills from Gühring and Thürmer Tools.
-const metricSizes: readonly [number, number, number, number, MetricSize['threads']][] = [
-	[2, 2.2, 2.4, 2.6, [[0.4, 1.6]]],
-	[2.5, 2.7, 2.9, 3.1, [[0.45, 2.05]]],
-	[3, 3.2, 3.4, 3.6, [[0.5, 2.5], [0.35, 2.65]]],
-	[4, 4.3, 4.5, 4.8, [[0.7, 3.3], [0.5, 3.5]]],
-	[5, 5.3, 5.5, 5.8, [[0.8, 4.2], [0.5, 4.5]]],
-	[6, 6.4, 6.6, 7, [[1, 5], [0.75, 5.25]]],
-	[8, 8.4, 9, 10, [[1.25, 6.8], [1, 7], [0.75, 7.25]]],
-	[10, 10.5, 11, 12, [[1.5, 8.5], [1.25, 8.75], [1, 9], [0.75, 9.25]]],
-	[12, 13, 13.5, 14.5, [[1.75, 10.2], [1.5, 10.5], [1.25, 10.75], [1, 11]]],
-	[14, 15, 15.5, 16.5, [[2, 12], [1.5, 12.5], [1, 13]]],
-	[16, 17, 17.5, 18.5, [[2, 14], [1.5, 14.5], [1, 15]]],
+const clearanceSizes: readonly [number, number, number, number][] = [
+	[2, 2.2, 2.4, 2.6], [2.5, 2.7, 2.9, 3.1], [3, 3.2, 3.4, 3.6],
+	[4, 4.3, 4.5, 4.8], [5, 5.3, 5.5, 5.8], [6, 6.4, 6.6, 7], [8, 8.4, 9, 10],
+	[10, 10.5, 11, 12], [12, 13, 13.5, 14.5], [14, 15, 15.5, 16.5], [16, 17, 17.5, 18.5],
 ];
 
-export const holeMetricCatalog: readonly MetricSize[] = metricSizes.map(([size, close, normal, loose, threads]) => ({
-	size, clearance: { close, normal, loose }, threads,
+const tapDrills = new Map(metricThreadSizes);
+export const holeMetricCatalog: readonly MetricSize[] = clearanceSizes.map(([size, close, normal, loose]) => ({
+	size, clearance: { close, normal, loose },
+	threads: (tapDrills.get(size) ?? []).map(([pitch, drill]) => [pitch, drill ?? size - pitch]),
 }));
 
 export function readHoleSettings(raw: Record<string, unknown>): HoleSettings {

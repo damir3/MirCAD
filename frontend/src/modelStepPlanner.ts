@@ -3,6 +3,7 @@ import { resolveSketchPoint } from './constructionSnap';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
+import { threadError, threadStep } from './threadParameters';
 import { sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
@@ -58,11 +59,11 @@ export async function prepareModelSteps(
 	let validatedPrefix = steps.length;
 	const block = (feature: Feature, message: string) => {
 		blocked.set(feature.id, message);
-		if (validateGeometry || feature.kind === 'hole') chain.block(feature);
+		if (validateGeometry || feature.kind === 'hole' || feature.kind === 'thread') chain.block(feature);
 	};
 	const acceptFeature = async (feature: Feature, split = false): Promise<void> => {
 		const index = steps.length - 1;
-		const checkGeometry = validateGeometry || feature.kind === 'hole';
+		const checkGeometry = validateGeometry || feature.kind === 'hole' || feature.kind === 'thread';
 		const reusable = !split && index === validatedPrefix
 			&& JSON.stringify(steps[index]) === JSON.stringify(reusableSteps[index]);
 		if (reusable) validatedPrefix++;
@@ -178,6 +179,17 @@ export async function prepareModelSteps(
 				continue;
 			}
 		}
+		if (feature.kind === 'thread') {
+			const step = threadStep(feature);
+			if (!step) {
+				block(feature, threadError(feature.settings, feature.faces) ?? 'Invalid Thread settings.');
+				continue;
+			}
+			steps.push(step);
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
 		if (feature.kind === 'hole') {
 			const error = holeError(feature.settings);
 			if (error) {
@@ -202,7 +214,7 @@ export async function prepareModelSteps(
 			continue;
 		}
 		if (points.length) {
-			let located: Exclude<Feature, { kind: 'hole' }> | undefined;
+			let located: Exclude<Feature, { kind: 'hole' | 'thread' }> | undefined;
 			try {
 				const resolver = await pointResolver(feature);
 				if (!context.isCurrent() || !resolver) return;

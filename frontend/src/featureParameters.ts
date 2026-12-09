@@ -2,6 +2,7 @@ import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDim
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
+import { threadError } from './threadParameters';
 import { revolutionAngles, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature, type SplitBodyFeature } from './project';
 
 interface NumericInput {
@@ -21,6 +22,13 @@ function featureInputs(feature: Feature): NumericInput[] {
 			...activeHoleFields(feature.settings).map(key => scalar(holeNumericFields[key], feature.settings, key)),
 			...(feature.position.kind === 'face' ? feature.position.references.map((ref, index) =>
 				scalar(`hole-reference-distance-${index + 1}`, ref, 'distance', 0)) : []),
+		];
+		case 'thread': return [
+			...(feature.settings.length === null ? [] : [
+				scalar('thread-offset', feature.settings, 'offset', 0),
+				scalar('thread-length', feature.settings, 'length', 1e-7),
+			]),
+			...(feature.settings.fit === 'custom' ? [scalar('thread-diameter-offset', feature.settings, 'diameterOffset', 0)] : []),
 		];
 		case 'extrusion':
 			return [
@@ -141,6 +149,7 @@ export function featureInputIds(feature: Feature): string[] {
 function invalidDimensions(feature: Feature): string | undefined {
 	switch (feature.kind) {
 		case 'hole': return holeError(feature.settings);
+		case 'thread': return threadError(feature.settings, feature.faces);
 		case 'primitive': return validShape(feature.shape) ? undefined : 'Invalid primitive dimensions.';
 		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
 		case 'extrusion':
