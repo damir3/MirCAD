@@ -41,7 +41,6 @@ export class ProjectTreeController {
 	private readonly constructionTreeSection = element('construction-tree-section');
 	private readonly analysisTree = element('analysis-tree');
 	private readonly analysisTreeSection = element('analysis-tree-section');
-	private readonly treeEmpty = element('sidebar-tree-empty');
 	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', feature: undefined } as const;
 	private activeRename: ActiveRename | undefined;
 	private updatingTree = false;
@@ -785,10 +784,6 @@ export class ProjectTreeController {
 			} else {
 				this.updateAnalysisTree();
 			}
-			this.treeEmpty.hidden = !this.bodyTreeSection.hidden
-				|| !this.sketchTreeSection.hidden
-				|| !this.constructionTreeSection.hidden
-				|| !this.analysisTreeSection.hidden;
 			if (this.activeRename && !this.activeRename.settled) {
 				const mainBtn = this.findTargetButton(this.activeRename.target);
 				if (mainBtn && this.targetCurrentName(this.activeRename.target) !== undefined) {

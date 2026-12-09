@@ -68,6 +68,11 @@
   flex-shrink: 0;
 }
 
+#model-shell .toolbar-divider {
+  flex-shrink: 0;
+  margin: 0;
+}
+
 #model-shell .cad-sidebar {
   --sidebar-tree-ratio: 0.6;
   min-height: 0;
@@ -386,15 +391,6 @@
 
 #model-shell .mircad-tree-row[data-blocked] .tree-meta {
   color: var(--cad-red);
-}
-
-.tree-empty {
-  margin: 4px 0 0;
-  padding: 12px 8px;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-  text-align: center;
 }
 
 /* --- BOTTOM TIMELINE / CONSTRUCTION HISTORY --- */
