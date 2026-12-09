@@ -3040,16 +3040,22 @@ export function createViewport(
 		render();
 	}
 
-	function contentBounds(): Box3 {
+	function sketchBounds({ group, lines, construction, points }: NonNullable<ReturnType<typeof sketches.get>>, bounds = new Box3()): Box3 {
+		if (group.visible) {
+			for (const primitive of [lines, construction, points]) {
+				if (primitive.visible && primitive.geometry.boundingBox) bounds.union(primitive.geometry.boundingBox);
+			}
+		}
+		return bounds;
+	}
+
+	function contentBounds(excludedSketch?: number): Box3 {
 		const bounds = new Box3();
 		for (const { surface } of models.values()) {
 			if (surface.visible && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
 		}
-		for (const { group, lines, construction, points } of sketches.values()) {
-			if (!group.visible) continue;
-			for (const primitive of [lines, construction, points]) {
-				if (primitive.visible && primitive.geometry.boundingBox) bounds.union(primitive.geometry.boundingBox);
-			}
+		for (const [id, sketch] of sketches) {
+			if (id !== excludedSketch) sketchBounds(sketch, bounds);
 		}
 		return bounds;
 	}
@@ -3190,6 +3196,22 @@ export function createViewport(
 		});
 	}
 
+	function fitLoneSketch(id: number, aspect: number): void {
+		const sketch = sketches.get(id);
+		if (!sketch || !contentBounds(id).isEmpty() || constructionGizmo.fitPoints(false).length) return;
+		const bounds = sketchBounds(sketch);
+		if (bounds.isEmpty()) return;
+
+		const { min, max } = bounds.clone().expandByVector(bounds.getSize(new Vector3()).multiplyScalar(0.5));
+		const corners = [min.x, max.x].flatMap(x =>
+			[min.y, max.y].flatMap(y => [min.z, max.z].flatMap(z => [x, y, z])));
+		const fit = fitCamera(camera, controls.target, aspect, [new BufferAttribute(new Float64Array(corners), 3)], bounds);
+		if (fit) {
+			controls.target.copy(fit.target);
+			framingPlaneZ = fit.planeZ;
+		}
+	}
+
 	function leaveSketchTransition(target: SketchTransitionTarget): void {
 		cancelSketchTransition(false);
 		cancelCameraAnimation();
@@ -3202,7 +3224,9 @@ export function createViewport(
 			scheduleHover();
 			return;
 		}
-		syncCameraAspect(rect.width / rect.height);
+		const aspect = rect.width / rect.height;
+		syncCameraAspect(aspect);
+		fitLoneSketch(target.id, aspect);
 		const modelFrame = captureModelCameraFrame(camera, controls.target, framingPlaneZ);
 		const sketchFrame = captureSketchCameraFrame(target.plane, target.viewBox, target.sketchRect, rect);
 		controls.enabled = false;
