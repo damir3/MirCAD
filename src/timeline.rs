@@ -252,7 +252,7 @@ pub enum ExtrudeDirection {
     Symmetric,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ExtrusionExtents {
     pub direction: ExtrudeDirection,
@@ -261,7 +261,7 @@ pub struct ExtrusionExtents {
     pub offset: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtrusionStep {
     pub id: u32,
@@ -506,7 +506,7 @@ impl Step {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Side {
     id: String,
     a: Vec2,
@@ -2687,7 +2687,12 @@ impl Part {
         let tapered = step.taper_angle.abs() > 1e-9
             || (matches!(step.extents.direction, ExtrudeDirection::Two)
                 && step.extents.taper_angle2.abs() > 1e-9);
-        let (tool, candidates, plane) = self.extrusion_tool(step)?;
+        let round_edge_retry = (matches!(operation, Operation::Join)
+            && step.profile.is_none()
+            && step.profiles.is_empty()
+            && (step.faces.len() == 1 || (step.faces.is_empty() && step.support.is_some())))
+        .then(|| step.clone());
+        let (tool, candidates, plane) = self.extrusion_tool(step, false)?;
         if matches!(operation, Operation::New)
             && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
         {
@@ -2707,7 +2712,12 @@ impl Part {
                 })
                 .collect();
         }
-        let mut body = self.finish_feature(id, operation, target, tool, &candidates)?;
+        let mut body =
+            self.finish_feature_with_retry(id, operation, target, tool, &candidates, || {
+                self.extrusion_tool(round_edge_retry?, true)
+                    .ok()
+                    .map(|(tool, _, _)| tool)
+            })?;
         body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
         Ok(vec![body])
     }
@@ -2715,7 +2725,7 @@ impl Part {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn extrusion_targets(&self, step: ExtrusionStep) -> Result<(&'static str, Vec<BodyId>), String> {
         let prefer_cut = matches!(step.operation, Operation::Cut);
-        let (tool, _, _) = self.extrusion_tool(step)?;
+        let (tool, _, _) = self.extrusion_tool(step, false)?;
         let mut joins = Vec::new();
         let mut cuts = Vec::new();
         for body in &self.bodies {
@@ -2749,7 +2759,11 @@ impl Part {
         })
     }
 
-    fn extrusion_tool(&self, step: ExtrusionStep) -> Result<(Body, Vec<(String, Plane)>, Plane), String> {
+    fn extrusion_tool(
+        &self,
+        step: ExtrusionStep,
+        round_splines: bool,
+    ) -> Result<(Body, Vec<(String, Plane)>, Plane), String> {
         let (depth2, taper_angle2) = match step.extents.direction {
             ExtrudeDirection::One => (0.0, 0.0),
             ExtrudeDirection::Two => (step.extents.depth2, step.extents.taper_angle2),
@@ -2787,12 +2801,18 @@ impl Part {
         }
         let plane = self.profile_plane(step.support.as_ref(), step.plane, &face_keys)?;
         let mut sides = step.sides;
+        let mut fitted_arc = false;
         for key in &face_keys {
             let (source_body, index, named) = self.support(key)?;
             if !coplanar_planes(plane, named.frame) {
                 return Err("All extruded profiles and faces must lie on the same plane.".into());
             }
-            let region = source_body.face_region(index, plane)?;
+            let fit = round_splines
+                && Some(source_body.id) == step.target
+                && step.taper_angle.abs() < 1e-6
+                && (depth2 == 0.0 || taper_angle2.abs() < 1e-6);
+            let (region, fitted) = source_body.read_face_region(index, plane, fit)?;
+            fitted_arc |= fitted;
             if sides.is_empty() || !face_keys.is_empty() {
                 for side in source_body.face_sides(index, plane, &region) {
                     if !sides
@@ -2804,6 +2824,9 @@ impl Part {
                 }
             }
             profiles.push(region);
+        }
+        if round_splines && !fitted_arc {
+            return Err("No circular spline boundaries found for Extrude.".into());
         }
         if profiles.is_empty() {
             return Err("Choose a sketch profile or a planar face to extrude.".into());
@@ -3326,6 +3349,18 @@ impl Part {
         tool: Body,
         candidates: &[(String, Plane)],
     ) -> Result<ModelBody, String> {
+        self.finish_feature_with_retry(feature, operation, target, tool, candidates, || None)
+    }
+
+    fn finish_feature_with_retry(
+        &self,
+        feature: u32,
+        operation: Operation,
+        target: Option<BodyId>,
+        tool: Body,
+        candidates: &[(String, Plane)],
+        retry: impl FnOnce() -> Option<Body>,
+    ) -> Result<ModelBody, String> {
         let op = match operation {
             Operation::New => return finish_body(feature.into(), tool, None, feature, candidates),
             Operation::Cut => BooleanOp::Subtract,
@@ -3335,9 +3370,20 @@ impl Part {
         let target = self.body(target.ok_or("Choose a target body.")?)?;
         let base = &target.solid.body;
         let (_, order) = base.to_record().map_err(at("Read Boolean input"))?;
-        let (body, history) = recorded_into(base, &order, Made::Plain, || {
-            boolean(base.copy()?, tool, op)?.ok_or(Error::Empty)
-        })
+        let combine = |tool| {
+            recorded_into(base, &order, Made::Plain, || {
+                boolean(base.copy()?, tool, op)?.ok_or(Error::Empty)
+            })
+        };
+        let (body, history) = match combine(tool) {
+            Err(error)
+                if matches!(operation, Operation::Join)
+                    && (error == Error::NotSolid || error.is_generic_kernel_failure()) =>
+            {
+                retry().and_then(|tool| combine(tool).ok()).ok_or(error)
+            }
+            result => result,
+        }
         .map_err(at("Combine with target"))?;
         finish_body(
             target.id,
@@ -3607,16 +3653,15 @@ impl ModelBody {
                     boundary: Vec::new(),
                 })
             } else if let Some(c) = copy_index {
-                surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
-                    key: FaceKey {
-                        feature,
-                        role: format!("copy:{c}:axis:{role}:{index}"),
-                    },
-                    origin,
-                    direction,
-                    planar: role == "plane",
-                    boundary: Vec::new(),
-                })
+                oriented_surface_axis(
+                    &body,
+                    &new_order,
+                    &record,
+                    index,
+                    face,
+                    feature,
+                    &format!("copy:{c}"),
+                )
             } else {
                 None
             };
@@ -3825,16 +3870,15 @@ impl ModelBody {
             let axis = if let Some(named) = &named {
                 Some(FaceAxis::from(named))
             } else {
-                surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
-                    key: FaceKey {
-                        feature,
-                        role: format!("mirror:{copy_index}:axis:{role}:{index}"),
-                    },
-                    origin,
-                    direction,
-                    planar: role == "plane",
-                    boundary: Vec::new(),
-                })
+                oriented_surface_axis(
+                    &body,
+                    &new_order,
+                    &record,
+                    index,
+                    face,
+                    feature,
+                    &format!("mirror:{copy_index}"),
+                )
             };
             faces.push(named);
             face_axes.push(axis);
@@ -4357,6 +4401,16 @@ impl ModelBody {
     }
 
     fn face_region(&self, index: usize, frame: Plane) -> Result<Region2, String> {
+        self.read_face_region(index, frame, false)
+            .map(|(region, _)| region)
+    }
+
+    fn read_face_region(
+        &self,
+        index: usize,
+        frame: Plane,
+        round_splines: bool,
+    ) -> Result<(Region2, bool), String> {
         let (record, order) = self
             .solid
             .body
@@ -4388,7 +4442,16 @@ impl ModelBody {
             Vec2::new(dot(frame.x, p), dot(frame.y, p))
         };
         let mut edge_segs: HashMap<usize, Vec<Seg2>> = HashMap::new();
+        let mut fitted_arc = false;
         for (edge_id, pieces) in indices.into_iter().zip(exact.pieces) {
+            if round_splines && matches!(pieces.as_deref(), Some([PlanarPiece::Spline(_)])) {
+                let edge = &record.edges[edge_id];
+                if let Some(segments) = fit_circular_face_edge(&record, edge, &frame) {
+                    fitted_arc = true;
+                    edge_segs.insert(edge_id, segments);
+                    continue;
+                }
+            }
             let exact_segments = pieces
                 .and_then(|pieces| {
                     pieces
@@ -4473,7 +4536,7 @@ impl ModelBody {
             .into_iter()
             .map(|(area, lp)| if area > 0.0 { reverse_loop(lp) } else { lp })
             .collect();
-        Ok(Region2 { outer, holes })
+        Ok((Region2 { outer, holes }, fitted_arc))
     }
 
     fn face_sides(&self, index: usize, frame: Plane, profile: &Region2) -> Vec<Side> {
@@ -5081,16 +5144,7 @@ fn finish_body(
             }
             Some(next)
         } else if feature != 0 {
-            surface_axis(&record, face).map(|(role, origin, direction)| FaceAxis {
-                key: FaceKey {
-                    feature,
-                    role: format!("axis:{role}:{index}"),
-                },
-                origin,
-                direction,
-                planar: role == "plane",
-                boundary: Vec::new(),
-            })
+            oriented_surface_axis(&body, &order, &record, index, face, feature, "")
         } else {
             None
         };
@@ -5362,6 +5416,38 @@ fn populate_axis_boundaries(record: &Brep, axes: &mut [Option<FaceAxis>]) {
     }
 }
 
+fn oriented_surface_axis(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    record: &Brep,
+    index: usize,
+    face: &Face,
+    feature: u32,
+    role_prefix: &str,
+) -> Option<FaceAxis> {
+    let (role, origin, mut direction) = surface_axis(record, face)?;
+    let planar = role == "plane";
+    if planar {
+        if let Ok(Some(normal)) = body.face_plane_normal(order, index) {
+            direction = normal.value.into();
+        }
+    }
+    Some(FaceAxis {
+        key: FaceKey {
+            feature,
+            role: if role_prefix.is_empty() {
+                format!("axis:{role}:{index}")
+            } else {
+                format!("{role_prefix}:axis:{role}:{index}")
+            },
+        },
+        origin,
+        direction,
+        planar,
+        boundary: Vec::new(),
+    })
+}
+
 fn surface_axis(record: &Brep, face: &Face) -> Option<(&'static str, Vec3, Vec3)> {
     if let Some((origin, normal)) = surface_plane(&face.surface) {
         return Some(("plane", origin, normal));
@@ -5515,6 +5601,55 @@ fn clear_ambiguous_faces(faces: &mut [Option<NamedFace>]) {
             *face = None;
         }
     }
+}
+
+// A rounded wall may leave a single spline on a planar face. Sweeping its individual
+// Bézier spans creates several walls along that edge, which can defeat a face-to-face union.
+fn fit_circular_face_edge(record: &Brep, edge: &Edge, plane: &Plane) -> Option<Vec<Seg2>> {
+    use solidcore::curve::from_parameters::from_parameters;
+    use solidcore::prism::read::{PlanarPiece as NativePlanarPiece, Run, circular_boundary};
+    use solidcore_convert::{curve, plane as kernel_plane, record_seg2, record_vec3, vec2, vec3};
+    use solidcore_ops::sketch_arc::three_point_circle;
+
+    let tolerance = record.tolerance.min(edge.tolerance);
+    if !matches!(edge.curve, Curve::Spline { .. }) || !(tolerance > 0.0 && tolerance.is_finite()) {
+        return None;
+    }
+    let kernel = crate::model::new_kernel();
+    let native = from_parameters(&kernel, &curve(&edge.curve).ok()?, edge.interval).ok()?;
+    let ends = edge
+        .vertices
+        .map(|index| Vec3::from(record.vertices[index as usize].point));
+    let mid_parameter = native.interval.min().midpoint(native.interval.max());
+    let mid = native.curve.evaluate_point(&kernel, mid_parameter).ok()?;
+    let project = |point: Vec3| {
+        let offset = point - plane.origin;
+        [dot(offset, plane.x), dot(offset, plane.y)]
+    };
+    let (center, radius, _) =
+        three_point_circle(project(ends[0]), project(ends[1]), project(record_vec3(mid)))?;
+    let run = Run {
+        curve: &native.curve,
+        interval: native.interval,
+        forward: true,
+        ends: ends.map(|point| vec3(point).into()),
+    };
+    let mut work = 262_144;
+    circular_boundary(
+        &kernel,
+        &run,
+        &kernel_plane(plane),
+        vec2(Vec2::new(center[0], center[1])),
+        radius,
+        tolerance,
+        &mut work,
+    )?
+    .into_iter()
+    .map(|piece| match piece {
+        NativePlanarPiece::Seg(segment) => Some(record_seg2(&segment)),
+        NativePlanarPiece::Spline(_) => None,
+    })
+    .collect()
 }
 
 fn editable_segments(piece: PlanarPiece) -> Option<Vec<Seg2>> {
@@ -13762,5 +13897,180 @@ mod tests {
         assert!(body.solid.body.is_manifold_solid().unwrap());
         assert!((body.solid.volume().unwrap() - 1000.0).abs() < 1e-3);
         assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+    }
+
+    #[test]
+    fn shell_inner_planar_face_axis_and_projection_point_outward() {
+        let mut part = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 100.0, 80.0), 20.0),
+            Step::Shell(ShellStep {
+                id: 2,
+                target: 1,
+                faces: vec![FaceKey {
+                    feature: 1,
+                    role: "end".into(),
+                }],
+                parameters: ShellParameters {
+                    direction: crate::shell::ShellDirection::Inside,
+                    inside_thickness: 6.0,
+                    outside_thickness: 2.0,
+                    tangent_chain: true,
+                },
+            }),
+        ])
+        .unwrap();
+        let body = part.body(1).unwrap();
+        let shelled_volume = body.solid.volume().unwrap();
+        let inner_floor = body
+            .face_axes
+            .iter()
+            .flatten()
+            .find(|axis| {
+                axis.planar
+                    && axis.key.feature == 2
+                    && axis.key.role.starts_with("axis:plane:")
+                    && (axis.origin.z - 6.0).abs() < 1e-6
+            })
+            .expect("shell inner floor axis");
+        assert!(
+            inner_floor.direction.z > 0.99,
+            "expected outward +Z normal, got {:?}",
+            inner_floor.direction
+        );
+        let projection = part.face_projection(&inner_floor.key).unwrap();
+        let frame_normal = cross(projection.frame.x, projection.frame.y);
+        assert!(
+            frame_normal.z > 0.99,
+            "expected outward +Z projection frame, got {frame_normal:?}"
+        );
+
+        let inner_key = inner_floor.key.clone();
+        part.apply_step(Step::Extrusion(ExtrusionStep {
+            id: 3,
+            support: None,
+            plane: None,
+            profile: None,
+            profiles: vec![],
+            faces: vec![inner_key],
+            depth: 4.0,
+            taper_angle: 0.0,
+            extents: ExtrusionExtents::default(),
+            operation: Operation::Join,
+            target: Some(1),
+            reverse: false,
+            sides: vec![],
+            circular_sides: vec![],
+        }))
+        .unwrap();
+        let extruded_volume = part.body(1).unwrap().solid.volume().unwrap();
+        let expected_added = 88.0 * 68.0 * 4.0;
+        assert!(
+            (extruded_volume - (shelled_volume + expected_added)).abs() < 1.0,
+            "extruded_volume={extruded_volume}, expected={}",
+            shelled_volume + expected_added
+        );
+    }
+
+    #[test]
+    fn joins_extrusion_from_shelled_floor_with_spline_corner() {
+        let points = [
+            Vec2::new(0.0, -4.7304664121535184e-8),
+            Vec2::new(100.0, -8.754641206621576e-8),
+            Vec2::new(100.0, 79.99999988541877),
+            Vec2::new(0.0, 79.99999987589469),
+        ];
+        let profile = Region2 {
+            outer: Loop2::polygon(&points),
+            holes: vec![],
+        };
+        let Step::Extrusion(mut base) = new_solid(2, profile, 20.0) else {
+            unreachable!()
+        };
+        base.sides = (0..points.len())
+            .map(|i| Side {
+                id: format!("Line-{}", i + 1),
+                a: points[i],
+                b: points[(i + 1) % points.len()],
+            })
+            .collect();
+        let corner = |a: u32, b: u32| FilletEdge {
+            body: 2,
+            edge: EdgeKey::Faces {
+                faces: [a, b].map(|side| FaceKey {
+                    feature: 2,
+                    role: format!("side:Line-{side}"),
+                }),
+            },
+        };
+        let floor = FaceKey {
+            feature: 5,
+            role: "axis:plane:14".into(),
+        };
+        let part = Part::build(vec![
+            Step::Extrusion(base),
+            Step::Chamfer(ChamferStep {
+                id: 3,
+                edges: vec![corner(1, 4), corner(2, 3)],
+                parameters: ChamferParameters::EqualDistance { distance: 10.0 },
+                tangent_chain: true,
+                corner_type: ChamferCornerType::Miter,
+            }),
+            Step::Fillet(FilletStep {
+                id: 4,
+                edges: vec![corner(3, 4), corner(1, 2)],
+                parameters: FilletParameters::Constant { radius: 10.0 },
+                tangent_chain: true,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+            Step::Shell(ShellStep {
+                id: 5,
+                target: 2,
+                faces: vec![FaceKey {
+                    feature: 2,
+                    role: "end".into(),
+                }],
+                parameters: ShellParameters {
+                    direction: crate::shell::ShellDirection::Inside,
+                    inside_thickness: 6.0,
+                    outside_thickness: 2.0,
+                    tangent_chain: true,
+                },
+            }),
+        ])
+        .unwrap();
+
+        // The shell rim is 14 mm above the floor. Test below, flush, and above it.
+        for (depth, expected_volume) in [
+            (10.0, 133_401.297),
+            (14.0, 157_141.593),
+            (15.0, 163_076.666),
+            (30.0, 252_102.774),
+        ] {
+            let bodies = part
+                .extrude(ExtrusionStep {
+                    id: 9,
+                    support: Some(floor.clone()),
+                    plane: None,
+                    profile: None,
+                    profiles: vec![],
+                    faces: vec![floor.clone()],
+                    depth,
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
+                    operation: Operation::Join,
+                    target: Some(2),
+                    reverse: false,
+                    sides: vec![],
+                    circular_sides: vec![],
+                })
+                .unwrap_or_else(|error| panic!("depth={depth}: {error}"));
+            let [body] = bodies.as_slice() else {
+                panic!("depth={depth}: expected one joined body")
+            };
+            assert_eq!(body.id, 2);
+            assert!(body.solid.body.is_manifold_solid().unwrap());
+            let volume = body.solid.volume().unwrap();
+            assert!((volume - expected_volume).abs() < 0.01, "depth={depth}, volume={volume}");
+        }
     }
 }
