@@ -6027,8 +6027,8 @@ pub(crate) fn surface_plane(surface: &Surface) -> Option<(Vec3, Vec3)> {
             v_point,
         } => (
             origin.into(),
-            Vec3::from(u_point) - origin.into(),
-            Vec3::from(v_point) - origin.into(),
+            Vec3::from(u_point) - Vec3::from(origin),
+            Vec3::from(v_point) - Vec3::from(origin),
         ),
         _ => return None,
     };
@@ -7136,24 +7136,7 @@ fn matching_plane(
 }
 
 fn lies_on_plane(record: &Brep, surface: &Surface, candidate: &Plane) -> bool {
-    let (origin, u, v) = match *surface {
-        Surface::Plane {
-            origin,
-            u_axis,
-            v_axis,
-        } => (origin.into(), u_axis.into(), v_axis.into()),
-        Surface::PlaneThrough {
-            origin,
-            u_point,
-            v_point,
-        } => (
-            origin.into(),
-            Vec3::from(u_point) - origin.into(),
-            Vec3::from(v_point) - origin.into(),
-        ),
-        _ => return false,
-    };
-    let Some(normal) = unit(cross(u, v)) else {
+    let Some((origin, normal)) = surface_plane(surface) else {
         return false;
     };
     let tol = record.tolerance.max(1e-5);
@@ -7193,6 +7176,80 @@ mod tests {
     use super::*;
     use solidcore_ops::PointClass;
     use solidcore_record::Loop2;
+
+    #[test]
+    fn fillets_the_inner_floor_of_a_shell_from_a_nearly_rectangular_sketch() {
+        // Sketch solver residuals in the horizontal sides of the original rectangle.
+        let profile = Region2 {
+            outer: Loop2::polygon(
+                &[
+                    [0.0, -4.7304664121535184e-8],
+                    [100.0, -8.754641206621576e-8],
+                    [100.0, 79.99999988541877],
+                    [0.0, 79.99999987589469],
+                ]
+                .map(Vec2::from),
+            ),
+            holes: Vec::new(),
+        };
+        let Step::Extrusion(mut extrusion) = new_solid(2, profile.clone(), 20.0) else {
+            unreachable!()
+        };
+        extrusion.sides = profile_line_sides(&profile);
+        let mut steps = vec![Step::Extrusion(extrusion)];
+        steps.extend(serde_json::from_str::<Vec<Step>>(r#"[
+            {"kind":"chamfer","id":3,"edges":[
+                {"body":2,"edge":{"faces":[{"feature":2,"role":"side:seg:0:0"},{"feature":2,"role":"side:seg:0:3"}]}},
+                {"body":2,"edge":{"faces":[{"feature":2,"role":"side:seg:0:1"},{"feature":2,"role":"side:seg:0:2"}]}}
+             ],"parameters":{"type":"equal_distance","distance":10},"tangentChain":true},
+            {"kind":"fillet","id":4,"edges":[
+                {"body":2,"edge":{"faces":[{"feature":2,"role":"side:seg:0:2"},{"feature":2,"role":"side:seg:0:3"}]}},
+                {"body":2,"edge":{"faces":[{"feature":2,"role":"side:seg:0:0"},{"feature":2,"role":"side:seg:0:1"}]}}
+             ],"parameters":{"type":"constant","radius":10},"tangentChain":true},
+            {"kind":"shell","id":5,"target":2,"faces":[{"feature":2,"role":"end"}],
+             "direction":"inside","insideThickness":6,"outsideThickness":2,"tangentChain":true}
+        ]"#).unwrap());
+
+        let mut part = Part::build(steps).unwrap();
+        let base = part.body(2).unwrap();
+        let (record, _) = base.solid.body.to_record().unwrap();
+        let keys = base.edge_keys(&record);
+        let edges: Vec<_> = record
+            .edges
+            .iter()
+            .zip(&keys)
+            .filter(|(edge, _)| {
+                edge.vertices
+                    .iter()
+                    .all(|&vertex| (record.vertices[vertex as usize].point[2] - 6.0).abs() < 1e-6)
+            })
+            .map(|(_, key)| FilletEdge {
+                body: 2,
+                edge: key.clone().unwrap(),
+            })
+            .collect();
+        assert_eq!(edges.len(), 8);
+        let preserved_rim = keys[21].clone().unwrap();
+        let step = FilletStep {
+            id: 9,
+            edges,
+            parameters: FilletParameters::Constant { radius: 2.0 },
+            tangent_chain: true,
+            corner_type: FilletCornerType::RollingBall,
+        };
+
+        let preview = part.fillet(&step).unwrap().unwrap();
+        assert!(!preview[0].body.solid.mesh().unwrap().triangles.is_empty());
+        part.apply_step(Step::Fillet(step)).unwrap();
+        let rounded = part.body(2).unwrap();
+        let (record, _) = rounded.solid.body.to_record().unwrap();
+        assert!(rounded.edge_keys(&record).contains(&Some(preserved_rim)));
+        assert!(rounded.solid.body.is_manifold_solid().unwrap());
+        let samples = [[93.75, 40.0, 6.25], [93.0, 40.0, 7.0]];
+        let classes = rounded.solid.body.classify_points(&samples).unwrap();
+        assert_eq!(classes[0].as_ref().unwrap(), &PointClass::Inside);
+        assert_eq!(classes[1].as_ref().unwrap(), &PointClass::Outside);
+    }
 
     fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Region2 {
         Region2 {
