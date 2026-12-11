@@ -80,7 +80,6 @@ export class WorkspaceRefreshController {
 			reattachVisible: Boolean(key && sketch?.support && owner >= 0 && (index < 0 || owner < index)),
 			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,
 			profiles: this.workspace.profiles.profileSelection.length,
-			editingExtrusion: Boolean(this.workspace.extrusion.currentExtrusion()),
 			showUnion: this.workspace.tool === 'select' && Boolean(this.workspace.currentUnion),
 			showConstructionActions: !constructing && this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.documents.isOpening,
 			tools: [

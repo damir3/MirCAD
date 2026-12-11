@@ -270,7 +270,6 @@ export class EdgeToolController {
 		}
 		if (!active) return;
 		this.fillet.disabled = !this.filletPreviewReady;
-		this.fillet.textContent = this.filletFeature ? 'Update' : 'Fillet';
 		this.filletEdgeStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Edge unavailable'
 				: this.filletTangentCount ? `${count} selected · ${this.filletTangentCount} tangent` : `${count} selected`;
@@ -294,7 +293,7 @@ export class EdgeToolController {
 		this.filletTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);
 		this.syncFillet();
-		this.workspace.show(data.failure ?? 'Apply Fillet to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
 	}
 
 	applyFillet(): void {
@@ -447,7 +446,6 @@ export class EdgeToolController {
 			return;
 		}
 		this.chamfer.disabled = !this.chamferPreviewReady;
-		this.chamfer.textContent = this.chamferFeature ? 'Update' : 'Chamfer';
 		this.chamferEdgeStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Edge unavailable'
 				: this.chamferTangentCount ? `${count} selected · ${this.chamferTangentCount} tangent` : `${count} selected`;
@@ -471,7 +469,7 @@ export class EdgeToolController {
 		this.chamferTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);
 		this.syncChamfer();
-		this.workspace.show(data.failure ?? 'Apply Chamfer to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
 	}
 
 	applyChamfer(): void {

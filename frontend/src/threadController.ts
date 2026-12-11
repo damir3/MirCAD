@@ -361,7 +361,6 @@ export class ThreadController {
 				: 'Click a selected wall to remove it. Shift-click adds walls.');
 		this.status.classList.toggle('error', Boolean(error || this.selectionError));
 		this.applyButton.disabled = !ready || this.preview?.result?.guides?.length !== count || Boolean(error);
-		this.applyButton.textContent = draft.feature ? 'Update' : 'Thread';
 	}
 
 	receive(data: ThreadResult): void {

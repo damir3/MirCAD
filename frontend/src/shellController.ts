@@ -179,7 +179,6 @@ export class ShellController {
 		this.shellInside.disabled = !useInside;
 		this.shellOutside.disabled = !useOutside;
 		this.shellButton.disabled = !this.shellReady;
-		this.shellButton.textContent = this.shellFeature ? 'Update' : 'Shell';
 		const tangentCount = (this.shellPreview?.preview.openedFaces.length ?? refs.length) - refs.length;
 		this.shellTargetStatus.textContent = target === undefined ? 'Select in 3D or tree'
 			: !refs.length ? this.workspace.bodyName(target)
@@ -208,7 +207,7 @@ export class ShellController {
 			this.workspace.view?.setFaceToolPreview('shell', [preview]);
 		}
 		this.syncShell();
-		this.workspace.show(data.failure ?? 'Apply Shell to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
 	}
 
 	applyShell(): void {

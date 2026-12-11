@@ -13,7 +13,6 @@ interface InspectorControls {
 	sketchPlaneTitle: HTMLElement;
 	profileCount: HTMLElement;
 	clearProfiles: HTMLButtonElement;
-	extrude: HTMLButtonElement;
 	unionPanel: HTMLElement;
 	constructionActions: HTMLElement;
 }
@@ -27,7 +26,6 @@ interface InspectorState {
 	reattachVisible: boolean;
 	sketchPlaneName?: string;
 	profiles: number;
-	editingExtrusion: boolean;
 	showUnion: boolean;
 	showConstructionActions: boolean;
 }
@@ -51,7 +49,6 @@ export class InspectorView {
 		controls.profileCount.textContent = state.profiles ? `${state.profiles} selected` : 'Select';
 		controls.profileCount.classList.toggle('empty', state.profiles === 0);
 		controls.clearProfiles.hidden = state.profiles === 0;
-		controls.extrude.textContent = state.editingExtrusion ? 'Update' : 'Extrude';
 		controls.unionPanel.hidden = !state.showUnion;
 		controls.constructionActions.hidden = !state.showConstructionActions;
 	}

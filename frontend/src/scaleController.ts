@@ -285,7 +285,6 @@ export class ScaleController {
 
 		const canSubmit = ready && !missingBody && !missingPoint && hasSelection && valid && (!identity || hasExpression);
 		this.scaleButton.disabled = !canSubmit;
-		this.scaleButton.textContent = edit.feature ? 'Update' : 'Scale';
 
 		if (missingBody) this.workspace.show('A selected body is unavailable. Select bodies again.', true);
 		else if (missingPoint && edit.pickSlot !== 'point') this.workspace.show('The selected point is unavailable. Select a point again.', true);
@@ -293,7 +292,7 @@ export class ScaleController {
 		else if (ready && edit.pickSlot === 'point') this.workspace.show('Click any vertex, midpoint, face center, sketch point, construction point, or origin.');
 		else if (ready && !hasSelection) this.workspace.show('Select bodies to scale in the viewport or tree.');
 		else if (ready && identity && !hasExpression) this.workspace.show('Enter a scale factor different from 1.');
-		else if (ready && canSubmit) this.workspace.show('Apply Scale to keep the preview.');
+		else if (ready && canSubmit) this.workspace.show('Select OK to keep the preview.');
 	}
 
 	applyScale(): void {

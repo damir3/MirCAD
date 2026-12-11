@@ -333,10 +333,9 @@ export class SplitBodyController {
 		else if (ready && edit.picking === 'tool') this.workspace.show('Select a plane, face, or sketch curve as the splitting tool.');
 		else if (ready && !edit.bodies.length) this.workspace.show('Select bodies to split in the viewport or tree.');
 		else if (ready && !tool) this.workspace.show('Select a splitting tool.');
-		else if (ready && this.preview?.ready) this.workspace.show(`Apply Split to create ${previewCount} bodies.`);
+		else if (ready && this.preview?.ready) this.workspace.show(`Select OK to create ${previewCount} bodies.`);
 
 		this.applyButton.disabled = !step || this.preview?.ready !== true;
-		this.applyButton.textContent = edit.feature ? 'Update' : 'Split';
 	}
 
 	applySplitBody(): void {

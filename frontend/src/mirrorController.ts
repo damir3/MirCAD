@@ -260,10 +260,9 @@ export class MirrorController {
 		else if (ready && edit.pickingPlane) this.workspace.show('Select a planar face, origin plane, or construction plane.');
 		else if (ready && !edit.bodies.length) this.workspace.show('Select bodies to mirror in the viewport or tree.');
 		else if (ready && !plane) this.workspace.show('Select a mirror plane.');
-		else if (ready && this.mirrorPreview?.ready) this.workspace.show('Apply Mirror to keep the preview.');
+		else if (ready && this.mirrorPreview?.ready) this.workspace.show('Select OK to keep the preview.');
 
 		this.mirrorButton.disabled = !canPreview || this.mirrorPreview?.ready !== true;
-		this.mirrorButton.textContent = edit.feature ? 'Update' : 'Mirror';
 	}
 
 	applyMirror(): void {

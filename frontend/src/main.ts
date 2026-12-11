@@ -651,7 +651,6 @@ const inspector = new InspectorView({
 	sketchPlaneTitle,
 	profileCount: extrusion.extrudeProfilesStatus,
 	clearProfiles: extrusion.extrudeClearProfiles,
-	extrude: extrusion.extrude,
 	unionPanel: featureEditingController.unionSettings,
 	constructionActions: element('construction-actions'),
 });
@@ -968,7 +967,7 @@ bindWorkspaceKeyboard({
 		revolve: { available: () => !revolution.revolve.disabled, run: () => revolution.applyRevolve() },
 		loft: { available: () => !lofting.loftButton.disabled, run: () => lofting.applyLoft() },
 		sweep: { available: () => !sweeping.sweepButton.disabled, run: () => sweeping.applySweep() },
-		extrude: { available: () => profiles.profileSelection.length > 0 && !extrusion.extrude.disabled, run: () => extrusion.applyExtrusion(), allowButtonFocus: true },
+		extrude: { available: () => profiles.profileSelection.length > 0 && !extrusion.extrude.disabled, run: () => extrusion.applyExtrusion(), triggerButton: extrusion.extrudeTool },
 	},
 });
 

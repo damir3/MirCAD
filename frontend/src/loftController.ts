@@ -250,7 +250,6 @@ export class LoftController {
 		this.loftProfilesStatus.textContent = count ? `${count} selected` : 'Select 2+';
 		this.loftProfilesStatus.classList.toggle('empty', count === 0);
 		this.loftClearProfiles.hidden = count === 0;
-		this.loftButton.textContent = this.loftFeatureId === undefined ? 'Loft' : 'Update';
 		this.renderLoftProfileList();
 
 		const profiles = this.workspace.profileSelection.flatMap(item => item.kind === 'profile'

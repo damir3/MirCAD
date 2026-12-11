@@ -16,6 +16,7 @@ export class RemoveController {
 	readonly removeSettings = element<HTMLFormElement>('remove-settings');
 	private readonly removeSelection = element('remove-selection');
 	private readonly removeClearSelection = button('remove-clear-selection');
+	private readonly removeStatus = element('remove-status');
 	readonly removeApply = button('remove-apply');
 	readonly removeCancel = button('remove-cancel');
 	removeEdit: { feature?: RemoveFeature; selection: RemovePick[]; applying: boolean } | undefined;
@@ -92,7 +93,7 @@ export class RemoveController {
 		this.removeClearSelection.hidden = !edit.selection.length;
 		this.removeClearSelection.disabled = edit.applying;
 		this.removeApply.disabled = !ready || missing || !picks.length || edit.applying;
-		this.removeApply.textContent = edit.applying ? 'Checking…' : edit.feature ? 'Update' : 'Remove';
+		this.removeStatus.hidden = !edit.applying;
 		return picks;
 	}
 

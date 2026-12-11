@@ -1162,11 +1162,10 @@ export class PathPatternController {
 		} else if (ready && !edit.path.length) {
 			this.workspace.show('Select a path curve or edge.');
 		} else if (ready && (!needsKernelPreview || this.preview?.ready)) {
-			this.workspace.show('Apply Pattern on Path to keep the preview.');
+			this.workspace.show('Select OK to keep the preview.');
 		}
 
 		this.applyButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
-		this.applyButton.textContent = edit.feature ? 'Update' : 'Pattern';
 	}
 
 	applyPathPattern(): void {

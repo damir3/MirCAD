@@ -155,7 +155,6 @@ export class PullController {
 			return;
 		}
 		this.pullButton.disabled = !this.pullPreviewReady;
-		this.pullButton.textContent = this.pullFeature ? 'Update' : 'Pull';
 		this.pullFaceStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Face unavailable'
 				: `${count} selected`;
@@ -178,7 +177,7 @@ export class PullController {
 		this.pullPreviewReady = data.bodies ? this.pullPreviewWanted.feature : undefined;
 		this.workspace.view?.setFaceToolPreview('pull', data.bodies);
 		this.syncPull();
-		this.workspace.show(data.failure ?? 'Apply Pull to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
 	}
 
 	applyPull(): void {

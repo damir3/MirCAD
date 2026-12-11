@@ -25,6 +25,10 @@ export class FeatureEditingController {
 			this.updateUnionButton();
 		};
 		this.unionSource.onchange = this.updateUnionButton.bind(this);
+		button('cancel-union').onclick = () => {
+			const existing = this.workspace.currentUnion;
+			if (existing) this.closeUnionEditor(existing.id);
+		};
 		this.unionSettings.onsubmit = event => {
 			event.preventDefault();
 			const existing = this.workspace.currentUnion;
@@ -37,14 +41,18 @@ export class FeatureEditingController {
 				Object.assign(existing, { target, source });
 				this.workspace.history.record(before);
 			}
-			this.workspace.currentUnion = undefined;
-			this.workspace.selectedFeatureId = existing.id;
-			this.workspace.currentId = undefined;
-			this.workspace.sceneSelection = [];
-			this.updateUnion();
-			this.workspace.updateInspector();
+			this.closeUnionEditor(existing.id);
 			if (changed && !wasRolledBack) void this.workspace.modelBuild.rebuild();
 		};
+	}
+
+	private closeUnionEditor(id: number): void {
+		this.workspace.currentUnion = undefined;
+		this.workspace.selectedFeatureId = id;
+		this.workspace.currentId = undefined;
+		this.workspace.sceneSelection = [];
+		this.updateUnion();
+		this.workspace.updateInspector();
 	}
 
 	editingFeatureId(): number | undefined {
@@ -181,7 +189,6 @@ export class FeatureEditingController {
 		this.workspace.bodyOptions(this.unionTarget, ids, target, 'Choose a target');
 		const candidates = ids.filter(id => id !== target);
 		this.workspace.bodyOptions(this.unionSource, candidates, this.workspace.currentUnion?.source ?? candidates[0], 'Choose a body to merge');
-		this.unionButton.textContent = this.workspace.currentUnion ? 'Update Union' : 'Union';
 		this.updateUnionButton();
 	}
 

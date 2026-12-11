@@ -198,7 +198,6 @@ export class CombineController {
 		this.toolsControl.title = draft.tools.map(this.workspace.bodyName).join(', ');
 		this.toolsControl.setAttribute('aria-pressed', String(draft.picking === 'tools'));
 		this.clearToolsControl.hidden = !draft.tools.length;
-		this.applyControl.textContent = draft.feature ? 'Update' : 'Combine';
 		const available = new Set(this.model.bodies.map(body => body.id));
 		const offset = isCut ? this.workspace.fieldNumber(this.offset) : 0;
 		const ready = !this.workspace.isOpening() && this.baseReady() && draft.target !== undefined && available.has(draft.target)

@@ -398,7 +398,6 @@ export class SectionController {
 		if (this.workspace.tool !== 'section' || !draft) return;
 
 		this.sectionTitle.textContent = draft.id === undefined ? 'Section Analysis' : (draft.name ?? 'Section Analysis');
-		this.sectionApply.textContent = draft.id === undefined ? 'Create' : 'Apply';
 		this.sectionHint.textContent = draft.pickingPlane || !draft.plane
 			? 'Select an origin plane, construction plane or planar face.'
 			: 'Drag the arrow or angle handles in 3D, or enter values below.';

@@ -227,7 +227,6 @@ export class DraftController {
 		this.draftClearFaces.hidden = !refs.length;
 		this.draftClearPlane.hidden = !neutral;
 		this.draftButton.disabled = !this.draftReady;
-		this.draftButton.textContent = edit.feature ? 'Update' : 'Draft';
 	}
 
 	handleDraftAngle(angle: number, commit: boolean): void {
@@ -253,7 +252,7 @@ export class DraftController {
 		const failure = data.failure ?? preview?.failure;
 		if (failure) this.workspace.show(failure, true);
 		else if (validDraftAngle(this.workspace.fieldNumber(this.draftAngle)) && !this.draftEdit?.pickingPlane) {
-			this.workspace.show(this.draftReady ? 'Apply Draft to keep the preview.' : 'Drag the angle gizmo or enter an angle.');
+			this.workspace.show(this.draftReady ? 'Select OK to keep the preview.' : 'Drag the angle gizmo or enter an angle.');
 		}
 	}
 

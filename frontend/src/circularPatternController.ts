@@ -880,11 +880,10 @@ export class CircularPatternController {
 		} else if (ready && !edit.axis) {
 			this.workspace.show('Select a rotation axis.');
 		} else if (ready && (!needsKernelPreview || this.preview?.ready)) {
-			this.workspace.show('Apply Circular Pattern to keep the preview.');
+			this.workspace.show('Select OK to keep the preview.');
 		}
 
 		this.applyButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
-		this.applyButton.textContent = edit.feature ? 'Update' : 'Pattern';
 	}
 
 	applyCircularPattern(): void {

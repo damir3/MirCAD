@@ -254,7 +254,6 @@ export class SweepController {
 		}
 		this.sweepClearProfiles.hidden = !this.workspace.profileSelection.length;
 		this.sweepClearPath.hidden = !this.sweepPath.length;
-		this.sweepButton.textContent = this.sweepFeatureId === undefined ? 'Sweep' : 'Update';
 
 		// Query body edge tangent chain when chainSelection is enabled so 3D highlight shows the full chain.
 		const steps = this.workspace.profileSteps();

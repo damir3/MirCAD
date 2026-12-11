@@ -610,7 +610,6 @@ export class MoveController {
 			? ready && !missingBodies && hasSelection && valid && pointsReady && (moving || createCopy)
 			: Boolean(this.movePreviewReady);
 		this.moveButton.disabled = !canSubmit;
-		this.moveButton.textContent = edit.feature ? 'Update' : (createCopy ? 'Copy' : 'Move');
 
 		if (missingFaces) this.workspace.show(this.missingMoveFace, true);
 		else if (missingBodies) this.workspace.show('A selected body is unavailable.', true);
@@ -623,7 +622,7 @@ export class MoveController {
 		else if (ready && moveType === 'point_to_position' && !edit.originPoint) this.workspace.show('Select an origin point.');
 		else if (ready && !transform) this.workspace.show('A selected point is unavailable. Select it again.', true);
 		else if (ready && !valid) this.workspace.show('Enter finite move distances and angles.', true);
-		else if (ready && object === 'bodies' && canSubmit) this.workspace.show(`Apply ${createCopy ? 'Copy' : 'Move'} to keep the preview.`);
+		else if (ready && object === 'bodies' && canSubmit) this.workspace.show('Select OK to keep the preview.');
 	}
 
 	receiveMovePreview(data: Extract<ModelResult, { type: 'move-preview' }>): void {
@@ -637,7 +636,7 @@ export class MoveController {
 		this.workspace.view?.setFaceToolPreview('moveFace', data.bodies ?? []);
 		this.syncMove();
 		if (data.failure) this.workspace.show(data.failure, true);
-		else if (this.movePreviewReady) this.workspace.show('Apply Move to keep the preview.');
+		else if (this.movePreviewReady) this.workspace.show('Select OK to keep the preview.');
 	}
 
 	applyMove(): void {

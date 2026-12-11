@@ -267,7 +267,6 @@ export class RevolveController {
 		const parameters = this.revolveParameters();
 		element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
 		this.revolveDirection.disabled = !partial;
-		this.revolve.textContent = this.revolveFeatureId === undefined ? 'Revolve' : 'Update';
 
 		let axis: RevolveAxis | undefined;
 		let axisPoints: [Point3, Point3] | undefined;

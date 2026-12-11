@@ -765,11 +765,10 @@ export class RectangularPatternController {
 		} else if (ready && instances.length === 0) {
 			this.workspace.show('Drag a spacing arrow or enter a non-zero spacing.');
 		} else if (ready && (!needsKernelPreview || this.preview?.ready)) {
-			this.workspace.show('Apply Rectangular Pattern to keep the preview.');
+			this.workspace.show('Select OK to keep the preview.');
 		}
 
 		this.patternButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
-		this.patternButton.textContent = edit.feature ? 'Update' : 'Pattern';
 	}
 
 	applyPattern(): void {

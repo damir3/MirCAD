@@ -492,11 +492,10 @@ export class HoleController {
 		const error = this.pickError ?? (entry && ready && !face ? this.missingReference : undefined) ?? invalid
 			?? (invalidReferences ? 'Enter a nonnegative reference distance.' : undefined)
 			?? (face && feature && !step ? this.missingReference : undefined) ?? this.preview?.failure;
-		this.status.textContent = error ?? (!ready ? 'Preparing model…' : this.preview?.ready ? (typeof picking === 'number' ? prompt : 'Apply Hole to keep the preview.')
+		this.status.textContent = error ?? (!ready ? 'Preparing model…' : this.preview?.ready ? (typeof picking === 'number' ? prompt : 'Select OK to keep the preview.')
 			: step ? 'Updating Hole preview…' : prompt);
 		this.status.classList.toggle('error', Boolean(error));
 		this.applyButton.disabled = !ready || !this.preview?.ready;
-		this.applyButton.textContent = this.edit.feature ? 'Update' : 'Hole';
 	}
 
 	receive(data: Extract<ModelResult, { type: 'hole-preview' }>): void {

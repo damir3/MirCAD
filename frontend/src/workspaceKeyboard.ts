@@ -7,7 +7,7 @@ type ToolActions<T> = Partial<Record<Tool, T>>;
 interface ApplyAction {
 	available(): boolean;
 	run(): void;
-	allowButtonFocus?: boolean;
+	triggerButton?: HTMLButtonElement;
 }
 
 interface KeyboardActions {
@@ -74,7 +74,7 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 		if (event.key === 'Escape') (actions.escape[actions.tool()] ?? actions.resetSelection)();
 		if (event.key === 'Enter') {
 			const apply = actions.apply[actions.tool()];
-			if (apply?.available() && (apply.allowButtonFocus || !(event.target instanceof HTMLButtonElement))) {
+			if (apply?.available() && (!(event.target instanceof HTMLButtonElement) || event.target === apply.triggerButton)) {
 				event.preventDefault();
 				apply.run();
 			}

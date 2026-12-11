@@ -387,7 +387,6 @@ export class ConstructionController {
 		element('construction-title').textContent = `Construct ${name}`;
 		element('construction-icon').innerHTML = mircadIcons[spec.kind];
 		element('construction-hint').textContent = spec.hint;
-		this.constructionApply.textContent = draft.id === undefined ? 'Create' : 'Update';
 		const modes = spec.kind === 'point' ? [] : this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind);
 		this.constructionModeButtons.hidden = !modes.length;
 		this.constructionModeButtons.replaceChildren(...modes.map((mode, index) => {

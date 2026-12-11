@@ -213,7 +213,7 @@ export class ProfileSelectionController {
 			: 'Select profiles or planar faces. Alt-click to pick a face through a sketch.');
 		else if (!this.workspace.revolveAxis) this.workspace.show('Click Axis to select the axis of rotation.');
 		else if (this.workspace.revolveExtent.value === 'partial') this.workspace.show('Drag the 3D angle handle or adjust the angles, then apply Revolve.');
-		else this.workspace.show('Apply Revolve to create a full turn.');
+		else this.workspace.show('Select OK to create a full turn.');
 	}
 
 	findBodyPickForFace(key: FaceKey): BodyPick | undefined {
