@@ -1,6 +1,6 @@
 # MirCAD
 
-MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. Start with a dimensioned 2D sketch or a solid primitive, then build up the part with editable modeling operations. Change a dimension or an earlier feature and MirCAD rebuilds the geometry that depends on it. The model runs locally in your browser and can be exported as STEP.
+MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and preparing them for 3D printing. Start with a constrained sketch, a solid primitive, or an imported STEP model. Sketch solving and solid modeling run locally in your browser, and changes to parameters or earlier features rebuild the geometry that depends on them.
 
 ## Live Demo
 
@@ -8,13 +8,26 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. St
 
 ## Features
 
-- **Constrained sketching.** Draw and dimension profiles in the embedded SVG Sketcher on an origin plane, a construction plane, or a supported planar face. Sketches on faces project the face boundaries, including holes, so you can snap to existing geometry and use it in constraints and profiles.
-- **Shared parameters.** Define named values such as `width` and `wall`, then use expressions such as `width / 2` to drive both sketch dimensions and 3D feature settings. Change a parameter once to update the geometry that uses it.
-- **Solid modeling.** Extrude one or more profiles with one-sided, two-sided, or symmetric distances and taper. Revolve a profile around an axis, loft between sections, or sweep along a path. Create boxes, cylinders, cones, spheres, tori, coils, and solid or hollow pipes.
-- **Body and face editing.** Round edges with fillets, bevel them with chamfers, pull faces, add draft, and hollow bodies with Shell. Combine bodies by joining, cutting, or intersecting them. Move, rotate, copy, or remove bodies, and use viewport handles to preview changes in supported tools.
-- **Construction and feature history.** Create reference planes, axes, and points for sketches and modeling operations. Inspect, edit, suppress, or play back sketches, construction geometry, and features in the bottom construction history timeline, roll the marker back to inspect or insert into an earlier stage, and undo or redo edits.
-- **3D workspace.** Navigate with the view cube, switch between perspective and orthographic projections, and control sketch and body visibility in the model tree. Assign materials to individual bodies and toggle the grid and ambient occlusion.
-- **Project files and STEP exchange.** Use Open to load a `.step` or `.stp` file. Closed solids become editable base bodies in the timeline, with supported assembly placements preserved as separate bodies. Save to `.mircad` to keep the imported geometry, sketches, parameters, and later operations together. Export the current bodies as named solids in a single STEP AP242 file.
+- **Sketches and parameters.** Draw and dimension profiles with lines, arcs, circles, and splines in the embedded SVG Sketcher. Sketch on an origin plane, a construction plane, or a supported planar face. Projected face boundaries, including holes, can serve as snap points and constraints. Use named parameters and expressions such as `width / 2` in sketch dimensions and 3D feature settings.
+- **Solid modeling.** Extrude profiles in one or both directions with optional taper, revolve them around an axis, loft between sections, or sweep along a path. Create boxes, cylinders, cones, spheres, tori, coils, and solid or hollow pipes.
+- **Holes and threads.** Place blind or through holes on faces or from sketch points. Add counterbores or countersinks, and create modeled or cosmetic internal and external threads. Choose modeled threads when the thread profile needs to be part of an STL or 3MF export.
+- **Body and face editing.** Apply fillets, chamfers, Pull, Draft, and Shell. Join, cut, or intersect bodies with Combine, or split a body using a plane, a face, or sketch curves. Move, rotate, copy, scale, and remove geometry.
+- **Patterns and symmetry.** Create rectangular, circular, and path patterns, and mirror bodies across a plane. Suppress individual pattern instances.
+- **Construction and feature history.** Create reference planes, axes, and points. Edit and suppress features, roll the timeline back to inspect or insert operations at an earlier stage, play back the history, and undo or redo changes.
+- **Inspection.** Measure lengths, distances, angles, radii, areas, and volumes. Use Section Analysis to inspect the interior with adjustable section planes and hatching.
+- **3D workspace.** Navigate with the view cube, switch between perspective and orthographic views, and use the model tree to control visibility. Assign appearances to individual bodies and toggle the grid and ambient occlusion.
+
+## File formats
+
+| Format | What MirCAD supports |
+| --- | --- |
+| `.mircad` | Open and save an editable project with sketches, parameters, imported geometry, feature history, and the current view. |
+| STEP | Open `.step` or `.stp` files as editable solid base bodies. Supported assembly placements are preserved as separate bodies. Export the current solids as STEP AP242. |
+| STL | Export the current solids in one binary STL file using millimeter coordinates. |
+| 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. |
+| SVG | Import and export 2D geometry in the embedded sketch editor. |
+
+To prepare an existing part for a slicer, choose **Open** and select its STEP file. Make your edits, save a `.mircad` project so you can return to it later, then choose **STL** or **3MF** from the **Export** menu. The saved project includes the imported bodies and opens without the original STEP file.
 
 ## Try it locally
 
@@ -43,9 +56,10 @@ When **Available offline** appears, the browser has cached the app, the sketch e
 
 ## Development
 
-The TypeScript frontend uses Three.js for the 3D viewport. The Solidcore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling and STEP export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
+The TypeScript frontend uses Three.js for the 3D viewport. The SolidCore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling, STEP exchange, and tessellation for STL and 3MF export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
 
 - `npm run typecheck` checks the frontend TypeScript.
+- `npm test` runs the frontend and WebAssembly integration tests. Run `npm run build` first to generate the WebAssembly files used by the tests.
 - `cargo test --locked` runs the Rust modeling tests.
 - `npm run build:kernel` builds the 3D kernel and standalone probe. Serve `web/` to run the probe in a browser.
 

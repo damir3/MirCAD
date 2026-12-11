@@ -1,5 +1,5 @@
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
-import type { BodySummary, DisplayBody, FaceKey, FaceProjection, ModelResult, ModelStep, SketchSupport } from './modelProtocol';
+import type { BodySummary, DisplayBody, ExportFormat, FaceKey, FaceProjection, ModelResult, ModelStep, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { sameFace, sketchFeatureIndex } from './modelInputs';
 import type { Feature, Project } from './project';
@@ -34,7 +34,7 @@ interface BuildDisplay {
 	syncSketchVisibility(steps: readonly ModelStep[]): void;
 	refresh(): void;
 	refreshConstruction(): void;
-	downloadStep(contents: string): void;
+	downloadModel(format: ExportFormat, contents: string | ArrayBuffer): void;
 }
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
@@ -47,6 +47,7 @@ export class ModelBuildCoordinator {
 	private lastRequest = '';
 	private sequence = 0;
 	private prepared: number | undefined;
+	private exportingSequence: number | undefined;
 	private steps: ModelStep[] = [];
 	private splitBodies = new Map<number, number[]>();
 	private currentBodies: BodySummary[] = [];
@@ -118,30 +119,44 @@ export class ModelBuildCoordinator {
 		this.showBuildTime(startedAt);
 	}
 
-	exportStep(): void {
-		if (this.completeRevision === undefined || !this.currentBodies.length) return;
+	private get canExport(): boolean {
+		return this.completeRevision !== undefined && this.prepared === this.sequence && this.currentBodies.length > 0
+			&& this.editingFeature === undefined && this.exportingSequence === undefined;
+	}
+
+	exportModel(format: ExportFormat, names?: Record<number, string>): void {
+		if (!this.canExport || this.completeRevision === undefined || this.isOpening()) return;
+		this.exportingSequence = this.sequence;
 		this.display.setExportEnabled(false);
-		this.worker.send({ type: 'export', revision: this.completeRevision });
+		this.worker.send({ type: 'export', revision: this.completeRevision, format, names });
 	}
 
 	private featureIndexById(id: number | undefined): number {
 		return id === undefined ? -1 : this.project().features.findIndex(feature => feature.id === id);
 	}
 
-	receive(data: Extract<ModelResult, { type: 'mesh' | 'error' | 'step' }>): void {
+	receive(data: Extract<ModelResult, { type: 'mesh' | 'error' | 'exported' }>): void {
 		if (data.revision !== this.currentRevision) return;
-		if (data.type === 'error') {
-			if (data.operation === 'rebuild') {
-				this.display.releasePreview();
-				this.lastRequest = '';
-				this.currentBodies = [];
-				this.display.clearSelection();
-				this.display.clearScene();
-				this.display.refresh();
-				this.showBuildTime();
-			} else {
-				this.display.setExportEnabled(true);
+		if (data.type === 'exported' || (data.type === 'error' && data.operation === 'export')) {
+			const current = this.exportingSequence === this.sequence && !this.isOpening();
+			this.exportingSequence = undefined;
+			this.display.setExportEnabled(this.canExport);
+			if (!current) return;
+			if (data.type === 'error') this.display.show(data.message, true);
+			else {
+				this.display.downloadModel(data.format, data.contents);
+				this.display.show(`${data.format.toUpperCase()} download started.`);
 			}
+			return;
+		}
+		if (data.type === 'error') {
+			this.display.releasePreview();
+			this.lastRequest = '';
+			this.currentBodies = [];
+			this.display.clearSelection();
+			this.display.clearScene();
+			this.display.refresh();
+			this.showBuildTime();
 			this.display.show(data.message, true);
 		} else if (data.type === 'mesh') {
 			const rolledBack = this.editingFeature !== undefined;
@@ -159,7 +174,7 @@ export class ModelBuildCoordinator {
 				if (placed.projection) this.sketchPlacements.set(placed.id, { support: placed.support, projection: placed.projection });
 				else this.sketchPlacements.delete(placed.id);
 			}
-			this.display.setExportEnabled(!data.failure && !rolledBack && this.currentBodies.length > 0);
+			this.display.setExportEnabled(this.canExport);
 			if (!data.failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
 				this.display.syncSketchVisibility(this.steps);
 			}
@@ -174,9 +189,6 @@ export class ModelBuildCoordinator {
 				this.display.show(data.failure, true);
 			}
 			void this.sketches.updateDrafts();
-		} else {
-			this.display.setExportEnabled(true);
-			this.display.downloadStep(data.contents);
 		}
 	}
 
@@ -193,6 +205,7 @@ export class ModelBuildCoordinator {
 	private invalidate(): void {
 		this.currentRevision++;
 		this.completeRevision = undefined;
+		this.exportingSequence = undefined;
 		this.baseRevision = undefined;
 		this.display.setExportEnabled(false);
 		this.startedAt = undefined;
@@ -230,6 +243,7 @@ export class ModelBuildCoordinator {
 		// An in-flight edit can still be preparing steps while the last mesh is visible.
 		const append = !rollingBack && this.completeRevision === this.currentRevision && this.prepared === this.sequence && !this.blocked.size ? appended : undefined;
 		const sequence = ++this.sequence;
+		this.display.setExportEnabled(false);
 		if (!this.project().features.length) {
 			this.display.syncSketchVisibility([]);
 			this.clear();
@@ -322,9 +336,8 @@ export class ModelBuildCoordinator {
 		const next = JSON.stringify([steps, incomplete, drafts]);
 		if (next === this.lastRequest) {
 			this.display.clearPreview(true);
-			if (rollingBack) this.display.setExportEnabled(false);
+			this.display.setExportEnabled(this.canExport);
 			if (resolvingProjection || resolvingSplitBodies) {
-				this.display.setExportEnabled(this.completeRevision !== undefined && !rollingBack && this.currentBodies.length > 0);
 				this.display.show(priorStatus, priorError);
 			} else if (!rollingBack) {
 				const markerStatus = this.timeline.status();

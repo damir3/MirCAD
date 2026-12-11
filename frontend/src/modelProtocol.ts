@@ -1211,6 +1211,7 @@ export interface DisplaySketch {
 
 export type PointSource = BodyPointReference | { kind: 'face'; face: FaceKey };
 export type PointSourceResult = { sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
+export type ExportFormat = 'step' | 'stl' | '3mf';
 
 export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
@@ -1243,7 +1244,7 @@ export type ModelRequest =
 	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
 	| { type: 'primitive-preview'; request: number; steps: ModelStep[]; step: PrimitiveStep | PipeStep }
 	| { type: 'edge-chain'; request: number; steps: ModelStep[]; edges: EdgePick[] }
-	| { type: 'export'; revision: number }
+	| { type: 'export'; revision: number; format: ExportFormat; names?: Record<number, string> }
 	| { type: 'clear' };
 
 export interface EdgeToolPreviewBody {
@@ -1288,5 +1289,5 @@ export type ModelResult =
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
-	| { type: 'step'; revision: number; contents: string }
+	| { type: 'exported'; revision: number; format: ExportFormat; contents: string | ArrayBuffer }
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

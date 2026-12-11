@@ -1,6 +1,7 @@
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { sameFace } from './modelInputs';
+import { export3mf, exportStl } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { import_step, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
@@ -567,9 +568,23 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	}
 	try {
 		if (data.type === 'export') {
-			if (current?.revision === data.revision) {
-				send({ type: 'step', revision: data.revision, contents: current.part.step() });
+			const { revision, format, names } = data;
+			if (current?.revision !== revision) throw new Error('The part has changed. Export again after it finishes rebuilding.');
+			const { part } = current;
+			if (format === 'step') {
+				send({ type: 'exported', revision, format, contents: part.step() });
+				return;
 			}
+			const bodies = current.bodies.map(({ id }) => {
+				const mesh = part.print_mesh(BigInt(id));
+				try {
+					return { name: names?.[id] ?? `Body ${id}`, positions: mesh.positions(), indices: mesh.indices() };
+				} finally {
+					mesh.free();
+				}
+			});
+			const contents = format === 'stl' ? exportStl(bodies) : export3mf(bodies);
+			send({ type: 'exported', revision, format, contents }, [contents]);
 			return;
 		}
 		const requested = ++generation;

@@ -261,6 +261,7 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	let length = 2;
 	const pending: ((ids: number[]) => void)[] = [];
 	const sent: ModelRequest[] = [];
+	const downloads: (string | ArrayBuffer)[] = [];
 	const model = new ModelBuildCoordinator({
 		send: data => sent.push(data),
 		projectFace: async () => { throw new Error('Unexpected projection'); },
@@ -274,7 +275,8 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	}, {
 		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
 		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
-		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop, downloadStep: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop,
+		downloadModel: (_format, contents) => downloads.push(contents),
 	});
 	const older = model.rebuild();
 	length = 7;
@@ -291,6 +293,26 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [] });
 	model.receive({ type: 'mesh', revision: model.revision - 1, bodies: [], placements: [], blockedFillets: [], failure: 'Outdated error' });
 	assert.equal(model.solidRevision, model.revision);
+
+	const body = { id: 1, faces: [], faceKeys: [], faceAxes: [], edges: [], straightEdges: [] };
+	model.receive({ type: 'mesh', revision: model.revision, bodies: [body], placements: [], blockedFillets: [] });
+	const exported = { type: 'exported', revision: model.revision, format: '3mf', contents: new ArrayBuffer(16) } as const;
+	model.exportModel('3mf', { 1: 'Part' });
+	assert.deepEqual(sent.at(-1), { type: 'export', revision: model.revision, format: '3mf', names: { 1: 'Part' } });
+	model.receive(exported);
+	assert.deepEqual(downloads, [exported.contents]);
+
+	model.exportModel('3mf');
+	const exportCount = sent.length;
+	length = 9;
+	const rebuilding = model.rebuild();
+	model.receive(exported);
+	model.exportModel('stl');
+	assert.equal(sent.length, exportCount);
+	assert.equal(downloads.length, 1);
+	pending[2]([1]);
+	await rebuilding;
+	assert.equal(sent.at(-1)?.type, 'rebuild');
 });
 
 test('Thread preserves its reference and class and resolves the saved length expression', () => {
@@ -1404,7 +1426,7 @@ test('split body round-trips all tool kinds, tracks split bodies, resolves tools
 	}, {
 		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
 		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
-		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop, downloadStep: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop, downloadModel: noop,
 	});
 	coordinator.receive({
 		type: 'mesh',

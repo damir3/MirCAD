@@ -9,6 +9,8 @@ mod model;
 mod move_copy;
 mod pattern;
 mod primitive;
+#[cfg(target_arch = "wasm32")]
+mod print_mesh;
 mod probe;
 mod pull;
 mod remove;
@@ -60,6 +62,20 @@ mod browser {
 
     #[wasm_bindgen]
     pub struct DisplayMesh(Mesh);
+
+    #[wasm_bindgen]
+    pub struct PrintMesh(solidcore_tess::WeldedMesh);
+
+    #[wasm_bindgen]
+    impl PrintMesh {
+        pub fn positions(&self) -> Vec<f64> {
+            self.0.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect()
+        }
+
+        pub fn indices(&self) -> Vec<u32> {
+            self.0.triangles.iter().flatten().copied().collect()
+        }
+    }
 
     #[wasm_bindgen]
     impl DisplayMesh {
@@ -194,6 +210,13 @@ mod browser {
 
         pub fn step(&self) -> Result<String, JsError> {
             self.part()?.step().map_err(js_error)
+        }
+
+        pub fn print_mesh(&self, id: BodyId) -> Result<PrintMesh, JsError> {
+            let body = self.part()?.body(id).map_err(js_error)?;
+            crate::print_mesh::print_mesh(&body.solid.body)
+                .map(PrintMesh)
+                .map_err(|error| js_error(format!("Body #{id}: {error}")))
         }
 
         pub fn has_part(&self) -> bool {

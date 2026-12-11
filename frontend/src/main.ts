@@ -75,7 +75,12 @@ const modelCanvas = viewportHost.parentElement!;
 const newSketch = button('new');
 const newDocument = button('new-document');
 const save = button('save');
-const exportStep = button('export');
+const exportButton = button('export');
+const exportFormats = {
+	step: 'model/step',
+	stl: 'model/stl',
+	'3mf': 'model/3mf',
+} as const;
 const fileInput = input('file');
 const documentNameLabel = element('document-name');
 const status = element('status');
@@ -212,7 +217,10 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		updateDrafts: (...args) => sketchCommands.updateDraftProjection(...args),
 	},
 	{
-		setExportEnabled: enabled => { exportStep.disabled = !enabled; },
+		setExportEnabled: enabled => {
+			exportButton.disabled = !enabled;
+			if (!enabled && exportButton.getAttribute('aria-expanded') === 'true') treeContextMenu.close(false);
+		},
 		buildTime: value => {
 			buildTime.value = value ?? '';
 			buildTime.hidden = value === undefined;
@@ -239,7 +247,10 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 			construction.refreshConstruction();
 			sections.refreshSections();
 		},
-		downloadStep: contents => download(contents, 'part.step', 'model/step'),
+		downloadModel: (format, contents) => {
+			const name = format === 'step' ? 'part' : documentNameLabel.textContent?.trim() || 'part';
+			download(contents, `${name}.${format}`, exportFormats[format]);
+		},
 	},
 );
 const sketchSession: SketchSession = new SketchSession(
@@ -994,7 +1005,24 @@ fileInput.onchange = () => {
 	if (file) void documents.open(file);
 };
 save.onclick = () => void documents.save();
-exportStep.onclick = () => modelBuild.exportStep();
+exportButton.onclick = () => {
+	const bounds = exportButton.getBoundingClientRect();
+	treeContextMenu.open({
+		x: bounds.left,
+		y: bounds.bottom + 4,
+		anchorEl: exportButton,
+		label: 'Export format',
+		focusFirst: true,
+		items: (['step', 'stl', '3mf'] as const).map(format => ({
+			kind: 'action',
+			id: format,
+			label: format.toUpperCase(),
+			onSelect: () => modelBuild.exportModel(format, format === '3mf'
+				? Object.fromEntries(modelBuild.bodies.map(({ id }) => [id, bodyName(id)]))
+				: undefined),
+		})),
+	});
+};
 sketchEditor.load();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

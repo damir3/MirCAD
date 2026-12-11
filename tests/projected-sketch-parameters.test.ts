@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Vector3 } from 'three';
+import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import initModel, { import_step, rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
@@ -28,6 +30,7 @@ import {
 } from '../integration/sketcher-projection.ts';
 import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
+import { export3mf, exportStl } from '../frontend/src/printExport.ts';
 import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
 import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ImportedStepBody, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
@@ -53,7 +56,7 @@ async function ensureKernels(): Promise<void> {
 	initialized = true;
 }
 
-test('STEP solids can be drilled and rebuilt from a self-contained MirCAD project', async () => {
+test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async () => {
 	await ensureKernels();
 	assert.throws(() => import_step('invalid'), /Read STEP/);
 	const stock: PrimitiveFeature = {
@@ -111,6 +114,39 @@ test('STEP solids can be drilled and rebuilt from a self-contained MirCAD projec
 		assert.ok(Math.abs(items[0].volume - (4000 - 40 * Math.PI)) < 1e-6);
 		assert.ok(Math.abs(items[1].volume - 4000) < 1e-6);
 		assert.match(restored.step(), /CYLINDRICAL_SURFACE/);
+
+		const names = ['Plate & "hole"', 'Second plate'];
+		const bodies = Array.from(restored.body_ids(), (id, index) => {
+			const mesh = restored.print_mesh(id);
+			try { return { name: names[index], positions: mesh.positions(), indices: mesh.indices() }; }
+			finally { mesh.free(); }
+		});
+		const stl = exportStl(bodies);
+		const geometry = new STLLoader().parse(stl);
+		try {
+			geometry.computeBoundingBox();
+			assert.deepEqual(geometry.boundingBox?.getSize(new Vector3()).toArray(), [55, 20, 10]);
+			const positions = geometry.getAttribute('position');
+			assert.equal(positions.count, bodies[0].indices.length + bodies[1].indices.length);
+			let volume = 0;
+			const a = new Vector3(), b = new Vector3(), c = new Vector3();
+			for (let i = 0; i < positions.count; i += 3) {
+				a.fromBufferAttribute(positions, i);
+				b.fromBufferAttribute(positions, i + 1);
+				c.fromBufferAttribute(positions, i + 2);
+				volume += a.dot(b.cross(c)) / 6;
+			}
+			assert.ok(Math.abs(volume - (8000 - 40 * Math.PI)) < 1);
+		} finally { geometry.dispose(); }
+
+		const entries = unzipSync(new Uint8Array(export3mf(bodies)));
+		assert.deepEqual(Object.keys(entries).sort(), ['3D/3dmodel.model', '[Content_Types].xml', '_rels/.rels']);
+		assert.match(strFromU8(entries['_rels/.rels']), /Target="\/3D\/3dmodel\.model"/);
+		const model = strFromU8(entries['3D/3dmodel.model']);
+		assert.match(model, /unit="millimeter"/);
+		assert.match(model, /name="Plate &amp; &quot;hole&quot;"/);
+		assert.match(model, /<build><item objectid="1"\/><item objectid="2"\/><\/build>/);
+		assert.equal(model.match(/<triangle /g)?.length, (bodies[0].indices.length + bodies[1].indices.length) / 3);
 	} finally { restored.free(); }
 });
 

@@ -66,6 +66,7 @@ export class ContextMenu {
 		if (this.openState) this.close(false);
 
 		this.anchorEl = options.anchorEl ?? null;
+		if (this.anchorEl?.hasAttribute('aria-expanded')) this.anchorEl.setAttribute('aria-expanded', 'true');
 		this.highlightEl = options.highlightEl ?? null;
 		this.highlightEl?.classList.add('is-context-open');
 
@@ -156,6 +157,7 @@ export class ContextMenu {
 		this.detachGlobalListeners();
 		this.highlightEl?.classList.remove('is-context-open');
 		const anchor = this.anchorEl;
+		if (anchor?.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded', 'false');
 		this.highlightEl = null;
 		this.anchorEl = null;
 		this.itemButtons = [];

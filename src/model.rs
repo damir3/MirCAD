@@ -51,8 +51,7 @@ impl Solid {
 
 pub(crate) fn mesh_body(body: &Body) -> Result<Mesh, String> {
     let (record, _) = body.to_record().map_err(at("Read B-rep"))?;
-    let ([x0, y0, z0], [x1, y1, z1]) = body.bounds().map_err(at("Measure bounds"))?;
-    let size = (x1 - x0).hypot(y1 - y0).hypot(z1 - z0);
+    let size = body_size(body)?;
     let (tessellation, stats) =
         plan(&record, &MeshTolerance::display_of(size), size).map_err(at("Plan tessellation"))?;
     let (mesh, refused) = tessellation.evaluate();
@@ -78,6 +77,11 @@ pub(crate) fn mesh_body(body: &Body) -> Result<Mesh, String> {
         return Err("Inconsistent tessellation buffers".into());
     }
     Ok(mesh)
+}
+
+pub(crate) fn body_size(body: &Body) -> Result<f64, String> {
+    let ([x0, y0, z0], [x1, y1, z1]) = body.bounds().map_err(at("Measure bounds"))?;
+    Ok((x1 - x0).hypot(y1 - y0).hypot(z1 - z0))
 }
 
 pub(crate) fn write_step(bodies: &[(&str, &Body)], name: &str) -> Result<String, String> {
