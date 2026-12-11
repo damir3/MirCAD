@@ -1,11 +1,12 @@
 import { parameterGraph } from './parameters';
+import type { ImportedStepBody } from './modelProtocol';
 import { emptyProject, readProject, type Project, type ProjectFile, type ProjectScene } from './project';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import type { EditorRequest, SketchState } from './sketchProtocol';
 
 type OpenSource =
-	| { fileName: string; scene?: ProjectScene; restore?: never }
-	| { fileName?: never; scene?: never; restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry } };
+	| { fileName: string; scene?: ProjectScene; imported?: true; restore?: never }
+	| { fileName?: never; scene?: never; imported?: never; restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry } };
 
 interface DocumentFiles {
 	pickProjectFile(suggestedName: string): Promise<FileSystemFileHandle | null | undefined>;
@@ -30,6 +31,7 @@ interface DocumentWorkspace {
 }
 
 const untitledName = 'Untitled';
+const stepExtension = /\.(step|stp)$/i;
 
 export class DocumentController {
 	readonly history = new ProjectHistory();
@@ -37,6 +39,7 @@ export class DocumentController {
 	private name = untitledName;
 	private pending: (OpenSource & { project: Project; request: number }) | undefined;
 	private saving = false;
+	private readingStep = false;
 	parameterValues = parameterGraph(this.current.parameters).values;
 
 	constructor(
@@ -44,10 +47,11 @@ export class DocumentController {
 		private readonly workspace: DocumentWorkspace,
 		private readonly nextRequest: () => number,
 		private readonly resolveSketches: (request: Extract<EditorRequest, { type: 'mircad:resolve' }>) => void,
+		private readonly importStep: (contents: string) => Promise<ImportedStepBody[]>,
 	) {}
 
 	get project(): Project { return this.current; }
-	get isOpening(): boolean { return this.pending !== undefined; }
+	get isOpening(): boolean { return this.pending !== undefined || this.readingStep; }
 	get isSaving(): boolean { return this.saving; }
 
 	private setName(name = untitledName): void {
@@ -73,8 +77,9 @@ export class DocumentController {
 		if (pending.restore) {
 			this.history.restore(pending.restore.direction, pending.restore.current);
 		} else {
-			this.setName(pending.fileName.replace(/\.(mircad|json)$/i, '') || pending.fileName);
-			this.history.reset();
+			const extension = pending.imported ? stepExtension : /\.(mircad|json)$/i;
+			this.setName(pending.fileName.replace(extension, '') || pending.fileName);
+			this.history.reset(pending.imported);
 		}
 		this.workspace.opened(pending, sketches);
 	}
@@ -87,14 +92,37 @@ export class DocumentController {
 	}
 
 	async open(file: File): Promise<void> {
-		if (!this.workspace.editorReady() || this.saving) return;
+		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
+		const current = this.current;
 		try {
-			const { scene, ...next } = readProject(await file.text(), this.current.parameters);
-			if (this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
-			if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
-			this.beginOpen(next, { fileName: file.name, scene });
+			const imported = stepExtension.test(file.name);
+			const { scene, ...next } = imported
+				? await this.readStepProject(file)
+				: readProject(await file.text(), this.current.parameters);
+			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
+			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
+			this.beginOpen(next, { fileName: file.name, scene, imported: imported || undefined });
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
+		}
+	}
+
+	private async readStepProject(file: File): Promise<ProjectFile> {
+		this.readingStep = true;
+		this.workspace.changed();
+		this.workspace.show('Reading STEP…');
+		try {
+			const bodies = await this.importStep(await file.text());
+			const project = emptyProject();
+			project.features = bodies.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
+			project.bodyNames = Object.fromEntries(bodies.flatMap(({ name }, index) => {
+				const label = name.trim().slice(0, 120);
+				return label ? [[index + 1, label]] : [];
+			}));
+			return project;
+		} finally {
+			this.readingStep = false;
+			this.workspace.changed();
 		}
 	}
 

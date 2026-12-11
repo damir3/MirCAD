@@ -27,6 +27,7 @@ import { threadError, threadStep } from '../frontend/src/threadParameters';
 import { countActiveFeatures, deriveTimelineOrder, resolveFeatureHoverGeometry, resolveTimelineEntries } from '../frontend/src/timelineModel';
 
 const noop = () => {};
+const unexpectedStepImport = async () => assert.fail('Unexpected STEP import');
 
 test('Plane at Angle resolves the saved X, Y, and Z axes through the origin', () => {
 	const axes = ['X', 'Y', 'Z'] as const;
@@ -171,7 +172,7 @@ test('opening a document commits only the matching successful sketch solve', asy
 	const opened: string[] = [];
 	const controller = new DocumentController({
 		pickProjectFile: async () => null, download: noop,
-	}, documentWorkspace(name => opened.push(name)), () => requests.length + 1, request => requests.push(request));
+	}, documentWorkspace(name => opened.push(name)), () => requests.length + 1, request => requests.push(request), unexpectedStepImport);
 	const original = controller.project;
 	const open = () => controller.open({ name: 'example.mircad', text: async () => JSON.stringify(emptyProject()) } as File);
 	await open();
@@ -195,7 +196,7 @@ test('a project downloads directly when the save picker is unavailable', async (
 	const controller = new DocumentController({
 		pickProjectFile: async () => undefined,
 		download: (_contents, name) => downloads.push(name),
-	}, documentWorkspace(name => names.push(name)), () => 1, noop);
+	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport);
 	controller.history.record(controller.history.checkpoint(controller.project, undefined));
 
 	assert.equal(await controller.save(), false);
@@ -213,10 +214,42 @@ test('saving through the file picker applies the saved file name to the document
 	const controller = new DocumentController({
 		pickProjectFile: async () => handle,
 		download: () => assert.fail('Expected the selected file to be written directly'),
-	}, documentWorkspace(name => names.push(name)), () => 1, noop);
+	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport);
 
 	assert.equal(await controller.save(), true);
 	assert.deepEqual(names, ['Assembly']);
+});
+
+test('opening STEP preserves the document on failure and saves imported bodies inside a MirCAD project', async () => {
+	const downloads: { name: string; contents: string }[] = [];
+	const errors: string[] = [];
+	const names: string[] = [];
+	const controller = new DocumentController({
+		pickProjectFile: async () => undefined,
+		download: (contents, name) => downloads.push({ name, contents }),
+	}, {
+		...documentWorkspace(name => names.push(name)),
+		show: (message, error) => { if (error) errors.push(message); },
+	}, () => 1, noop, async contents => {
+		if (contents === 'invalid') throw new Error('Could not read STEP');
+		return [{ name: 'Imported plate', record: 'serialized B-rep' }];
+	});
+	const original = controller.project;
+	await controller.open({ name: 'plate.STP', text: async () => 'invalid' } as File);
+	assert.equal(controller.project, original);
+	assert.equal(controller.isOpening, false);
+	assert.deepEqual(errors, ['Could not read STEP']);
+
+	await controller.open({ name: 'plate.STP', text: async () => 'valid' } as File);
+	controller.completeOpen(1, []);
+	assert.deepEqual(names, ['plate']);
+	assert.equal(controller.history.dirty, true);
+	await controller.save();
+	assert.equal(downloads[0].name, 'plate.mircad');
+	const reopened = readProject(downloads[0].contents);
+	assert.deepEqual(reopened.bodyNames, { 1: 'Imported plate' });
+	assert.deepEqual(reopened.features.map(({ kind, id }) => ({ kind, id })), [{ kind: 'step_import', id: 1 }]);
+	assert.equal(reopened.features[0].kind === 'step_import' && reopened.features[0].record, 'serialized B-rep');
 });
 
 test('completing an obsolete build plan leaves the latest geometry and worker revision intact', async () => {

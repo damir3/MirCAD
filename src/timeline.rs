@@ -440,6 +440,8 @@ pub struct CombineStep {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
+    #[serde(rename = "step_import")]
+    StepImport { id: u32, record: String },
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
     Loft(LoftStep),
@@ -476,6 +478,7 @@ pub enum Step {
 impl Step {
     fn id(&self) -> u32 {
         match self {
+            Self::StepImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,
@@ -1991,6 +1994,10 @@ impl Part {
 
     fn apply(&mut self, step: Step) -> Result<(), String> {
         let body = match step {
+            Step::StepImport { id, record } => {
+                let record = serde_json::from_str::<Brep>(&record).map_err(at("Read imported solid"))?;
+                ModelBody::from_import(id, &record)?
+            }
             Step::Extrusion(step) => {
                 let mut results = self.extrude(step)?;
                 if results.len() > 1 {
@@ -3414,6 +3421,13 @@ fn merge_half_revolution_caps(body: Body, plane: Plane) -> Result<Body, String> 
 }
 
 impl ModelBody {
+    pub(crate) fn from_import(id: u32, record: &Brep) -> Result<Self, String> {
+        let (body, _) = Body::from_record(record, true).map_err(at("Build imported solid"))?;
+        let mut result = finish_body(id.into(), body, None, id, &[])?;
+        result.name_generated_faces(id, false)?;
+        Ok(result)
+    }
+
     pub(crate) fn face_keys(&self) -> Vec<Option<FaceKey>> {
         let mut keys: Vec<Option<FaceKey>> = (0..self.faces.len())
             .map(|index| {

@@ -247,6 +247,13 @@ export async function prepareModelSteps(
 			}
 			feature = located;
 		}
+		if (feature.kind === 'step_import') {
+			const { kind, id, record } = feature;
+			steps.push({ kind, id, record });
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
 		if (feature.kind === 'union') {
 			const { kind, id, target, source } = feature;
 			steps.push({ kind, id, target, source });

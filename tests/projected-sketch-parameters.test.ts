@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Vector3 } from 'three';
-import initModel, { rebuild_part } from '../web/pkg/mircad_kernel.js';
+import initModel, { import_step, rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
@@ -29,11 +29,11 @@ import {
 import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
 import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
-import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
+import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ImportedStepBody, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { sameFace } from '../frontend/src/modelInputs';
-import { defaultHoleSettings, holeStep, isHoleCenter } from '../frontend/src/holeParameters';
+import { defaultHoleSettings, holeLocalPoint, holeStep, isHoleCenter } from '../frontend/src/holeParameters';
 import { threadStep } from '../frontend/src/threadParameters';
 import type { ProjectedEdge, Region } from '../frontend/src/sketchProtocol.ts';
 
@@ -52,6 +52,67 @@ async function ensureKernels(): Promise<void> {
 	setGeometryKernel(createWasmGeometryKernel(sketcherBindings as never));
 	initialized = true;
 }
+
+test('STEP solids can be drilled and rebuilt from a self-contained MirCAD project', async () => {
+	await ensureKernels();
+	assert.throws(() => import_step('invalid'), /Read STEP/);
+	const stock: PrimitiveFeature = {
+		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+		point: [0, 0, 0], shape: { type: 'box', length: 20, width: 20, height: 10 }, operation: 'new', target: null,
+	};
+	const source = rebuild_part(JSON.stringify([stock, { ...stock, id: 2, point: [35, 0, 0] }]));
+	let imports: ImportedStepBody[];
+	try {
+		assert.equal(source.failure(), undefined);
+		imports = JSON.parse(import_step(source.step()));
+	} finally { source.free(); }
+	assert.equal(imports.length, 2);
+
+	const project = emptyProject();
+	project.features = imports.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
+	const base = rebuild_part(JSON.stringify(project.features));
+	try {
+		assert.equal(base.failure(), undefined);
+		const [plate]: BodySummary[] = JSON.parse(base.bodies());
+		const top = plate.faceAxes.find(axis => axis?.planar && axis.origin[2] === 10 && axis.direction[2] > 0);
+		assert.ok(top);
+		const { frame }: FaceProjection = JSON.parse(base.projection(JSON.stringify(top.key)));
+		project.features.push({
+			kind: 'hole', id: 3, target: 1, face: top.key,
+			position: { kind: 'face', center: holeLocalPoint(frame, [0, 0, 10]), references: [] },
+			settings: { ...defaultHoleSettings, extent: 'through', diameter: 4 },
+		});
+	} finally { base.free(); }
+
+	const saved = readProject(JSON.stringify(project));
+	const steps: ModelStep[] = [];
+	const unexpected = async () => assert.fail('Unexpected geometry query');
+	const plan = await prepareModelSteps({
+		project: saved, targetFeatures: saved.features, steps, splitBodies: new Map(), applied: new Map(), reusableSteps: [],
+	}, {
+		parameters: () => new Map(), sketchStates: new Map(), setSketchState: () => {}, isCurrent: () => true,
+		preparing: () => {}, solveProjection: unexpected, projectFace: unexpected, pointSource: unexpected,
+		bodyIds: async prefix => {
+			const part = rebuild_part(JSON.stringify(prefix));
+			try {
+				assert.equal(part.failure(), undefined);
+				return Array.from(part.body_ids(), Number);
+			} finally { part.free(); }
+		},
+	});
+	assert.equal(plan?.blocked.size, 0);
+	assert.deepEqual(steps.map(step => step.kind), ['step_import', 'step_import', 'hole']);
+	const restored = rebuild_part(JSON.stringify(steps));
+	try {
+		assert.equal(restored.failure(), undefined);
+		assert.deepEqual(Array.from(restored.body_ids(), Number), [1, 2]);
+		const picks = [{ kind: 'body', body: 1 }, { kind: 'body', body: 2 }];
+		const { items } = JSON.parse(restored.measure(JSON.stringify(picks)));
+		assert.ok(Math.abs(items[0].volume - (4000 - 40 * Math.PI)) < 1e-6);
+		assert.ok(Math.abs(items[1].volume - 4000) < 1e-6);
+		assert.match(restored.step(), /CYLINDRICAL_SURFACE/);
+	} finally { restored.free(); }
+});
 
 test('Thread applies custom clearance to undersized holes and an oversized shaft in one operation', async () => {
 	await ensureKernels();

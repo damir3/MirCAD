@@ -101,6 +101,7 @@ initTheme();
 applyUiCssStyles(document.documentElement);
 
 let view: ReturnType<typeof createViewport> | undefined;
+let fitImportedBodies = false;
 let requestId = 0;
 const nextRequest = () => ++requestId;
 const modelWorker = new ModelWorkerClient(new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' }), nextRequest);
@@ -153,7 +154,8 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		timelineMarkerAfterId: timeline.timelineMarkerAfterId,
 	}),
 	changed: (...args) => workspaceRefresh.updateInspector(...args),
-	opened: ({ restore, scene }, sketches) => {
+	opened: ({ restore, scene, imported }, sketches) => {
+		fitImportedBodies = imported === true;
 		bodyMaterials.materialEditBefore = undefined;
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
@@ -176,6 +178,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		else show('Part opened.');
 	},
 	created: () => {
+		fitImportedBodies = false;
 		timeline.timelineMarkerAfterId = undefined;
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
@@ -189,7 +192,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		sketchCommands.beginNewSketch();
 	},
 	show,
-}, nextRequest, request => sketchEditor.send(request));
+}, nextRequest, request => sketchEditor.send(request), contents => modelWorker.importStep(contents));
 const history = documents.history;
 const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	modelWorker,
@@ -223,6 +226,10 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		showBodies: bodies => {
 			bodyMaterials.inheritSplitMaterials(bodies);
 			view?.update(bodies);
+			if (fitImportedBodies && bodies.length) {
+				fitImportedBodies = false;
+				view?.fit();
+			}
 		},
 		releasePreview: () => { workspaceRefresh.previewHold = false; },
 		clearPreview: (...args) => workspaceRefresh.clearPreviewHold(...args),
@@ -330,6 +337,7 @@ const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.proj
 const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues, bodyNameContext());
 
 function defaultFeatureName(feature: Feature, index: number): string {
+	if (feature.kind === 'step_import') return `STEP Import ${index + 1}`;
 	if (feature.kind === 'union') return `Union ${index + 1}`;
 	if (feature.kind === 'combine') return `Combine ${index + 1}`;
 	if (feature.kind === 'split_body') return `Split ${index + 1}`;

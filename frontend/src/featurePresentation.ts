@@ -11,7 +11,7 @@ import type { SketchState } from './sketchProtocol';
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
-	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine'
+	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
 
 export interface TimelineItemPresentation {
@@ -47,7 +47,10 @@ export function describeFeature(
 	let icon: TimelineIconName;
 	let detail: string | undefined;
 
-	if (feature.kind === 'union' || feature.kind === 'combine') {
+	if (feature.kind === 'step_import') {
+		icon = 'body';
+		detail = context.bodyName(feature.id);
+	} else if (feature.kind === 'union' || feature.kind === 'combine') {
 		icon = 'combine';
 		detail = context.bodyName(feature.target);
 	} else if (feature.kind === 'split_body') {

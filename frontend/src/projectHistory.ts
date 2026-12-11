@@ -47,10 +47,10 @@ export class ProjectHistory {
 		this.saved = version;
 	}
 
-	reset(): void {
+	reset(dirty = false): void {
 		this.entries.undo.length = 0;
 		this.entries.redo.length = 0;
 		this.version = this.next++;
-		this.saved = this.version;
+		this.saved = dirty ? 0 : this.version;
 	}
 }

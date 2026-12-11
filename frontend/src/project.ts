@@ -4,7 +4,7 @@ import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantit
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
-import type { ThreadReference } from './modelProtocol';
+import type { StepImportStep, ThreadReference } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
@@ -204,7 +204,8 @@ export interface SplitBodyFeature {
 	suppressed?: boolean;
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature) & { expressions?: Expressions };
+export type StepImportFeature = StepImportStep & { name?: string; suppressed?: boolean };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature | StepImportFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
@@ -300,7 +301,8 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole') || feature.kind === 'primitive') && feature.operation === 'new')
+			const createsBody = feature.kind === 'step_import'
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -347,7 +349,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 												: feature.features.some(id => removedFeatures.has(id)))
 											|| feature.path.some(entry => entry.kind === 'edge' && missing(entry.body))
 											|| (feature.target != null && missing(feature.target))
-										: (feature.target !== null && missing(feature.target))
+										: (feature.kind !== 'step_import' && feature.target !== null && missing(feature.target))
 							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 							|| (feature.kind === 'union' && missing(feature.source))
 							|| (feature.kind === 'combine' && feature.tools.some(missing))
@@ -389,6 +391,7 @@ export class FeatureChain {
 
 	private inputBodies(feature: Feature): number[] {
 		switch (feature.kind) {
+			case 'step_import': return [];
 			case 'fillet':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
 			case 'pull':
@@ -436,6 +439,7 @@ export class FeatureChain {
 	block(feature: Feature): void {
 		let outputs: number[];
 		switch (feature.kind) {
+			case 'step_import': outputs = []; break;
 			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
 			case 'split_body': outputs = feature.bodies; break;
@@ -458,6 +462,7 @@ export class FeatureChain {
 	}
 
 	missingInput(feature: Feature, supports?: (FaceKey | null | undefined)[] | FaceKey | null): string | undefined {
+		if (feature.kind === 'step_import') return;
 		for (const body of this.inputBodies(feature)) {
 			const blocked = this.blockedBodies.get(body);
 			if (blocked !== undefined) return `Operation #${blocked} on ${defaultBodyName(body)} is blocked.`;
@@ -600,7 +605,7 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
-		} else if ('operation' in feature && feature.operation === 'new') {
+		} else if (feature.kind === 'step_import' || ('operation' in feature && feature.operation === 'new')) {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -701,6 +706,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return keys;
 	}
 	if (feature.kind === 'primitive') return feature.support ? [feature.support] : [];
+	if (feature.kind === 'step_import') return [];
 	const keys: FaceKey[] = [];
 	for (const source of feature.kind === 'pipe' ? [] : profileSources(feature)) {
 		if (source.kind === 'face') {
@@ -1024,6 +1030,13 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			throw new Error('Invalid operation suppression state.');
 		}
 		const suppressed = !legacy && feature.suppressed === true ? true : undefined;
+		if (kind === 'step_import') {
+			const record = feature.record;
+			if (typeof record !== 'string' || !record.trim()) throw new Error('Missing imported STEP solid.');
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return { kind, id: featureId, record, name: customName, suppressed };
+		}
 		if (kind === 'union') {
 			const target = body(feature.target), source = body(feature.source);
 			if (target === source) throw new Error('Union requires two different bodies.');

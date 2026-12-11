@@ -15,6 +15,8 @@ mod remove;
 mod scale;
 mod shell;
 mod split_body;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod step_import;
 mod thread;
 mod timeline;
 
@@ -743,6 +745,14 @@ mod browser {
                 .map_err(model::at("Write display bodies"))
                 .map_err(js_error)
         }
+    }
+
+    #[wasm_bindgen]
+    pub fn import_step(contents: &str) -> Result<String, JsError> {
+        let bodies = crate::step_import::read_step(contents).map_err(js_error)?;
+        serde_json::to_string(&bodies)
+            .map_err(model::at("Write imported bodies"))
+            .map_err(js_error)
     }
 
     #[wasm_bindgen]

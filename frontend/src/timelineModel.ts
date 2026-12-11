@@ -305,7 +305,7 @@ export function resolveFeatureHoverGeometry(
 									? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [feature.id])
 									: feature.kind === 'remove'
 										? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
-										: [feature.target ?? feature.id],
+										: ['target' in feature ? feature.target ?? feature.id : feature.id],
 	);
 	for (const id of splitBodiesByFeature.get(feature.id) ?? []) tracked.add(id);
 

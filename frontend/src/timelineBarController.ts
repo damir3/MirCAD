@@ -416,7 +416,7 @@ export class TimelineBarController {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return false;
 		if (entry.kind === 'feature') {
 			const feature = this.workspace.documents.project.features.find(f => f.id === entry.id);
-			if (!feature) return false;
+			if (!feature || feature.kind === 'step_import') return false;
 			this.workspace.editFeature(feature);
 			return true;
 		}
@@ -468,17 +468,17 @@ export class TimelineBarController {
 		if (entry.kind === 'feature') {
 			const feature = this.workspace.documents.project.features.find(f => f.id === entry.id);
 			if (!feature) return;
+			if (feature.kind !== 'step_import') items.push({
+				kind: 'action',
+				id: 'edit',
+				label: 'Edit',
+				icon: mircadIcons.edit,
+				shortcut: 'Enter',
+				disabled: rolledBack,
+				title: rolledBack ? 'Roll timeline marker past this feature to edit' : undefined,
+				onSelect: () => this.editEntry(entry),
+			});
 			items.push(
-				{
-					kind: 'action',
-					id: 'edit',
-					label: 'Edit',
-					icon: mircadIcons.edit,
-					shortcut: 'Enter',
-					disabled: rolledBack,
-					title: rolledBack ? 'Roll timeline marker past this feature to edit' : undefined,
-					onSelect: () => this.editEntry(entry),
-				},
 				{
 					kind: 'action',
 					id: 'rename',

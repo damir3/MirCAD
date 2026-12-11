@@ -2,7 +2,7 @@ import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { sameFace } from './modelInputs';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { import_step, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
@@ -119,6 +119,16 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 }
 
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
+	if (data.type === 'import-step') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			send({ type: 'import-step', request, bodies: JSON.parse(import_step(data.contents)) });
+		} catch (error) {
+			send({ type: 'import-step-error', request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'clear') {
 		generation++;
 		clear();
@@ -594,7 +604,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);
 			const canReuseMeshes = !isMultiBodyEdit && !maySplit;
 			const baseBodies = previous && previous.revision === data.baseRevision && canReuseMeshes ? previous.bodies : undefined;
-			const changedId = changed && !isMultiBodyEdit ? changed.target ?? changed.id : undefined;
+			const changedId = changed && !isMultiBodyEdit
+				? ('target' in changed ? changed.target ?? changed.id : changed.id)
+				: undefined;
 			const removed = changed?.kind === 'union' ? [changed.source]
 				: changed?.kind === 'combine' && !changed.keepTools ? changed.tools : [];
 			const summaries = new Map(baseBodies?.filter(body => !removed.includes(body.id)).map(body => [body.id, body]));

@@ -14,7 +14,7 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts. St
 - **Body and face editing.** Round edges with fillets, bevel them with chamfers, pull faces, add draft, and hollow bodies with Shell. Combine bodies by joining, cutting, or intersecting them. Move, rotate, copy, or remove bodies, and use viewport handles to preview changes in supported tools.
 - **Construction and feature history.** Create reference planes, axes, and points for sketches and modeling operations. Inspect, edit, suppress, or play back sketches, construction geometry, and features in the bottom construction history timeline, roll the marker back to inspect or insert into an earlier stage, and undo or redo edits.
 - **3D workspace.** Navigate with the view cube, switch between perspective and orthographic projections, and control sketch and body visibility in the model tree. Assign materials to individual bodies and toggle the grid and ambient occlusion.
-- **Project files and STEP export.** Save sketches, parameters, the feature history, and the current view in a `.mircad` file that you can reopen and edit. Export the current bodies as named solids in a single STEP AP242 file.
+- **Project files and STEP exchange.** Use Open to load a `.step` or `.stp` file. Closed solids become editable base bodies in the timeline, with supported assembly placements preserved as separate bodies. Save to `.mircad` to keep the imported geometry, sketches, parameters, and later operations together. Export the current bodies as named solids in a single STEP AP242 file.
 
 ## Try it locally
 

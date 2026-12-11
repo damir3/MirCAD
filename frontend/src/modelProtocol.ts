@@ -903,7 +903,19 @@ export interface ExtrusionTargets {
 	targets: number[];
 }
 
+export interface StepImportStep {
+	kind: 'step_import';
+	id: number;
+	record: string;
+}
+
+export interface ImportedStepBody {
+	name: string;
+	record: string;
+}
+
 export type ModelStep =
+	| StepImportStep
 	| ExtrusionStep
 	| RevolutionStep
 	| LoftStep
@@ -1201,6 +1213,7 @@ export type PointSource = BodyPointReference | { kind: 'face'; face: FaceKey };
 export type PointSourceResult = { sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
 
 export type ModelRequest =
+	| { type: 'import-step'; request: number; contents: string }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
@@ -1240,6 +1253,8 @@ export interface EdgeToolPreviewBody {
 }
 
 export type ModelResult =
+	| { type: 'import-step'; request: number; bodies: ImportedStepBody[] }
+	| { type: 'import-step-error'; request: number; message: string }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
