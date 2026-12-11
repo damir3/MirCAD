@@ -98,10 +98,12 @@ export const VIEWPORT_STYLES = {
 		selected: {
 			surfaceColor: (t: Theme) => t.canvas.selected,
 			edgeColor: (t: Theme) => t.canvas.primary,
+			materialEmissiveIntensity: 0.22,
 		},
 		hover: {
 			surfaceColor: (t: Theme) => t.canvas.selectedHover,
 			edgeColor: (t: Theme) => t.canvas.primary,
+			materialEmissiveIntensity: 0.12,
 		},
 	},
 

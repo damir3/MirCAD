@@ -421,6 +421,7 @@ export function createViewport(
 		custom: boolean;
 		uniforms?: TriplanarUniforms;
 		threadNormals?: ReturnType<typeof attachThreadNormals>;
+		highlights: Map<MeshPhysicalMaterial, MeshPhysicalMaterial>;
 	}>();
 	const triplanarTextures = new TriplanarTextureManager(renderer.capabilities.getMaxAnisotropy(), () => {
 		for (const [id, entry] of bodyMaterials) {
@@ -467,7 +468,11 @@ export function createViewport(
 			const base = wantsTexture
 				? triplanarTextures.createMaterial()
 				: { material: material.clone() };
-			entry = { ...base, custom: Boolean(spec), ...(hasThreads ? { threadNormals: attachThreadNormals(base.material) } : {}) };
+			const highlights = new Map<MeshPhysicalMaterial, MeshPhysicalMaterial>();
+			base.material.addEventListener('dispose', () => {
+				for (const variant of highlights.values()) variant.dispose();
+			});
+			entry = { ...base, custom: Boolean(spec), highlights, ...(hasThreads ? { threadNormals: attachThreadNormals(base.material) } : {}) };
 			entry.material.clippingPlanes = activeClipPlanes.length ? activeClipPlanes : null;
 			bodyMaterials.set(id, entry);
 		}
@@ -482,6 +487,25 @@ export function createViewport(
 			const bounds = geometry?.boundingBox;
 			const diagonal = bounds ? bounds.min.distanceTo(bounds.max) : 1;
 			entry.threadNormals(guides, Math.max(diagonal * 0.001, 0.001));
+		}
+		if (spec && (highlight === selectedMaterial || highlight === bodyHoverMaterial)) {
+			let variant = entry.highlights.get(highlight);
+			if (!variant) {
+				variant = entry.material.clone();
+				// Material clones need the shader hooks to share texture and thread uniforms.
+				variant.onBeforeCompile = entry.material.onBeforeCompile;
+				variant.customProgramCacheKey = entry.material.customProgramCacheKey;
+				variant.clippingPlanes = entry.material.clippingPlanes;
+				entry.highlights.set(highlight, variant);
+			}
+			applyBodyMaterialSpec(variant, spec);
+			variant.emissive.copy(highlight.color);
+			variant.emissiveIntensity = highlight === selectedMaterial
+				? VIEWPORT_STYLES.body.selected.materialEmissiveIntensity
+				: VIEWPORT_STYLES.body.hover.materialEmissiveIntensity;
+			return variant;
+		}
+		if (entry.threadNormals) {
 			if (highlight) entry.material.color.copy(highlight.color);
 			return entry.material;
 		}
@@ -3030,7 +3054,9 @@ export function createViewport(
 			primitivePreviewMaterial,
 			primitivePreviewEdgeMaterial,
 		];
-		for (const entry of bodyMaterials.values()) targets.push(entry.material);
+		for (const entry of bodyMaterials.values()) {
+			targets.push(entry.material, ...entry.highlights.values());
+		}
 		for (const target of targets) target.clippingPlanes = planes;
 	}
 
@@ -3786,7 +3812,10 @@ export function createViewport(
 			const held = heldPreviews.has('moveBody') && !isTransformPreviewMode();
 			for (const clone of moveBodyPreview.clones) {
 				const cloneHovered = isTransformBodyMode() && hovered?.body === clone.id && (hoveredMovePreview || !moveBodyPreview.createCopy);
-				clone.surface.material = held ? surfaceMaterialFor(clone.id) : cloneHovered ? bodyHoverMaterial : selectedMaterial;
+				const highlight = cloneHovered ? bodyHoverMaterial : selectedMaterial;
+				clone.surface.material = held || bodyMaterialSpecs[clone.id]
+					? surfaceMaterialFor(clone.id, held ? undefined : highlight)
+					: highlight;
 				clone.edges.material = held ? edgeMaterial : cloneHovered ? bodyHoverEdges : selectedBodyEdges;
 			}
 		}
