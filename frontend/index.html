@@ -134,6 +134,8 @@
           <section class="toolbar-section">
             <h2 class="toolbar-title">Analysis</h2>
             <div class="toolbar-grid">
+              <button id="measure-tool" class="tool-btn" type="button" data-icon="measure"
+                title="Measure (I)" aria-label="Measure" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
               <button id="section-tool" class="tool-btn" type="button" data-icon="section"
                 title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
             </div>
@@ -220,6 +222,52 @@
               <button id="construction-rename" class="btn-header" type="button">Rename</button>
               <button id="construction-delete" class="btn-header" type="button">Delete</button>
             </div>
+            <section id="measure-settings" class="inspector-card" aria-labelledby="measure-title" hidden>
+              <h2 id="measure-title" class="inspector-card-title">
+                <span class="mircad-icon" data-icon="measure"></span>Measure
+              </h2>
+              <label class="inspector-param-row" for="measure-filter">
+                <span class="inspector-param-label">Selection Filter</span>
+                <select id="measure-filter" class="mircad-field">
+                  <option value="auto">Auto</option>
+                  <option value="vertex">Vertex</option>
+                  <option value="edge">Edge</option>
+                  <option value="face">Face</option>
+                  <option value="body">Body</option>
+                </select>
+              </label>
+              <div class="mircad-measure-selection">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Selection 1</span>
+                  <span class="mircad-profile-picker">
+                    <button id="measure-pick-0" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="true">Select</button>
+                    <button id="measure-clear-0" class="mircad-clear-btn" type="button" title="Clear Selection 1" aria-label="Clear Selection 1" hidden>&times;</button>
+                  </span>
+                </div>
+                <div id="measure-item-0" class="mircad-measure-values"></div>
+              </div>
+              <div class="mircad-measure-selection">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Selection 2</span>
+                  <span class="mircad-profile-picker">
+                    <button id="measure-pick-1" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="false">Select</button>
+                    <button id="measure-clear-1" class="mircad-clear-btn" type="button" title="Clear Selection 2" aria-label="Clear Selection 2" hidden>&times;</button>
+                  </span>
+                </div>
+                <div id="measure-item-1" class="mircad-measure-values"></div>
+              </div>
+              <div id="measure-results" class="mircad-measure-values mircad-measure-results" aria-label="Results" hidden></div>
+              <label id="measure-xyz-row" class="inspector-param-row" for="measure-xyz" hidden>
+                <span class="inspector-param-label">XYZ Delta</span>
+                <input id="measure-xyz" type="checkbox">
+              </label>
+              <p id="measure-status" class="mircad-hint" role="status"></p>
+              <p id="measure-copy-status" class="mircad-hint" role="status"></p>
+              <div class="mircad-inspector-actions">
+                <button id="measure-close" class="btn-header primary" type="button">Close</button>
+                <button id="measure-clear" class="btn-header" type="button" disabled>Clear</button>
+              </div>
+            </section>
             <form id="section-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">
                 <span class="mircad-icon" data-icon="section"></span>

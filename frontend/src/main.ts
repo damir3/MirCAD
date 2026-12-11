@@ -22,6 +22,7 @@ import { PrimitiveController } from './primitiveController';
 import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
 import { SectionController } from './sectionController';
+import { MeasureController } from './measureController';
 import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
 import { EdgeToolController } from './edgeToolController';
@@ -478,6 +479,7 @@ const workspace: WorkspaceBindings = {
 	get moveToolController() { return moveToolController; },
 	get scaleToolController() { return scaleToolController; },
 	get sections() { return sections; },
+	get measurements() { return measurements; },
 	get newId() { return newId; },
 	get newSketch() { return newSketch; },
 	get newSketchSettings() { return newSketchSettings; },
@@ -624,6 +626,7 @@ const primitives: PrimitiveController = new PrimitiveController(workspace);
 const sweeping: SweepController = new SweepController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
 const sections: SectionController = new SectionController(workspace);
+const measurements = new MeasureController(workspace);
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
 const featureValueControls = createFeatureValueControls(
@@ -720,6 +723,7 @@ try {
 		target => splitBodyToolController.pickTool(target),
 		target => void holeToolController.pick(target),
 		(pick, point, addOnly) => threadToolController.pick(pick, point, addOnly),
+		target => measurements.pick(target),
 	);
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -920,11 +924,12 @@ bindWorkspaceKeyboard({
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool],
-		['KeyH', holeToolController.toolButton],
+		['KeyH', holeToolController.toolButton], ['KeyI', measurements.toolButton],
 	]),
 	escapeBeforeEditing: {
 		construct: () => construction.cancelConstruction(),
 		section: () => sections.cancelSection(),
+		measure: () => measurements.close(),
 		primitive: () => primitives.cancelPrimitive(),
 		combine: () => combine.cancel(),
 	},

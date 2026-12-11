@@ -2416,3 +2416,82 @@
 .mircad-path-pattern-gizmo .mircad-path-gizmo-start-dot {
   pointer-events: none;
 }
+
+#model-shell .mircad-measure-selection {
+  display: grid;
+  gap: 2px;
+}
+
+.mircad-measure-selection .mircad-pick-btn[aria-pressed="true"] {
+  outline: 1px solid var(--cad-blue);
+  outline-offset: -1px;
+}
+
+.mircad-measure-selection .mircad-profile-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mircad-measure-values:empty,
+#measure-status:empty,
+#measure-copy-status:empty {
+  display: none;
+}
+
+.mircad-measure-results {
+  border-top: 1px solid var(--border, var(--text-muted));
+  padding-top: 4px;
+}
+
+.mircad-measure-value {
+  justify-self: stretch;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  cursor: pointer;
+}
+
+.mircad-measure-value:hover,
+.mircad-measure-value[aria-pressed="true"] {
+  border-color: var(--cad-blue);
+  background: var(--cad-blue-soft);
+}
+
+.mircad-measure-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  --canvas-primary: var(--gizmo-accent, var(--cad-blue));
+  --canvas-ext-line-dim: color-mix(in srgb, var(--canvas-primary) 70%, transparent);
+}
+
+.mircad-measure-overlay .dimension-label {
+  pointer-events: none !important;
+}
+
+.mircad-measure-point {
+  stroke: var(--canvas-primary);
+  stroke-width: 1.5;
+  fill: var(--bg-surface, #242424);
+}
+
+.mircad-measure-point.is-hovered {
+  fill: var(--canvas-primary);
+}
+
+.mircad-measure-overlay text {
+  stroke: var(--bg-surface, #242424);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}

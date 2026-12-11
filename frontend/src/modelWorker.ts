@@ -5,6 +5,7 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
+import type { MeasureReport } from './measureProtocol';
 import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -121,6 +122,24 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'clear') {
 		generation++;
 		clear();
+		return;
+	}
+	if (data.type === 'measure') {
+		let empty: Model | undefined;
+		try {
+			await (initialization ??= init());
+			const part = current?.revision === data.revision ? current.part : undefined;
+			if (!part && data.picks.some(pick => pick.kind !== 'point')) {
+				throw new Error('The current model is unavailable for measurement.');
+			}
+			const model = part ?? (empty = rebuild_part('[]'));
+			const report = JSON.parse(model.measure(JSON.stringify(data.picks))) as MeasureReport;
+			send({ type: 'measure', request: data.request, report });
+		} catch (error) {
+			send({ type: 'measure-error', request: data.request, message: error instanceof Error ? error.message : String(error) });
+		} finally {
+			empty?.free();
+		}
 		return;
 	}
 	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source') {

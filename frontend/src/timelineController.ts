@@ -181,11 +181,12 @@ export class TimelineController {
 			: clamped <= 0
 				? null
 				: list[clamped - 1].id;
-		if (nextAfterId === this.timelineMarkerAfterId && this.workspace.tool === 'select' && !this.workspace.currentUnion) return;
+		const inspecting = this.workspace.tool === 'select' || this.workspace.tool === 'measure';
+		if (nextAfterId === this.timelineMarkerAfterId && inspecting && !this.workspace.currentUnion) return;
 		const previousFeatureCount = this.timelineActiveCount();
 		const wasRolledBackForEdit = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
 		this.timelineMarkerAfterId = nextAfterId;
-		if (this.workspace.tool !== 'select' || this.workspace.currentUnion) {
+		if (!inspecting || this.workspace.currentUnion) {
 			this.workspace.profiles.profileRequestSeq++;
 			this.workspace.tool = 'select';
 			this.workspace.currentUnion = undefined;

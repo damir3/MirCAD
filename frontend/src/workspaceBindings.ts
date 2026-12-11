@@ -12,6 +12,7 @@ import type { PrimitiveController, PrimitiveDraft } from './primitiveController'
 import type { SweepController } from './sweepController';
 import type { ConstructionController } from './constructionController';
 import type { SectionController } from './sectionController';
+import type { MeasureController } from './measureController';
 import type { BodyMaterialController } from './bodyMaterialController';
 import type { EdgeToolController } from './edgeToolController';
 import type { RemoveController } from './removeController';
@@ -107,6 +108,7 @@ export interface WorkspaceBindings {
 	readonly moveToolController: MoveController;
 	readonly scaleToolController: ScaleController;
 	readonly sections: SectionController;
+	readonly measurements: MeasureController;
 	readonly newId: () => number;
 	readonly newSketch: HTMLButtonElement;
 	readonly newSketchSettings: HTMLElement;
@@ -197,7 +199,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

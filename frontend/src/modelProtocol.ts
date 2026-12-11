@@ -1,6 +1,7 @@
 import type { BodyPointReference, SurfacePoint } from './construction';
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
+import type { MeasurePick, MeasureReport } from './measureProtocol';
 import type { Coordinates, FaceKey, NamedCircle, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
@@ -1200,6 +1201,7 @@ export type PointSource = BodyPointReference | { kind: 'face'; face: FaceKey };
 export type PointSourceResult = { sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
 
 export type ModelRequest =
+	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
@@ -1238,6 +1240,8 @@ export interface EdgeToolPreviewBody {
 }
 
 export type ModelResult =
+	| { type: 'measure'; request: number; report: MeasureReport }
+	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }
 	| { type: 'projection'; request: number; projection: FaceProjection }

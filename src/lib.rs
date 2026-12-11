@@ -2,6 +2,8 @@ mod chamfer;
 mod draft;
 mod fillet;
 mod hole;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod measure;
 mod mirror;
 mod model;
 mod move_copy;
@@ -280,6 +282,16 @@ mod browser {
             let info = self.part()?.thread_face(pick.body, &pick.face).map_err(js_error)?;
             serde_json::to_string(&info)
                 .map_err(model::at("Write Thread face"))
+                .map_err(js_error)
+        }
+
+        pub fn measure(&self, picks: &str) -> Result<String, JsError> {
+            let picks: Vec<crate::measure::Pick> = serde_json::from_str(picks)
+                .map_err(model::at("Read Measure selection"))
+                .map_err(js_error)?;
+            let report = crate::measure::measure(self.part.as_ref(), &picks).map_err(js_error)?;
+            serde_json::to_string(&report)
+                .map_err(model::at("Write measurement"))
                 .map_err(js_error)
         }
 

@@ -7,7 +7,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
 	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'inspector'
-	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
+	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
@@ -45,6 +45,7 @@ export class WorkspaceRefreshController {
 		if (this.workspace.sections.selectedSectionId !== undefined && !this.workspace.sections.sectionEntry(this.workspace.sections.selectedSectionId)) this.workspace.sections.selectedSectionId = undefined;
 		const constructing = this.workspace.tool === 'construct';
 		const sectioning = this.workspace.tool === 'section';
+		const measuring = this.workspace.tool === 'measure' && this.workspace.sketchSession.phase === 'model';
 		const combining = this.workspace.tool === 'combine';
 		const splitting = this.workspace.tool === 'splitBody';
 		const drilling = this.workspace.tool === 'hole';
@@ -117,6 +118,9 @@ export class WorkspaceRefreshController {
 					available: available && (threading || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
 					available: available && Boolean(this.workspace.view) },
+				{ button: this.workspace.measurements.toolButton, panel: this.workspace.measurements.panel, active: measuring,
+					available: available && Boolean(this.workspace.view) && this.workspace.sketchSession.phase === 'model',
+					showPanel: measuring && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
 				...this.workspace.primitives.primitiveTools.map(({ control, isActive }) => ({
@@ -198,6 +202,7 @@ export class WorkspaceRefreshController {
 		this.workspace.construction.refreshConstruction();
 		this.workspace.sections.syncForm();
 		this.workspace.sections.refreshSections();
+		this.workspace.measurements.refresh();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
 		this.workspace.timelineBar.update(rebuildFeatures);
 		this.syncFeatureRollback();
@@ -214,6 +219,7 @@ export class WorkspaceRefreshController {
 			case 'primitive': return 'select';
 			case 'construct': return 'construction';
 			case 'section': return this.workspace.sections.sectionDraft?.pickingPlane ? 'sectionPlane' : 'section';
+			case 'measure': return 'measure';
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';

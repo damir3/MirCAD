@@ -39,6 +39,7 @@ import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
 import scale from './assets/icons/scale.svg?raw';
 import section from './assets/icons/section.svg?raw';
+import measure from './assets/icons/measure.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
@@ -96,6 +97,7 @@ export const mircadIcons = {
 	move,
 	scale,
 	section,
+	measure,
 	remove,
 	shell,
 	save,

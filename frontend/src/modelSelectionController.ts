@@ -8,13 +8,13 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
-	| 'circularPatternToolController' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
+	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'scaleToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
 	currentId: number | undefined;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' = 'select';
+	tool: WorkspaceBindings['tool'] = 'select';
 	sceneSelection: readonly BodyPick[] = [];
 	readonly primaryScenePick = () => this.sceneSelection.at(-1);
 	selectedRegions: SketchRegionSelection | undefined;
@@ -54,6 +54,16 @@ export class ModelSelectionController {
 			&& (target.kind === 'construction' || target.kind === 'sketch')
 			&& this.workspace.timeline.isItemRolledBackByMarker(target.id)) {
 			return;
+		}
+		if (this.tool === 'measure') {
+			if (target.kind === 'body') {
+				this.workspace.measurements.pick({ kind: 'body', body: target.id });
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.measurements.pickConstruction(target.id);
+				return;
+			}
 		}
 		if (this.tool === 'section' && this.workspace.sections.sectionDraft?.pickingPlane && target.kind === 'construction') {
 			this.workspace.sections.pickPlane({ kind: 'construction', id: target.id });

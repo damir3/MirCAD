@@ -1,0 +1,72 @@
+import type { EdgePick, FacePick, Point3 } from './modelProtocol';
+
+export type MeasurePick =
+	| ({ kind: 'vertex'; end: boolean } & EdgePick)
+	| ({ kind: 'edge' } & EdgePick)
+	| ({ kind: 'face' } & FacePick)
+	| { kind: 'point'; point: Point3 }
+	| { kind: 'body'; body: number };
+
+export type MeasureTarget = Exclude<MeasurePick, { kind: 'point' }> | { kind: 'construction'; id: number };
+export type MeasureFilter = 'auto' | 'vertex' | 'edge' | 'face' | 'body';
+
+export interface MeasureItem {
+	position: Point3 | null;
+	length: number | null;
+	area: number | null;
+	outerPerimeter: MeasurePerimeter | null;
+	innerPerimeters: MeasurePerimeter[];
+	radius: number | null;
+	arcAngle: MeasureAngle | null;
+	volume: number | null;
+	anchor: Point3 | null;
+	span: [Point3, Point3] | null;
+	radial: [Point3, Point3] | null;
+}
+
+export interface MeasurePerimeter {
+	length: number;
+	anchor: Point3 | null;
+}
+
+export interface MeasureDistance {
+	value: number;
+	from: Point3;
+	to: Point3;
+}
+
+export interface MeasureAngle {
+	value: number;
+	origin: Point3;
+	directions: [Point3, Point3];
+	middle: Point3 | null;
+}
+
+export interface MeasureReport {
+	items: MeasureItem[];
+	minimum: MeasureDistance | null;
+	centerDistance: MeasureDistance | null;
+	centerKind: 'centers' | 'axes' | 'axisCenter' | null;
+	angle: MeasureAngle | null;
+}
+
+export interface MeasureAnnotation {
+	label: string;
+	point?: Point3;
+	line?: readonly [Point3, Point3];
+	direct?: boolean;
+	angle?: MeasureAngle;
+	axes?: readonly [Point3, Point3];
+}
+
+const dimensions = new Intl.NumberFormat('en', { maximumFractionDigits: 3, useGrouping: false });
+const angles = new Intl.NumberFormat('en', { maximumFractionDigits: 2, useGrouping: false });
+
+export type MeasureUnit = 'mm' | 'cm²' | 'cm³' | '°';
+
+export function measureValue(value: number, unit: MeasureUnit = 'mm'): string {
+	const angular = unit === '°';
+	const rounded = Math.abs(value) < (angular ? 0.005 : 0.0005) ? 0 : value;
+	const label = (angular ? angles : dimensions).format(rounded);
+	return unit === '°' ? label + unit : label + ' ' + unit;
+}
