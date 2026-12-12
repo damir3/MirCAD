@@ -4,6 +4,9 @@ import type { SketchSnapshot } from './model/history';
 import { SketchDocument, FIXED_REFERENCE_PREFIX, isFixedReferenceId } from './model/sketch';
 import { SketchArc, SketchCircle, SketchLine, SketchPoint, SketchSpline, type ISketchPrimitive } from './model/types';
 import type { SnapReferences } from './canvas/snapping';
+import { RadiusConstraint } from './solver/constraints/radius';
+import { ArcEndpointsConstraint } from './solver/constraints/arcEndpoints';
+import { createControlSplineHandleLines } from './model/splineOperations';
 import type { Coordinates, FaceKey, PointLink, ProjectedEdge, ProjectedLine } from './mircad-protocol';
 
 const sameFace = (a: FaceKey, b: FaceKey) => a.feature === b.feature && a.role === b.role;
@@ -189,4 +192,140 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 		edgeCurves.set(edge.key, ids);
 	}
 	return { vertices, curves, edgeCurves, primitives };
+}
+
+/** Copies the projected edges into the sketch as its own fixed geometry, joined where their ends meet.
+ * The primitives go straight into the sketch's maps and are solved once: adding them one by one solves after each. */
+export function copyProjection(sketch: SketchDocument, edges: readonly ProjectedEdge[]): number {
+	const points = new Map<string, string>();
+	const add = ({ x, y }: Vec2) => {
+		const id = sketch.nextId('Point');
+		sketch.points.set(id, new SketchPoint({ id, x, y, fixed: true }));
+		return id;
+	};
+	const point = (p: Vec2) => {
+		const key = `${Math.round(p.x * 1e7)},${Math.round(p.y * 1e7)}`;
+		let id = points.get(key);
+		if (!id) points.set(key, id = add(p));
+		return id;
+	};
+	const spline = (pointIds: string[], knots?: number[]) => {
+		const id = sketch.nextId('Spline');
+		const tangentLineIds = createControlSplineHandleLines(sketch, id, pointIds);
+		sketch.splines.set(id, new SketchSpline({ id, splineType: 'control', pointIds, tangentLineIds, knots, isClosed: false, isConstruction: false }));
+	};
+	let count = 0;
+	for (const edge of edges) {
+		// An edge of cubics joined with matching tangents is one B-spline: copy it whole, with its own
+		// control points and knots, instead of as a spline for each span.
+		const bspline = edge.segments.length > 1 && edge.segments.every(segment => segment.type === 'cubic')
+			? joinCubics(edge.segments as Extract<ProjectedEdge['segments'][number], { type: 'cubic' }>[]) : undefined;
+		if (bspline) {
+			const last = bspline.points.length - 1;
+			spline(bspline.points.map((p, i) => i === 0 || i === last ? point(p) : add(p)), bspline.knots);
+			count++;
+			continue;
+		}
+		const curves = projectionCurves([edge], []);
+		count += curves.length;
+		for (const curve of curves) {
+			switch (curve.type) {
+				case 'segment': {
+					const id = sketch.nextId('Line');
+					sketch.lines.set(id, new SketchLine({ id, p1Id: point(curve.p1), p2Id: point(curve.p2), lineType: 'solid' }));
+					break;
+				}
+				case 'circle': {
+					const id = sketch.nextId('Circle');
+					sketch.circles.set(id, new SketchCircle({ id, centerId: add(curve.center), radius: curve.radius, lineType: 'solid' }));
+					const radius = new RadiusConstraint(sketch.nextId('c_rad'), id, curve.radius, 1.0, undefined, 'diameter');
+					sketch.constraints.set(radius.id, radius);
+					break;
+				}
+				case 'arc': {
+					const id = sketch.nextId('Arc');
+					const centerId = add(curve.center), startPointId = point(curve.start), endPointId = point(curve.end);
+					sketch.arcs.set(id, new SketchArc({ id, centerId, startPointId, endPointId,
+						radius: curve.radius, clockwise: curve.clockwise, lineType: 'solid' }));
+					const ends = new ArcEndpointsConstraint(sketch.nextId('c_arcept'), id, centerId, startPointId, endPointId);
+					sketch.constraints.set(ends.id, ends);
+					break;
+				}
+				case 'spline': {
+					const last = curve.points.length - 1;
+					spline(curve.points.map((p, i) => i === 0 || i === last ? point(p) : add(p)));
+					break;
+				}
+			}
+		}
+	}
+	sketch.rebuildParamManager();
+	sketch.solve();
+	sketch.notify();
+	return count;
+}
+
+type Cubic = { p0: Coordinates; p1: Coordinates; p2: Coordinates; p3: Coordinates };
+type P = readonly [number, number];
+const minus = (a: P, b: P): P => [a[0] - b[0], a[1] - b[1]];
+const plus = (a: P, b: P): P => [a[0] + b[0], a[1] + b[1]];
+const times = (a: P, k: number): P => [a[0] * k, a[1] * k];
+const size = (a: P) => Math.hypot(a[0], a[1]);
+
+/** The clamped cubic B-spline whose Bézier spans are `cubics`, when they join with continuous
+ * curvature (as the spans of one B-spline do); otherwise undefined. */
+export function joinCubics(cubics: readonly Cubic[]): { points: Vec2[]; knots: number[] } | undefined {
+	const n = cubics.length;
+	// Span lengths in the knots, from the tangent lengths at each joint (C1).
+	const h = [1];
+	for (let i = 1; i < n; i++) {
+		const before = size(minus(cubics[i - 1].p3, cubics[i - 1].p2));
+		const after = size(minus(cubics[i].p1, cubics[i].p0));
+		if (before < 1e-12 || after < 1e-12) return undefined;
+		h.push(h[i - 1] * after / before);
+	}
+	// A span's inner Bézier points split the line between its two middle de Boor points as h[i-1] : h[i] : h[i+1].
+	const points: P[] = [cubics[0].p0, cubics[0].p1];
+	for (let i = 0; i < n; i++) {
+		const hb = h[i - 1] ?? 0, ha = h[i + 1] ?? 0, total = hb + h[i] + ha;
+		const line = times(minus(cubics[i].p2, cubics[i].p1), total / h[i]);
+		const start = minus(cubics[i].p1, times(line, hb / total));
+		if (i > 0 && size(minus(start, points[points.length - 1])) > 1e-7) return undefined;
+		if (i === 0) points[1] = start;
+		points.push(plus(start, line));
+	}
+	points[points.length - 1] = cubics[n - 1].p2;
+	points.push(cubics[n - 1].p3);
+	const sum = h.reduce((a, b) => a + b, 0);
+	const knots = [0, 0, 0, 0];
+	let at = 0;
+	for (let i = 0; i < n - 1; i++) knots.push(at += h[i] / sum);
+	knots.push(1, 1, 1, 1);
+	// Check every span against its cubic, the joints included, which the construction above does not use.
+	for (let i = 0; i < n; i++) {
+		const span = bezierOf(points, knots, i);
+		const { p0, p1, p2, p3 } = cubics[i];
+		if ([p0, p1, p2, p3].some((p, k) => size(minus(span[k], p)) > 1e-7)) return undefined;
+	}
+	return { points: points.map(([x, y]) => new Vec2(x, y)), knots };
+}
+
+/** Span `i` of a clamped cubic B-spline as a Bézier, by blossoming. */
+function bezierOf(points: readonly P[], knots: readonly number[], i: number): P[] {
+	const a = knots[i + 3], b = knots[i + 4];
+	const blossom = (u: number[]): P => {
+		let d = points.slice(i, i + 4);
+		for (let r = 1; r <= 3; r++) {
+			const next: P[] = [];
+			for (let j = 0; j < 4 - r; j++) {
+				const k = i + j + r;
+				const lo = knots[k], hi = knots[k + 4 - r];
+				const t = hi - lo < 1e-15 ? 0 : (u[r - 1] - lo) / (hi - lo);
+				next.push(plus(times(d[j], 1 - t), times(d[j + 1], t)));
+			}
+			d = next;
+		}
+		return d[0];
+	};
+	return [blossom([a, a, a]), blossom([a, a, b]), blossom([a, b, b]), blossom([b, b, b])];
 }

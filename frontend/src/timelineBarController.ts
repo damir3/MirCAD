@@ -18,7 +18,7 @@ import { createTimelineMarker, positionTimelineMarker } from './timelineMarkerVi
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'applyRename' | 'beginNewSketch' | 'bodyName' | 'chooseSketch' | 'circularPatternToolController'
+	| 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyName' | 'chooseSketch' | 'circularPatternToolController'
 	| 'confirmDialog' | 'construction' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'editFeature' | 'editingFeatureId' | 'extrusion' | 'featureIndexById' | 'featureName'
 	| 'finishInlineRename' | 'holeToolController' | 'threadToolController' | 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack'
@@ -495,6 +495,24 @@ export class TimelineBarController {
 					onSelect: () => this.workspace.toggleFeatureSuppression(feature),
 				},
 			);
+			if (feature.kind === 'primitive' && feature.shape.type === 'gear') items.push({
+				kind: 'action',
+				id: 'sketch-on-gear',
+				label: 'Sketch on Gear Face',
+				icon: mircadIcons.new,
+				disabled: rolledBack || feature.suppressed,
+				title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch on the gear\'s start face, with its outline projected',
+				onSelect: () => this.workspace.sketchOnFace({ feature: feature.id, role: 'start' }),
+			});
+			items.push({
+				kind: 'action',
+				id: 'copy-gear-profile',
+				label: 'Copy Gear Profile to Sketch',
+				icon: mircadIcons.new,
+				disabled: rolledBack || feature.suppressed,
+				title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+				onSelect: () => this.workspace.sketchOnFace({ feature: feature.id, role: 'start' }, true),
+			});
 		} else if (entry.kind === 'sketch') {
 			const sketch = this.workspace.documents.project.sketches.find(s => s.id === entry.id);
 			if (!sketch) return;

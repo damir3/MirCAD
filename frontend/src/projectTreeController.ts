@@ -9,7 +9,7 @@ import { button, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'bodyMaterials' | 'bodyName'
+	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyMaterials' | 'bodyName'
 	| 'chooseSketch' | 'combine' | 'confirmDialog' | 'construction' | 'currentId' | 'deleteProjectItems' | 'documents'
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
@@ -523,6 +523,28 @@ export class ProjectTreeController {
 				},
 			);
 		} else {
+			const gear = target.kind === 'feature' ? this.workspace.documents.project.features.find(feature => feature.id === target.id) : undefined;
+			if (gear?.kind === 'primitive' && gear.shape.type === 'gear') {
+				const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(gear.id);
+				items.push({
+					kind: 'action',
+					id: 'sketch-on-gear',
+					label: 'Sketch on Gear Face',
+					icon: mircadIcons.new,
+					disabled: rolledBack || gear.suppressed,
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch on the gear\'s start face, with its outline projected',
+					onSelect: () => this.workspace.sketchOnFace({ feature: gear.id, role: 'start' }),
+				});
+				items.push({
+					kind: 'action',
+					id: 'copy-gear-profile',
+					label: 'Copy Gear Profile to Sketch',
+					icon: mircadIcons.new,
+					disabled: rolledBack || gear.suppressed,
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+					onSelect: () => this.workspace.sketchOnFace({ feature: gear.id, role: 'start' }, true),
+				});
+			}
 			items.push(
 				{
 					kind: 'action',

@@ -1,5 +1,5 @@
 import './mircad-header.css';
-import { projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
+import { copyProjection, projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
 import type { SketcherApp } from './app';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
@@ -470,9 +470,18 @@ export function connectMirCAD({
 				clearTimeout(timer);
 				timer = 0;
 				boundary = request.supported ? request.edges : [];
+				if (request.copy && boundary.length) {
+					restoring = true;
+					try {
+						copyProjection(sketch, boundary);
+						sketch.clearHistory();
+					} finally {
+						restoring = false;
+					}
+				}
 				setTypes(request.constructionEdges);
 				if (boundary.length) scheduleFit();
-				publish(false, edited);
+				publish(false, edited || Boolean(request.copy && boundary.length));
 				if (request.error) send({ type: 'sketcher:error', message: request.error });
 			}
 			return;

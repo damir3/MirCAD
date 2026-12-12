@@ -51,6 +51,7 @@ export interface WorkspaceBindings {
 	readonly addSketchProfiles: (sketchId: number, selection: SketchRegionSelection) => boolean;
 	readonly applyRename: (target: ProjectItem, rawName: string) => void;
 	readonly beginNewSketch: (sketch?: SketchFeature) => void;
+	readonly sketchOnFace: (key: FaceKey, copy?: boolean) => void;
 	readonly bodyMaterials: BodyMaterialController;
 	readonly bodyName: (id: number) => string;
 	readonly defaultBodyName: (id: number) => string;

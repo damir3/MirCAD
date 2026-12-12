@@ -120,7 +120,7 @@ export type EditorRequest =
 	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }
 	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number>; reattach?: true }
-	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string }
+	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string; copy?: true }
 	| { type: 'mircad:fit'; session?: number; request?: number }
 	| { type: 'mircad:name'; name: string }
 	| { type: 'mircad:grid'; visible: boolean }

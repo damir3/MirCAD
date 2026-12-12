@@ -104,6 +104,9 @@ export class SketchSession {
 		if (this.loadedId === id) this.editor.send({ type: 'mircad:name', name });
 	}
 
+	/** New sketches whose projected edges are copied into them as their own geometry when first shown. */
+	readonly pendingCopies = new Set<number>();
+
 	beginNewEdit(id: number): void {
 		this.edit = { id, before: this.workspace.checkpoint(), changed: true };
 	}
@@ -302,7 +305,9 @@ export class SketchSession {
 			failure = error instanceof Error ? error.message : String(error);
 		}
 		if (selected()) {
-			this.editor.send({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure });
+			const copy = this.pendingCopies.delete(sketch.id) && edges.length > 0;
+			if (copy) sketch.constructionEdges = edges.map(edge => edge.key);
+			this.editor.send({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure, ...(copy ? { copy: true as const } : {}) });
 			this.requestEntryFit(session, sketch.id);
 		}
 	}

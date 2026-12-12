@@ -88,8 +88,24 @@ export class SketchCommands {
 		}
 	}
 
-	private addSketch(support: FaceKey | null, plane?: ProfilePlane): void {
+	/** Starts a sketch on a feature's named face, e.g. a gear's start face, whose edges project into it;
+	 * with `copy`, the edges are copied into the sketch as its own fixed geometry and their projections made construction. */
+	sketchOnFace(key: FaceKey, copy = false): void {
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model') return;
+		if (this.workspace.timeline.isItemRolledBackByMarker(key.feature)) {
+			this.workspace.show('Roll the timeline marker past this feature to sketch on it.');
+			return;
+		}
+		this.workspace.timeline.stopPlayback();
+		this.addSketch(key, copy);
+	}
+
+	private addSketch(support: FaceKey | null, plane?: ProfilePlane): void;
+	private addSketch(support: FaceKey, copy: boolean): void;
+	private addSketch(support: FaceKey | null, placement?: ProfilePlane | boolean): void {
+		const plane = typeof placement === 'object' ? placement : undefined;
 		const id = this.workspace.newId();
+		if (placement === true) this.workspace.sketchSession.pendingCopies.add(id);
 		this.workspace.sketchSession.beginNewEdit(id);
 		const sketch: SketchFeature = {
 			id, name: `Sketch ${this.workspace.documents.project.sketches.length + 1}`, support, plane,

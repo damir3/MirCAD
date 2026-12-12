@@ -436,6 +436,7 @@ const workspace: WorkspaceBindings = {
 	addSketchProfiles: (...args) => profiles.addSketchProfiles(...args),
 	applyRename: (...args) => projectCommands.applyRename(...args),
 	beginNewSketch: (...args) => sketchCommands.beginNewSketch(...args),
+	sketchOnFace: (...args) => sketchCommands.sketchOnFace(...args),
 	get bodyMaterials() { return bodyMaterials; },
 	get bodyName() { return bodyName; },
 	get defaultBodyName() { return defaultBodyNameFor; },
