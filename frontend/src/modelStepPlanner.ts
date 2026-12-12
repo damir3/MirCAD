@@ -1,5 +1,6 @@
 import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
 import { resolveSketchPoint } from './constructionSnap';
+import { sameModelStep } from './modelStepEncoding';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
@@ -64,8 +65,7 @@ export async function prepareModelSteps(
 	const acceptFeature = async (feature: Feature, split = false): Promise<void> => {
 		const index = steps.length - 1;
 		const checkGeometry = validateGeometry || feature.kind === 'hole' || feature.kind === 'thread';
-		const reusable = !split && index === validatedPrefix
-			&& JSON.stringify(steps[index]) === JSON.stringify(reusableSteps[index]);
+		const reusable = !split && index === validatedPrefix && sameModelStep(steps[index], reusableSteps[index]);
 		if (reusable) validatedPrefix++;
 		if (split || (checkGeometry && !reusable)) {
 			if (!resolvingSplitBodies) {

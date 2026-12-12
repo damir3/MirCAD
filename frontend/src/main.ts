@@ -197,7 +197,8 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		sketchCommands.beginNewSketch();
 	},
 	show,
-}, nextRequest, request => sketchEditor.send(request), contents => modelWorker.importStep(contents));
+}, nextRequest, request => sketchEditor.send(request), contents => modelWorker.importStep(contents),
+	records => modelWorker.encodeImportRecords(records));
 const history = documents.history;
 const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	modelWorker,

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { Vector3 } from 'three';
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import initModel, { import_step, rebuild_part } from '../web/pkg/mircad_kernel.js';
+import initModel, { encode_import_record, import_step, import_step_native, rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
@@ -32,7 +32,8 @@ import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
 import { export3mf, exportStl } from '../frontend/src/printExport.ts';
 import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
-import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ImportedStepBody, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
+import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
+import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { sameFace } from '../frontend/src/modelInputs';
@@ -59,15 +60,26 @@ async function ensureKernels(): Promise<void> {
 test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async () => {
 	await ensureKernels();
 	assert.throws(() => import_step('invalid'), /Read STEP/);
+	assert.throws(() => import_step_native('invalid'), /Read STEP/);
 	const stock: PrimitiveFeature = {
 		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
 		point: [0, 0, 0], shape: { type: 'box', length: 20, width: 20, height: 10 }, operation: 'new', target: null,
 	};
 	const source = rebuild_part(JSON.stringify([stock, { ...stock, id: 2, point: [35, 0, 0] }]));
-	let imports: ImportedStepBody[];
+	let imports: { record: string }[];
 	try {
 		assert.equal(source.failure(), undefined);
-		imports = JSON.parse(import_step(source.step()));
+		const step = source.step();
+		imports = JSON.parse(import_step(step));
+		const native = import_step_native(step);
+		try {
+			assert.equal(native.length, 2);
+			for (const [index, body] of native.entries()) {
+				assert.deepEqual(body.take_record(), encode_import_record(imports[index].record));
+			}
+		} finally {
+			for (const body of native) body.free();
+		}
 	} finally { source.free(); }
 	assert.equal(imports.length, 2);
 
@@ -87,7 +99,20 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 		});
 	} finally { base.free(); }
 
-	const saved = readProject(JSON.stringify(project));
+	const json = new TextEncoder().encode(JSON.stringify(project));
+	const migrated = await readProjectFile(json.buffer, async records => records.map(encode_import_record));
+	const saved = await readProjectFile(await writeProjectFile(migrated), async () => assert.fail('Expected binary imported solids'));
+	const rebuild = (steps: ModelStep[]) => {
+		const records: Uint8Array[] = [];
+		const operations = steps.map(step => {
+			if (step.kind !== 'step_import') return step;
+			if (!(step.record instanceof Uint8Array)) assert.fail('Expected native imported body');
+			assert.deepEqual(step.record, encode_import_record(imports[step.id - 1].record));
+			records.push(step.record);
+			return { kind: 'native_import', id: step.id };
+		});
+		return rebuild_part(JSON.stringify(operations), records);
+	};
 	const steps: ModelStep[] = [];
 	const unexpected = async () => assert.fail('Unexpected geometry query');
 	const plan = await prepareModelSteps({
@@ -96,7 +121,7 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 		parameters: () => new Map(), sketchStates: new Map(), setSketchState: () => {}, isCurrent: () => true,
 		preparing: () => {}, solveProjection: unexpected, projectFace: unexpected, pointSource: unexpected,
 		bodyIds: async prefix => {
-			const part = rebuild_part(JSON.stringify(prefix));
+			const part = rebuild(prefix);
 			try {
 				assert.equal(part.failure(), undefined);
 				return Array.from(part.body_ids(), Number);
@@ -105,7 +130,14 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 	});
 	assert.equal(plan?.blocked.size, 0);
 	assert.deepEqual(steps.map(step => step.kind), ['step_import', 'step_import', 'hole']);
-	const restored = rebuild_part(JSON.stringify(steps));
+	const restored = rebuild(steps);
+	const appended = rebuild(steps.slice(0, 1));
+	try {
+		const next = steps[1];
+		if (next.kind !== 'step_import' || !(next.record instanceof Uint8Array)) assert.fail('Expected native imported body');
+		assert.equal(appended.append_native_step(next.id, next.record), undefined);
+		assert.deepEqual(Array.from(appended.body_ids(), Number), [1, 2]);
+	} finally { appended.free(); }
 	try {
 		assert.equal(restored.failure(), undefined);
 		assert.deepEqual(Array.from(restored.body_ids(), Number), [1, 2]);

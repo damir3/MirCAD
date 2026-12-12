@@ -293,11 +293,11 @@ export function readBodyMaterial(value: unknown): BodyMaterial {
 	}
 	return {
 		color,
-		opacity: clampOpacity(opacity),
-		metalness: clampUnit(metalness),
-		roughness: clampUnit(roughness),
-		...(specularIntensity !== undefined ? { specularIntensity: clampUnit(specularIntensity) } : {}),
-		...(ior !== undefined ? { ior: clampIor(ior) } : {}),
-		...(texture ? { texture, textureScale: clampTextureScale(textureScale ?? DEFAULT_TEXTURE_SCALE) } : {}),
+		opacity,
+		metalness,
+		roughness,
+		...(specularIntensity !== undefined ? { specularIntensity } : {}),
+		...(ior !== undefined ? { ior } : {}),
+		...(texture ? { texture, textureScale: textureScale ?? DEFAULT_TEXTURE_SCALE } : {}),
 	};
 }

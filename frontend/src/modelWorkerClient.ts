@@ -1,7 +1,7 @@
 import type { FaceKey, FaceProjection, ImportedStepBody, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult } from './modelProtocol';
 import type { MeasurePick, MeasureReport } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' }>;
 export type ModelWorkerEvent = Exclude<ModelResult, QueryResult>;
 
 export class ModelWorkerClient {
@@ -10,12 +10,21 @@ export class ModelWorkerClient {
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 	private readonly measurements = new Map<number, { resolve(value: MeasureReport): void; reject(error: Error): void }>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStepBody[]): void; reject(error: Error): void }>();
+	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
 
 	connect(onResult: (data: ModelWorkerEvent) => void, onError: (error: Error) => void): void {
 		this.worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			switch (data.type) {
+				case 'encoded-import-records':
+				case 'encode-import-records-error': {
+					const pending = this.encodings.get(data.request);
+					this.encodings.delete(data.request);
+					if (data.type === 'encoded-import-records') pending?.resolve(data.records);
+					else pending?.reject(new Error(data.message));
+					break;
+				}
 				case 'import-step':
 				case 'import-step-error': {
 					const pending = this.imports.get(data.request);
@@ -72,11 +81,13 @@ export class ModelWorkerClient {
 			this.measurements.clear();
 			for (const pending of this.imports.values()) pending.reject(error);
 			this.imports.clear();
+			for (const pending of this.encodings.values()) pending.reject(error);
+			this.encodings.clear();
 			onError(error);
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -85,6 +96,14 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.worker.postMessage({ type: 'import-step', request, contents } satisfies ModelRequest);
 			this.imports.set(request, { resolve, reject });
+		});
+	}
+
+	encodeImportRecords(records: string[]): Promise<Uint8Array[]> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.worker.postMessage({ type: 'encode-import-records', request, records } satisfies ModelRequest);
+			this.encodings.set(request, { resolve, reject });
 		});
 	}
 

@@ -1,3 +1,4 @@
+import { modelPreviewKey } from './modelStepEncoding';
 import { button, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
 import { sameFace } from './modelInputs';
@@ -294,7 +295,7 @@ export class LoftController {
 			}
 		}
 		const steps = step ? this.workspace.profileSteps() : [];
-		const key = step ? JSON.stringify([steps, step]) : '';
+		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key !== this.loftPreviewKey) {
 			const request = ++this.loftPreviewRequest;
 			this.loftPreviewKey = key;

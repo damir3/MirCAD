@@ -1,19 +1,41 @@
 use std::collections::HashMap;
 
-use serde::Serialize;
 use solidcore::geom::step_matrix::IDENTITY;
 use solidcore_ops::pcurve::{EdgeUse, TrimFace, Trims, pcurves_within};
 use solidcore_ops::{Body, PlacedBody, placed_bodies};
-use solidcore_record::{brep::Curve2, step::product};
+use solidcore_record::{
+    brep::{Brep, Curve2, envelope},
+    native,
+    step::product,
+};
 use solidcore_step::{p21, topology};
 
 use crate::model::{at, enable_kernel_fixes};
 use crate::timeline::ModelBody;
 
-#[derive(Serialize)]
 pub(crate) struct ImportedBody {
     pub name: String,
-    pub record: String,
+    pub record: Brep,
+}
+
+pub(crate) fn encode_record(solid: Brep) -> Result<Vec<u8>, String> {
+    native::encode(&native::Saved {
+        solid,
+        metadata: envelope::Metadata {
+            version: envelope::VERSION,
+            color: None,
+            paint: None,
+            boundaries: None,
+            face_sources: None,
+            history: None,
+            preserve_boundaries: false,
+        },
+        runtime: native::Runtime {
+            size: 0.0,
+            coarse_missing: None,
+        },
+    })
+    .map_err(at("Save imported solid"))
 }
 
 pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
@@ -77,7 +99,7 @@ pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
                 .map_err(at("Display STEP solid"))?;
             Ok(ImportedBody {
                 name: solid.name.clone(),
-                record: serde_json::to_string(&record).map_err(at("Save STEP solid"))?,
+                record,
             })
         })
         .collect()
@@ -126,6 +148,41 @@ mod tests {
     use crate::primitive::{PrimitiveShape, build};
 
     #[test]
+    fn native_body_keeps_f64_bits_including_signed_zero() {
+        let (body, _) = build(
+            Plane::XY,
+            Vec3::new(0.0, 0.0, 0.0),
+            PrimitiveShape::Box {
+                length: 10.0,
+                width: 8.0,
+                height: 4.0,
+            },
+        )
+        .unwrap();
+        let (mut record, _) = body.to_record().unwrap();
+        let vertex = record
+            .vertices
+            .iter_mut()
+            .find(|vertex| vertex.point[2] == 0.0)
+            .unwrap();
+        vertex.point[2] = -0.0;
+        record.tolerance = f64::from_bits(record.tolerance.to_bits() + 1);
+        let coordinates = |record: &Brep| {
+            record
+                .vertices
+                .iter()
+                .map(|vertex| vertex.point.map(f64::to_bits))
+                .collect::<Vec<_>>()
+        };
+        let positions = coordinates(&record);
+        let tolerance = record.tolerance.to_bits();
+        let bytes = encode_record(record).unwrap();
+        let restored = native::decode(&bytes).unwrap().solid;
+        assert_eq!(coordinates(&restored), positions);
+        assert_eq!(restored.tolerance.to_bits(), tolerance);
+    }
+
+    #[test]
     fn repeated_step_occurrences_keep_their_placements() {
         let (body, _) = build(
             Plane::XY,
@@ -168,8 +225,7 @@ mod tests {
         let bounds: Vec<_> = imported
             .iter()
             .map(|imported| {
-                let record = serde_json::from_str(&imported.record).unwrap();
-                let (body, _) = Body::from_record(&record, true).unwrap();
+                let (body, _) = Body::from_record(&imported.record, true).unwrap();
                 body.bounds().unwrap()
             })
             .collect();

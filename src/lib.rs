@@ -53,12 +53,13 @@ pub use thread::{ThreadOperation, ThreadProfile, ThreadStep, ThreadTarget};
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use crate::{
-        BodyId, Part, model, probe,
-        timeline::{FaceAxis, NamedFace},
+        BodyId, Part, model, probe, step_import,
+        timeline::{FaceAxis, NamedFace, Step},
     };
+    use js_sys::{Array, Uint8Array};
     use serde::Serialize;
     use solidcore_tess::Mesh;
-    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::{JsCast, prelude::*};
 
     #[wasm_bindgen]
     pub struct DisplayMesh(Mesh);
@@ -231,6 +232,18 @@ mod browser {
             let step = serde_json::from_str(step)
                 .map_err(model::at("Read operation"))
                 .map_err(js_error)?;
+            self.append_operation(step)
+        }
+
+        pub fn append_native_step(
+            &mut self,
+            id: u32,
+            record: Vec<u8>,
+        ) -> Result<Option<String>, JsError> {
+            self.append_operation(Step::NativeImport { id, record })
+        }
+
+        fn append_operation(&mut self, step: Step) -> Result<Option<String>, JsError> {
             let part = self
                 .part
                 .as_mut()
@@ -772,17 +785,86 @@ mod browser {
 
     #[wasm_bindgen]
     pub fn import_step(contents: &str) -> Result<String, JsError> {
-        let bodies = crate::step_import::read_step(contents).map_err(js_error)?;
+        #[derive(Serialize)]
+        struct LegacyBody {
+            name: String,
+            record: String,
+        }
+        let bodies = step_import::read_step(contents)
+            .map_err(js_error)?
+            .into_iter()
+            .map(|body| {
+                Ok(LegacyBody {
+                    name: body.name,
+                    record: serde_json::to_string(&body.record)?,
+                })
+            })
+            .collect::<Result<Vec<_>, serde_json::Error>>()
+            .map_err(model::at("Write imported bodies"))
+            .map_err(js_error)?;
         serde_json::to_string(&bodies)
             .map_err(model::at("Write imported bodies"))
             .map_err(js_error)
     }
 
     #[wasm_bindgen]
-    pub fn rebuild_part(steps: &str) -> Result<Model, JsError> {
-        let steps = serde_json::from_str(steps)
+    pub struct ImportedNativeBody {
+        name: String,
+        record: Vec<u8>,
+    }
+
+    #[wasm_bindgen]
+    impl ImportedNativeBody {
+        pub fn name(&self) -> String {
+            self.name.clone()
+        }
+
+        pub fn take_record(&mut self) -> Vec<u8> {
+            std::mem::take(&mut self.record)
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn import_step_native(contents: &str) -> Result<Vec<ImportedNativeBody>, JsError> {
+        step_import::read_step(contents)
+            .map_err(js_error)?
+            .into_iter()
+            .map(|body| {
+                Ok(ImportedNativeBody {
+                    name: body.name,
+                    record: step_import::encode_record(body.record).map_err(js_error)?,
+                })
+            })
+            .collect()
+    }
+
+    #[wasm_bindgen]
+    pub fn encode_import_record(record: &str) -> Result<Vec<u8>, JsError> {
+        let record = serde_json::from_str(record)
+            .map_err(model::at("Read imported solid"))
+            .map_err(js_error)?;
+        step_import::encode_record(record).map_err(js_error)
+    }
+
+    #[wasm_bindgen]
+    pub fn rebuild_part(steps: &str, native_records: Option<Array>) -> Result<Model, JsError> {
+        let mut steps: Vec<Step> = serde_json::from_str(steps)
             .map_err(model::at("Read operations"))
             .map_err(js_error)?;
+        let records = native_records.unwrap_or_default();
+        let mut records = records.iter();
+        for step in &mut steps {
+            if let Step::NativeImport { record, .. } = step {
+                *record = records
+                    .next()
+                    .and_then(|value| value.dyn_into::<Uint8Array>().ok())
+                    .ok_or_else(|| JsError::new("Missing binary imported solid"))?
+                    .to_vec();
+            }
+        }
+        if records.next().is_some() {
+            return Err(JsError::new("Unexpected binary imported solid"));
+        }
         let (part, failure) = Part::replay(steps);
         Ok(Model {
             part,

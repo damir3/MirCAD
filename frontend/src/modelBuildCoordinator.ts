@@ -1,3 +1,4 @@
+import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import type { BodySummary, DisplayBody, ExportFormat, FaceKey, FaceProjection, ModelResult, ModelStep, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
@@ -44,7 +45,7 @@ export class ModelBuildCoordinator {
 	private completeRevision: number | undefined;
 	private baseRevision: number | undefined;
 	private startedAt: number | undefined;
-	private lastRequest = '';
+	private lastRequest?: { steps: EncodedModelStep[]; options: string };
 	private sequence = 0;
 	private prepared: number | undefined;
 	private exportingSequence: number | undefined;
@@ -108,7 +109,7 @@ export class ModelBuildCoordinator {
 	}
 
 	discardResults(): void {
-		this.lastRequest = '';
+		this.lastRequest = undefined;
 		this.invalidate();
 	}
 
@@ -151,7 +152,7 @@ export class ModelBuildCoordinator {
 		}
 		if (data.type === 'error') {
 			this.display.releasePreview();
-			this.lastRequest = '';
+			this.lastRequest = undefined;
 			this.currentBodies = [];
 			this.display.clearSelection();
 			this.display.clearScene();
@@ -227,7 +228,7 @@ export class ModelBuildCoordinator {
 		this.invalidate();
 		this.display.clearScene();
 		this.worker.send({ type: 'clear' });
-		this.lastRequest = '';
+		this.lastRequest = undefined;
 	}
 
 	async rebuild(appended?: Feature): Promise<void> {
@@ -291,7 +292,7 @@ export class ModelBuildCoordinator {
 				this.currentBodies = [];
 				this.completeRevision = undefined;
 				this.display.setExportEnabled(false);
-				this.lastRequest = '';
+				this.lastRequest = undefined;
 				this.display.clearScene();
 				this.worker.send({ type: 'clear' });
 				this.display.refresh();
@@ -304,7 +305,7 @@ export class ModelBuildCoordinator {
 				this.currentBodies = [];
 				this.completeRevision = undefined;
 				this.display.setExportEnabled(false);
-				this.lastRequest = '';
+				this.lastRequest = undefined;
 				this.display.syncSketchVisibility([]);
 				this.display.clearScene();
 				this.worker.send({ type: 'clear' });
@@ -333,8 +334,9 @@ export class ModelBuildCoordinator {
 		this.sketchPlacements = applied;
 		this.steps = steps;
 		this.prepared = sequence;
-		const next = JSON.stringify([steps, incomplete, drafts]);
-		if (next === this.lastRequest) {
+		const next = { steps: steps.map(encodeModelStep), options: JSON.stringify([incomplete, drafts]) };
+		if (this.lastRequest?.options === next.options && this.lastRequest.steps.length === next.steps.length
+			&& matchesStepPrefix(this.lastRequest.steps, next.steps)) {
 			this.display.clearPreview(true);
 			this.display.setExportEnabled(this.canExport);
 			if (resolvingProjection || resolvingSplitBodies) {

@@ -1,3 +1,5 @@
+import { projectFileType } from './projectFile';
+
 export function download(contents: BlobPart, name: string, type: string): void {
 	const url = URL.createObjectURL(new Blob([contents], { type }));
 	const link = document.createElement('a');
@@ -18,7 +20,7 @@ export async function pickProjectFile(suggestedName: string): Promise<FileSystem
 	try {
 		return await pickerWindow.showSaveFilePicker?.({
 			suggestedName,
-			types: [{ description: 'MirCAD document', accept: { 'application/json': ['.mircad'] } }],
+			types: [{ description: 'MirCAD document', accept: { [projectFileType]: ['.mircad'] } }],
 			excludeAcceptAllOption: true,
 		});
 	} catch (error) {

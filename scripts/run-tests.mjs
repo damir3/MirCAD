@@ -3,9 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(import.meta.url);
 const testsDir = resolve(root, 'tests');
 const sketcher = resolve(root, 'vendor/svg-sketcher/src');
 const integration = resolve(root, 'integration');
@@ -36,6 +38,7 @@ try {
 		plugins: [{
 			name: 'mircad-test-integration',
 			setup(plugin) {
+				plugin.onResolve({ filter: /^@bokuweb\/zstd-wasm$/ }, () => ({ path: require.resolve('@bokuweb/zstd-wasm'), external: true }));
 				plugin.onResolve({ filter: /\.css$/ }, () => ({ path: 'empty.css', namespace: 'empty-css' }));
 				plugin.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({ contents: '', loader: 'js' }));
 				plugin.onResolve({ filter: /\.svg\?raw$/ }, args => ({

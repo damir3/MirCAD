@@ -3,7 +3,8 @@ import { resolveBodyPoint } from './constructionSnap';
 import { sameFace } from './modelInputs';
 import { export3mf, exportStl } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { import_step, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { encode_import_record, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
@@ -12,7 +13,7 @@ import type { BodySummary, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTar
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
 let generation = 0;
-type BuiltTimeline = { part: Model; steps: string[] };
+type BuiltTimeline = { part: Model; steps: EncodedModelStep[] };
 let current: (BuiltTimeline & { revision: number; bodies: BodySummary[] }) | undefined;
 let projectionBase: BuiltTimeline | undefined;
 
@@ -48,17 +49,27 @@ function projectFace(part: Model, support: FaceKey): FaceProjection {
 	return JSON.parse(part.projection(JSON.stringify(support))) as FaceProjection;
 }
 
-function matchesPrefix(prefix: string[], steps: string[]): boolean {
-	return prefix.length <= steps.length && prefix.every((step, index) => step === steps[index]);
+function appendStep(part: Model, step: EncodedModelStep): string | undefined {
+	return typeof step === 'string' ? part.append_step(step) : part.append_native_step(step.id, step.record);
 }
 
-function replayFromProjection(steps: string[]): { part: Model; failure?: string } {
+function rebuildPart(steps: readonly EncodedModelStep[]): Model {
+	const records: Uint8Array[] = [];
+	const operations = steps.map(step => {
+		if (typeof step === 'string') return step;
+		records.push(step.record);
+		return JSON.stringify({ kind: 'native_import', id: step.id });
+	});
+	return rebuild_part(`[${operations.join(',')}]`, records.length ? records : undefined);
+}
+
+function replayFromProjection(steps: EncodedModelStep[]): { part: Model; failure?: string } {
 	const base = projectionBase;
-	if (base && matchesPrefix(base.steps, steps)) {
+	if (base && matchesStepPrefix(base.steps, steps)) {
 		projectionBase = undefined;
 		try {
 			for (let i = base.steps.length; i < steps.length; i++) {
-				const failure = base.part.append_step(steps[i]);
+				const failure = appendStep(base.part, steps[i]);
 				if (failure !== undefined) return { part: base.part, failure };
 			}
 			return { part: base.part };
@@ -68,7 +79,7 @@ function replayFromProjection(steps: string[]): { part: Model; failure?: string 
 		}
 	}
 	clearProjectionBase();
-	const part = rebuild_part(`[${steps.join(',')}]`);
+	const part = rebuildPart(steps);
 	return { part, failure: part.failure() };
 }
 
@@ -124,9 +135,26 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			send({ type: 'import-step', request, bodies: JSON.parse(import_step(data.contents)) });
+			const imported = import_step_native(data.contents);
+			try {
+				const bodies = imported.map(body => ({ name: body.name(), record: body.take_record() }));
+				send({ type: 'import-step', request, bodies }, bodies.map(body => body.record.buffer));
+			} finally {
+				for (const body of imported) body.free();
+			}
 		} catch (error) {
 			send({ type: 'import-step-error', request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'encode-import-records') {
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const records = data.records.map(encode_import_record);
+			send({ type: 'encoded-import-records', request, records }, records.map(record => record.buffer));
+		} catch (error) {
+			send({ type: 'encode-import-records-error', request, message: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}
@@ -157,8 +185,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const requested = generation;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && current.steps.length === steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && current.steps.length === steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
 			const { part, failure } = cached ? { part: cached, failure: undefined } : replayFromProjection(steps);
 			try {
@@ -192,10 +220,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
+			const steps = data.steps.map(encodeModelStep);
 			const cached = [current, projectionBase].find(entry =>
-				entry && entry.steps.length === steps.length && matchesPrefix(entry.steps, steps))?.part;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+				entry && entry.steps.length === steps.length && matchesStepPrefix(entry.steps, steps))?.part;
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure);
@@ -299,10 +327,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const preview = part.preview_fillet(JSON.stringify(data.step));
 				try {
@@ -329,10 +357,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const preview = part.preview_chamfer(JSON.stringify(data.step));
 				try {
@@ -359,10 +387,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const raw = part.chamfer_frame(JSON.stringify(data.edges), data.tangentChain);
 				const frame = raw ? JSON.parse(raw) as ChamferFrame : null;
@@ -379,10 +407,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const step = JSON.stringify(data.step);
 				const preview = data.type === 'draft-preview' ? part.preview_draft(step) : part.preview_shell(step);
@@ -413,10 +441,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const stepJson = JSON.stringify(data.step);
 				const preview = data.type === 'move-preview' ? part.preview_move_faces(stepJson) : part.preview_pull(stepJson);
@@ -445,10 +473,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const raw = part.pull_frame(JSON.stringify(data.faces));
 				const frame = raw ? JSON.parse(raw) as PullFrame : null;
@@ -466,7 +494,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			await (initialization ??= init());
 			const needsBody = step.support || step.faces.length || step.axis.kind !== 'line';
-			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
@@ -486,7 +514,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			await (initialization ??= init());
 			const needsBody = step.profiles.some(profile => profile.kind === 'face' || profile.support !== null);
-			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
@@ -509,7 +537,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				&& step.path.some(item => item.kind === 'edge' || item.support !== null);
 			const needsBody = (step.kind !== 'pipe' && Boolean(step.support))
 				|| (step.kind === 'sweep' && step.faces.length > 0) || needsPath;
-			const part = rebuild_part(JSON.stringify([...(needsBody ? steps : []), { ...step, operation: 'new', target: null }]));
+			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
@@ -528,10 +556,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
+			const steps = data.steps.map(encodeModelStep);
 			const cached = [current, projectionBase].find(entry =>
-				entry && entry.steps.length === steps.length && matchesPrefix(entry.steps, steps))?.part;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+				entry && entry.steps.length === steps.length && matchesStepPrefix(entry.steps, steps))?.part;
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const path = JSON.parse(part.sample_path(
 					JSON.stringify(data.path),
@@ -551,10 +579,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const steps = data.steps.map(step => JSON.stringify(step));
-			const cached = current && steps.length === current.steps.length && matchesPrefix(current.steps, steps)
+			const steps = data.steps.map(encodeModelStep);
+			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
-			const part = cached ?? rebuild_part(`[${steps.join(',')}]`);
+			const part = cached ?? rebuildPart(steps);
 			try {
 				const chain = JSON.parse(part.edge_tangent_chain(JSON.stringify(data.edges))) as { body: number; indices: number[] }[];
 				send({ type: 'edge-chain', request, chain });
@@ -590,9 +618,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const requested = ++generation;
 		await (initialization ??= init());
 		if (requested !== generation) return;
-		const steps = data.steps.map(step => JSON.stringify(step));
-		const hasPreparedPart = projectionBase?.steps.length === steps.length && matchesPrefix(projectionBase.steps, steps);
-		const previous = !hasPreparedPart && current && steps.length <= current.steps.length + 1 && matchesPrefix(current.steps, steps)
+		const steps = data.steps.map(encodeModelStep);
+		const hasPreparedPart = projectionBase?.steps.length === steps.length && matchesStepPrefix(projectionBase.steps, steps);
+		const previous = !hasPreparedPart && current && steps.length <= current.steps.length + 1 && matchesStepPrefix(current.steps, steps)
 			? current : undefined;
 		if (!previous) {
 			current?.part.free();
@@ -605,7 +633,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			clearProjectionBase();
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
-			const operationFailure = appended ? part.append_step(steps[steps.length - 1]) : replayFailure;
+			const operationFailure = appended ? appendStep(part, steps[steps.length - 1]) : replayFailure;
 			const blockedFillets = Array.from(part.blocked_fillets());
 			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique edge.` : undefined;
 			const failure = operationFailure ?? data.incomplete ?? edgeFailure;

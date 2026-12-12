@@ -12,6 +12,8 @@
     "typecheck": "tsc -p frontend"
   },
   "dependencies": {
+    "@bokuweb/zstd-wasm": "0.0.27",
+    "@msgpack/msgpack": "3.1.3",
     "opentype.js": "2.0.0",
     "three": "0.187.0"
   },

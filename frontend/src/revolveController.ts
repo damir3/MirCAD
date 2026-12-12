@@ -1,3 +1,4 @@
+import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
 import { sameFace } from './modelInputs';
 import { controlExpression } from './featureParameters';
@@ -316,7 +317,7 @@ export class RevolveController {
 			};
 		}
 		const steps = step ? this.workspace.profileSteps() : [];
-		const key = step ? JSON.stringify([steps, step]) : '';
+		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key !== this.previewKey) {
 			const request = ++this.previewRequest;
 			this.previewKey = key;

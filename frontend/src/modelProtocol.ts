@@ -906,12 +906,12 @@ export interface ExtrusionTargets {
 export interface StepImportStep {
 	kind: 'step_import';
 	id: number;
-	record: string;
+	record: string | Uint8Array;
 }
 
 export interface ImportedStepBody {
 	name: string;
-	record: string;
+	record: Uint8Array;
 }
 
 export type ModelStep =
@@ -1215,6 +1215,7 @@ export type ExportFormat = 'step' | 'stl' | '3mf';
 
 export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
+	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
@@ -1256,6 +1257,8 @@ export interface EdgeToolPreviewBody {
 export type ModelResult =
 	| { type: 'import-step'; request: number; bodies: ImportedStepBody[] }
 	| { type: 'import-step-error'; request: number; message: string }
+	| { type: 'encoded-import-records'; request: number; records: Uint8Array[] }
+	| { type: 'encode-import-records-error'; request: number; message: string }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }

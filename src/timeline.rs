@@ -442,6 +442,12 @@ pub struct CombineStep {
 pub enum Step {
     #[serde(rename = "step_import")]
     StepImport { id: u32, record: String },
+    #[serde(rename = "native_import")]
+    NativeImport {
+        id: u32,
+        #[serde(skip)]
+        record: Vec<u8>,
+    },
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
     Loft(LoftStep),
@@ -478,7 +484,7 @@ pub enum Step {
 impl Step {
     fn id(&self) -> u32 {
         match self {
-            Self::StepImport { id, .. } => *id,
+            Self::StepImport { id, .. } | Self::NativeImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,
@@ -1997,6 +2003,11 @@ impl Part {
             Step::StepImport { id, record } => {
                 let record = serde_json::from_str::<Brep>(&record).map_err(at("Read imported solid"))?;
                 ModelBody::from_import(id, &record)?
+            }
+            Step::NativeImport { id, record } => {
+                let saved = solidcore_record::native::decode(&record)
+                    .map_err(at("Read imported solid"))?;
+                ModelBody::from_import(id, &saved.solid)?
             }
             Step::Extrusion(step) => {
                 let mut results = self.extrude(step)?;

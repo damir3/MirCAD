@@ -787,7 +787,7 @@ function readTaperAngle(value: unknown): number | undefined {
 	if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) >= 89.9) {
 		throw new Error('Invalid extrusion taper angle.');
 	}
-	return Math.abs(value) < 1e-9 ? undefined : value;
+	return value;
 }
 
 function snapshot(value: unknown): unknown {
@@ -953,7 +953,11 @@ function migrateParameters(project: ProjectFile, existing: ProjectParameter[]): 
 }
 
 export function readProject(text: string, existingParameters: ProjectParameter[] = []): ProjectFile {
-	const data = object(JSON.parse(text));
+	return readProjectData(JSON.parse(text), existingParameters);
+}
+
+export function readProjectData(value: unknown, existingParameters: ProjectParameter[]): ProjectFile {
+	const data = object(value);
 	if (data.format !== 'mircad') throw new Error('This is not a MirCAD file.');
 	if (data.version === 1) {
 		const legacy = data.extrusion === null ? null : object(data.extrusion);
@@ -1032,7 +1036,9 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		const suppressed = !legacy && feature.suppressed === true ? true : undefined;
 		if (kind === 'step_import') {
 			const record = feature.record;
-			if (typeof record !== 'string' || !record.trim()) throw new Error('Missing imported STEP solid.');
+			if (!(record instanceof Uint8Array || (typeof record === 'string' && record.trim()))) {
+				throw new Error('Missing or invalid imported STEP solid.');
+			}
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
 			return { kind, id: featureId, record, name: customName, suppressed };
@@ -1058,7 +1064,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			priorSplitFeatures.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}), target, tools, operation,
-				offset: operation === 'cut' ? offset : 0, keepTools, suppressed,
+				offset, keepTools, suppressed,
 			};
 		}
 		if (kind === 'split_body') {
@@ -1939,7 +1945,7 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 		}
 		const distance = feature.depth;
 		const distance2 = feature.depth2 === undefined ? 0 : feature.depth2;
-		if (typeof distance !== 'number' || distance < 0 || typeof distance2 !== 'number'
+		if (typeof distance !== 'number' || distance < 0 || typeof distance2 !== 'number' || !Number.isFinite(distance2)
 			|| !validExtrudeDistances(distance, direction === 'two' ? distance2 : 0)) {
 			throw new Error('Invalid extrusion depth.');
 		}
@@ -1959,9 +1965,9 @@ export function readProject(text: string, existingParameters: ProjectParameter[]
 			depth: distance,
 			...(taperAngle !== undefined ? { taperAngle } : {}),
 			...(direction && direction !== 'one' ? { direction } : {}),
-			...(direction === 'two' && distance2 !== 0 ? { depth2: distance2 } : {}),
-			...(direction === 'two' && taperAngle2 !== undefined ? { taperAngle2 } : {}),
-			...(offset !== 0 ? { offset } : {}),
+			...(feature.depth2 !== undefined ? { depth2: distance2 } : {}),
+			...(taperAngle2 !== undefined ? { taperAngle2 } : {}),
+			...(feature.offset !== undefined ? { offset } : {}),
 			reverse: feature.reverse,
 			region: firstRegion,
 		};

@@ -1,3 +1,4 @@
+import { modelPreviewKey } from './modelStepEncoding';
 import { roundCoord } from './modelInputs';
 import { button, input, segmented, select, element } from './dom';
 import { datumFrame } from './modelInputs';
@@ -423,7 +424,7 @@ export class PrimitiveController {
 	}
 
 	private requestPrimitivePreview(step?: PrimitiveModelStep, steps: ModelStep[] = []): void {
-		const key = step ? JSON.stringify([steps, step]) : '';
+		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key === this.primitivePreviewKey) return;
 		this.primitivePreviewKey = key;
 		this.primitivePreviewReady = false;
@@ -493,7 +494,7 @@ export class PrimitiveController {
 			const { curves, edgePicks } = pathInputs;
 			pathSteps = pathInputs.pathSteps;
 			const steps = this.workspace.profileSteps();
-			const key = this.primitiveChain.checked && edgePicks.length ? JSON.stringify([steps, edgePicks]) : '';
+			const key = this.primitiveChain.checked && edgePicks.length ? modelPreviewKey(steps, edgePicks) : '';
 			if (key !== this.pipeChainKey) {
 				this.pipeChainKey = key;
 				this.pipeChain = [];

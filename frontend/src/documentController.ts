@@ -1,6 +1,7 @@
 import { parameterGraph } from './parameters';
 import type { ImportedStepBody } from './modelProtocol';
-import { emptyProject, readProject, type Project, type ProjectFile, type ProjectScene } from './project';
+import { emptyProject, type Project, type ProjectFile, type ProjectScene } from './project';
+import { projectFileType, readProjectFile, writeProjectFile } from './projectFile';
 import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import type { EditorRequest, SketchState } from './sketchProtocol';
 
@@ -10,7 +11,7 @@ type OpenSource =
 
 interface DocumentFiles {
 	pickProjectFile(suggestedName: string): Promise<FileSystemFileHandle | null | undefined>;
-	download(contents: string, name: string, type: string): void;
+	download(contents: ArrayBuffer, name: string, type: string): void;
 }
 
 interface DocumentWorkspace {
@@ -48,6 +49,7 @@ export class DocumentController {
 		private readonly nextRequest: () => number,
 		private readonly resolveSketches: (request: Extract<EditorRequest, { type: 'mircad:resolve' }>) => void,
 		private readonly importStep: (contents: string) => Promise<ImportedStepBody[]>,
+		private readonly encodeImportRecords: (records: string[]) => Promise<Uint8Array[]>,
 	) {}
 
 	get project(): Project { return this.current; }
@@ -98,7 +100,7 @@ export class DocumentController {
 			const imported = stepExtension.test(file.name);
 			const { scene, ...next } = imported
 				? await this.readStepProject(file)
-				: readProject(await file.text(), this.current.parameters);
+				: await readProjectFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
 			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
 			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
 			this.beginOpen(next, { fileName: file.name, scene, imported: imported || undefined });
@@ -160,14 +162,15 @@ export class DocumentController {
 			const handle = await this.files.pickProjectFile(suggestedName);
 			if (handle === null || this.current !== activeProject) return false;
 			const file: ProjectFile = { ...activeProject, scene: this.workspace.captureScene() };
-			const contents = JSON.stringify(file);
+			const version = this.history.currentVersion;
+			const contents = await writeProjectFile(file);
+			if (this.current !== activeProject) return false;
 			if (!handle) {
-				this.files.download(contents, suggestedName, 'application/json');
+				this.files.download(contents, suggestedName, projectFileType);
 				this.workspace.show('Document download started.');
 				// The browser does not report whether a download completes or is canceled.
 				return false;
 			}
-			const version = this.history.currentVersion;
 			const stream = await handle.createWritable();
 			await stream.write(contents);
 			await stream.close();

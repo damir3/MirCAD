@@ -1,3 +1,4 @@
+import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
 import { resolveSweepPath } from './modelInputs';
 import type { ModelMesh, ModelResult, ModelStep, Operation, SweepOrientation, SweepStep } from './modelProtocol';
@@ -257,7 +258,7 @@ export class SweepController {
 
 		// Query body edge tangent chain when chainSelection is enabled so 3D highlight shows the full chain.
 		const steps = this.workspace.profileSteps();
-		const chainKey = chainEnabled && edgePicks.length ? JSON.stringify([steps, edgePicks]) : '';
+		const chainKey = chainEnabled && edgePicks.length ? modelPreviewKey(steps, edgePicks) : '';
 		if (chainKey !== this.sweepEdgeChainKey) {
 			this.sweepEdgeChainKey = chainKey;
 			this.sweepEdgeChain = [];
@@ -299,7 +300,7 @@ export class SweepController {
 				};
 			}
 		}
-		const key = step ? JSON.stringify([steps, step]) : '';
+		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key !== this.sweepPreviewKey) {
 			const request = ++this.sweepPreviewRequest;
 			this.sweepPreviewKey = key;

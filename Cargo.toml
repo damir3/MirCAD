@@ -18,4 +18,5 @@ solidcore-step = { git = "https://github.com/tangency-labs/solidcore.git", rev =
 solidcore-tess = { git = "https://github.com/tangency-labs/solidcore.git", rev = "289d29c1c02aa36012f172da6457fc34033b54e9" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.82"
 wasm-bindgen = "=0.2.105"
