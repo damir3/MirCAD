@@ -19,6 +19,38 @@ export const gearHands: Record<GearHand, string> = { right: 'Right', left: 'Left
 export const boreTypes: Record<BoreType, string> = { round: 'Round', keyway: 'Keyway', d_flat: 'D-Flat' };
 export const pitchTypes: Record<PitchType, string> = { module: 'Module (mm)', diametral_pitch: 'Diametral Pitch (in)' };
 
+/** The tooth proportions of a standard basic rack, in modules, and the backlash it is cut with. */
+export interface ToothStandard { label: string; pressureAngle: number; addendum: number; clearance: number; rootRadius: number; backlash: number }
+/** The catalog of tooth standards. The default fits 3D printing; the rest are cut with no backlash. */
+export const toothStandards = {
+	print: { label: '3D Printing (20°, play)', pressureAngle: 20, addendum: 1, clearance: 0.3, rootRadius: 0.38, backlash: 0.15 },
+	iso_a: { label: 'ISO 53 Profile A', pressureAngle: 20, addendum: 1, clearance: 0.25, rootRadius: 0.38, backlash: 0 },
+	iso_b: { label: 'ISO 53 B / AGMA 20° Full Depth', pressureAngle: 20, addendum: 1, clearance: 0.25, rootRadius: 0.3, backlash: 0 },
+	iso_c: { label: 'ISO 53 Profile C', pressureAngle: 20, addendum: 1, clearance: 0.25, rootRadius: 0.25, backlash: 0 },
+	iso_d: { label: 'ISO 53 Profile D', pressureAngle: 20, addendum: 1, clearance: 0.4, rootRadius: 0.39, backlash: 0 },
+	agma_25: { label: 'AGMA 25° Full Depth', pressureAngle: 25, addendum: 1, clearance: 0.25, rootRadius: 0.3, backlash: 0 },
+	agma_14_5: { label: '14.5° Full Depth (legacy)', pressureAngle: 14.5, addendum: 1, clearance: 0.157, rootRadius: 0.209, backlash: 0 },
+} satisfies Record<string, ToothStandard>;
+export type ToothStandardId = keyof typeof toothStandards;
+const standardKeys = ['pressureAngle', 'addendum', 'clearance', 'rootRadius', 'backlash'] as const;
+
+/** The standard whose values the shown fields hold, or undefined for custom proportions. */
+export function toothStandardOf(values: Partial<Record<PrimitiveDimension, number>>, active: readonly PrimitiveDimension[]): ToothStandardId | undefined {
+	const shown = standardKeys.filter(key => active.includes(key));
+	return (Object.keys(toothStandards) as ToothStandardId[]).find(id =>
+		shown.every(key => Math.abs((values[key] ?? NaN) - toothStandards[id][key]) < 1e-9));
+}
+
+/** The standard values of the fields a tooth standard sets among `active`. */
+export function toothStandardValues(id: ToothStandardId, active: readonly PrimitiveDimension[]): Partial<Record<PrimitiveDimension, number>> {
+	return Object.fromEntries(standardKeys.filter(key => active.includes(key)).map(key => [key, toothStandards[id][key]]));
+}
+
+/** Preferred modules, ISO 54 series I then II, and the usual diametral pitches, offered in their fields. */
+export const moduleSeries = [0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 32, 40, 50,
+	0.55, 0.7, 0.9, 1.125, 1.375, 1.75, 2.25, 2.75, 3.5, 4.5, 5.5, 7, 9, 11, 14, 18, 22, 28, 36, 45];
+export const diametralPitchSeries = [64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2.5, 2];
+
 export const coilTypes: Record<CoilType, string> = {
 	revolution_pitch: 'Revolution and Pitch', revolution_height: 'Revolution and Height',
 	height_pitch: 'Height and Pitch', spiral: 'Spiral',

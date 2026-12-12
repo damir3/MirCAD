@@ -11,7 +11,7 @@ import { sketchPoint } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, bevelCone, boreTypes, isWorm, pitchTypes, wormLead, type BoreType, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+import { activeDimensions, bevelCone, boreTypes, diametralPitchSeries, moduleSeries, toothStandardOf, toothStandards, toothStandardValues, type ToothStandardId, isWorm, pitchTypes, wormLead, type BoreType, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
 	gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, resolveGear, validPipe, validShape, type CoilType,
 	type GearHand, type GearShape, type GearType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -62,6 +62,7 @@ export class PrimitiveController {
 	private readonly primitiveGearHand = select('primitive-gear-hand');
 	private readonly primitiveGearBoreType = select('primitive-gear-bore-type');
 	private readonly primitiveGearPitchType = select('primitive-gear-pitch-type');
+	private readonly primitiveGearStandard = select('primitive-gear-standard');
 	private readonly primitivePipeType = segmented<PipeType>('primitive-pipe-type');
 	private readonly primitiveSection = select('primitive-section');
 	private readonly primitiveChain = input('primitive-chain');
@@ -125,6 +126,23 @@ export class PrimitiveController {
 	constructor(private readonly workspace: Workspace) {
 		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections], [this.primitiveGearType, gearTypes], [this.primitiveGearHand, gearHands], [this.primitiveGearBoreType, boreTypes], [this.primitiveGearPitchType, pitchTypes]] as const) {
 			control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
+		}
+		this.primitiveGearStandard.replaceChildren(new Option('Custom', ''),
+			...Object.entries(toothStandards).map(([value, { label }]) => new Option(label, value)));
+		// Picking a standard fills its fields before the form's own input handler syncs the draft.
+		this.primitiveGearStandard.addEventListener('input', () => {
+			const id = this.primitiveGearStandard.value as ToothStandardId | '';
+			if (!id) return;
+			for (const [key, value] of Object.entries(toothStandardValues(id, this.activeGearDimensions()))) input(dimensionId(key as PrimitiveDimension)).value = String(value);
+		});
+		for (const [key, series] of [['module', moduleSeries], ['diametralPitch', diametralPitchSeries]] as const) {
+			const list = document.createElement('datalist');
+			list.id = `${dimensionId(key)}-series`;
+			list.append(...series.map(value => new Option(String(value))));
+			// Kept out of the field's row and hidden: Safari draws a datalist's options as text where its row's styles reach it.
+			list.hidden = true;
+			document.body.append(list);
+			input(dimensionId(key)).setAttribute('list', list.id);
 		}
 		for (const [index, { control }] of this.cylinderModeButtons.entries()) {
 			control.onclick = () => this.selectCylinderMode(index);
@@ -358,7 +376,15 @@ export class PrimitiveController {
 		return value ? Number(value) : undefined;
 	}
 
-	cancelPrimitive(): void {
+	/** The gear fields the panel shows now. */
+	private activeGearDimensions(): readonly PrimitiveDimension[] {
+		const mate = this.gearMate();
+		const partner = mate === undefined ? undefined : this.gearShape(mate);
+		return activeDimensions('gear', this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType,
+			this.primitiveGearType.value as GearType, mate !== undefined, { bore: this.boreType(), partner: partner?.gearType, pitch: this.pitchType() });
+	}
+
+		cancelPrimitive(): void {
 		if (this.workspace.tool !== 'primitive') return;
 		this.workspace.tool = 'select';
 		this.workspace.updateInspector();
@@ -691,6 +717,17 @@ export class PrimitiveController {
 		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType,
 			this.primitiveGearType.value as GearType, mated, { bore: this.boreType(), partner: partnerShape?.gearType, pitch: this.pitchType() });
 		element('primitive-gear-pitch-type-row').hidden = !isGear || mated;
+		element('primitive-gear-standard-row').hidden = !isGear;
+		if (isGear) {
+			const values = Object.fromEntries(active.map(key => [key, this.workspace.fieldNumber(input(dimensionId(key)))]));
+			// A meshing gear keeps its partner's pressure angle: standards with another are not offered.
+			const alpha = partnerShape?.pressureAngle;
+			for (const option of Array.from(this.primitiveGearStandard.options)) {
+				option.disabled = alpha !== undefined && option.value !== '' && toothStandards[option.value as ToothStandardId].pressureAngle !== alpha;
+			}
+			this.primitiveGearStandard.value = toothStandardOf(alpha === undefined ? values : { ...values, pressureAngle: alpha },
+				alpha === undefined ? active : [...active, 'pressureAngle']) ?? '';
+		}
 		element('primitive-gear-bore-type-row').hidden = !isGear || !active.includes('bore');
 		const ratioField = input(dimensionId('gearRatio'));
 		const partnerTeeth = this.partnerTeeth();

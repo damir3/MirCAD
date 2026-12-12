@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, bevelCone, gearModule, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, bevelCone, defaultDimension, primitiveDimensions, toothStandardOf, toothStandards, toothStandardValues, type PrimitiveDimension, gearModule, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
@@ -264,4 +264,21 @@ test('An inch gear takes its module from its diametral pitch, and its mate takes
 	assert.equal(resolved.shape.pitchType, 'diametral_pitch');
 	assert.ok(Math.abs(gearMesh(resolved.shape, resolved.partner!).distance - 1.5 * 25.4) < 1e-9);
 	assert.ok(!validShape({ ...inch, pitchType: 'circular' as GearShape['pitchType'] }));
+});
+
+test('the tooth standards: the default is the printing one, and each is recognised from its fields', () => {
+	const active = activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', false);
+	const defaults = Object.fromEntries((Object.keys(primitiveDimensions) as PrimitiveDimension[]).map(key => [key, defaultDimension('gear', key)]));
+	assert.equal(toothStandardOf(defaults, active), 'print');
+	for (const id of Object.keys(toothStandards) as (keyof typeof toothStandards)[]) {
+		const values = { ...defaults, ...toothStandardValues(id, active) };
+		assert.equal(toothStandardOf(values, active), id, id);
+		assert.equal(validShape({ ...spur, ...toothStandardValues(id, active) }), true, id);
+		assert.equal(gearError({ ...spur, ...toothStandardValues(id, active) }), undefined, id);
+	}
+	assert.equal(toothStandardOf({ ...defaults, clearance: 0.27 }, active), undefined);
+	// A worm has no root radius: a standard sets and matches only the fields it shows.
+	const worm = activeDimensions('gear', 'revolution_pitch', 'solid', 'worm', false);
+	assert.equal('rootRadius' in toothStandardValues('iso_b', worm), false);
+	assert.equal(toothStandardOf({ ...defaults, ...toothStandardValues('iso_b', worm) }, worm), 'iso_a');
 });
