@@ -11,7 +11,7 @@ import { sketchPoint } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+import { activeDimensions, bevelCone, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
 	gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, resolveGear, validPipe, validShape, type CoilType,
 	type GearHand, type GearShape, type GearType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -139,6 +139,7 @@ export class PrimitiveController {
 			const helix = input(dimensionId('helix'));
 			const type = this.primitiveGearType.value as GearType;
 			if ((type === 'helical' || type === 'herringbone') && this.workspace.fieldNumber(helix) === 0) helix.value = '20';
+			this.fitBevelWidth();
 		});
 		this.primitiveGearMate.addEventListener('change', () => {
 			const draft = this.primitiveDraft;
@@ -147,6 +148,7 @@ export class PrimitiveController {
 			const mated = Boolean(this.primitiveGearMate.value);
 			draft.pickingProfile = !mated && !draft.profile;
 			draft.pickingPoint = !mated && Boolean(draft.profile) && !draft.point;
+			this.fitBevelWidth();
 			this.workspace.updateInspector();
 		});
 		this.primitivePipeType.onchange = syncInput;
@@ -269,6 +271,20 @@ export class PrimitiveController {
 			control.title = primitiveNames[kind];
 			control.setAttribute('aria-label', primitiveNames[kind]);
 			control.innerHTML = mircadIcons[kind];
+		}
+	}
+
+	/** A bevel gear's face may span at most half its cone distance, and a spur gear's width
+	 * often does not fit: one too wide starts at the customary third instead. */
+	private fitBevelWidth(): void {
+		const draft = this.primitiveDraft;
+		const raw = draft && this.primitiveGearType.value === 'bevel' ? this.readGearShape(draft) : undefined;
+		const resolved = raw && resolveGear(raw, this.gearShape);
+		if (!resolved || 'error' in resolved) return;
+		const { distance } = bevelCone(resolved.shape);
+		if (Number.isFinite(distance) && resolved.shape.width > distance / 2) {
+			input(dimensionId('width')).value = String(Math.floor(distance / 3 * 10) / 10);
+			this.syncPrimitive();
 		}
 	}
 
@@ -505,6 +521,13 @@ export class PrimitiveController {
 		if (shape.gearType !== 'spur' && shape.helix > 0) {
 			parts.push(`${gearHands[shape.hand]} hand ${format(shape.helix, 100)}°`);
 		}
+		if (shape.gearType === 'bevel') {
+			const cone = bevelCone(shape);
+			parts.push(`Cone distance ${mm(cone.distance)}`, `Pitch angle ${format(cone.angle * 180 / Math.PI, 100)}°`);
+			if (shape.width > cone.distance / 3) parts.push('Face width over a third of the cone distance');
+			if (partner) parts.push(`Ratio ${format(shape.teeth / partner.teeth, 1000)}`);
+			return parts.join(' · ');
+		}
 		if (partner) {
 			const mesh = gearMesh(shape, partner);
 			parts.push(`Center distance ${mm(mesh.distance)}`);
@@ -605,7 +628,7 @@ export class PrimitiveController {
 		for (const field of ['coil-type', 'section', 'clockwise', 'reverse']) element(`primitive-${field}-row`).hidden = !isCoil;
 		element('primitive-gear-type-row').hidden = !isGear;
 		element('primitive-gear-mate-row').hidden = !isGear;
-		element('primitive-gear-hand-row').hidden = !isGear || mated || this.primitiveGearType.value === 'spur';
+		element('primitive-gear-hand-row').hidden = !isGear || mated || this.primitiveGearType.value === 'spur' || this.primitiveGearType.value === 'bevel';
 		const partnerShape = mate === undefined ? undefined : this.gearShape(mate);
 		const positionUnit = this.dimensionFields.find(field => field.key === 'matePosition')?.field.nextElementSibling;
 		if (positionUnit) positionUnit.textContent = partnerShape?.gearType === 'rack' ? 'mm' : '°';
@@ -687,6 +710,12 @@ export class PrimitiveController {
 			: missingPoint ? 'The selected point is unavailable. Select a point again.'
 			: gearProblem ?? draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
 		hint.hidden = !hint.textContent;
+		// Problems with the values read in red; guidance and progress do not.
+		const problem = draft.error ?? (draft.pending || (isPipe && !pathSteps?.length) ? undefined
+			: mated ? gearProblem ?? draft.previewError
+			: draft.pickingProfile || (!isPipe && !plane) || draft.pickingPoint ? undefined
+			: missingPoint ? hint.textContent : gearProblem ?? draft.previewError);
+		hint.toggleAttribute('data-error', Boolean(problem) && hint.textContent === problem);
 		const missingTarget = step && step.operation !== 'new' && step.target === null;
 		this.primitiveApply.disabled = draft.pending || draft.pickingPoint || !step || !this.primitivePreviewReady || Boolean(missingTarget);
 	}

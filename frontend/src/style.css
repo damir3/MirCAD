@@ -1272,6 +1272,18 @@
   color: var(--text-secondary);
 }
 
+/* What a tool reports can be selected and copied. */
+#primitive-hint,
+#primitive-gear-info {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+#primitive-hint[data-error] {
+  color: var(--status-error, #e67070);
+}
+
 .hole-dimensions {
   --hole-field-width: clamp(82px, 38%, 104px);
   --inspector-control-height: 25px;

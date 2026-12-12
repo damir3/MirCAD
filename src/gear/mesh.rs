@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use super::build::{GearKind, GearSpec};
+use super::build::{GearKind, GearSpec, bevel_cone};
 use super::involute::{ToothForm, external_mesh, internal_mesh};
 
 /// A gear's place in its partner's frame.
@@ -45,6 +45,9 @@ pub fn center_distance(
     form: &ToothForm,
 ) -> Result<f64, String> {
     match (partner.kind, kind) {
+        (GearKind::Bevel { .. }, _) | (_, GearKind::Bevel { .. }) => {
+            Err("A bevel gear meshes only with another bevel gear.".into())
+        }
         (GearKind::Spur { .. }, GearKind::Spur { .. }) => {
             Ok(external_mesh(&partner.form, form)?.center_distance)
         }
@@ -152,6 +155,90 @@ pub fn mate_helix(partner: GearKind, kind: GearKind, helix: f64) -> f64 {
     }
 }
 
+/// A bevel gear's frame and phase in its partner's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BevelPlacement {
+    /// The centre of its heel's pitch circle.
+    pub origin: [f64; 3],
+    /// Its x and y axes (its z axis, toward its apex, is `x` cross `y`).
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    /// Its [`GearSpec::phase`].
+    pub phase: f64,
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn combine(a: f64, u: [f64; 3], b: f64, v: [f64; 3]) -> [f64; 3] {
+    [
+        a * u[0] + b * v[0],
+        a * u[1] + b * v[1],
+        a * u[2] + b * v[2],
+    ]
+}
+
+/// The bevel gear `own` placed to mesh with the bevel gear `partner`: their apexes meet,
+/// their pitch cones touch along the element at `at` radians about the partner's axis, and
+/// its teeth stand in the partner's tooth spaces there.
+pub fn place_bevel(partner: &GearSpec, own: &GearSpec, at: f64) -> Result<BevelPlacement, String> {
+    let (
+        GearKind::Bevel {
+            mate_teeth: partner_mate,
+            shaft_angle,
+            ..
+        },
+        GearKind::Bevel { mate_teeth, .. },
+    ) = (partner.kind, own.kind)
+    else {
+        return Err("A bevel gear meshes only with another bevel gear.".into());
+    };
+    if !at.is_finite() {
+        return Err("The mesh position must be a number.".into());
+    }
+    if partner_mate != own.form.teeth || mate_teeth != partner.form.teeth {
+        return Err(format!(
+            "Set the partner's Mate Teeth to {}, this gear's tooth count.",
+            own.form.teeth
+        ));
+    }
+    let first = bevel_cone(&partner.form, partner_mate, shaft_angle)?;
+    let second = bevel_cone(&own.form, mate_teeth, shaft_angle)?;
+    let axis = [0.0, 0.0, 1.0];
+    let toward = [at.cos(), at.sin(), 0.0];
+    let apex = [0.0, 0.0, first.apex()];
+    // The own axis, toward its apex, leans the shaft angle away from the partner's.
+    let z = combine(shaft_angle.cos(), axis, -shaft_angle.sin(), toward);
+    // The pitch element both cones share, from the apex outward.
+    let (sin, cos) = first.pitch_angle.sin_cos();
+    let element = combine(-cos, axis, sin, toward);
+    let radial = combine(1.0, element, -dot(element, z), z);
+    let length = dot(radial, radial).sqrt();
+    let x = radial.map(|c| c / length);
+    let y = cross(z, x);
+    let origin = combine(1.0, apex, -second.apex(), z);
+    // Turning the partner turns this gear about its own axis the way the contact moves.
+    let motion = cross(axis, toward);
+    let sense = dot(motion, y).signum();
+    let (z1, z2) = (f64::from(partner.form.teeth), f64::from(own.form.teeth));
+    let offset = wrap(at - partner.phase, TAU / z1);
+    Ok(BevelPlacement {
+        origin,
+        x,
+        y,
+        phase: PI / z2 - sense * offset * z1 / z2,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +259,7 @@ mod tests {
         let f = &spec.form;
         let m = f.module;
         match spec.kind {
+            GearKind::Bevel { .. } => unreachable!("bevel gears are tested in 3D"),
             GearKind::Spur { .. } => {
                 let c = f.circles();
                 let r = p[0].hypot(p[1]);
@@ -234,6 +322,7 @@ mod tests {
             for k in 0..=steps {
                 let t = f64::from(k) / f64::from(steps);
                 match spec.kind {
+                    GearKind::Bevel { .. } => unreachable!("bevel gears are tested in 3D"),
                     GearKind::Spur { .. } => {
                         let c = f.circles();
                         let r = c.base.max(c.root) + (c.tip - c.base.max(c.root)) * t;

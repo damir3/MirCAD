@@ -14,7 +14,7 @@ use solidcore_ops::sweep::controlled::{
     ControlledSweep, Orientation, Piece, RailFit, sweep_controlled,
 };
 use solidcore_ops::sweep::{Curve, DraftCorner, extrude};
-use solidcore_ops::{Body, BooleanOp, make_cylinder};
+use solidcore_ops::{Body, BooleanOp, make_cone, make_cylinder};
 use solidcore_record::{Plane, Seg2, Vec2};
 
 use super::bspline::{BSpline2, fit_cubic};
@@ -29,6 +29,59 @@ pub enum GearKind {
     Internal { rim: f64 },
     /// Straight rack of `form.teeth` teeth along x, `base` its height below the tooth roots.
     Rack { base: f64 },
+    /// Straight bevel gear with an optional centre bore, made to mesh with a bevel gear of
+    /// `mate_teeth` teeth whose axis meets its own at `shaft_angle` radians. `form` holds the
+    /// sizes at the heel (the outer end); the face width runs along the pitch cone.
+    Bevel {
+        bore: f64,
+        mate_teeth: u32,
+        shaft_angle: f64,
+    },
+}
+
+/// A bevel gear's pitch cone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BevelCone {
+    /// Half the cone's opening angle, radians.
+    pub pitch_angle: f64,
+    /// From the apex to the heel's pitch circle along the cone, mm.
+    pub cone_distance: f64,
+    /// The heel's pitch radius, mm.
+    pub pitch_radius: f64,
+}
+
+impl BevelCone {
+    /// Height of the apex above the heel's pitch circle, mm.
+    pub fn apex(&self) -> f64 {
+        self.cone_distance * self.pitch_angle.cos()
+    }
+}
+
+/// The pitch cone of a bevel gear with `form`'s teeth meshing with `mate_teeth` at
+/// `shaft_angle`.
+pub fn bevel_cone(
+    form: &ToothForm,
+    mate_teeth: u32,
+    shaft_angle: f64,
+) -> Result<BevelCone, String> {
+    if mate_teeth < 4 {
+        return Err("The mating bevel gear needs at least 4 teeth.".into());
+    }
+    if !shaft_angle.is_finite()
+        || !(10f64.to_radians()..=170f64.to_radians()).contains(&shaft_angle)
+    {
+        return Err("The shaft angle must be between 10 and 170 degrees.".into());
+    }
+    let (pitch_angle, _) = super::involute::bevel_pitch_angles(form.teeth, mate_teeth, shaft_angle);
+    if pitch_angle >= 85f64.to_radians() {
+        return Err("The pitch cone is too flat: use fewer teeth or a smaller shaft angle.".into());
+    }
+    let pitch_radius = form.module * f64::from(form.teeth) / 2.0;
+    Ok(BevelCone {
+        pitch_angle,
+        cone_distance: pitch_radius / pitch_angle.sin(),
+        pitch_radius,
+    })
 }
 
 /// A gear to build.
@@ -52,8 +105,22 @@ impl GearSpec {
     /// How far the teeth turn about the axis per mm of face width, radians (0 for a rack).
     pub fn twist_rate(&self) -> f64 {
         match self.kind {
-            GearKind::Rack { .. } => 0.0,
+            GearKind::Rack { .. } | GearKind::Bevel { .. } => 0.0,
             _ => 2.0 * self.helix.tan() / (self.form.module * f64::from(self.form.teeth)),
+        }
+    }
+
+    /// How far the gear reaches along its axis, mm: a bevel gear's face width runs along its
+    /// pitch cone.
+    pub fn length(&self) -> f64 {
+        match self.kind {
+            GearKind::Bevel {
+                mate_teeth,
+                shaft_angle,
+                ..
+            } => bevel_cone(&self.form, mate_teeth, shaft_angle)
+                .map_or(self.width, |cone| self.width * cone.pitch_angle.cos()),
+            _ => self.width,
         }
     }
 }
@@ -75,6 +142,9 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
         return Err("The helix angle must be between -45 and 45 degrees.".into());
     }
     let straight = spec.helix.abs() < 1e-12;
+    if !straight && matches!(spec.kind, GearKind::Bevel { .. }) {
+        return Err("Bevel gears have straight teeth.".into());
+    }
     if spec.herringbone && (straight || !matches!(spec.kind, GearKind::Spur { .. })) {
         return Err("Only an external helical gear can be double helical.".into());
     }
@@ -132,6 +202,23 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
             let teeth = prism(&curves, length, rate * length)?;
             let teeth = placed(teeth, -rate * over, [0.0, 0.0, -over])?;
             cut(ring, teeth)
+        }
+        GearKind::Bevel {
+            bore,
+            mate_teeth,
+            shaft_angle,
+        } => {
+            let cone = bevel_cone(&spec.form, mate_teeth, shaft_angle)?;
+            if spec.width > cone.cone_distance / 2.0 {
+                return Err(format!(
+                    "The face width must be at most half the cone distance, {:.2} mm.",
+                    cone.cone_distance / 2.0
+                ));
+            }
+            if !bore.is_finite() || bore < 0.0 {
+                return Err("The bore diameter must be nonnegative.".into());
+            }
+            bevel_body(&spec.form, &cone, spec.width, bore, spec.phase)
         }
         GearKind::Rack { base } => {
             let curves = rack_outline(&spec.form, base, spec.phase)?;
@@ -292,6 +379,211 @@ pub fn spur_outline(form: &ToothForm, phase: f64) -> Result<Vec<Curve>, String> 
         }
     }
     Ok(curves)
+}
+
+/// Height above the heel's pitch plane of the back cone at `rho` (mm along its element from
+/// its apex, as in the development).
+fn back_cone_height(cone: &BevelCone, rho: f64) -> f64 {
+    let (sin, cos) = cone.pitch_angle.sin_cos();
+    -cone.pitch_radius * sin / cos + rho * sin
+}
+
+/// A point of a bevel gear's tooth, given in the development of its back cone (Tredgold:
+/// the equivalent spur gear, tooth 0 on +x), carried along the ray from the apex into the
+/// plane z = `level`.
+fn back_cone_to_plane(cone: &BevelCone, p: [f64; 2], level: f64) -> [f64; 2] {
+    let cos = cone.pitch_angle.cos();
+    let rho = p[0].hypot(p[1]);
+    let angle = p[1].atan2(p[0]) / cos;
+    // On the back cone: its apex sits on the axis at -r tan(delta), its elements leave the
+    // axis at the pitch angle's complement.
+    let radius = rho * cos;
+    let apex = cone.apex();
+    let r = radius * (apex - level) / (apex - back_cone_height(cone, rho));
+    [r * angle.cos(), r * angle.sin()]
+}
+
+/// The closed outline, counter-clockwise, where the plane z = `level` cuts the cones of a
+/// bevel gear's teeth, and its root radius there.
+pub fn bevel_outline(
+    form: &ToothForm,
+    cone: &BevelCone,
+    phase: f64,
+    level: f64,
+) -> Result<(Vec<Curve>, f64), String> {
+    let equivalent = bevel_equivalent(form, cone);
+    let profile = tooth_profile(&equivalent)?;
+    let section = |points: &[[f64; 2]]| {
+        points
+            .iter()
+            .map(|&p| back_cone_to_plane(cone, p, level))
+            .collect::<Vec<_>>()
+    };
+    let fillet = fit(&section(&profile.fillet), form.module)?;
+    let involute = fit(&section(&profile.involute), form.module)?;
+    let radius = |rho: f64| back_cone_to_plane(cone, [rho, 0.0], level)[0];
+    let (tip, root) = (radius(profile.circles.tip), radius(profile.circles.root));
+    let cos = cone.pitch_angle.cos();
+    let (tip_half, root_half) = (profile.tip_half_angle / cos, profile.root_half_angle / cos);
+    let z = form.teeth;
+    let step = TAU / f64::from(z);
+    let mut curves = Vec::with_capacity(z as usize * 6);
+    for i in 0..z {
+        let a = phase + step * f64::from(i);
+        let lower = |p: [f64; 2]| rotate(p, a);
+        let upper = |p: [f64; 2]| rotate([p[0], -p[1]], a);
+        curves.push(nurbs(&fillet, lower, false));
+        curves.push(nurbs(&involute, lower, false));
+        curves.push(arc(tip, a - tip_half, a + tip_half));
+        curves.push(nurbs(&involute, upper, true));
+        curves.push(nurbs(&fillet, upper, true));
+        if root_half > 1e-12 {
+            let space = a + step / 2.0;
+            curves.push(arc(root, space - root_half, space + root_half));
+        }
+    }
+    Ok((curves, root))
+}
+
+/// Tredgold's equivalent spur gear of a bevel gear, on its back cone.
+fn bevel_equivalent(form: &ToothForm, cone: &BevelCone) -> ToothForm {
+    ToothForm {
+        virtual_teeth: Some(f64::from(form.teeth) / cone.pitch_angle.cos()),
+        ..*form
+    }
+}
+
+/// A straight bevel gear: its teeth are cones from the apex through the Tredgold profile on
+/// the back cone, from the heel (the back cone) to the toe (the back cone scaled toward the
+/// apex by the face width).
+fn bevel_body(
+    form: &ToothForm,
+    cone: &BevelCone,
+    width: f64,
+    bore: f64,
+    phase: f64,
+) -> Result<Body, String> {
+    let m = form.module;
+    let apex = cone.apex();
+    let circles = bevel_equivalent(form, cone).circles();
+    let scale = 1.0 - width / cone.cone_distance;
+    // The teeth run between planes past the lowest heel root and the highest toe tip.
+    let low = back_cone_height(cone, circles.root) - 0.5 * m;
+    let high = apex - scale * (apex - back_cone_height(cone, circles.tip)) + 0.5 * m * scale;
+    if high >= apex {
+        return Err("The face width reaches the apex.".into());
+    }
+    let (curves, _) = bevel_outline(form, cone, phase, low)?;
+    let laws = ControlledSweep {
+        orientation: Orientation::Parallel,
+        twist: 0.0,
+        end_scale: (apex - high) / (apex - low),
+        rails: Vec::new(),
+        rail_fit: RailFit::Scale,
+    };
+    let path = [Piece::Line {
+        a: [0.0, 0.0, low],
+        b: [0.0, 0.0, high],
+    }];
+    // The sweep lays the outline where the path starts: draw it there.
+    let curves = curves
+        .into_iter()
+        .map(|curve| lifted(curve, low))
+        .collect::<Vec<_>>();
+    let teeth = sweep_controlled(&curves, [0.0, 0.0, 1.0], &path, &laws)
+        .map(|(body, _)| body)
+        .map_err(|error| format!("Sweep bevel teeth: {error}"))?;
+    // Keep what lies above the back cone and below the toe's cone, the back cone scaled.
+    let (sin, cos) = cone.pitch_angle.sin_cos();
+    let back_apex = -cone.pitch_radius * sin / cos;
+    let solid_above = |from: f64, k: f64| -> Result<Body, String> {
+        // The cone opening from `from` (scaled by `k` about the apex), cut off below `low`
+        // and above the apex.
+        let tip = apex - k * (apex - back_apex);
+        let base = (low - m).max(tip + 1e-3 * m).max(from);
+        let slope = cos / sin;
+        let height = apex + m - base;
+        make_cone(
+            [0.0, 0.0, base],
+            (base - tip) * slope,
+            (base + height - tip) * slope,
+            height,
+        )
+        .map_err(|error| format!("Bevel cone: {error}"))
+    };
+    let back = solid_above(f64::NEG_INFINITY, 1.0)?;
+    let body = boolean(teeth, back, BooleanOp::Intersect)
+        .map_err(|error| format!("Trim bevel heel: {error}"))?
+        .ok_or_else(|| "The bevel gear has no material left.".to_string())?;
+    // The toe's cone trims the teeth only: inside their roots the hub ends flat, level with
+    // where the toe meets the root cone, so no tooth space notches its edge.
+    let toe = solid_above(f64::NEG_INFINITY, scale)?;
+    let hub = circles.root * cos * scale - 0.25 * m * scale;
+    let hub_top = bevel_hub_top(cone, &circles, scale);
+    let core = make_cylinder([0.0, 0.0, low - 2.0 * m], hub, hub_top - low + 2.0 * m)
+        .map_err(|error| format!("Bevel hub: {error}"))?;
+    let toe = boolean(toe, core, BooleanOp::Subtract)
+        .map_err(|error| format!("Bevel toe: {error}"))?
+        .ok_or_else(|| "The bevel toe has no material.".to_string())?;
+    let body = boolean(body, toe, BooleanOp::Subtract)
+        .map_err(|error| format!("Trim bevel toe: {error}"))?
+        .ok_or_else(|| "The bevel gear has no material left.".to_string())?;
+    if bore == 0.0 {
+        return Ok(body);
+    }
+    // The bore must clear the toe's roots.
+    let toe_root = (circles.root * cos) * scale;
+    if bore / 2.0 > toe_root - m * scale {
+        return Err("The bore must leave at least one module of material under the teeth.".into());
+    }
+    let hole = make_cylinder([0.0, 0.0, low - m], bore / 2.0, high - low + 2.0 * m)
+        .map_err(|error| format!("Bore: {error}"))?;
+    boolean(body, hole, BooleanOp::Subtract)
+        .map_err(|error| format!("Cut gear: {error}"))?
+        .ok_or_else(|| "The gear has no material left.".to_string())
+}
+
+/// Height of a bevel gear's flat hub face: where its toe meets the root cone.
+fn bevel_hub_top(cone: &BevelCone, circles: &super::involute::Circles, scale: f64) -> f64 {
+    let apex = cone.apex();
+    apex - scale * (apex - back_cone_height(cone, circles.root))
+}
+
+/// `curve`, drawn in the plane z = 0, moved up to z = `level`.
+fn lifted(curve: Curve, level: f64) -> Curve {
+    match curve {
+        Curve::Line { start, end } => Curve::Line {
+            start: [start[0], start[1], level],
+            end: [end[0], end[1], level],
+        },
+        Curve::Arc {
+            center,
+            axis,
+            reference,
+            radius,
+            start,
+            end,
+        } => Curve::Arc {
+            center: [center[0], center[1], level],
+            axis,
+            reference,
+            radius,
+            start,
+            end,
+        },
+        Curve::Nurbs {
+            degree,
+            points,
+            knots,
+        } => Curve::Nurbs {
+            degree,
+            points: points
+                .into_iter()
+                .map(|p| [p[0], p[1], level * p[3], p[3]])
+                .collect(),
+            knots,
+        },
+    }
 }
 
 /// Tip and root radii of an internal gear (ISO 21771 with the shift `x` signed so that a
@@ -1169,5 +1461,267 @@ mod tests {
             )
         );
         assert!(crate::Part::build(serde_json::from_str(&steps).unwrap()).is_err());
+    }
+
+    fn bevel(teeth: u32, mate_teeth: u32, shaft: f64, width: f64, phase: f64) -> GearSpec {
+        GearSpec {
+            kind: GearKind::Bevel {
+                bore: 0.0,
+                mate_teeth,
+                shaft_angle: shaft.to_radians(),
+            },
+            form: ToothForm::standard(2.0, teeth),
+            width,
+            phase,
+            helix: 0.0,
+            herringbone: false,
+        }
+    }
+
+    #[test]
+    fn bevel_gear_tapers_to_its_apex() {
+        crate::model::enable_kernel_fixes();
+        let spec = bevel(20, 30, 90.0, 10.0, 0.0);
+        let cone = bevel_cone(&spec.form, 30, FRAC_PI_2).unwrap();
+        assert!((cone.pitch_angle - (20.0f64 / 30.0).atan()).abs() < 1e-12);
+        assert!((cone.cone_distance - 20.0f64.hypot(30.0)).abs() < 1e-9);
+        let body = build(&spec).unwrap();
+        // The heel is the back cone: across it at the tooth's tip, material only on the apex
+        // side; the toe is the back cone scaled toward the apex by the face width.
+        let (sin, cos) = cone.pitch_angle.sin_cos();
+        let tip = bevel_equivalent(&spec.form, &cone).circles().tip - 0.05;
+        let on_back = |rho: f64, off: f64| {
+            // `off` mm along the pitch element, toward the apex for positive `off`.
+            [
+                rho * cos - off * sin,
+                0.0,
+                back_cone_height(&cone, rho) + off * cos,
+            ]
+        };
+        let s = 1.0 - 10.0 / cone.cone_distance;
+        let apex = cone.apex();
+        let at_toe = |p: [f64; 3]| [p[0] * s, p[1] * s, apex - s * (apex - p[2])];
+        let classes: Vec<_> = body
+            .classify_points(&[
+                on_back(tip, 0.05),
+                on_back(tip, -0.05),
+                at_toe(on_back(tip, -0.05)),
+                at_toe(on_back(tip, 0.05)),
+            ])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                PointClass::Inside,
+                PointClass::Outside,
+                PointClass::Inside,
+                PointClass::Outside
+            ]
+        );
+        // Near the axis the hub runs up to where the toe meets the root cone, and ends flat.
+        let top = bevel_hub_top(&cone, &bevel_equivalent(&spec.form, &cone).circles(), s);
+        let hub: Vec<_> = body
+            .classify_points(&[[3.5, 0.0, top - 0.05], [3.5, 0.0, top + 0.05]])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(hub, [PointClass::Inside, PointClass::Outside]);
+        // At least the frustum of the root cone over the face, at most the blank's cylinder.
+        let volume = body.volume(1e-7).unwrap();
+        let length = 10.0 * cone.pitch_angle.cos();
+        let c = bevel_equivalent(&spec.form, &cone).circles();
+        let frustum = PI * (c.root * cos).powi(2) * length * (1.0 + s + s * s) / 3.0;
+        let blank = PI * (c.tip * cos).powi(2) * (length + 2.0 * 2.0);
+        assert!(volume > frustum && volume < blank, "{volume}");
+        let step = crate::model::write_step(&[("Bevel", &body)], "Bevel").unwrap();
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
+        // On the heel the pitch circle crosses tooth 0 and the space beside it; up the face,
+        // the same points along the cone element.
+        let r = cone.pitch_radius;
+        let half = PI / 20.0;
+        let up = |p: [f64; 3], t: f64| {
+            let apex = cone.apex();
+            [p[0] * (1.0 - t), p[1] * (1.0 - t), p[2] + (apex - p[2]) * t]
+        };
+        let tooth = [r, 0.0, 0.01];
+        let space = [r * half.cos(), r * half.sin(), 0.01];
+        let t = 0.9 * 10.0 / cone.cone_distance;
+        let classes: Vec<_> = body
+            .classify_points(&[tooth, space, up(tooth, t), up(space, t)])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                PointClass::Inside,
+                PointClass::Outside,
+                PointClass::Inside,
+                PointClass::Outside
+            ]
+        );
+        crate::model::mesh_body(&body).unwrap();
+        // Tooth thickness on the heel's pitch circle is the equivalent spur gear's.
+        let thickness = |angle: f64| {
+            body.classify_points(&[[r * angle.cos(), r * angle.sin(), 1e-3]])
+                .unwrap()[0]
+                .as_ref()
+                .unwrap()
+                == &PointClass::Inside
+        };
+        let half_tooth = PI * 2.0 / 2.0 / 2.0 / r;
+        assert!(thickness(half_tooth * 0.98) && !thickness(half_tooth * 1.05));
+        // Width and shaft limits.
+        assert!(build(&bevel(20, 30, 90.0, 20.0, 0.0)).is_err());
+        assert!(build(&bevel(20, 30, 5.0, 5.0, 0.0)).is_err());
+        assert!(build(&GearSpec { helix: 0.2, ..spec }).is_err());
+    }
+
+    #[test]
+    fn bevel_gears_mesh_at_any_shaft_angle() {
+        crate::model::enable_kernel_fixes();
+        for (shaft, at, phase) in [(90.0, 0.0, 0.0), (60.0, 1.0, 0.13), (110.0, -2.0, 0.4)] {
+            let (z1, z2) = (14, 23);
+            let pinion = GearSpec {
+                form: ToothForm {
+                    backlash: 0.05,
+                    ..ToothForm::standard(2.0, z1)
+                },
+                ..bevel(z1, z2, shaft, 6.0, phase)
+            };
+            let wheel = GearSpec {
+                form: ToothForm {
+                    backlash: 0.05,
+                    ..ToothForm::standard(2.0, z2)
+                },
+                ..bevel(z2, z1, shaft, 6.0, 0.0)
+            };
+            let place = crate::gear::mesh::place_bevel(&pinion, &wheel, at).unwrap();
+            let placed = |phase: f64| {
+                let body = build(&GearSpec { phase, ..wheel }).unwrap();
+                let (x, y) = (place.x, place.y);
+                let z = [
+                    x[1] * y[2] - x[2] * y[1],
+                    x[2] * y[0] - x[0] * y[2],
+                    x[0] * y[1] - x[1] * y[0],
+                ];
+                let o = place.origin;
+                body.transform(&[
+                    [x[0], x[1], x[2], 0.0],
+                    [y[0], y[1], y[2], 0.0],
+                    [z[0], z[1], z[2], 0.0],
+                    [o[0], o[1], o[2], 1.0],
+                ])
+                .unwrap();
+                body
+            };
+            // Points packed around the shared pitch element, from heel to toe: how many lie in
+            // both gears. (The two trimmed cones of a pair meet along a circle, which the
+            // kernel's intersection does not always close.)
+            let a = build(&pinion).unwrap();
+            let cone = bevel_cone(&pinion.form, z2, shaft.to_radians()).unwrap();
+            let (sin, cos) = cone.pitch_angle.sin_cos();
+            let (u, v) = (at.cos(), at.sin());
+            let element = [sin * u, sin * v, -cos];
+            let across = [-v, u, 0.0];
+            let normal = [cos * u, cos * v, sin];
+            let samples: Vec<[f64; 3]> = (0..6)
+                .flat_map(|i| (0..17).flat_map(move |j| (0..7).map(move |k| (i, j, k))))
+                .map(|(i, j, k)| {
+                    let t = cone.cone_distance - 6.0 * (f64::from(i) + 0.5) / 6.0;
+                    let w = -3.0 + 6.0 * f64::from(j) / 16.0;
+                    let h = -2.0 + 4.0 * f64::from(k) / 6.0;
+                    let apex = cone.apex();
+                    [
+                        element[0] * t + across[0] * w + normal[0] * h,
+                        element[1] * t + across[1] * w + normal[1] * h,
+                        apex + element[2] * t + across[2] * w + normal[2] * h,
+                    ]
+                })
+                .collect();
+            let first: Vec<bool> = a
+                .classify_points(&samples)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.unwrap() == PointClass::Inside)
+                .collect();
+            let overlap = |phase: f64| {
+                placed(phase)
+                    .classify_points(&samples)
+                    .unwrap()
+                    .into_iter()
+                    .zip(&first)
+                    .filter(|(c, inside)| **inside && c.as_ref().unwrap() == &PointClass::Inside)
+                    .count() as f64
+            };
+            assert!(
+                first.iter().filter(|x| **x).count() > 50,
+                "the samples reach the teeth"
+            );
+            let fit = overlap(place.phase);
+            assert!(fit == 0.0, "shaft {shaft}: {fit} points in both gears");
+            // Half a pitch off, the teeth run into each other: the cones really touch.
+            let clash = overlap(place.phase + PI / f64::from(z2));
+            assert!(clash > 1.0, "shaft {shaft}: clash {clash}");
+        }
+    }
+
+    #[test]
+    fn bevel_gears_mesh_through_the_part() {
+        crate::model::enable_kernel_fixes();
+        let steps = format!(
+            "[{},{}]",
+            gear_json(
+                1,
+                r#""gearType":"bevel","teeth":16,"mateTeeth":24,"shaftAngle":90,"width":5,"bore":4"#
+            ),
+            gear_json(
+                2,
+                r#""gearType":"bevel","teeth":20,"width":5,"mateTeeth":3,"shaftAngle":45,
+                   "mate":{"gear":1,"position":90}"#
+            ),
+        );
+        let part = crate::Part::build(serde_json::from_str(&steps).unwrap()).unwrap();
+        let (pinion, wheel) = (part.gears[&1], part.gears[&2]);
+        // The wheel stands on the pinion's apex with its axis square to the pinion's.
+        let cone = bevel_cone(&wheel.spec.form, 16, FRAC_PI_2).unwrap();
+        let normal = |f: Plane| {
+            let n = crate::timeline::cross(f.x, f.y);
+            [n.x, n.y, n.z]
+        };
+        let (n1, n2) = (normal(pinion.frame), normal(wheel.frame));
+        assert!((n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]).abs() < 1e-12);
+        let apex =
+            wheel.frame.origin + crate::timeline::cross(wheel.frame.x, wheel.frame.y) * cone.apex();
+        assert!(apex.x.abs() < 1e-9 && apex.y.abs() < 1e-9);
+        // Module 1: the pinion's pitch radius is 8 and its apex 8 cot(delta) = 12 above it.
+        assert!((apex.z - 12.0).abs() < 1e-9, "{}", apex.z);
+        let body = |id| part.body(id).unwrap().solid.body.copy().unwrap();
+        let overlap = boolean(body(1), body(2), BooleanOp::Intersect)
+            .unwrap()
+            .map_or(0.0, |b| b.volume(1e-6).unwrap_or(0.0));
+        assert!(overlap < 1e-4, "{overlap}");
+        // The wheel has the teeth the pinion was made for, whatever its own field says.
+        assert_eq!(wheel.spec.form.teeth, 24);
+        // A bevel gear does not mesh with a spur gear.
+        for extra in [r#""gearType":"spur","teeth":24,"width":5,"mate":{"gear":1}"#] {
+            let steps = format!(
+                "[{},{}]",
+                gear_json(
+                    1,
+                    r#""gearType":"bevel","teeth":16,"mateTeeth":24,"width":5"#
+                ),
+                gear_json(2, extra)
+            );
+            assert!(
+                crate::Part::build(serde_json::from_str(&steps).unwrap()).is_err(),
+                "{extra}"
+            );
+        }
     }
 }

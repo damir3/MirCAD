@@ -131,6 +131,16 @@ pub struct GearShape {
     /// and plane, and its place and phase come from the mesh.
     #[serde(default)]
     pub mate: Option<GearMate>,
+    /// A bevel gear's: the tooth count of the bevel gear it is made for, and the angle
+    /// between their axes (degrees). A meshing bevel gear takes them from its partner.
+    #[serde(default)]
+    pub mate_teeth: u32,
+    #[serde(default = "right_angle")]
+    pub shaft_angle: f64,
+}
+
+fn right_angle() -> f64 {
+    90.0
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -170,6 +180,11 @@ impl GearShape {
             }
             GearType::Internal => GearKind::Internal { rim: self.rim },
             GearType::Rack => GearKind::Rack { base: self.base },
+            GearType::Bevel => GearKind::Bevel {
+                bore: self.bore,
+                mate_teeth: self.mate_teeth,
+                shaft_angle: self.shaft_angle.to_radians(),
+            },
         }
     }
 
@@ -183,6 +198,7 @@ impl GearShape {
             clearance: self.clearance,
             root_radius: self.root_radius,
             backlash: self.backlash,
+            virtual_teeth: None,
         }
     }
 
@@ -200,7 +216,7 @@ impl GearShape {
     /// The gear standing on its own: its spec in its own frame.
     pub(crate) fn placed(&self, frame: Plane) -> Result<PlacedGear, String> {
         let helix = match self.gear_type {
-            GearType::Spur => 0.0,
+            GearType::Spur | GearType::Bevel => 0.0,
             _ => {
                 if !self.helix.is_finite() || !(0.0..=45.0).contains(&self.helix) {
                     return Err("The helix angle must be between 0 and 45 degrees.".into());
@@ -225,6 +241,47 @@ impl GearShape {
 
     /// The gear placed to mesh with `partner`.
     pub(crate) fn meshed(&self, partner: &PlacedGear, position: f64) -> Result<PlacedGear, String> {
+        if let GearKind::Bevel { shaft_angle, .. } = partner.spec.kind {
+            // A bevel pair is made together: this gear has the teeth its partner was made for,
+            // and is made for the partner's teeth at the partner's shaft angle.
+            let GearKind::Bevel {
+                mate_teeth: teeth, ..
+            } = partner.spec.kind
+            else {
+                unreachable!()
+            };
+            let own = GearShape {
+                teeth,
+                mate_teeth: partner.spec.form.teeth,
+                shaft_angle: shaft_angle.to_degrees(),
+                ..*self
+            };
+            if own.gear_type != GearType::Bevel {
+                return Err("A bevel gear meshes only with another bevel gear.".into());
+            }
+            let form = own.normal_form(partner.module, partner.pressure_angle);
+            let mut spec = own.spec(form, 0.0, false, 0.0);
+            spec.kind = GearKind::Bevel {
+                bore: own.bore,
+                mate_teeth: partner.spec.form.teeth,
+                shaft_angle,
+            };
+            let place = mesh::place_bevel(&partner.spec, &spec, position.to_radians())?;
+            spec.phase = place.phase;
+            let f = partner.frame;
+            let normal = cross(f.x, f.y);
+            let map = |v: [f64; 3]| f.x * v[0] + f.y * v[1] + normal * v[2];
+            return Ok(PlacedGear {
+                frame: Plane {
+                    origin: f.origin + map(place.origin),
+                    x: map(place.x),
+                    y: map(place.y),
+                },
+                spec,
+                module: partner.module,
+                pressure_angle: partner.pressure_angle,
+            });
+        }
         let kind = self.kind();
         let external = matches!(kind, GearKind::Spur { .. });
         let herringbone = partner.spec.herringbone;
@@ -263,6 +320,7 @@ pub enum GearType {
     Herringbone,
     Internal,
     Rack,
+    Bevel,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -379,7 +437,7 @@ pub(crate) fn build(
         }
         PrimitiveShape::Gear(shape) => {
             let spec = shape.placed(Plane::XY)?.spec;
-            (Ok(gear::build(&spec)?), caps(shape.width))
+            (Ok(gear::build(&spec)?), caps(spec.length()))
         }
     };
     let body = body.map_err(at("Create primitive"))?;
@@ -421,7 +479,7 @@ pub(crate) fn build_gear(gear: &PlacedGear) -> Result<PlacedBody, String> {
         (
             "end".into(),
             Plane {
-                origin: o + normal * gear.spec.width,
+                origin: o + normal * gear.spec.length(),
                 ..frame
             },
         ),

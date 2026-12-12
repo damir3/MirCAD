@@ -52,6 +52,9 @@ pub struct ToothForm {
     pub root_radius: f64,
     /// Circular backlash taken from each tooth along the pitch circle, mm.
     pub backlash: f64,
+    /// Tredgold's equivalent tooth count on a bevel gear's back cone, which stands in for
+    /// `teeth` in the tooth's shape; `None` for a cylindrical gear.
+    pub virtual_teeth: Option<f64>,
 }
 
 impl ToothForm {
@@ -67,7 +70,13 @@ impl ToothForm {
             clearance: 0.25,
             root_radius: 0.38,
             backlash: 0.0,
+            virtual_teeth: None,
         }
+    }
+
+    /// The tooth count the tooth's shape follows: [`ToothForm::virtual_teeth`] if set.
+    pub fn z(&self) -> f64 {
+        self.virtual_teeth.unwrap_or(f64::from(self.teeth))
     }
 
     /// The transverse form of a helical gear whose normal form is `self`, its teeth at
@@ -85,13 +94,14 @@ impl ToothForm {
             clearance: self.clearance * c,
             root_radius: self.root_radius * c,
             backlash: self.backlash / c,
+            virtual_teeth: self.virtual_teeth,
         }
     }
 
     /// Pitch, base, tip and root radii.
     pub fn circles(&self) -> Circles {
         let m = self.module;
-        let pitch = m * f64::from(self.teeth) / 2.0;
+        let pitch = m * self.z() / 2.0;
         Circles {
             pitch,
             base: pitch * self.pressure_angle.cos(),
@@ -127,7 +137,7 @@ impl ToothForm {
 
     /// The smallest profile shift that avoids undercut.
     pub fn min_shift(&self) -> f64 {
-        self.rack_flank_depth() - f64::from(self.teeth) * self.pressure_angle.sin().powi(2) / 2.0
+        self.rack_flank_depth() - self.z() * self.pressure_angle.sin().powi(2) / 2.0
     }
 }
 
@@ -175,7 +185,7 @@ pub fn tooth_profile(form: &ToothForm) -> Result<ToothProfile, String> {
     let alpha = form.pressure_angle;
     let circles = form.circles();
     let r = circles.pitch;
-    let z = f64::from(form.teeth);
+    let z = form.z();
 
     // The rack in the frame of a tooth space centred on +x: `v` runs outward from the pitch
     // circle, `u` along the pitch line. The rack tooth fills the space, its datum line sits
@@ -285,6 +295,7 @@ fn check(form: &ToothForm) -> Result<(), String> {
         clearance,
         root_radius,
         backlash,
+        virtual_teeth,
     } = *form;
     let finite = [
         module,
@@ -301,7 +312,7 @@ fn check(form: &ToothForm) -> Result<(), String> {
     if module <= 0.0 {
         return Err("The module must be positive.".into());
     }
-    if teeth < 4 {
+    if teeth < 4 || virtual_teeth.is_some_and(|z| !(z >= 4.0 && z.is_finite())) {
         return Err("A gear needs at least 4 teeth.".into());
     }
     if pressure_angle <= 0.0 || pressure_angle >= 45f64.to_radians() {

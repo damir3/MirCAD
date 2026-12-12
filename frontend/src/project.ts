@@ -1218,6 +1218,8 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				// Gears saved before helical gears were straight and right-handed.
 				shape.helix ??= 0;
 				shape.hand ??= 'right';
+				shape.mateTeeth ??= 30;
+				shape.shaftAngle ??= 90;
 				if (typeof shape.hand !== 'string' || !Object.hasOwn(gearHands, shape.hand)) throw new Error('Invalid gear hand.');
 				if (shape.mate !== undefined) {
 					const mate = object(shape.mate);

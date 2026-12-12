@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, bevelCone, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
 type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
-	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right' };
+	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
+	mateTeeth: 30, shaftAngle: 90 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -137,4 +138,35 @@ test('Old gears load as straight right-hand gears, and meshes round-trip', () =>
 	assert.equal(resolved.feature.kind === 'primitive' && resolved.feature.shape.type === 'gear' && resolved.feature.shape.mate?.position, 60);
 	// A mesh with a gear that comes later is refused.
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [{ ...base, id: 2, shape: mated }, { ...base, id: 1, shape: spur }] })));
+});
+
+test('Bevel gears show their mate and shaft angle, and mesh only with a bevel gear made for them', () => {
+	const fields = activeDimensions('gear', 'revolution_pitch', 'solid', 'bevel');
+	assert.ok(fields.includes('mateTeeth') && fields.includes('shaftAngle') && fields.includes('bore'));
+	assert.ok(!fields.includes('helix') && !activeDimensions('gear', 'revolution_pitch', 'solid', 'spur').includes('mateTeeth'));
+	const mated = activeDimensions('gear', 'revolution_pitch', 'solid', 'bevel', true);
+	assert.ok(!mated.includes('mateTeeth') && !mated.includes('shaftAngle') && mated.includes('matePosition'));
+	const pinion: GearShape = { ...spur, gearType: 'bevel', module: 2, teeth: 20, mateTeeth: 30, shaftAngle: 90, width: 10, bore: 6 };
+	const cone = bevelCone(pinion);
+	assert.ok(Math.abs(cone.angle - Math.atan(20 / 30)) < 1e-12);
+	assert.ok(Math.abs(cone.distance - Math.hypot(20, 30)) < 1e-9);
+	const heel = gearDiameters(pinion);
+	assert.equal(heel.pitch, 40);
+	assert.ok(Math.abs(heel.tip - (40 + 4 * Math.cos(cone.angle))) < 1e-12);
+	assert.equal(gearError(pinion), undefined);
+	assert.match(gearError({ ...pinion, width: 20 }) ?? '', /half the cone distance/);
+	assert.match(gearError({ ...pinion, shaftAngle: 5 }) ?? '', /shaft angle/);
+	assert.ok(!validShape({ ...pinion, mateTeeth: 2.5 }));
+	const wheel: GearShape = { ...spur, gearType: 'bevel', teeth: 7, mateTeeth: 3, shaftAngle: 45, module: 7, mate: { gear: 1, position: 0 } };
+	const lookup = (id: number) => id === 1 ? pinion : undefined;
+	const resolved = resolveGear(wheel, lookup);
+	assert.ok(!('error' in resolved));
+	assert.equal(resolved.shape.mateTeeth, 20);
+	assert.equal(resolved.shape.shaftAngle, 90);
+	assert.equal(resolved.shape.module, 2);
+	// It has the teeth the pinion was made for, and shows no tooth count of its own.
+	assert.equal(resolved.shape.teeth, 30);
+	assert.ok(!mated.includes('teeth') && activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', true).includes('teeth'));
+	const spurMate = resolveGear({ ...spur, mate: { gear: 1, position: 0 } }, lookup);
+	assert.ok('error' in spurMate && /bevel/.test(spurMate.error));
 });
