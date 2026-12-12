@@ -1,6 +1,7 @@
 mod chamfer;
 mod draft;
 mod fillet;
+mod gear;
 mod hole;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod measure;
