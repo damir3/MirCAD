@@ -50,9 +50,12 @@ function featureInputs(feature: Feature): NumericInput[] {
 			];
 		case 'primitive': {
 			const shape = feature.shape;
+			const mate = shape.type === 'gear' ? shape.mate : undefined;
 			const dimensions = activeDimensions(shape.type, shape.type === 'coil' ? shape.coilType : 'revolution_pitch', 'solid',
-				shape.type === 'gear' ? shape.gearType : 'spur')
+				shape.type === 'gear' ? shape.gearType : 'spur', mate !== undefined)
+				.filter(key => key !== 'matePosition')
 				.map(key => scalar(dimensionId(key), shape as typeof shape & Record<PrimitiveDimension, number>, key));
+			if (mate) dimensions.push(scalar(dimensionId('matePosition'), mate, 'position'));
 			if (feature.planePoint) {
 				dimensions.push(
 					scalar('primitive-point-x', feature.planePoint, 0),

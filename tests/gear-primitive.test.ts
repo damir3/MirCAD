@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, gearDiameters, gearError, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
 type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
-	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0 };
+	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right' };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -34,7 +34,10 @@ test('Gear validation rejects shapes the kernel cannot build', () => {
 	assert.match(gearError({ ...spur, gearType: 'internal', rim: 46 }) ?? '', /at least 49 mm/);
 	assert.equal(gearError({ ...spur, gearType: 'internal', rim: 50 }), undefined);
 	assert.ok(validShape({ ...spur, gearType: 'rack', teeth: 1 }));
-	assert.ok(!validShape({ ...spur, gearType: 'helical' as GearShape['gearType'] }));
+	assert.ok(!validShape({ ...spur, gearType: 'worm' as GearShape['gearType'] }));
+	assert.ok(!validShape({ ...spur, gearType: 'helical', helix: 50 }));
+	assert.ok(!validShape({ ...spur, hand: 'up' as GearShape['hand'] }));
+	assert.match(gearError({ ...spur, gearType: 'herringbone', helix: 0 }) ?? '', /helix angle/);
 });
 
 test('Gear features round-trip through a project and resolve expressions', () => {
@@ -49,4 +52,89 @@ test('Gear features round-trip through a project and resolve expressions', () =>
 	assert.equal(resolved.error, undefined);
 	assert.equal(resolved.feature.kind === 'primitive' && resolved.feature.shape.type === 'gear' && resolved.feature.shape.teeth, 30);
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [{ ...feature, shape: { ...spur, gearType: 'worm' } }] })));
+});
+
+test('Helical gears show a helix angle, and a meshing gear takes its partner\'s', () => {
+	const fields = (type: GearShape['gearType'], mated = false) => activeDimensions('gear', 'revolution_pitch', 'solid', type, mated);
+	assert.ok(!fields('spur').includes('helix'));
+	for (const type of ['helical', 'herringbone', 'internal', 'rack'] as const) assert.ok(fields(type).includes('helix'), type);
+	const mated = fields('helical', true);
+	for (const key of ['module', 'pressureAngle', 'helix', 'phase'] as const) assert.ok(!mated.includes(key), key);
+	assert.ok(mated.includes('matePosition') && mated.includes('teeth') && mated.includes('bore'));
+	assert.ok(!fields('helical').includes('matePosition'));
+});
+
+test('Helical gear diameters use the transverse module', () => {
+	const helical = gearDiameters({ ...spur, gearType: 'helical', helix: 20 });
+	const pitch = 40 / Math.cos(20 * Math.PI / 180);
+	assert.ok(Math.abs(helical.pitch - pitch) < 1e-12);
+	assert.ok(Math.abs(helical.tip - (pitch + 4)) < 1e-12);
+	assert.ok(Math.abs(helical.root - (pitch - 5)) < 1e-12);
+	// A spur gear ignores a stored helix angle.
+	assert.deepEqual(gearDiameters({ ...spur, helix: 20 }), gearDiameters(spur));
+});
+
+test('A meshing gear takes the module, pressure angle and opposite hand of its partner', () => {
+	const pinion: GearShape = { ...spur, gearType: 'helical', module: 1.5, pressureAngle: 20, helix: 20, hand: 'right', teeth: 13 };
+	const wheel: GearShape = { ...spur, gearType: 'spur', module: 9, helix: 0, teeth: 29, mate: { gear: 1, position: 30 } };
+	const ring: GearShape = { ...spur, gearType: 'internal', teeth: 45, rim: 90, mate: { gear: 1, position: 0 } };
+	const rack: GearShape = { ...spur, gearType: 'rack', teeth: 9, mate: { gear: 2, position: 0 } };
+	const gears = new Map<number, GearShape>([[1, pinion], [2, wheel], [3, ring], [4, rack]]);
+	const lookup = (id: number) => gears.get(id);
+	const resolved = resolveGear(wheel, lookup);
+	assert.ok(!('error' in resolved));
+	assert.equal(resolved.shape.gearType, 'helical');
+	assert.equal(resolved.shape.module, 1.5);
+	assert.equal(resolved.shape.helix, 20);
+	assert.equal(resolved.shape.hand, 'left');
+	const inner = resolveGear(ring, lookup);
+	assert.ok(!('error' in inner) && inner.shape.hand === 'right' && inner.shape.gearType === 'internal');
+	// Through a chain: the rack meshes with the left-hand wheel and so is right-handed.
+	const chained = resolveGear(rack, lookup);
+	assert.ok(!('error' in chained) && chained.shape.hand === 'right' && chained.shape.module === 1.5);
+	assert.match(('error' in resolveGear({ ...rack, mate: { gear: 4, position: 0 } }, lookup) && resolveGear({ ...rack, mate: { gear: 4, position: 0 } }, lookup).error) || '', /cannot mesh/);
+	const missing = resolveGear({ ...wheel, mate: { gear: 9, position: 0 } }, lookup);
+	assert.ok('error' in missing && /missing/.test(missing.error));
+	const small = resolveGear({ ...ring, teeth: 10 }, lookup);
+	assert.ok('error' in small && /more teeth/.test(small.error));
+	const loop = resolveGear({ ...wheel, mate: { gear: 5, position: 0 } }, id => id === 5 ? { ...wheel, mate: { gear: 5, position: 0 } } : undefined);
+	assert.ok('error' in loop);
+	assert.ok(validShape(wheel));
+});
+
+test('Gear mesh reports the ISO centre distance and contact ratio', () => {
+	const a: GearShape = { ...spur, module: 3, teeth: 12, shift: 0.6 };
+	const b: GearShape = { ...spur, module: 3, teeth: 24, shift: 0.36 };
+	assert.ok(Math.abs(gearMesh(a, b).distance - 56.4999) < 1e-3);
+	const same: GearShape = { ...spur, module: 1, teeth: 20 };
+	const mesh = gearMesh(same, same);
+	assert.ok(Math.abs(mesh.distance - 20) < 1e-12);
+	assert.ok(Math.abs((mesh.transverse ?? 0) - 1.557) < 1e-3);
+	assert.equal(mesh.overlap, undefined);
+	const helical: GearShape = { ...same, gearType: 'helical', helix: 20, width: 10 };
+	const twisted = gearMesh(helical, { ...helical, hand: 'left' });
+	assert.ok(Math.abs(twisted.distance - 20 / Math.cos(20 * Math.PI / 180)) < 1e-9);
+	assert.ok(Math.abs((twisted.overlap ?? 0) - 10 * Math.sin(20 * Math.PI / 180) / Math.PI) < 1e-12);
+	const ring = gearMesh({ ...same, gearType: 'internal', teeth: 40 }, same);
+	assert.ok(Math.abs(ring.distance - 10) < 1e-9);
+	assert.ok(Math.abs(gearMesh({ ...same, gearType: 'rack' }, { ...same, shift: 0.5 }).distance - 10.5) < 1e-12);
+});
+
+test('Old gears load as straight right-hand gears, and meshes round-trip', () => {
+	const project = emptyProject();
+	const { helix: _helix, hand: _hand, ...legacy } = spur;
+	const base = { kind: 'primitive', support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0], operation: 'new', target: null };
+	const loaded = readProject(JSON.stringify({ ...project, features: [{ ...base, id: 1, shape: legacy }] }));
+	const first = loaded.features[0];
+	assert.ok(first.kind === 'primitive' && first.shape.type === 'gear' && first.shape.helix === 0 && first.shape.hand === 'right');
+	const mated = { ...spur, mate: { gear: 1, position: 45 } };
+	const pair = readProject(JSON.stringify({ ...project, features: [{ ...base, id: 1, shape: spur },
+		{ ...base, id: 2, shape: mated, expressions: { 'primitive-mate-position': 'angle' } }] }));
+	const second = pair.features[1];
+	assert.deepEqual(second.kind === 'primitive' && second.shape, mated);
+	const resolved = resolveFeature(second, new Map([['angle', 60]]));
+	assert.equal(resolved.error, undefined);
+	assert.equal(resolved.feature.kind === 'primitive' && resolved.feature.shape.type === 'gear' && resolved.feature.shape.mate?.position, 60);
+	// A mesh with a gear that comes later is refused.
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [{ ...base, id: 2, shape: mated }, { ...base, id: 1, shape: spur }] })));
 });

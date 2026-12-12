@@ -70,6 +70,24 @@ impl ToothForm {
         }
     }
 
+    /// The transverse form of a helical gear whose normal form is `self`, its teeth at
+    /// `helix` radians to the axis: transverse module and pressure angle, with the shift,
+    /// heights, root fillet radius and backlash kept the same in mm.
+    pub fn transverse(&self, helix: f64) -> Self {
+        let c = helix.cos();
+        let (module, pressure_angle) = helical_transverse(self.module, self.pressure_angle, helix);
+        ToothForm {
+            module,
+            teeth: self.teeth,
+            pressure_angle,
+            shift: self.shift * c,
+            addendum: self.addendum * c,
+            clearance: self.clearance * c,
+            root_radius: self.root_radius * c,
+            backlash: self.backlash / c,
+        }
+    }
+
     /// Pitch, base, tip and root radii.
     pub fn circles(&self) -> Circles {
         let m = self.module;
@@ -408,6 +426,26 @@ mod tests {
 
     fn deg(value: f64) -> f64 {
         value.to_radians()
+    }
+
+    #[test]
+    fn transverse_form_keeps_normal_sizes() {
+        let normal = ToothForm {
+            shift: 0.3,
+            backlash: 0.1,
+            ..ToothForm::standard(2.0, 30)
+        };
+        let beta = deg(20.0);
+        let t = normal.transverse(beta);
+        close(t.module, 2.0 / beta.cos(), 1e-12);
+        close(t.pressure_angle, deg(21.17283), 1e-6);
+        // Heights in mm survive: tip and root circles move by the normal amounts.
+        let c = t.circles();
+        close(c.tip - c.pitch, 2.0 * 1.3, 1e-12);
+        close(c.pitch - c.root, 2.0 * 0.95, 1e-12);
+        close(t.root_radius * t.module, 0.38 * 2.0, 1e-12);
+        close(t.backlash, 0.1 / beta.cos(), 1e-12);
+        assert_eq!(normal.transverse(0.0), normal);
     }
 
     #[test]

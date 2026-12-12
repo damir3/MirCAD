@@ -1,12 +1,18 @@
-//! Gear solids: spur and internal gears and racks, extruded from exact tooth outlines.
+//! Gear solids: spur, helical, herringbone and internal gears and racks, swept from exact
+//! transverse tooth outlines.
 //!
 //! A gear is built about the origin with its axis along +z and its face from z = 0 to
 //! z = `width`; tooth 0 (for an internal gear, tooth space 0; for a rack, tooth 0 at x = 0)
-//! is centred on +x turned by `phase`.
+//! is centred on +x turned by `phase`. A helical gear's z = 0 section is that outline, and
+//! each section above it turns about the axis (a rack's slides along x) at the rate its
+//! helix sets.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use solidcore_ops::boolean::boolean;
+use solidcore_ops::sweep::controlled::{
+    ControlledSweep, Orientation, Piece, RailFit, sweep_controlled,
+};
 use solidcore_ops::sweep::{Curve, DraftCorner, extrude};
 use solidcore_ops::{Body, BooleanOp, make_cylinder};
 use solidcore_record::{Plane, Seg2, Vec2};
@@ -35,7 +41,25 @@ pub struct GearSpec {
     /// Rotation of the teeth about the axis, radians; a rack shifts along x instead (see
     /// [`rack_outline`]).
     pub phase: f64,
+    /// Helix angle of the teeth at the pitch circle, radians: positive for a right hand, 0 for
+    /// straight teeth. `form` is the transverse form ([`ToothForm::transverse`]).
+    pub helix: f64,
+    /// Whether the helix turns back at mid-face (a double helical gear); external gears only.
+    pub herringbone: bool,
 }
+
+impl GearSpec {
+    /// How far the teeth turn about the axis per mm of face width, radians (0 for a rack).
+    pub fn twist_rate(&self) -> f64 {
+        match self.kind {
+            GearKind::Rack { .. } => 0.0,
+            _ => 2.0 * self.helix.tan() / (self.form.module * f64::from(self.form.teeth)),
+        }
+    }
+}
+
+/// The largest helix angle, radians (45 degrees).
+pub const MAX_HELIX: f64 = std::f64::consts::FRAC_PI_4;
 
 /// Flank splines follow the exact curves to within this fraction of the module.
 const FIT: f64 = 1e-4;
@@ -47,10 +71,26 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
     if !spec.width.is_finite() || spec.width <= 0.0 {
         return Err("The face width must be positive.".into());
     }
-    let up = [0.0, 0.0, 1.0];
-    let solid = |curves: &[Curve]| {
-        extrude(curves, up, spec.width, 0.0, DraftCorner::Curvature, true)
-            .map_err(|error| format!("Extrude gear: {error}"))
+    if !spec.helix.is_finite() || spec.helix.abs() > MAX_HELIX + 1e-12 {
+        return Err("The helix angle must be between -45 and 45 degrees.".into());
+    }
+    let straight = spec.helix.abs() < 1e-12;
+    if spec.herringbone && (straight || !matches!(spec.kind, GearKind::Spur { .. })) {
+        return Err("Only an external helical gear can be double helical.".into());
+    }
+    let rate = spec.twist_rate();
+    let solid = |curves: &[Curve]| -> Result<Body, String> {
+        if !spec.herringbone {
+            return prism(curves, spec.width, rate * spec.width);
+        }
+        // Two helical halves, the upper one turning back from where the lower one ends.
+        let half = spec.width / 2.0;
+        let lower = prism(curves, half, rate * half)?;
+        let upper = prism(curves, half, -rate * half)?;
+        let upper = placed(upper, rate * half, [0.0, 0.0, half])?;
+        boolean(lower, upper, BooleanOp::Union)
+            .map_err(|error| format!("Join gear halves: {error}"))?
+            .ok_or_else(|| "The gear halves do not join.".to_string())
     };
     let cut = |body: Body, tool: Body| -> Result<Body, String> {
         boolean(body, tool, BooleanOp::Subtract)
@@ -87,20 +127,76 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
             }
             let ring = make_cylinder([0.0; 3], rim / 2.0, spec.width)
                 .map_err(|error| format!("Rim: {error}"))?;
-            let teeth = extrude(
+            // The cutter runs past both faces, turning at the gear's rate all the way.
+            let length = spec.width + 2.0 * over;
+            let teeth = prism(&curves, length, rate * length)?;
+            let teeth = placed(teeth, -rate * over, [0.0, 0.0, -over])?;
+            cut(ring, teeth)
+        }
+        GearKind::Rack { base } => {
+            let curves = rack_outline(&spec.form, base, spec.phase)?;
+            if straight {
+                return solid(&curves);
+            }
+            // The teeth of a right-hand rack lean to -x as they rise (seen from the teeth,
+            // to the right), so that they mesh with a left-hand pinion.
+            let slope = -spec.helix.tan();
+            let length = spec.width.hypot(spec.width * slope);
+            let direction = [slope * spec.width / length, 0.0, spec.width / length];
+            extrude(
                 &curves,
-                up,
-                spec.width + 2.0 * over,
+                direction,
+                length,
                 0.0,
                 DraftCorner::Curvature,
                 true,
             )
-            .map_err(|error| format!("Extrude gear: {error}"))?;
-            let teeth = moved(teeth, [0.0, 0.0, -over])?;
-            cut(ring, teeth)
+            .map_err(|error| format!("Extrude rack: {error}"))
         }
-        GearKind::Rack { base } => solid(&rack_outline(&spec.form, base, spec.phase)?),
     }
+}
+
+/// `curves` (in the z = 0 plane) swept `length` up +z while turning `twist` radians about the
+/// z axis.
+fn prism(curves: &[Curve], length: f64, twist: f64) -> Result<Body, String> {
+    if twist.abs() < 1e-12 {
+        return extrude(
+            curves,
+            [0.0, 0.0, 1.0],
+            length,
+            0.0,
+            DraftCorner::Curvature,
+            true,
+        )
+        .map_err(|error| format!("Extrude gear: {error}"));
+    }
+    let laws = ControlledSweep {
+        orientation: Orientation::Parallel,
+        twist,
+        end_scale: 1.0,
+        rails: Vec::new(),
+        rail_fit: RailFit::Scale,
+    };
+    let path = [Piece::Line {
+        a: [0.0; 3],
+        b: [0.0, 0.0, length],
+    }];
+    sweep_controlled(curves, [0.0, 0.0, 1.0], &path, &laws)
+        .map(|(body, _)| body)
+        .map_err(|error| format!("Sweep helical teeth: {error}"))
+}
+
+/// `body` turned `angle` radians about the z axis, then moved by `by`.
+fn placed(body: Body, angle: f64, by: [f64; 3]) -> Result<Body, String> {
+    let (s, c) = angle.sin_cos();
+    body.transform(&[
+        [c, s, 0.0, 0.0],
+        [-s, c, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [by[0], by[1], by[2], 1.0],
+    ])
+    .map_err(|error| format!("Place gear: {error}"))?;
+    Ok(body)
 }
 
 fn moved(body: Body, by: [f64; 3]) -> Result<Body, String> {
@@ -246,7 +342,22 @@ pub fn internal_outline(form: &ToothForm, phase: f64) -> Result<(Vec<Curve>, f64
             [radius * angle.cos(), radius * angle.sin()]
         })
         .collect::<Vec<_>>();
+    let fillet = root_fillet(&samples, root, form.root_radius * m);
+    let samples = match &fillet {
+        Some(f) => {
+            let mut kept: Vec<[f64; 2]> = samples
+                .iter()
+                .copied()
+                .take_while(|p| p[0].hypot(p[1]) < f.flank[0].hypot(f.flank[1]) - 1e-9 * m)
+                .collect();
+            kept.push(f.flank);
+            kept
+        }
+        None => samples,
+    };
     let flank = fit(&samples, m)?;
+    // Where the root arc starts: at the fillet's foot, or at the flank's end.
+    let root_half = fillet.as_ref().map_or(half(root), |f| -f.foot);
     let radial = tip < base - 1e-9;
     let mut curves = Vec::new();
     for i in 0..form.teeth {
@@ -259,7 +370,13 @@ pub fn internal_outline(form: &ToothForm, phase: f64) -> Result<(Vec<Curve>, f64
             curves.push(line(lower(foot), lower(knee)));
         }
         curves.push(nurbs(&flank, lower, false));
-        curves.push(arc(root, a - half(root), a + half(root)));
+        if let Some(f) = &fillet {
+            curves.push(round(lower(f.center), f.radius, f.start + a, f.end + a));
+        }
+        curves.push(arc(root, a - root_half, a + root_half));
+        if let Some(f) = &fillet {
+            curves.push(round(upper(f.center), f.radius, a - f.end, a - f.start));
+        }
         curves.push(nurbs(&flank, upper, true));
         if radial {
             curves.push(line(upper(knee), upper(foot)));
@@ -267,6 +384,101 @@ pub fn internal_outline(form: &ToothForm, phase: f64) -> Result<(Vec<Curve>, f64
         curves.push(arc(tip, a + half(low), a + step - half(low)));
     }
     Ok((curves, root))
+}
+
+/// A root fillet of an internal gear's tooth space: a circle tangent to the lower flank and,
+/// from inside, to the root circle.
+struct SpaceFillet {
+    center: [f64; 2],
+    radius: f64,
+    /// Where it leaves the flank.
+    flank: [f64; 2],
+    /// Polar angle of where it meets the root circle (negative, on the lower flank's side).
+    foot: f64,
+    /// Its arc's start and end angles about `center`, counter-clockwise.
+    start: f64,
+    end: f64,
+}
+
+/// The closest point to `c` of the polyline `points`, and its index of the segment it lies on.
+fn closest_on(points: &[[f64; 2]], c: [f64; 2]) -> ([f64; 2], usize) {
+    let mut best = (f64::INFINITY, points[0], 0);
+    for (i, w) in points.windows(2).enumerate() {
+        let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+        let len = d[0] * d[0] + d[1] * d[1];
+        let t = if len > 0.0 {
+            (((c[0] - w[0][0]) * d[0] + (c[1] - w[0][1]) * d[1]) / len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = [w[0][0] + d[0] * t, w[0][1] + d[1] * t];
+        let dist = (p[0] - c[0]).hypot(p[1] - c[1]);
+        if dist < best.0 {
+            best = (dist, p, i);
+        }
+    }
+    (best.1, best.2)
+}
+
+/// The fillet of `radius` between the lower flank (`flank`, from its inner end out to the
+/// root circle, at negative angles) and the root circle, or none where the space is too
+/// narrow for it.
+fn root_fillet(flank: &[[f64; 2]], root: f64, radius: f64) -> Option<SpaceFillet> {
+    if radius.is_nan() || radius <= 0.0 {
+        return None;
+    }
+    let rc = root - radius;
+    let center = |phi: f64| [rc * phi.cos(), rc * phi.sin()];
+    let gap = |phi: f64| {
+        let c = center(phi);
+        let (p, _) = closest_on(flank, c);
+        (p[0] - c[0]).hypot(p[1] - c[1]) - radius
+    };
+    // The flank's angle where it crosses the centre circle; the centre lies between it and 0.
+    let crossing = flank.windows(2).find(|w| w[1][0].hypot(w[1][1]) >= rc)?;
+    let (mut lo, mut hi) = (crossing[1][1].atan2(crossing[1][0]), 0.0);
+    if gap(hi) < 0.0 {
+        return None;
+    }
+    for _ in 0..80 {
+        let mid = (lo + hi) / 2.0;
+        if gap(mid) < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let c = center(hi);
+    let (p, segment) = closest_on(flank, c);
+    if segment == 0 || segment + 2 >= flank.len() {
+        return None;
+    }
+    let foot = hi;
+    let start = (p[1] - c[1]).atan2(p[0] - c[0]);
+    let mut end = foot;
+    while end <= start {
+        end += TAU;
+    }
+    Some(SpaceFillet {
+        center: c,
+        radius,
+        flank: p,
+        foot,
+        start,
+        end,
+    })
+}
+
+/// Counter-clockwise arc of `radius` about `center` in the z = 0 plane.
+fn round(center: [f64; 2], radius: f64, start: f64, end: f64) -> Curve {
+    Curve::Arc {
+        center: [center[0], center[1], 0.0],
+        axis: [0.0, 0.0, 1.0],
+        reference: [1.0, 0.0, 0.0],
+        radius,
+        start,
+        end,
+    }
 }
 
 /// The closed outline of a rack, counter-clockwise: `form.teeth` teeth of the basic rack along
@@ -406,6 +618,8 @@ mod tests {
             form,
             width,
             phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         let volume = body.volume(1e-7).unwrap();
@@ -438,6 +652,8 @@ mod tests {
             form,
             width: 4.0,
             phase: 0.1,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         let bored = build(&GearSpec {
@@ -445,6 +661,8 @@ mod tests {
             form,
             width: 4.0,
             phase: 0.1,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         let hole = PI * 2.5 * 2.5 * 4.0;
@@ -461,7 +679,9 @@ mod tests {
                 kind: GearKind::Spur { bore: 20.0 },
                 form,
                 width: 4.0,
-                phase: 0.0
+                phase: 0.0,
+                helix: 0.0,
+                herringbone: false,
             })
             .is_err()
         );
@@ -483,6 +703,8 @@ mod tests {
                 form: a,
                 width: 3.0,
                 phase: turn,
+                helix: 0.0,
+                herringbone: false,
             })
             .unwrap();
             // The wheel turns the other way by the gear ratio, with a space facing the pinion.
@@ -492,6 +714,8 @@ mod tests {
                 form: b,
                 width: 3.0,
                 phase: wheel_phase,
+                helix: 0.0,
+                herringbone: false,
             })
             .unwrap();
             let wheel = moved(wheel, [mesh.center_distance, 0.0, 0.0]).unwrap();
@@ -499,6 +723,45 @@ mod tests {
             let volume = overlap.map_or(0.0, |body| body.volume(1e-6).unwrap_or(0.0));
             assert!(volume < 1e-6, "step {k}: overlap {volume}");
         }
+    }
+
+    #[test]
+    fn internal_root_fillet_touches_flank_and_root() {
+        let (_, root) = internal_radii(&ToothForm::standard(2.0, 40));
+        let (curves, _) = internal_outline(&ToothForm::standard(2.0, 40), 0.0).unwrap();
+        // Per space: flank, fillet, root arc, fillet, flank, tip arc.
+        assert_eq!(curves.len(), 40 * 6);
+        let Curve::Arc {
+            center,
+            radius,
+            start,
+            end,
+            ..
+        } = curves[1]
+        else {
+            panic!("no fillet after the flank");
+        };
+        assert!((radius - 0.76).abs() < 1e-12);
+        assert!((center[0].hypot(center[1]) - (root - radius)).abs() < 1e-9);
+        assert!(end > start && end - start < PI);
+        // It ends where the root arc begins.
+        let Curve::Arc {
+            start: root_start, ..
+        } = curves[2]
+        else {
+            panic!("no root arc");
+        };
+        assert!((end - root_start).abs() < 1e-9);
+        let narrow = ToothForm {
+            root_radius: 5.0,
+            ..ToothForm::standard(2.0, 40)
+        };
+        let (curves, _) = internal_outline(&narrow, 0.0).unwrap();
+        assert_eq!(
+            curves.len(),
+            40 * 4,
+            "a fillet too big for the space is left out"
+        );
     }
 
     #[test]
@@ -510,6 +773,8 @@ mod tests {
             form,
             width: 5.0,
             phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         let (tip, root) = internal_radii(&form);
@@ -528,6 +793,16 @@ mod tests {
         assert_eq!(classes[1].as_ref().unwrap(), &PointClass::Inside);
         assert_eq!(classes[2].as_ref().unwrap(), &PointClass::Outside);
         assert_eq!(classes[3].as_ref().unwrap(), &PointClass::Inside);
+        // The space's corners at the root are rounded: just inside the sharp corner is material.
+        let r = root - 0.05;
+        let base = form.circles().base;
+        let flank = (PI - form.pitch_thickness()) / (2.0 * 20.0) + inv(form.pressure_angle)
+            - inv((base / r).acos());
+        let corner = -flank + 0.03 / r;
+        let filleted = body
+            .classify_points(&[[r * corner.cos(), r * corner.sin(), 2.5]])
+            .unwrap();
+        assert_eq!(filleted[0].as_ref().unwrap(), &PointClass::Inside);
         let annulus = |inner: f64| PI * (25.0f64.powi(2) - inner * inner) * 5.0;
         let volume = body.volume(1e-7).unwrap();
         assert!(volume > annulus(root) && volume < annulus(tip), "{volume}");
@@ -536,7 +811,9 @@ mod tests {
                 kind: GearKind::Internal { rim: 42.0 },
                 form,
                 width: 5.0,
-                phase: 0.0
+                phase: 0.0,
+                helix: 0.0,
+                herringbone: false,
             })
             .is_err()
         );
@@ -557,6 +834,8 @@ mod tests {
             form: ring,
             width: 3.0,
             phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         // The pinion's outline, sampled, turned through one tooth: a tooth faces ring space 0.
@@ -600,6 +879,8 @@ mod tests {
             form,
             width: 3.0,
             phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
         })
         .unwrap();
         // Middle tooth at x = 0; datum line at y = 0 is half tooth, half space.
@@ -637,5 +918,256 @@ mod tests {
         for id in [1, 2, 3] {
             assert!(part.body(id).is_ok(), "gear body {id}");
         }
+    }
+
+    fn helical(
+        kind: GearKind,
+        form: ToothForm,
+        width: f64,
+        helix: f64,
+        herringbone: bool,
+    ) -> GearSpec {
+        GearSpec {
+            kind,
+            form: form.transverse(helix.abs()),
+            width,
+            phase: 0.0,
+            helix,
+            herringbone,
+        }
+    }
+
+    #[test]
+    fn right_hand_teeth_turn_counterclockwise_as_they_rise() {
+        crate::model::enable_kernel_fixes();
+        let normal = ToothForm::standard(2.0, 18);
+        // Wide enough that the teeth turn half a pitch across the face.
+        let probe = helical(GearKind::Spur { bore: 0.0 }, normal, 1.0, 0.4, false);
+        let half_pitch = PI / 18.0;
+        let width = half_pitch / probe.twist_rate();
+        for hand in [1.0, -1.0] {
+            let spec = helical(
+                GearKind::Spur { bore: 0.0 },
+                normal,
+                width,
+                0.4 * hand,
+                false,
+            );
+            let body = build(&spec).unwrap();
+            let c = spec.form.circles();
+            let r = (c.tip + c.root) / 2.0;
+            let at = |a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
+            let top = width - 0.01;
+            let classes = body
+                .classify_points(&[
+                    at(0.0, 0.01),
+                    at(hand * half_pitch, top),
+                    at(0.0, top),
+                    at(hand * half_pitch / 2.0, width / 2.0),
+                ])
+                .unwrap();
+            let classes: Vec<_> = classes.into_iter().map(Result::unwrap).collect();
+            assert_eq!(
+                classes,
+                [
+                    PointClass::Inside,
+                    PointClass::Inside,
+                    PointClass::Outside,
+                    PointClass::Inside
+                ],
+                "hand {hand}"
+            );
+            // Sections are the transverse outline, turned: the volume is the flat one's.
+            let flat = build(&GearSpec { helix: 0.0, ..spec }).unwrap();
+            let (v, f) = (body.volume(1e-6).unwrap(), flat.volume(1e-6).unwrap());
+            assert!((v - f).abs() < 1e-3 * f, "{v} vs {f}");
+        }
+    }
+
+    #[test]
+    fn herringbone_turns_back_at_mid_face() {
+        crate::model::enable_kernel_fixes();
+        let normal = ToothForm::standard(1.0, 20);
+        // Wide enough that the teeth turn half a pitch up to mid-face and back.
+        let probe = helical(GearKind::Spur { bore: 4.0 }, normal, 1.0, 0.5, true);
+        let turn = PI / 20.0;
+        let width = 2.0 * turn / probe.twist_rate();
+        let spec = GearSpec { width, ..probe };
+        let body = build(&spec).unwrap();
+        let c = spec.form.circles();
+        let r = (c.tip + c.root) / 2.0;
+        let mid = width / 2.0;
+        let at = |a: f64, z: f64| [r * a.cos(), r * a.sin(), z];
+        let classes: Vec<_> = body
+            .classify_points(&[
+                at(0.0, 0.01),
+                at(turn, mid),
+                at(0.0, width - 0.01),
+                at(0.0, mid),
+            ])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(classes[..3], [PointClass::Inside; 3]);
+        assert_eq!(classes[3], PointClass::Outside);
+        crate::model::mesh_body(&body).unwrap();
+        let plain = build(&GearSpec {
+            helix: 0.0,
+            herringbone: false,
+            ..spec
+        })
+        .unwrap();
+        let (v, f) = (body.volume(1e-6).unwrap(), plain.volume(1e-6).unwrap());
+        assert!((v - f).abs() < 1e-3 * f, "{v} vs {f}");
+        assert!(
+            build(&helical(
+                GearKind::Rack { base: 2.0 },
+                normal,
+                5.0,
+                0.3,
+                true
+            ))
+            .is_err()
+        );
+        assert!(
+            build(&helical(
+                GearKind::Spur { bore: 0.0 },
+                normal,
+                5.0,
+                0.0,
+                true
+            ))
+            .is_err()
+        );
+        assert!(
+            build(&helical(
+                GearKind::Spur { bore: 0.0 },
+                normal,
+                5.0,
+                0.9,
+                false
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn helical_internal_gear_and_rack() {
+        crate::model::enable_kernel_fixes();
+        let ring = helical(
+            GearKind::Internal { rim: 56.0 },
+            ToothForm::standard(1.0, 40),
+            6.0,
+            0.35,
+            false,
+        );
+        let body = build(&ring).unwrap();
+        let flat = build(&GearSpec { helix: 0.0, ..ring }).unwrap();
+        let (v, f) = (body.volume(1e-6).unwrap(), flat.volume(1e-6).unwrap());
+        assert!((v - f).abs() < 1e-3 * f, "{v} vs {f}");
+        // Tooth space 0 is on +x at the bottom face and turned at the top.
+        let (tip, root) = internal_radii(&ring.form);
+        let r = (tip + root) / 2.0;
+        let turn = ring.twist_rate() * 6.0;
+        let classes: Vec<_> = body
+            .classify_points(&[[r, 0.0, 0.01], [r * turn.cos(), r * turn.sin(), 5.99]])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(classes, [PointClass::Outside; 2]);
+
+        let rack = helical(
+            GearKind::Rack { base: 3.0 },
+            ToothForm::standard(1.0, 7),
+            6.0,
+            0.35,
+            false,
+        );
+        let body = build(&rack).unwrap();
+        let flat = build(&GearSpec { helix: 0.0, ..rack }).unwrap();
+        let (v, f) = (body.volume(1e-6).unwrap(), flat.volume(1e-6).unwrap());
+        assert!((v - f).abs() < 1e-6 * f, "{v} vs {f}");
+        // A right-hand rack's middle tooth leans to -x as it rises.
+        let lean = -0.35f64.tan() * 6.0;
+        let classes: Vec<_> = body
+            .classify_points(&[[0.0, 0.5, 0.01], [lean, 0.5, 5.99], [0.0, 0.5, 5.99]])
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            classes,
+            [PointClass::Inside, PointClass::Inside, PointClass::Outside]
+        );
+    }
+
+    fn gear_json(id: u32, extra: &str) -> String {
+        format!(
+            r#"{{"kind":"primitive","id":{id},"plane":{{"axis":"XY","offset":0}},"point":[0,0,0],
+              "shape":{{"type":"gear","module":1,"pressureAngle":20,"shift":0,"addendum":1,
+                        "clearance":0.25,"rootRadius":0.38,"backlash":0.1,{extra}}},
+              "operation":"new"}}"#
+        )
+    }
+
+    #[test]
+    fn helical_gears_mesh_through_the_part() {
+        crate::model::enable_kernel_fixes();
+        // A right-hand pinion on a raised plane, a wheel meshing with it at 30 degrees, and a
+        // ring and a rack meshing with the pinion.
+        let steps =
+            format!(
+            "[{},{},{},{}]",
+            gear_json(1, r#""gearType":"helical","teeth":13,"helix":20,"width":4,"phase":7"#)
+                .replace(r#""point":[0,0,0]"#, r#""point":[0,0,4]"#),
+            gear_json(
+                2,
+                r#""gearType":"helical","teeth":19,"width":4,"module":9,"helix":5,"hand":"right",
+                   "mate":{"gear":1,"position":30}"#
+            )
+            .replace(r#""module":1,"#, ""),
+            gear_json(
+                3,
+                r#""gearType":"internal","teeth":31,"width":4,"rim":40,
+                   "mate":{"gear":1,"position":200}"#
+            ),
+            gear_json(
+                4,
+                r#""gearType":"rack","teeth":5,"width":4,"base":3,"mate":{"gear":1,"position":-90}"#
+            ),
+        );
+        let part = crate::Part::build(serde_json::from_str(&steps).unwrap()).unwrap();
+        let pinion = part.gears[&1];
+        let wheel = part.gears[&2];
+        // The mate takes the pinion's module and the opposite hand, whatever it was given.
+        assert_eq!(wheel.module, 1.0);
+        assert!((wheel.spec.helix + 20f64.to_radians()).abs() < 1e-12);
+        assert!((part.gears[&3].spec.helix - 20f64.to_radians()).abs() < 1e-12);
+        let a = crate::gear::involute::external_mesh(&pinion.spec.form, &wheel.spec.form)
+            .unwrap()
+            .center_distance;
+        let o = wheel.frame.origin - pinion.frame.origin;
+        assert!((o.x - a * 30f64.to_radians().cos()).abs() < 1e-9);
+        assert!((o.y - a * 30f64.to_radians().sin()).abs() < 1e-9);
+        assert!(o.z.abs() < 1e-12 && (pinion.frame.origin.z - 4.0).abs() < 1e-12);
+        // No gear cuts into the pinion anywhere across the face.
+        let body = |id| part.body(id).unwrap().solid.body.copy().unwrap();
+        for id in [2, 3, 4] {
+            let overlap = boolean(body(1), body(id), BooleanOp::Intersect)
+                .unwrap_or_else(|error| panic!("intersect gear {id}: {error}"));
+            let volume = overlap.map_or(0.0, |b| b.volume(1e-6).unwrap_or(0.0));
+            assert!(volume < 1e-4, "gear {id} overlaps the pinion by {volume}");
+        }
+        // A missing or later partner is refused.
+        let steps = format!(
+            "[{}]",
+            gear_json(
+                5,
+                r#""gearType":"spur","teeth":20,"width":3,"mate":{"gear":9}"#
+            )
+        );
+        assert!(crate::Part::build(serde_json::from_str(&steps).unwrap()).is_err());
     }
 }

@@ -7,6 +7,7 @@ use solidcore_record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
 use crate::gear::build::{self as gear, GearKind, GearSpec};
 use crate::gear::involute::ToothForm;
+use crate::gear::mesh;
 use crate::model::at;
 use crate::timeline::{BodyId, FaceKey, Operation, ProfilePlane, SweepPathItem, cross};
 
@@ -94,33 +95,172 @@ pub enum PrimitiveShape {
         clockwise: bool,
         reverse_direction: bool,
     },
-    /// An involute gear or rack: angles in degrees, lengths in mm.
-    Gear {
-        gear_type: GearType,
-        module: f64,
-        teeth: u32,
-        pressure_angle: f64,
-        shift: f64,
-        addendum: f64,
-        clearance: f64,
-        root_radius: f64,
-        backlash: f64,
-        width: f64,
-        #[serde(default)]
-        bore: f64,
-        #[serde(default)]
-        rim: f64,
-        #[serde(default)]
-        base: f64,
-        #[serde(default)]
-        phase: f64,
-    },
+    /// An involute gear or rack.
+    Gear(GearShape),
+}
+
+/// An involute gear or rack: angles in degrees, lengths in mm. A helical gear's module,
+/// pressure angle and profile coefficients are normal to its teeth.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GearShape {
+    pub gear_type: GearType,
+    pub module: f64,
+    pub teeth: u32,
+    pub pressure_angle: f64,
+    pub shift: f64,
+    pub addendum: f64,
+    pub clearance: f64,
+    pub root_radius: f64,
+    pub backlash: f64,
+    pub width: f64,
+    #[serde(default)]
+    pub bore: f64,
+    #[serde(default)]
+    pub rim: f64,
+    #[serde(default)]
+    pub base: f64,
+    #[serde(default)]
+    pub phase: f64,
+    /// Helix angle at the pitch circle; spur gears ignore it.
+    #[serde(default)]
+    pub helix: f64,
+    #[serde(default)]
+    pub hand: Hand,
+    /// The gear this one meshes with: it then takes that gear's module, pressure angle, helix
+    /// and plane, and its place and phase come from the mesh.
+    #[serde(default)]
+    pub mate: Option<GearMate>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GearMate {
+    /// The id of the primitive step that made the partner gear.
+    pub gear: u32,
+    /// Where around a round partner (degrees from its x axis), or along a rack (mm).
+    #[serde(default)]
+    pub position: f64,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Hand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// A gear as built, for gears that mesh with it later in the timeline.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacedGear {
+    /// Its frame: origin on its axis (a rack: on its datum line), z along the axis.
+    pub frame: Plane,
+    pub spec: GearSpec,
+    /// Normal module and pressure angle (radians).
+    pub module: f64,
+    pub pressure_angle: f64,
+}
+
+impl GearShape {
+    fn kind(&self) -> GearKind {
+        match self.gear_type {
+            GearType::Spur | GearType::Helical | GearType::Herringbone => {
+                GearKind::Spur { bore: self.bore }
+            }
+            GearType::Internal => GearKind::Internal { rim: self.rim },
+            GearType::Rack => GearKind::Rack { base: self.base },
+        }
+    }
+
+    fn normal_form(&self, module: f64, pressure_angle: f64) -> ToothForm {
+        ToothForm {
+            module,
+            teeth: self.teeth,
+            pressure_angle,
+            shift: self.shift,
+            addendum: self.addendum,
+            clearance: self.clearance,
+            root_radius: self.root_radius,
+            backlash: self.backlash,
+        }
+    }
+
+    fn spec(&self, form: ToothForm, helix: f64, herringbone: bool, phase: f64) -> GearSpec {
+        GearSpec {
+            kind: self.kind(),
+            form: form.transverse(helix),
+            width: self.width,
+            phase,
+            helix,
+            herringbone,
+        }
+    }
+
+    /// The gear standing on its own: its spec in its own frame.
+    pub(crate) fn placed(&self, frame: Plane) -> Result<PlacedGear, String> {
+        let helix = match self.gear_type {
+            GearType::Spur => 0.0,
+            _ => {
+                if !self.helix.is_finite() || !(0.0..=45.0).contains(&self.helix) {
+                    return Err("The helix angle must be between 0 and 45 degrees.".into());
+                }
+                let beta = self.helix.to_radians();
+                if self.hand == Hand::Left { -beta } else { beta }
+            }
+        };
+        let herringbone = self.gear_type == GearType::Herringbone;
+        if herringbone && helix == 0.0 {
+            return Err("A double helical gear needs a helix angle.".into());
+        }
+        let pressure_angle = self.pressure_angle.to_radians();
+        let form = self.normal_form(self.module, pressure_angle);
+        Ok(PlacedGear {
+            frame,
+            spec: self.spec(form, helix, herringbone, self.phase.to_radians()),
+            module: self.module,
+            pressure_angle,
+        })
+    }
+
+    /// The gear placed to mesh with `partner`.
+    pub(crate) fn meshed(&self, partner: &PlacedGear, position: f64) -> Result<PlacedGear, String> {
+        let kind = self.kind();
+        let external = matches!(kind, GearKind::Spur { .. });
+        let herringbone = partner.spec.herringbone;
+        if herringbone && !external {
+            return Err("A double helical gear meshes only with another one.".into());
+        }
+        let helix = mesh::mate_helix(partner.spec.kind, kind, partner.spec.helix);
+        let form = self.normal_form(partner.module, partner.pressure_angle);
+        let mut spec = self.spec(form, helix, herringbone, 0.0);
+        let at = match partner.spec.kind {
+            GearKind::Rack { .. } => position,
+            _ => position.to_radians(),
+        };
+        let place = mesh::place(&partner.spec, kind, &spec.form, at)?;
+        spec.phase = place.phase;
+        let f = partner.frame;
+        let (s, c) = place.turn.sin_cos();
+        Ok(PlacedGear {
+            frame: Plane {
+                origin: f.origin + f.x * place.center[0] + f.y * place.center[1],
+                x: f.x * c + f.y * s,
+                y: f.y * c - f.x * s,
+            },
+            spec,
+            module: partner.module,
+            pressure_angle: partner.pressure_angle,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum GearType {
     Spur,
+    Helical,
+    Herringbone,
     Internal,
     Rack,
 }
@@ -237,44 +377,9 @@ pub(crate) fn build(
             )?;
             (Ok(body), faces)
         }
-        PrimitiveShape::Gear {
-            gear_type,
-            module,
-            teeth,
-            pressure_angle,
-            shift,
-            addendum,
-            clearance,
-            root_radius,
-            backlash,
-            width,
-            bore,
-            rim,
-            base,
-            phase,
-        } => {
-            let form = ToothForm {
-                module,
-                teeth,
-                pressure_angle: pressure_angle.to_radians(),
-                shift,
-                addendum,
-                clearance,
-                root_radius,
-                backlash,
-            };
-            let kind = match gear_type {
-                GearType::Spur => GearKind::Spur { bore },
-                GearType::Internal => GearKind::Internal { rim },
-                GearType::Rack => GearKind::Rack { base },
-            };
-            let spec = GearSpec {
-                kind,
-                form,
-                width,
-                phase: phase.to_radians(),
-            };
-            (Ok(gear::build(&spec)?), caps(width))
+        PrimitiveShape::Gear(shape) => {
+            let spec = shape.placed(Plane::XY)?.spec;
+            (Ok(gear::build(&spec)?), caps(shape.width))
         }
     };
     let body = body.map_err(at("Create primitive"))?;
@@ -299,6 +404,28 @@ pub(crate) fn build(
             )
         })
         .collect();
+    Ok((body, faces))
+}
+
+/// A gear built in its frame.
+pub(crate) fn build_gear(gear: &PlacedGear) -> Result<PlacedBody, String> {
+    let body = gear::build(&gear.spec)?;
+    let frame = gear.frame;
+    let [x, y, z] = [frame.x, frame.y, cross(frame.x, frame.y)].map(|a| [a.x, a.y, a.z, 0.0]);
+    let o = frame.origin;
+    body.transform(&[x, y, z, [o.x, o.y, o.z, 1.0]])
+        .map_err(at("Place gear"))?;
+    let normal = cross(frame.x, frame.y);
+    let faces = vec![
+        ("start".into(), frame),
+        (
+            "end".into(),
+            Plane {
+                origin: o + normal * gear.spec.width,
+                ..frame
+            },
+        ),
+    ];
     Ok((body, faces))
 }
 

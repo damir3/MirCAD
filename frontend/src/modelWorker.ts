@@ -536,6 +536,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const needsPath = step.kind !== 'primitive'
 				&& step.path.some(item => item.kind === 'edge' || item.support !== null);
 			const needsBody = (step.kind !== 'pipe' && Boolean(step.support))
+				|| (step.kind === 'primitive' && step.shape.type === 'gear' && step.shape.mate !== undefined)
 				|| (step.kind === 'sweep' && step.faces.length > 0) || needsPath;
 			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {

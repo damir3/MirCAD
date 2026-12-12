@@ -1,4 +1,4 @@
-import { coilSections, coilTypes, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
+import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
 import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
@@ -1213,6 +1213,20 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 					|| typeof shape.clockwise !== 'boolean' || typeof shape.reverseDirection !== 'boolean'))
 				|| (type === 'gear' && (typeof shape.gearType !== 'string' || !Object.hasOwn(gearTypes, shape.gearType)))) {
 				throw new Error('Invalid primitive shape.');
+			}
+			if (type === 'gear') {
+				// Gears saved before helical gears were straight and right-handed.
+				shape.helix ??= 0;
+				shape.hand ??= 'right';
+				if (typeof shape.hand !== 'string' || !Object.hasOwn(gearHands, shape.hand)) throw new Error('Invalid gear hand.');
+				if (shape.mate !== undefined) {
+					const mate = object(shape.mate);
+					if (typeof mate.gear !== 'number' || !priorFeatures.has(mate.gear)
+						|| typeof mate.position !== 'number' || !Number.isFinite(mate.position)) {
+						throw new Error('A gear meshes with a gear that is missing or comes later.');
+					}
+					shape.mate = { gear: mate.gear, position: mate.position };
+				}
 			}
 			const spec = shape as PrimitiveShape;
 			if (!validShape(spec)) throw new Error('Invalid primitive dimensions.');

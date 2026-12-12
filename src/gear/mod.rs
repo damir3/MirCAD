@@ -7,3 +7,4 @@
 pub mod bspline;
 pub mod build;
 pub mod involute;
+pub mod mesh;

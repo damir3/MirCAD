@@ -540,6 +540,8 @@ pub struct Part {
     used_ids: HashSet<u32>,
     pub(crate) blocked_fillets: Vec<u32>,
     pub(crate) split_sources: HashMap<BodyId, BodyId>,
+    /// Gears made so far, by step id, for gears that mesh with them.
+    pub(crate) gears: HashMap<u32, primitive::PlacedGear>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) split_seam_edges: HashMap<BodyId, Vec<usize>>,
 }
@@ -2020,6 +2022,38 @@ impl Part {
             Step::Revolution(step) => self.revolve(step)?,
             Step::Loft(step) => self.loft(step)?,
             Step::Sweep(step) => self.sweep(step)?,
+            Step::Primitive(PrimitiveStep {
+                id,
+                shape: primitive::PrimitiveShape::Gear(gear),
+                operation,
+                target,
+                support,
+                plane,
+                point,
+                plane_point,
+                point_offset,
+            }) => {
+                let placed = if let Some(mate) = gear.mate {
+                    let partner = self.gears.get(&mate.gear).ok_or(
+                        "The gear to mesh with is missing or comes later in the timeline.",
+                    )?;
+                    gear.meshed(partner, mate.position)?
+                } else {
+                    if support.is_some() == plane.is_some() {
+                        return Err("Choose a plane or a planar face for the primitive.".into());
+                    }
+                    let plane = self.profile_plane(support.as_ref(), plane, &[])?;
+                    let normal = cross(plane.x, plane.y);
+                    let origin = plane_point.map_or_else(
+                        || point + normal * point_offset,
+                        |p| plane.origin + plane.x * p.x + plane.y * p.y + normal * p.z,
+                    );
+                    gear.placed(Plane { origin, ..plane })?
+                };
+                let (tool, faces) = primitive::build_gear(&placed)?;
+                self.gears.insert(id, placed);
+                self.finish_feature(id, operation, target, tool, &faces)?
+            }
             Step::Primitive(step) => {
                 if step.support.is_some() == step.plane.is_some() {
                     return Err("Choose a plane or a planar face for the primitive.".into());

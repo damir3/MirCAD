@@ -6,9 +6,13 @@ export type PrimitiveTool = keyof typeof primitiveNames;
 export type CoilType = 'revolution_pitch' | 'revolution_height' | 'height_pitch' | 'spiral';
 export type CoilSection = 'circular' | 'square' | 'triangular_external' | 'triangular_internal';
 export type PipeType = 'solid' | 'hollow';
-export type GearType = 'spur' | 'internal' | 'rack';
+export type GearType = 'spur' | 'helical' | 'herringbone' | 'internal' | 'rack';
+export type GearHand = 'right' | 'left';
 
-export const gearTypes: Record<GearType, string> = { spur: 'Spur', internal: 'Internal', rack: 'Rack' };
+export const gearTypes: Record<GearType, string> = {
+	spur: 'Spur', helical: 'Helical', herringbone: 'Herringbone', internal: 'Internal', rack: 'Rack',
+};
+export const gearHands: Record<GearHand, string> = { right: 'Right', left: 'Left' };
 
 export const coilTypes: Record<CoilType, string> = {
 	revolution_pitch: 'Revolution and Pitch', revolution_height: 'Revolution and Height',
@@ -29,7 +33,12 @@ export type PrimitiveShape =
 		sectionSize: number; section: CoilSection; startAngle: number; clockwise: boolean; reverseDirection: boolean }
 	| { type: 'gear'; gearType: GearType; module: number; teeth: number; pressureAngle: number; shift: number;
 		addendum: number; clearance: number; rootRadius: number; backlash: number; width: number; bore: number;
-		rim: number; base: number; phase: number };
+		rim: number; base: number; phase: number; helix: number; hand: GearHand;
+		/** The gear this one meshes with (its feature id), and where: degrees about a round gear's
+		 * axis, mm along a rack. The mate takes that gear's module, pressure angle, helix and plane. */
+		mate?: { gear: number; position: number } };
+
+export type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 
 export const primitiveDimensions = {
 	length: ['Length', 'mm', 10],
@@ -57,6 +66,8 @@ export const primitiveDimensions = {
 	rim: ['Rim Diameter', 'mm', 30],
 	base: ['Base Height', 'mm', 3],
 	phase: ['Phase', '°', 0],
+	helix: ['Helix Angle', '°', 0],
+	matePosition: ['Mesh Position', '°', 0],
 } as const;
 
 export type PrimitiveDimension = keyof typeof primitiveDimensions;
@@ -67,7 +78,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	sphere: ['radius'],
 	torus: ['majorRadius', 'minorRadius'],
 	coil: ['diameter', 'revolutions', 'pitch', 'height', 'sectionSize', 'startAngle'],
-	gear: ['module', 'teeth', 'pressureAngle', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width',
+	gear: ['module', 'teeth', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width',
 		'bore', 'rim', 'base', 'phase'],
 	pipe: ['diameter', 'wall'],
 };
@@ -76,11 +87,15 @@ export function dimensionKeys(tool: PrimitiveTool): readonly PrimitiveDimension[
 	return shapeDimensions[tool];
 }
 
-const gearOnly: Record<GearType, PrimitiveDimension> = { spur: 'bore', internal: 'rim', rack: 'base' };
+const gearOnly: Record<GearType, PrimitiveDimension> = { spur: 'bore', helical: 'bore', herringbone: 'bore', internal: 'rim', rack: 'base' };
+/** What a gear that meshes with another takes from it instead of its own fields. */
+const mateTaken: readonly PrimitiveDimension[] = ['module', 'pressureAngle', 'helix', 'phase'];
 
-export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur'): readonly PrimitiveDimension[] {
+export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur', mated = false): readonly PrimitiveDimension[] {
 	if (tool === 'gear') {
-		return shapeDimensions.gear.filter(key => !Object.values(gearOnly).includes(key) || gearOnly[gear] === key);
+		const dimensions = shapeDimensions.gear.filter(key => (!Object.values(gearOnly).includes(key) || gearOnly[gear] === key)
+			&& (key !== 'helix' || gear !== 'spur') && (!mated || !mateTaken.includes(key)));
+		return mated ? [...dimensions, 'matePosition'] : dimensions;
 	}
 	const hidden = tool === 'pipe' && pipe === 'solid' ? 'wall' : tool !== 'coil' ? undefined
 		: coil === 'height_pitch' ? 'revolutions' : coil === 'revolution_height' ? 'pitch' : 'height';
@@ -96,42 +111,140 @@ export function defaultDimension(tool: PrimitiveTool, key: PrimitiveDimension): 
 	return primitiveDimensions[key][2];
 }
 
-const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'shift', 'phase'];
+const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'shift', 'phase', 'matePosition'];
 const nonnegativeDimensions: readonly PrimitiveDimension[] = ['topDiameter', 'clearance', 'rootRadius', 'backlash', 'bore'];
 
 export function validDimension(key: PrimitiveDimension, value: unknown): value is number {
 	if (typeof value !== 'number' || !Number.isFinite(value)) return false;
 	if (key === 'teeth') return Number.isInteger(value) && value >= 1;
 	if (key === 'pressureAngle') return value > 0 && value < 45;
+	if (key === 'helix') return value >= 0 && value <= 45;
 	return signedDimensions.includes(key) || (nonnegativeDimensions.includes(key) ? value >= 0 : value > 0);
 }
 
-/** Pitch, tip and root diameters of a gear shape, mm (for a rack: pitch, tip height and
- * root depth about the datum line). */
-export function gearDiameters(shape: Extract<PrimitiveShape, { type: 'gear' }>): { pitch: number; tip: number; root: number } {
+const radians = (degrees: number) => degrees * Math.PI / 180;
+const inv = (angle: number) => Math.tan(angle) - angle;
+
+/** The angle whose involute function is `value`. */
+function invInverse(value: number): number {
+	let angle = Math.cbrt(3 * value);
+	for (let i = 0; i < 30; i++) {
+		const step = (inv(angle) - value) / Math.tan(angle) ** 2;
+		angle -= step;
+		if (Math.abs(step) < 1e-15) break;
+	}
+	return angle;
+}
+
+const isExternal = (type: GearType) => type === 'spur' || type === 'helical' || type === 'herringbone';
+
+/** Signed helix angle, radians: positive for a right hand. */
+function signedHelix(shape: GearShape): number {
+	return shape.gearType === 'spur' ? 0 : radians(shape.helix) * (shape.hand === 'left' ? -1 : 1);
+}
+
+/** Transverse module and pressure angle (radians). */
+function transverse(shape: GearShape): { mt: number; alphaT: number; beta: number } {
+	const beta = Math.abs(signedHelix(shape));
+	return { mt: shape.module / Math.cos(beta), alphaT: Math.atan(Math.tan(radians(shape.pressureAngle)) / Math.cos(beta)), beta };
+}
+
+/** Pitch, tip and root diameters of a gear shape, mm (for a rack: transverse pitch, tip height
+ * and root depth about the datum line). Heights follow the normal module. */
+export function gearDiameters(shape: GearShape): { pitch: number; tip: number; root: number } {
 	const { gearType, module: m, teeth, shift, addendum, clearance } = shape;
-	const pitch = m * teeth;
+	const { mt } = transverse(shape);
+	const pitch = mt * teeth;
 	if (gearType === 'internal') return { pitch, tip: pitch - 2 * m * (addendum + shift), root: pitch + 2 * m * (addendum + clearance - shift) };
-	if (gearType === 'rack') return { pitch: Math.PI * m, tip: addendum * m, root: (addendum + clearance) * m };
+	if (gearType === 'rack') return { pitch: Math.PI * mt, tip: addendum * m, root: (addendum + clearance) * m };
 	return { pitch, tip: pitch + 2 * m * (addendum + shift), root: pitch - 2 * m * (addendum + clearance - shift) };
 }
 
-/** Why a gear shape cannot be built, for the checks that need no geometry. */
-export function gearError(shape: Extract<PrimitiveShape, { type: 'gear' }>): string | undefined {
+/** A gear that meshes with another, with what it takes from it: module, pressure angle, helix
+ * (opposite hand on an external pair and a rack, the same hand inside a ring) and, for an
+ * external gear, whether it is spur, helical or herringbone. Without a mate the shape itself. */
+export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | undefined, seen = new Set<number>()):
+	{ shape: GearShape; partner?: GearShape } | { error: string } {
+	if (!shape.mate) return { shape };
+	const { gear: id } = shape.mate;
+	const found = seen.has(id) ? undefined : gear(id);
+	if (!found) return { error: 'The gear to mesh with is missing or comes later in the timeline.' };
+	const resolved = resolveGear(found, gear, new Set([...seen, id]));
+	if ('error' in resolved) return resolved;
+	const partner = resolved.shape;
+	const [a, b] = [partner.gearType, shape.gearType];
+	if ((a === 'rack' || a === 'internal') && !isExternal(b) || (b === 'rack' || b === 'internal') && !isExternal(a)) {
+		return { error: `${gearTypes[b]} gears cannot mesh with ${gearTypes[a].toLowerCase()} gears.` };
+	}
+	if (a === 'herringbone' && !isExternal(b)) return { error: 'A herringbone gear meshes only with another herringbone gear.' };
+	const internalPair = a === 'internal' || b === 'internal';
+	const flip = partner.hand === 'left' ? 'right' : 'left';
+	const hand = partner.gearType === 'spur' ? shape.hand : internalPair ? partner.hand : flip;
+	const gearType = isExternal(b) ? (a === 'helical' || a === 'herringbone' ? a
+		: partner.gearType !== 'spur' && partner.helix > 0 ? 'helical' : 'spur') : b;
+	const ring = a === 'internal' ? partner : b === 'internal' ? shape : undefined;
+	const pinion = a === 'internal' ? shape : partner;
+	if (ring && ring.teeth <= pinion.teeth) return { error: 'The internal gear needs more teeth than the gear inside it.' };
+	return {
+		shape: { ...shape, gearType, module: partner.module, pressureAngle: partner.pressureAngle,
+			helix: partner.gearType === 'spur' ? 0 : partner.helix, hand },
+		partner,
+	};
+}
+
+/** Center distance, ratio and contact ratios of a resolved gear and its partner. */
+export function gearMesh(shape: GearShape, partner: GearShape): { distance: number; ratio?: number; transverse?: number; overlap?: number } {
+	const { mt, alphaT, beta } = transverse(shape);
+	const tanAlpha = Math.tan(radians(shape.pressureAngle));
+	const overlap = beta > 0 ? Math.min(shape.width, partner.width) * Math.sin(beta) / (Math.PI * shape.module) : undefined;
+	if (shape.gearType === 'rack' || partner.gearType === 'rack') {
+		const pinion = shape.gearType === 'rack' ? partner : shape;
+		return { distance: mt * pinion.teeth / 2 + pinion.shift * pinion.module, overlap };
+	}
+	const ratio = shape.teeth / partner.teeth;
+	if (shape.gearType === 'internal' || partner.gearType === 'internal') {
+		const [ring, pinion] = shape.gearType === 'internal' ? [shape, partner] : [partner, shape];
+		const z = ring.teeth - pinion.teeth;
+		const alphaW = invInverse(inv(alphaT) - 2 * tanAlpha * (ring.shift + pinion.shift) / z);
+		return { distance: mt * z / 2 * Math.cos(alphaT) / Math.cos(alphaW), ratio, overlap };
+	}
+	const z = shape.teeth + partner.teeth;
+	const alphaW = invInverse(inv(alphaT) + 2 * tanAlpha * (shape.shift + partner.shift) / z);
+	const distance = mt * z / 2 * Math.cos(alphaT) / Math.cos(alphaW);
+	const reach = (gear: GearShape) => {
+		const ra = gearDiameters(gear).tip / 2;
+		const rb = mt * gear.teeth / 2 * Math.cos(alphaT);
+		return Math.sqrt(Math.max(ra * ra - rb * rb, 0));
+	};
+	const transverseRatio = (reach(shape) + reach(partner) - distance * Math.sin(alphaW)) / (Math.PI * mt * Math.cos(alphaT));
+	return { distance, ratio, transverse: transverseRatio, overlap };
+}
+
+/** Why a gear shape cannot be built, for the checks that need no geometry. A meshing gear is
+ * checked as resolved ([`resolveGear`]). */
+export function gearError(shape: GearShape): string | undefined {
 	const { gearType, module: m, teeth } = shape;
-	if (gearType === 'spur' && teeth < 4) return 'A gear needs at least 4 teeth.';
+	if (isExternal(gearType) && teeth < 4) return 'A gear needs at least 4 teeth.';
 	if (gearType === 'internal' && teeth < 8) return 'An internal gear needs at least 8 teeth.';
+	if (gearType === 'herringbone' && !(shape.helix > 0)) return 'A herringbone gear needs a helix angle.';
 	const { tip, root } = gearDiameters(shape);
-	if (gearType === 'spur' && shape.bore > 0 && shape.bore / 2 > root / 2 - m) return 'The bore must leave at least one module of material under the teeth.';
+	if (isExternal(gearType) && shape.bore > 0 && shape.bore / 2 > root / 2 - m) return 'The bore must leave at least one module of material under the teeth.';
 	if (gearType === 'internal' && shape.rim / 2 < root / 2 + m) return `The rim diameter must be at least ${Math.ceil((root + 2 * m) * 100) / 100} mm.`;
 	if (gearType !== 'rack' && (tip <= 0 || root <= 0)) return 'The teeth reach the gear axis.';
+}
+
+/** Whether the shape's fields are well formed: a meshing gear's own fields only. */
+function validGearFields(shape: GearShape): boolean {
+	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand)
+		&& (shape.mate === undefined || (Number.isInteger(shape.mate.gear) && Number.isFinite(shape.mate.position)))
+		&& (shape.mate !== undefined || !gearError(shape));
 }
 
 export function validShape(shape: PrimitiveShape): boolean {
 	const dimensions = shape as PrimitiveShape & Record<PrimitiveDimension, number>;
 	return dimensionKeys(shape.type).every(key => validDimension(key, dimensions[key]))
 		&& (shape.type !== 'torus' || shape.minorRadius < shape.majorRadius)
-		&& (shape.type !== 'gear' || (Object.hasOwn(gearTypes, shape.gearType) && !gearError(shape)));
+		&& (shape.type !== 'gear' || validGearFields(shape));
 }
 
 export function validPipe(diameter: unknown, wall: unknown): boolean {
