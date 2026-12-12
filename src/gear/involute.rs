@@ -219,11 +219,12 @@ pub fn tooth_profile(form: &ToothForm) -> Result<ToothProfile, String> {
 
     let undercut = form.undercut();
     let lower = |p: [f64; 2]| -> f64 { p[1].atan2(p[0]) };
-    // Positive where the fillet reaches further into the tooth than the involute.
+    // Positive where the fillet reaches further into the tooth than the involute, which runs
+    // on radially below the base circle: near the undercut limit the crossing lies there.
     let gap = |phi: f64| -> Option<f64> {
         let p = fillet_at(phi);
         let radius = p[0].hypot(p[1]);
-        (radius >= circles.base).then(|| lower(p) + form.half_angle(radius))
+        Some(lower(p) + form.half_angle(radius.max(circles.base)))
     };
     let mut phi_end = phi_flank;
     if undercut {
@@ -253,10 +254,16 @@ pub fn tooth_profile(form: &ToothForm) -> Result<ToothProfile, String> {
         }
     }
 
-    let fillet = (0..SAMPLES)
+    let mut fillet = (0..SAMPLES)
         .map(|k| fillet_at(phi_root + (phi_end - phi_root) * k as f64 / (SAMPLES - 1) as f64))
         .collect::<Vec<_>>();
     let junction_point = *fillet.last().unwrap();
+    let end = junction_point[0].hypot(junction_point[1]);
+    if end < circles.base - 1e-9 * m {
+        // The fillet meets the flank below the base circle: rise along it to the involute.
+        let angle = -form.half_angle(circles.base);
+        fillet.push([circles.base * angle.cos(), circles.base * angle.sin()]);
+    }
     let junction = junction_point[0].hypot(junction_point[1]).max(circles.base);
     if junction >= circles.tip {
         return Err("The root fillet reaches the tip: the teeth have no involute flank.".into());

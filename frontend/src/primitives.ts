@@ -9,6 +9,7 @@ export type PipeType = 'solid' | 'hollow';
 export type GearType = 'spur' | 'helical' | 'herringbone' | 'internal' | 'rack' | 'bevel' | 'worm' | 'worm_wheel';
 export type GearHand = 'right' | 'left';
 export type BoreType = 'round' | 'keyway' | 'd_flat';
+export type PitchType = 'module' | 'diametral_pitch';
 
 export const gearTypes: Record<GearType, string> = {
 	spur: 'Spur', helical: 'Helical', herringbone: 'Herringbone', internal: 'Internal', rack: 'Rack', bevel: 'Bevel',
@@ -16,6 +17,7 @@ export const gearTypes: Record<GearType, string> = {
 };
 export const gearHands: Record<GearHand, string> = { right: 'Right', left: 'Left' };
 export const boreTypes: Record<BoreType, string> = { round: 'Round', keyway: 'Keyway', d_flat: 'D-Flat' };
+export const pitchTypes: Record<PitchType, string> = { module: 'Module (mm)', diametral_pitch: 'Diametral Pitch (in)' };
 
 export const coilTypes: Record<CoilType, string> = {
 	revolution_pitch: 'Revolution and Pitch', revolution_height: 'Revolution and Height',
@@ -45,6 +47,9 @@ export type PrimitiveShape =
 		boreType: BoreType; keyWidth: number; keyDepth: number; flatDepth: number;
 		/** The 45° chamfer on the teeth's tips at both faces, mm (0 for none). */
 		chamfer: number;
+		/** Whether the module or the diametral pitch (teeth per inch of pitch diameter) sets the
+		 * tooth size; an inch gear's module is 25.4 / diametralPitch. */
+		pitchType: PitchType; diametralPitch: number;
 		/** The gear this one meshes with (its feature id), and where: degrees about a round gear's
 		 * axis, mm along a rack. The mate takes that gear's module, pressure angle, helix and plane. */
 		mate?: { gear: number; position: number } };
@@ -66,6 +71,7 @@ export const primitiveDimensions = {
 	startAngle: ['Start Angle', '°', 0],
 	wall: ['Wall', 'mm', 1],
 	module: ['Module', 'mm', 1],
+	diametralPitch: ['Diametral Pitch', '1/in', 24],
 	teeth: ['Teeth', '', 20],
 	starts: ['Starts', '', 1],
 	wormDiameter: ['Worm Diameter', 'mm', 10],
@@ -98,7 +104,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	sphere: ['radius'],
 	torus: ['majorRadius', 'minorRadius'],
 	coil: ['diameter', 'revolutions', 'pitch', 'height', 'sectionSize', 'startAngle'],
-	gear: ['module', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width', 'chamfer',
+	gear: ['module', 'diametralPitch', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width', 'chamfer',
 		'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
 	pipe: ['diameter', 'wall'],
 };
@@ -114,7 +120,7 @@ const wormOnly: readonly PrimitiveDimension[] = ['starts', 'wormDiameter'];
 /** A worm's teeth are its starts; its thread has no profile shift or rounded root. */
 const notOnWorm: readonly PrimitiveDimension[] = ['teeth', 'shift', 'rootRadius'];
 /** What a gear that meshes with another takes from it instead of its own fields. */
-const mateTaken: readonly PrimitiveDimension[] = ['module', 'pressureAngle', 'helix', 'phase', 'mateTeeth', 'shaftAngle', 'starts', 'wormDiameter'];
+const mateTaken: readonly PrimitiveDimension[] = ['module', 'diametralPitch', 'pressureAngle', 'helix', 'phase', 'mateTeeth', 'shaftAngle', 'starts', 'wormDiameter'];
 /** Whether a gear type's helix comes from elsewhere or it has none. */
 const noHelix = (gear: GearType) => gear === 'spur' || gear === 'bevel' || isWorm(gear);
 export const isWorm = (gear: GearType) => gear === 'worm' || gear === 'worm_wheel';
@@ -125,11 +131,12 @@ export function takesRatio(gear: GearType, partner: GearType): boolean {
 }
 
 export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur', mated = false,
-	{ bore = 'round', partner }: { bore?: BoreType; partner?: GearType } = {}): readonly PrimitiveDimension[] {
+	{ bore = 'round', partner, pitch = 'module' }: { bore?: BoreType; partner?: GearType; pitch?: PitchType } = {}): readonly PrimitiveDimension[] {
 	if (tool === 'gear') {
 		const bored = gearOnly[gear] === 'bore';
 		const dimensions = shapeDimensions.gear.filter(key => (!Object.values(gearOnly).includes(key) || gearOnly[gear] === key)
 			&& (key !== 'chamfer' || gear !== 'bevel' && gear !== 'rack')
+			&& (key !== 'module' || pitch === 'module') && (key !== 'diametralPitch' || pitch === 'diametral_pitch')
 			&& (key !== 'keyWidth' && key !== 'keyDepth' || bored && bore === 'keyway') && (key !== 'flatDepth' || bored && bore === 'd_flat')
 			&& (key !== 'helix' || !noHelix(gear)) && (!bevelOnly.includes(key) || gear === 'bevel')
 			&& (!wormOnly.includes(key) || isWorm(gear)) && (gear !== 'worm' || !notOnWorm.includes(key))
@@ -229,12 +236,17 @@ export function gearDiameters(shape: GearShape): { pitch: number; tip: number; r
 	return { pitch, tip: pitch + 2 * m * (addendum + shift), root: pitch - 2 * m * (addendum + clearance - shift) };
 }
 
+/** The gear's module, mm: an inch gear's from its diametral pitch. */
+export function gearModule(shape: GearShape): number {
+	return shape.pitchType === 'diametral_pitch' ? 25.4 / shape.diametralPitch : shape.module;
+}
+
 /** A gear that meshes with another, with what it takes from it: module, pressure angle, helix
  * (opposite hand on an external pair and a rack, the same hand inside a ring) and, for an
  * external gear, whether it is spur, helical or herringbone. Without a mate the shape itself. */
 export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | undefined, seen = new Set<number>()):
 	{ shape: GearShape; partner?: GearShape } | { error: string } {
-	if (!shape.mate) return { shape };
+	if (!shape.mate) return { shape: { ...shape, module: gearModule(shape) } };
 	const { gear: id } = shape.mate;
 	const found = seen.has(id) ? undefined : gear(id);
 	if (!found) return { error: 'The gear to mesh with is missing or comes later in the timeline.' };
@@ -249,12 +261,12 @@ export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | 
 				: `${gearTypes[b]}s mesh only with a ${b === 'worm' ? 'worm wheel' : 'worm'}.` };
 		}
 		// A worm and its wheel share the worm's starts, diameter and hand.
-		return { shape: { ...shape, module: partner.module, pressureAngle: partner.pressureAngle, helix: 0,
+		return { shape: { ...shape, module: partner.module, pitchType: partner.pitchType, diametralPitch: partner.diametralPitch, pressureAngle: partner.pressureAngle, helix: 0,
 			starts: partner.starts, wormDiameter: partner.wormDiameter, hand: partner.hand }, partner };
 	}
 	if (a === 'bevel') {
 		// A bevel pair is made together: this gear has the teeth its partner was made for.
-		return { shape: { ...shape, teeth: partner.mateTeeth, module: partner.module, pressureAngle: partner.pressureAngle,
+		return { shape: { ...shape, teeth: partner.mateTeeth, module: partner.module, pitchType: partner.pitchType, diametralPitch: partner.diametralPitch, pressureAngle: partner.pressureAngle,
 			helix: 0, mateTeeth: partner.teeth, shaftAngle: partner.shaftAngle }, partner };
 	}
 	if ((a === 'rack' || a === 'internal') && !isExternal(b) || (b === 'rack' || b === 'internal') && !isExternal(a)) {
@@ -270,7 +282,7 @@ export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | 
 	const pinion = a === 'internal' ? shape : partner;
 	if (ring && ring.teeth <= pinion.teeth) return { error: 'The internal gear needs more teeth than the gear inside it.' };
 	return {
-		shape: { ...shape, gearType, module: partner.module, pressureAngle: partner.pressureAngle,
+		shape: { ...shape, gearType, module: partner.module, pitchType: partner.pitchType, diametralPitch: partner.diametralPitch, pressureAngle: partner.pressureAngle,
 			helix: partner.gearType === 'spur' ? 0 : partner.helix, hand },
 		partner,
 	};
@@ -370,7 +382,7 @@ export function gearError(shape: GearShape): string | undefined {
 
 /** Whether the shape's fields are well formed: a meshing gear's own fields only. */
 function validGearFields(shape: GearShape): boolean {
-	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand) && Object.hasOwn(boreTypes, shape.boreType)
+	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand) && Object.hasOwn(boreTypes, shape.boreType) && Object.hasOwn(pitchTypes, shape.pitchType)
 		&& (shape.mate === undefined || (Number.isInteger(shape.mate.gear) && Number.isFinite(shape.mate.position)))
 		&& (shape.mate !== undefined || !gearError(shape));
 }

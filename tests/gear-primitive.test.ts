@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, bevelCone, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, bevelCone, gearModule, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
@@ -9,7 +9,8 @@ type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
 	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
 	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10,
-	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5, chamfer: 0 };
+	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5, chamfer: 0,
+	pitchType: 'module', diametralPitch: 32 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -243,4 +244,24 @@ test('Gear teeth take a tip chamfer that fits the addendum and the face', () => 
 	assert.match(gearError({ ...spur, chamfer: 2.5 }) ?? '', /at most the addendum, 2 mm/);
 	assert.match(gearError({ ...spur, chamfer: 1.5, width: 3 }) ?? '', /face width/);
 	assert.ok(!validShape({ ...spur, chamfer: -1 }));
+});
+
+test('An inch gear takes its module from its diametral pitch, and its mate takes both', () => {
+	const fields = activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', false, { pitch: 'diametral_pitch' });
+	assert.ok(fields.includes('diametralPitch') && !fields.includes('module'));
+	assert.ok(!activeDimensions('gear', 'revolution_pitch', 'solid', 'spur').includes('diametralPitch'));
+	assert.ok(!activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', true, { pitch: 'diametral_pitch' }).includes('diametralPitch'));
+	const inch: GearShape = { ...spur, pitchType: 'diametral_pitch', diametralPitch: 32, module: 7, teeth: 32, bore: 0 };
+	assert.equal(gearModule(inch), 25.4 / 32);
+	const own = resolveGear(inch, () => undefined);
+	assert.ok(!('error' in own));
+	// 32 teeth at 32 DP: a pitch diameter of an inch.
+	assert.ok(Math.abs(gearDiameters(own.shape).pitch - 25.4) < 1e-12);
+	const mate: GearShape = { ...spur, teeth: 64, bore: 0, mate: { gear: 1, position: 0 } };
+	const resolved = resolveGear(mate, (id: number) => id === 1 ? inch : undefined);
+	assert.ok(!('error' in resolved));
+	assert.equal(resolved.shape.module, 25.4 / 32);
+	assert.equal(resolved.shape.pitchType, 'diametral_pitch');
+	assert.ok(Math.abs(gearMesh(resolved.shape, resolved.partner!).distance - 1.5 * 25.4) < 1e-9);
+	assert.ok(!validShape({ ...inch, pitchType: 'circular' as GearShape['pitchType'] }));
 });

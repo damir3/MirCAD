@@ -155,6 +155,24 @@ pub struct GearShape {
     /// The 45 degree chamfer on the teeth's tips at both faces, mm (0 for none).
     #[serde(default)]
     pub chamfer: f64,
+    /// Whether `module` or `diametral_pitch` (teeth per inch of pitch diameter) sets the
+    /// tooth size.
+    #[serde(default)]
+    pub pitch_type: PitchType,
+    #[serde(default = "diametral_pitch")]
+    pub diametral_pitch: f64,
+}
+
+fn diametral_pitch() -> f64 {
+    24.0
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PitchType {
+    #[default]
+    Module,
+    DiametralPitch,
 }
 
 fn key_width() -> f64 {
@@ -261,6 +279,19 @@ impl GearShape {
         }
     }
 
+    /// The module, mm: an inch gear's from its diametral pitch.
+    fn module(&self) -> Result<f64, String> {
+        match self.pitch_type {
+            PitchType::Module => Ok(self.module),
+            PitchType::DiametralPitch => {
+                if !self.diametral_pitch.is_finite() || self.diametral_pitch <= 0.0 {
+                    return Err("The diametral pitch must be positive.".into());
+                }
+                Ok(25.4 / self.diametral_pitch)
+            }
+        }
+    }
+
     fn is_worm(&self) -> bool {
         matches!(self.gear_type, GearType::Worm | GearType::WormWheel)
     }
@@ -327,7 +358,7 @@ impl GearShape {
     pub(crate) fn placed(&self, frame: Plane) -> Result<PlacedGear, String> {
         let helix = match self.gear_type {
             GearType::Spur | GearType::Bevel => 0.0,
-            GearType::Worm | GearType::WormWheel => self.lead(self.module)?,
+            GearType::Worm | GearType::WormWheel => self.lead(self.module()?)?,
             _ => {
                 if !self.helix.is_finite() || !(0.0..=45.0).contains(&self.helix) {
                     return Err("The helix angle must be between 0 and 45 degrees.".into());
@@ -341,11 +372,12 @@ impl GearShape {
             return Err("A double helical gear needs a helix angle.".into());
         }
         let pressure_angle = self.pressure_angle.to_radians();
-        let form = self.normal_form(self.module, pressure_angle);
+        let module = self.module()?;
+        let form = self.normal_form(module, pressure_angle);
         Ok(PlacedGear {
             frame,
             spec: self.spec(form, helix, herringbone, self.phase.to_radians()),
-            module: self.module,
+            module,
             pressure_angle,
             hole: self.hole(),
             chamfer: self.chamfer,

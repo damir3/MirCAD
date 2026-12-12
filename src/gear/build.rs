@@ -1284,6 +1284,52 @@ mod tests {
     }
 
     #[test]
+    fn inch_gears_take_their_module_from_the_diametral_pitch() {
+        crate::model::enable_kernel_fixes();
+        let steps = format!(
+            "[{},{}]",
+            gear_json(
+                1,
+                r#""gearType":"spur","teeth":32,"width":4,
+                   "pitchType":"diametral_pitch","diametralPitch":32"#
+            ),
+            gear_json(
+                2,
+                r#""gearType":"spur","teeth":16,"width":4,"mate":{"gear":1,"position":0}"#
+            ),
+        );
+        let part = crate::Part::build(serde_json::from_str(&steps).unwrap()).unwrap();
+        let (first, second) = (part.gears[&1], part.gears[&2]);
+        assert!((first.spec.form.module - 25.4 / 32.0).abs() < 1e-12);
+        assert!((second.spec.form.module - 25.4 / 32.0).abs() < 1e-12);
+        // An inch and half an inch of pitch diameter: 0.75 in apart.
+        let d = second.frame.origin - first.frame.origin;
+        assert!((crate::timeline::dot(d, d).sqrt() - 0.75 * 25.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spur_gears_build_at_every_small_tooth_count() {
+        // Near the undercut limit the fillet meets the involute at the base circle.
+        crate::model::enable_kernel_fixes();
+        for clearance in [0.25, 0.3] {
+            for z in 6..=40 {
+                let mut form = ToothForm::standard(1.0, z);
+                form.backlash = 0.1;
+                form.clearance = clearance;
+                let spec = helical(GearKind::Spur { bore: 0.0 }, form, 2.0, 0.0, false);
+                assert!(build(&spec).is_ok(), "{z} teeth, clearance {clearance}");
+            }
+        }
+        for z in 12..=18 {
+            let mut form = ToothForm::standard(1.0, z);
+            form.backlash = 0.15;
+            form.clearance = 0.3;
+            let spec = helical(GearKind::Spur { bore: 0.0 }, form, 2.0, 0.35, false);
+            assert!(build(&spec).is_ok(), "{z} helical teeth");
+        }
+    }
+
+    #[test]
     fn meshing_spur_gears_do_not_overlap() {
         crate::model::enable_kernel_fixes();
         let mut a = ToothForm::standard(1.0, 12);

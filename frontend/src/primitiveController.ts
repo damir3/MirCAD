@@ -11,7 +11,7 @@ import { sketchPoint } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, bevelCone, boreTypes, isWorm, wormLead, type BoreType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+import { activeDimensions, bevelCone, boreTypes, isWorm, pitchTypes, wormLead, type BoreType, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
 	gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, resolveGear, validPipe, validShape, type CoilType,
 	type GearHand, type GearShape, type GearType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -61,6 +61,7 @@ export class PrimitiveController {
 	private readonly primitiveGearMate = select('primitive-gear-mate');
 	private readonly primitiveGearHand = select('primitive-gear-hand');
 	private readonly primitiveGearBoreType = select('primitive-gear-bore-type');
+	private readonly primitiveGearPitchType = select('primitive-gear-pitch-type');
 	private readonly primitivePipeType = segmented<PipeType>('primitive-pipe-type');
 	private readonly primitiveSection = select('primitive-section');
 	private readonly primitiveChain = input('primitive-chain');
@@ -122,7 +123,7 @@ export class PrimitiveController {
 	private pipeChain: { body: number; indices: number[] }[] = [];
 
 	constructor(private readonly workspace: Workspace) {
-		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections], [this.primitiveGearType, gearTypes], [this.primitiveGearHand, gearHands], [this.primitiveGearBoreType, boreTypes]] as const) {
+		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections], [this.primitiveGearType, gearTypes], [this.primitiveGearHand, gearHands], [this.primitiveGearBoreType, boreTypes], [this.primitiveGearPitchType, pitchTypes]] as const) {
 			control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
 		}
 		for (const [index, { control }] of this.cylinderModeButtons.entries()) {
@@ -235,6 +236,7 @@ export class PrimitiveController {
 		this.primitiveGearType.value = shape?.type === 'gear' ? shape.gearType : 'spur';
 		this.primitiveGearHand.value = shape?.type === 'gear' ? shape.hand : 'right';
 		this.primitiveGearBoreType.value = shape?.type === 'gear' ? shape.boreType : 'round';
+		this.primitiveGearPitchType.value = shape?.type === 'gear' ? shape.pitchType : 'module';
 		this.setGearPartners(feature?.id, shape?.type === 'gear' && shape.mate ? shape.mate.gear : null);
 		this.primitiveClockwise.checked = shape?.type === 'coil' && shape.clockwise;
 		this.primitiveReverse.checked = shape?.type === 'coil' && shape.reverseDirection;
@@ -319,6 +321,15 @@ export class PrimitiveController {
 		if (listed !== options.map(option => `${option.value}=${option.text}`).join('|')) this.primitiveGearMate.replaceChildren(...options);
 		this.primitiveGearMate.value = value;
 		if (this.primitiveGearMate.value !== value) this.primitiveGearMate.value = '';
+	}
+
+	private pitchType(): PitchType {
+		return this.primitiveGearPitchType.value as PitchType;
+	}
+
+	/** An inch gear's module, from its diametral pitch, to save beside it. */
+	private inchModule(values: Record<string, number>): { module?: number } {
+		return this.pitchType() === 'diametral_pitch' && values.diametralPitch > 0 ? { module: 25.4 / values.diametralPitch } : {};
 	}
 
 	private boreType(): BoreType {
@@ -481,7 +492,7 @@ export class PrimitiveController {
 		const pipeType = this.primitivePipeType.value as PipeType;
 		const gearType = this.primitiveGearType.value as GearType;
 		const mate = draft.kind === 'gear' ? this.gearMate() : undefined;
-		const active = activeDimensions(draft.kind, coilType, pipeType, gearType, mate !== undefined, { bore: this.boreType() });
+		const active = activeDimensions(draft.kind, coilType, pipeType, gearType, mate !== undefined, { bore: this.boreType(), pitch: this.pitchType() });
 		const values = Object.fromEntries(dimensionKeys(draft.kind).map(key => {
 			const value = active.includes(key) ? this.workspace.fieldNumber(input(dimensionId(key))) : defaultDimension(draft.kind, key);
 			return [key, value];
@@ -514,8 +525,8 @@ export class PrimitiveController {
 		const shape = (draft.kind === 'coil' ? {
 			type: draft.kind, ...values, coilType, section: this.primitiveSection.value,
 			clockwise: this.primitiveClockwise.checked, reverseDirection: this.primitiveReverse.checked,
-		} : draft.kind === 'gear' ? { type: draft.kind, ...values, gearType, hand: this.primitiveGearHand.value as GearHand,
-			boreType: this.boreType() }
+		} : draft.kind === 'gear' ? { type: draft.kind, ...values, ...this.inchModule(values), gearType,
+			hand: this.primitiveGearHand.value as GearHand, boreType: this.boreType(), pitchType: this.pitchType() }
 			: { type: draft.kind, ...values }) as PrimitiveShape;
 		if (!validShape(shape)) return;
 		return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape, ...(pointReference ? { pointReference } : {}) };
@@ -525,11 +536,12 @@ export class PrimitiveController {
 	private readGearShape(draft: PrimitiveDraft): GearShape | undefined {
 		const gearType = this.primitiveGearType.value as GearType;
 		const mate = this.gearMate();
-		const active = activeDimensions(draft.kind, 'revolution_pitch', 'solid', gearType, mate !== undefined, { bore: this.boreType() });
+		const active = activeDimensions(draft.kind, 'revolution_pitch', 'solid', gearType, mate !== undefined, { bore: this.boreType(), pitch: this.pitchType() });
 		const values = Object.fromEntries(dimensionKeys('gear').map(key =>
 			[key, active.includes(key) ? this.workspace.fieldNumber(input(dimensionId(key))) : defaultDimension('gear', key)]));
 		const position = this.workspace.fieldNumber(input(dimensionId('matePosition')));
-		const shape = { type: 'gear', ...values, gearType, hand: this.primitiveGearHand.value as GearHand, boreType: this.boreType(),
+		const shape = { type: 'gear', ...values, ...this.inchModule(values), gearType, hand: this.primitiveGearHand.value as GearHand,
+			boreType: this.boreType(), pitchType: this.pitchType(),
 			...(mate === undefined ? {} : { mate: { gear: mate, position } }) } as GearShape;
 		return dimensionKeys('gear').every(key => Number.isFinite(values[key])) && (mate === undefined || Number.isFinite(position))
 			? shape : undefined;
@@ -538,10 +550,14 @@ export class PrimitiveController {
 	private describeGear(shape: GearShape, partner?: GearShape): string {
 		const { pitch, tip, root } = gearDiameters(shape);
 		const format = (value: number, digits = 1000) => this.workspace.number.format(Math.round(value * digits) / digits);
-		const mm = (value: number) => `${format(value)} mm`;
+		// An inch gear shows its sizes in inches too.
+		const inch = shape.pitchType === 'diametral_pitch';
+		const mm = (value: number) => inch ? `${format(value)} mm (${format(value / 25.4, 10000)} in)` : `${format(value)} mm`;
 		const parts = shape.gearType === 'rack'
 			? [`Pitch ${mm(pitch)}`, `Length ${mm(pitch * shape.teeth)}`, `Tooth height ${mm(tip + root)}`]
 			: [`Pitch Ø ${mm(pitch)}`, `Tip Ø ${mm(tip)}`, `Root Ø ${mm(root)}`];
+		parts.unshift(inch ? `${format(shape.diametralPitch, 1000)} DP = module ${format(shape.module, 10000)} mm` : '');
+		if (!parts[0]) parts.shift();
 		if (isWorm(shape.gearType)) {
 			const lead = wormLead(shape) * 180 / Math.PI;
 			parts.push(`${gearHands[shape.hand]} hand, lead angle ${format(lead, 100)}°`);
@@ -673,7 +689,8 @@ export class PrimitiveController {
 		const positionUnit = this.dimensionFields.find(field => field.key === 'matePosition')?.field.nextElementSibling;
 		if (positionUnit) positionUnit.textContent = partnerShape?.gearType === 'rack' ? 'mm' : '°';
 		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType,
-			this.primitiveGearType.value as GearType, mated, { bore: this.boreType(), partner: partnerShape?.gearType });
+			this.primitiveGearType.value as GearType, mated, { bore: this.boreType(), partner: partnerShape?.gearType, pitch: this.pitchType() });
+		element('primitive-gear-pitch-type-row').hidden = !isGear || mated;
 		element('primitive-gear-bore-type-row').hidden = !isGear || !active.includes('bore');
 		const ratioField = input(dimensionId('gearRatio'));
 		const partnerTeeth = this.partnerTeeth();

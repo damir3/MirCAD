@@ -52,7 +52,7 @@ function featureInputs(feature: Feature): NumericInput[] {
 			const shape = feature.shape;
 			const mate = shape.type === 'gear' ? shape.mate : undefined;
 			const dimensions = activeDimensions(shape.type, shape.type === 'coil' ? shape.coilType : 'revolution_pitch', 'solid',
-				shape.type === 'gear' ? shape.gearType : 'spur', mate !== undefined, { bore: shape.type === 'gear' ? shape.boreType : 'round' })
+				shape.type === 'gear' ? shape.gearType : 'spur', mate !== undefined, { bore: shape.type === 'gear' ? shape.boreType : 'round', pitch: shape.type === 'gear' ? shape.pitchType : 'module' })
 				.filter(key => key !== 'matePosition')
 				.map(key => scalar(dimensionId(key), shape as typeof shape & Record<PrimitiveDimension, number>, key));
 			if (mate) dimensions.push(scalar(dimensionId('matePosition'), mate, 'position'));
