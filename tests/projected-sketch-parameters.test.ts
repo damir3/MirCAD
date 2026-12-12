@@ -617,6 +617,29 @@ test('multi-circle cut retains both holes when r jumps from 25 to 40 and 60', as
 	}
 });
 
+test('an empty sketch on a gear end face retains the entire projected tooth profile', async () => {
+	await ensureKernels();
+	const gear: PrimitiveFeature = {
+		kind: 'primitive', id: 1, operation: 'new', target: null, support: null,
+		plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0], planePoint: [0, 0, 0],
+		shape: { type: 'gear', gearType: 'spur', module: 1, teeth: 20, pressureAngle: 20, helix: 0,
+			shift: 0, addendum: 1, clearance: 0.3, rootRadius: 0.38, backlash: 0.15,
+			width: 10, bore: 0, rim: 30, base: 3, phase: 0, hand: 'right' },
+	};
+	const part = rebuild_part(JSON.stringify([gear]));
+	assert.equal(part.failure(), undefined);
+	const projection = JSON.parse(part.projection(JSON.stringify({ feature: gear.id, role: 'end' }))) as FaceProjection;
+	part.free();
+	const projected = projectionGeometry(projection.edges, []);
+	const state = sketchState(new SketchDocument(), projected.curves);
+	assert.equal(state.skippedRegions, 0);
+	assert.equal(state.regions.length, 1);
+	const [region] = state.regions;
+	assert.equal(region.profile.holes.length, 0);
+	assert.equal(region.profile.outer.segs.length, projection.region?.outer.segs.length);
+	assert.ok(Math.abs(region.area - 301.5835) < 0.001);
+});
+
 test('sketchState derives exact boundary and circularSides from kernel curveIds including split splines', async () => {
 	await ensureKernels();
 	const doc = new SketchDocument();
