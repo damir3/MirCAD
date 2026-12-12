@@ -144,8 +144,87 @@ pub const MAX_HELIX: f64 = std::f64::consts::FRAC_PI_4;
 const FIT: f64 = 1e-4;
 const MAX_SPANS: usize = 32;
 
+/// The shape of a centre bore.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Hole {
+    /// A plain round bore.
+    #[default]
+    Round,
+    /// A keyway `width` wide cut `depth` past the bore, centred on the gear's +x axis.
+    Keyway { width: f64, depth: f64 },
+    /// A flat `depth` in from the bore on the gear's +x side, for a D-shaped shaft.
+    Flat { depth: f64 },
+}
+
+/// How far from the axis a bore of `diameter` shaped `hole` reaches, mm, or why the hole
+/// cannot be made.
+pub fn hole_reach(diameter: f64, hole: Hole) -> Result<f64, String> {
+    let r = diameter / 2.0;
+    match hole {
+        Hole::Round => Ok(r),
+        Hole::Keyway { width, depth } => {
+            if !width.is_finite() || width <= 0.0 || width >= diameter {
+                return Err("The keyway must be narrower than the bore.".into());
+            }
+            if !depth.is_finite() || depth <= 0.0 {
+                return Err("The keyway depth must be positive.".into());
+            }
+            Ok((r + depth).hypot(width / 2.0))
+        }
+        Hole::Flat { depth } => {
+            if !depth.is_finite() || depth <= 0.0 || depth >= r {
+                return Err("The flat's depth must be between 0 and the bore's radius.".into());
+            }
+            Ok(r)
+        }
+    }
+}
+
+/// The solid a bore of `diameter` shaped `hole` cuts, from z = `from` up `length`.
+pub fn bore_tool(diameter: f64, hole: Hole, from: f64, length: f64) -> Result<Body, String> {
+    let r = diameter / 2.0;
+    let curves = match hole {
+        Hole::Round => {
+            return make_cylinder([0.0, 0.0, from], r, length)
+                .map_err(|error| format!("Bore: {error}"));
+        }
+        Hole::Keyway { width, depth } => {
+            let h = width / 2.0;
+            let x = (r * r - h * h).sqrt();
+            let a = (h / r).asin();
+            vec![
+                line([x, -h], [r + depth, -h]),
+                line([r + depth, -h], [r + depth, h]),
+                line([r + depth, h], [x, h]),
+                arc(r, a, TAU - a),
+            ]
+        }
+        Hole::Flat { depth } => {
+            let x = r - depth;
+            let a = (x / r).acos();
+            let h = r * a.sin();
+            vec![arc(r, a, TAU - a), line([x, -h], [x, h])]
+        }
+    };
+    let body = extrude(
+        &curves,
+        [0.0, 0.0, 1.0],
+        length,
+        0.0,
+        DraftCorner::Curvature,
+        true,
+    )
+    .map_err(|error| format!("Bore: {error}"))?;
+    moved(body, [0.0, 0.0, from])
+}
+
 /// The gear's solid.
 pub fn build(spec: &GearSpec) -> Result<Body, String> {
+    build_with(spec, Hole::Round)
+}
+
+/// The gear's solid, its bore (if it has one) shaped `hole`.
+pub fn build_with(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
     let m = spec.form.module;
     if !spec.width.is_finite() || spec.width <= 0.0 {
         return Err("The face width must be positive.".into());
@@ -154,7 +233,7 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
         return Err("The helix angle must be between -45 and 45 degrees.".into());
     }
     if let GearKind::Worm { .. } = spec.kind {
-        return super::worm::body(spec);
+        return super::worm::body(spec, hole);
     }
     let straight = spec.helix.abs() < 1e-12;
     if !straight && matches!(spec.kind, GearKind::Bevel { .. }) {
@@ -205,14 +284,12 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
                 return Ok(body);
             }
             let root = spec.form.circles().root;
-            if bore / 2.0 > root - m {
+            if hole_reach(bore, hole)? > root - m {
                 return Err(
                     "The bore must leave at least one module of material under the teeth.".into(),
                 );
             }
-            let hole = make_cylinder([0.0, 0.0, -over], bore / 2.0, spec.width + 2.0 * over)
-                .map_err(|error| format!("Bore: {error}"))?;
-            cut(body, hole)
+            cut(body, bore_tool(bore, hole, -over, spec.width + 2.0 * over)?)
         }
         GearKind::Internal { rim } => {
             let (curves, root) = internal_outline(&spec.form, spec.phase)?;
@@ -244,7 +321,7 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
             if !bore.is_finite() || bore < 0.0 {
                 return Err("The bore diameter must be nonnegative.".into());
             }
-            bevel_body(&spec.form, &cone, spec.width, bore, spec.phase)
+            bevel_body(&spec.form, &cone, spec.width, bore, hole, spec.phase)
         }
         GearKind::Worm { .. } => unreachable!("a worm is built above"),
         GearKind::Rack { base } => {
@@ -488,6 +565,7 @@ fn bevel_body(
     cone: &BevelCone,
     width: f64,
     bore: f64,
+    hole: Hole,
     phase: f64,
 ) -> Result<Body, String> {
     let m = form.module;
@@ -560,11 +638,10 @@ fn bevel_body(
     }
     // The bore must clear the toe's roots.
     let toe_root = (circles.root * cos) * scale;
-    if bore / 2.0 > toe_root - m * scale {
+    if hole_reach(bore, hole)? > toe_root - m * scale {
         return Err("The bore must leave at least one module of material under the teeth.".into());
     }
-    let hole = make_cylinder([0.0, 0.0, low - m], bore / 2.0, high - low + 2.0 * m)
-        .map_err(|error| format!("Bore: {error}"))?;
+    let hole = bore_tool(bore, hole, low - m, high - low + 2.0 * m)?;
     boolean(body, hole, BooleanOp::Subtract)
         .map_err(|error| format!("Cut gear: {error}"))?
         .ok_or_else(|| "The gear has no material left.".to_string())
@@ -1004,6 +1081,78 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn bore_takes_a_keyway_or_a_flat() {
+        crate::model::enable_kernel_fixes();
+        let mut form = ToothForm::standard(1.5, 20);
+        form.backlash = 0.15;
+        let spec = GearSpec {
+            kind: GearKind::Spur { bore: 8.0 },
+            form,
+            width: 5.0,
+            phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
+        };
+        let at = |x: f64, y: f64| [x, y, 2.5];
+        let keyed = build_with(
+            &spec,
+            Hole::Keyway {
+                width: 2.0,
+                depth: 1.5,
+            },
+        )
+        .unwrap();
+        let classes = keyed
+            .classify_points(&[
+                at(4.0 + 1.4, 0.0),
+                at(4.0 + 1.4, 1.2),
+                at(-4.2, 0.0),
+                at(-3.9, 0.0),
+            ])
+            .unwrap();
+        let got: Vec<_> = classes
+            .iter()
+            .map(|c| c.as_ref().unwrap() == &PointClass::Inside)
+            .collect();
+        assert_eq!(got, [false, true, true, false]);
+        let flat = build_with(&spec, Hole::Flat { depth: 0.5 }).unwrap();
+        let classes = flat
+            .classify_points(&[at(3.7, 0.0), at(3.3, 0.0), at(0.0, 3.9), at(-3.9, 0.0)])
+            .unwrap();
+        let got: Vec<_> = classes
+            .iter()
+            .map(|c| c.as_ref().unwrap() == &PointClass::Inside)
+            .collect();
+        assert_eq!(got, [true, false, false, false]);
+        // A keyway must leave a module under the teeth, and fit the bore.
+        let root = spec.form.circles().root;
+        let deep = Hole::Keyway {
+            width: 2.0,
+            depth: root - 1.5 - 4.0 + 0.1,
+        };
+        assert!(build_with(&spec, deep).is_err());
+        assert!(
+            hole_reach(
+                8.0,
+                Hole::Keyway {
+                    width: 8.0,
+                    depth: 1.0
+                }
+            )
+            .is_err()
+        );
+        assert!(hole_reach(8.0, Hole::Flat { depth: 4.0 }).is_err());
+        // A bevel gear takes one too.
+        let mut bored = bevel(16, 24, FRAC_PI_2, 5.0, 0.0);
+        bored.kind = GearKind::Bevel {
+            bore: 5.0,
+            mate_teeth: 24,
+            shaft_angle: FRAC_PI_2,
+        };
+        build_with(&bored, Hole::Flat { depth: 0.5 }).unwrap();
     }
 
     #[test]

@@ -14,7 +14,7 @@ use solidcore_ops::boolean::boolean;
 use solidcore_ops::sweep::{Curve, ScrewSweepOptions, ScrewWalls, screw_sweep_with};
 use solidcore_ops::{Body, BooleanOp, make_cylinder};
 
-use super::build::{GearKind, GearSpec, MAX_HELIX};
+use super::build::{GearKind, GearSpec, Hole, MAX_HELIX, bore_tool, hole_reach};
 use super::involute::ToothForm;
 
 /// The most starts a worm may have.
@@ -101,7 +101,7 @@ pub fn check(form: &ToothForm, diameter: f64) -> Result<WormRadii, String> {
 }
 
 /// The worm's solid ([`GearKind::Worm`]).
-pub fn body(spec: &GearSpec) -> Result<Body, String> {
+pub fn body(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
     let GearKind::Worm { diameter, bore } = spec.kind else {
         return Err("Not a worm.".into());
     };
@@ -115,7 +115,7 @@ pub fn body(spec: &GearSpec) -> Result<Body, String> {
     if !bore.is_finite() || bore < 0.0 {
         return Err("The bore diameter must be nonnegative.".into());
     }
-    if bore / 2.0 > radii.root - m {
+    if bore > 0.0 && hole_reach(bore, hole)? > radii.root - m {
         return Err("The bore must leave at least one module of material under the thread.".into());
     }
     let starts = form.teeth;
@@ -171,8 +171,7 @@ pub fn body(spec: &GearSpec) -> Result<Body, String> {
     }
     if bore > 0.0 {
         let over = 0.5 * m;
-        let hole = make_cylinder([0.0, 0.0, -over], bore / 2.0, length + 2.0 * over)
-            .map_err(|error| format!("Bore: {error}"))?;
+        let hole = bore_tool(bore, hole, -over, length + 2.0 * over)?;
         worm = boolean(worm, hole, BooleanOp::Subtract)
             .map_err(|error| format!("Cut the worm bore: {error}"))?
             .ok_or_else(|| "The worm has no material left.".to_string())?;
@@ -268,6 +267,36 @@ mod tests {
                 assert_eq!(got, expected[i % 5], "{starts} starts, point {i}");
             }
         }
+    }
+
+    #[test]
+    fn worm_bore_takes_a_keyway() {
+        crate::model::enable_kernel_fixes();
+        let mut spec = worm(1, 12.0, 6.0, 0.0, false);
+        spec.kind = GearKind::Worm {
+            diameter: 12.0,
+            bore: 5.0,
+        };
+        let body = body(
+            &spec,
+            Hole::Keyway {
+                width: 2.0,
+                depth: 1.0,
+            },
+        )
+        .unwrap();
+        let classes = inside(&body, &[[3.2, 0.0, 3.0], [-3.2, 0.0, 3.0], [0.0, 3.2, 3.0]]);
+        assert_eq!(classes, [false, true, true]);
+        assert!(
+            super::body(
+                &spec,
+                Hole::Keyway {
+                    width: 2.0,
+                    depth: 2.0
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -453,7 +482,8 @@ mod tests {
             gear_json(
                 1,
                 r#""gearType":"worm_wheel","teeth":30,"starts":2,"wormDiameter":12,
-                   "hand":"left","width":6,"bore":5"#
+                   "hand":"left","width":6,"bore":5,
+                   "boreType":"keyway","keyWidth":2,"keyDepth":1"#
             ),
             gear_json(
                 2,
@@ -502,6 +532,16 @@ mod tests {
         for id in [1, 2, 3] {
             assert!(part.body(id).is_ok(), "gear {id}");
         }
+        // The first wheel's bore has its keyway on its x axis.
+        let keyway = first.frame.origin + first.frame.x * 3.2 + axis(first.frame) * 3.0;
+        let classes = part
+            .body(1)
+            .unwrap()
+            .solid
+            .body
+            .classify_points(&[[keyway.x, keyway.y, keyway.z]])
+            .unwrap();
+        assert_eq!(classes[0].as_ref().unwrap(), &PointClass::Outside);
         // A spur gear does not mesh with a worm, nor a worm with a spur gear.
         for (a, b) in [
             (

@@ -8,12 +8,14 @@ export type CoilSection = 'circular' | 'square' | 'triangular_external' | 'trian
 export type PipeType = 'solid' | 'hollow';
 export type GearType = 'spur' | 'helical' | 'herringbone' | 'internal' | 'rack' | 'bevel' | 'worm' | 'worm_wheel';
 export type GearHand = 'right' | 'left';
+export type BoreType = 'round' | 'keyway' | 'd_flat';
 
 export const gearTypes: Record<GearType, string> = {
 	spur: 'Spur', helical: 'Helical', herringbone: 'Herringbone', internal: 'Internal', rack: 'Rack', bevel: 'Bevel',
 	worm: 'Worm', worm_wheel: 'Worm Wheel',
 };
 export const gearHands: Record<GearHand, string> = { right: 'Right', left: 'Left' };
+export const boreTypes: Record<BoreType, string> = { round: 'Round', keyway: 'Keyway', d_flat: 'D-Flat' };
 
 export const coilTypes: Record<CoilType, string> = {
 	revolution_pitch: 'Revolution and Pitch', revolution_height: 'Revolution and Height',
@@ -39,6 +41,8 @@ export type PrimitiveShape =
 		mateTeeth: number; shaftAngle: number;
 		/** A worm's starts and pitch diameter; a worm wheel's are those of its worm. */
 		starts: number; wormDiameter: number;
+		/** The bore's shape: a keyway or a D-flat on the gear's x axis. */
+		boreType: BoreType; keyWidth: number; keyDepth: number; flatDepth: number;
 		/** The gear this one meshes with (its feature id), and where: degrees about a round gear's
 		 * axis, mm along a rack. The mate takes that gear's module, pressure angle, helix and plane. */
 		mate?: { gear: number; position: number } };
@@ -70,6 +74,9 @@ export const primitiveDimensions = {
 	rootRadius: ['Root Radius', '× m', 0.38],
 	backlash: ['Backlash', 'mm', 0.15],
 	bore: ['Bore', 'mm', 0],
+	keyWidth: ['Key Width', 'mm', 2],
+	keyDepth: ['Key Depth', 'mm', 1],
+	flatDepth: ['Flat Depth', 'mm', 0.5],
 	rim: ['Rim Diameter', 'mm', 30],
 	base: ['Base Height', 'mm', 3],
 	phase: ['Phase', '°', 0],
@@ -77,6 +84,7 @@ export const primitiveDimensions = {
 	mateTeeth: ['Mate Teeth', '', 30],
 	shaftAngle: ['Shaft Angle', '°', 90],
 	matePosition: ['Mesh Position', '°', 0],
+	gearRatio: ['Ratio', ': 1', 1],
 } as const;
 
 export type PrimitiveDimension = keyof typeof primitiveDimensions;
@@ -88,7 +96,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	torus: ['majorRadius', 'minorRadius'],
 	coil: ['diameter', 'revolutions', 'pitch', 'height', 'sectionSize', 'startAngle'],
 	gear: ['module', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width',
-		'bore', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
+		'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
 	pipe: ['diameter', 'wall'],
 };
 
@@ -108,13 +116,24 @@ const mateTaken: readonly PrimitiveDimension[] = ['module', 'pressureAngle', 'he
 const noHelix = (gear: GearType) => gear === 'spur' || gear === 'bevel' || isWorm(gear);
 export const isWorm = (gear: GearType) => gear === 'worm' || gear === 'worm_wheel';
 
-export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur', mated = false): readonly PrimitiveDimension[] {
+/** Gear types whose tooth count follows from a ratio to the partner they mesh with. */
+export function takesRatio(gear: GearType, partner: GearType): boolean {
+	return gear !== 'bevel' && gear !== 'rack' && gear !== 'worm' && partner !== 'rack' && partner !== 'bevel';
+}
+
+export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur', mated = false,
+	{ bore = 'round', partner }: { bore?: BoreType; partner?: GearType } = {}): readonly PrimitiveDimension[] {
 	if (tool === 'gear') {
+		const bored = gearOnly[gear] === 'bore';
 		const dimensions = shapeDimensions.gear.filter(key => (!Object.values(gearOnly).includes(key) || gearOnly[gear] === key)
+			&& (key !== 'keyWidth' && key !== 'keyDepth' || bored && bore === 'keyway') && (key !== 'flatDepth' || bored && bore === 'd_flat')
 			&& (key !== 'helix' || !noHelix(gear)) && (!bevelOnly.includes(key) || gear === 'bevel')
 			&& (!wormOnly.includes(key) || isWorm(gear)) && (gear !== 'worm' || !notOnWorm.includes(key))
 			&& (!mated || (!mateTaken.includes(key) && (key !== 'teeth' || gear !== 'bevel'))));
-		return mated ? [...dimensions, 'matePosition'] : dimensions;
+		if (!mated) return dimensions;
+		// The ratio sits beside the tooth count it sets.
+		const ratio = partner && takesRatio(gear, partner);
+		return [...dimensions.flatMap(key => key === 'teeth' && ratio ? [key, 'gearRatio' as const] : [key]), 'matePosition'];
 	}
 	const hidden = tool === 'pipe' && pipe === 'solid' ? 'wall' : tool !== 'coil' ? undefined
 		: coil === 'height_pitch' ? 'revolutions' : coil === 'revolution_height' ? 'pitch' : 'height';
@@ -287,10 +306,25 @@ export function gearMesh(shape: GearShape, partner: GearShape): { distance: numb
 	return { distance, ratio, transverse: transverseRatio, overlap };
 }
 
+/** How far from the axis the gear's bore reaches with its keyway, mm. */
+function holeReach(shape: GearShape): number {
+	const r = shape.bore / 2;
+	return shape.boreType === 'keyway' ? Math.hypot(r + shape.keyDepth, shape.keyWidth / 2) : r;
+}
+
+/** Why the gear's keyway or flat does not fit its bore. */
+function holeError(shape: GearShape): string | undefined {
+	if (!(shape.bore > 0) || shape.gearType === 'internal' || shape.gearType === 'rack') return;
+	if (shape.boreType === 'keyway' && shape.keyWidth >= shape.bore) return 'The keyway must be narrower than the bore.';
+	if (shape.boreType === 'd_flat' && shape.flatDepth >= shape.bore / 2) return 'The flat\'s depth must be between 0 and the bore\'s radius.';
+}
+
 /** Why a gear shape cannot be built, for the checks that need no geometry. A meshing gear is
  * checked as resolved ([`resolveGear`]). */
 export function gearError(shape: GearShape): string | undefined {
 	const { gearType, module: m, teeth } = shape;
+	const hole = holeError(shape);
+	if (hole) return hole;
 	if (isExternal(gearType) && teeth < 4) return 'A gear needs at least 4 teeth.';
 	if (gearType === 'internal' && teeth < 8) return 'An internal gear needs at least 8 teeth.';
 	if (gearType === 'herringbone' && !(shape.helix > 0)) return 'A herringbone gear needs a helix angle.';
@@ -305,7 +339,7 @@ export function gearError(shape: GearShape): string | undefined {
 		const thickness = (h: number) => Math.PI * m / 2 - shape.backlash - 2 * h * tan;
 		if (thickness(m * shape.addendum) < 0.05 * m) return 'The thread comes to a point: lower the addendum, the pressure angle or the backlash.';
 		if (Math.PI * m - thickness(-m * (shape.addendum + shape.clearance)) < 0.05 * m) return 'The thread space closes at its root: lower the clearance or the pressure angle.';
-		if (shape.bore > 0 && shape.bore / 2 > root / 2 - m) return 'The bore must leave at least one module of material under the thread.';
+		if (shape.bore > 0 && holeReach(shape) > root / 2 - m) return 'The bore must leave at least one module of material under the thread.';
 		return;
 	}
 	if (gearType === 'worm_wheel' && teeth < 10) return 'A worm wheel needs at least 10 teeth.';
@@ -317,18 +351,18 @@ export function gearError(shape: GearShape): string | undefined {
 		if (shape.width > cone.distance / 2) return `The face width must be at most half the cone distance, ${Math.floor(cone.distance / 2 * 100) / 100} mm.`;
 		const { root } = gearDiameters(shape);
 		const scale = 1 - shape.width / cone.distance;
-		if (shape.bore > 0 && shape.bore / 2 > (root / 2 - m) * scale) return 'The bore must leave at least one module of material under the teeth.';
+		if (shape.bore > 0 && holeReach(shape) > (root / 2 - m) * scale) return 'The bore must leave at least one module of material under the teeth.';
 		return;
 	}
 	const { tip, root } = gearDiameters(shape);
-	if ((isExternal(gearType) || gearType === 'worm_wheel') && shape.bore > 0 && shape.bore / 2 > root / 2 - m) return 'The bore must leave at least one module of material under the teeth.';
+	if ((isExternal(gearType) || gearType === 'worm_wheel') && shape.bore > 0 && holeReach(shape) > root / 2 - m) return 'The bore must leave at least one module of material under the teeth.';
 	if (gearType === 'internal' && shape.rim / 2 < root / 2 + m) return `The rim diameter must be at least ${Math.ceil((root + 2 * m) * 100) / 100} mm.`;
 	if (gearType !== 'rack' && (tip <= 0 || root <= 0)) return 'The teeth reach the gear axis.';
 }
 
 /** Whether the shape's fields are well formed: a meshing gear's own fields only. */
 function validGearFields(shape: GearShape): boolean {
-	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand)
+	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand) && Object.hasOwn(boreTypes, shape.boreType)
 		&& (shape.mate === undefined || (Number.isInteger(shape.mate.gear) && Number.isFinite(shape.mate.position)))
 		&& (shape.mate !== undefined || !gearError(shape));
 }

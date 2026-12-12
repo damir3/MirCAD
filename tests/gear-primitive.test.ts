@@ -8,7 +8,8 @@ type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
 	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
-	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10 };
+	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10,
+	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -210,4 +211,26 @@ test('A worm and its wheel show their own fields and share the worm\'s', () => {
 		const result = resolveGear(own, (id: number) => id === 1 ? partner : undefined);
 		assert.ok('error' in result && /worm/.test(result.error), JSON.stringify(result));
 	}
+});
+
+test('A bore takes a keyway or a flat, and a meshing gear a ratio', () => {
+	const fields = (bore: GearShape['boreType'], type: GearShape['gearType'] = 'spur') =>
+		activeDimensions('gear', 'revolution_pitch', 'solid', type, false, { bore });
+	assert.ok(!fields('round').includes('keyWidth') && !fields('round').includes('flatDepth'));
+	assert.ok(fields('keyway').includes('keyWidth') && fields('keyway').includes('keyDepth') && !fields('keyway').includes('flatDepth'));
+	assert.ok(fields('d_flat').includes('flatDepth') && fields('d_flat', 'worm').includes('flatDepth'));
+	assert.ok(!fields('keyway', 'internal').includes('keyWidth') && !fields('keyway', 'rack').includes('keyWidth'));
+	const keyed: GearShape = { ...spur, bore: 8, boreType: 'keyway', keyWidth: 3, keyDepth: 1.5 };
+	assert.equal(gearError(keyed), undefined);
+	assert.match(gearError({ ...keyed, keyWidth: 8 }) ?? '', /narrower than the bore/);
+	assert.match(gearError({ ...keyed, keyDepth: 25 }) ?? '', /one module of material/);
+	assert.match(gearError({ ...keyed, boreType: 'd_flat', flatDepth: 4 }) ?? '', /flat's depth/);
+	assert.equal(gearError({ ...keyed, boreType: 'd_flat', flatDepth: 0.5 }), undefined);
+	assert.ok(!validShape({ ...keyed, boreType: 'square' as GearShape['boreType'] }));
+	// The ratio shows only on a meshing gear whose teeth it can set.
+	const mated = (type: GearShape['gearType'], partner?: GearShape['gearType']) =>
+		activeDimensions('gear', 'revolution_pitch', 'solid', type, true, { partner }).includes('gearRatio');
+	assert.ok(mated('spur', 'spur') && mated('internal', 'helical') && mated('worm_wheel', 'worm'));
+	assert.ok(!mated('spur') && !mated('rack', 'spur') && !mated('spur', 'rack') && !mated('bevel', 'bevel') && !mated('worm', 'worm_wheel'));
+	assert.ok(!activeDimensions('gear', 'revolution_pitch', 'solid', 'spur').includes('gearRatio'));
 });

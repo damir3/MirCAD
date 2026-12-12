@@ -5,7 +5,7 @@ use solidcore_ops::sweep::{Affine, Curve, Ends, MAX_STATIONS, screw_sweep, sweep
 use solidcore_ops::{Body, Error, make_box, make_cone, make_cylinder, make_sphere, make_torus};
 use solidcore_record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
-use crate::gear::build::{self as gear, GearKind, GearSpec};
+use crate::gear::build::{self as gear, GearKind, GearSpec, Hole};
 use crate::gear::involute::ToothForm;
 use crate::gear::mesh;
 use crate::model::at;
@@ -143,6 +143,36 @@ pub struct GearShape {
     pub starts: u32,
     #[serde(default = "worm_diameter")]
     pub worm_diameter: f64,
+    /// The bore's shape, and its keyway's or flat's sizes (mm).
+    #[serde(default)]
+    pub bore_type: BoreType,
+    #[serde(default = "key_width")]
+    pub key_width: f64,
+    #[serde(default = "key_depth")]
+    pub key_depth: f64,
+    #[serde(default = "flat_depth")]
+    pub flat_depth: f64,
+}
+
+fn key_width() -> f64 {
+    2.0
+}
+
+fn key_depth() -> f64 {
+    1.0
+}
+
+fn flat_depth() -> f64 {
+    0.5
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BoreType {
+    #[default]
+    Round,
+    Keyway,
+    DFlat,
 }
 
 fn one_start() -> u32 {
@@ -184,6 +214,8 @@ pub(crate) struct PlacedGear {
     /// Normal module and pressure angle (radians).
     pub module: f64,
     pub pressure_angle: f64,
+    /// Its bore's shape.
+    pub hole: Hole,
 }
 
 impl GearShape {
@@ -207,6 +239,19 @@ impl GearShape {
                 bore: self.bore,
                 starts: self.starts,
                 worm_diameter: self.worm_diameter,
+            },
+        }
+    }
+
+    fn hole(&self) -> Hole {
+        match self.bore_type {
+            BoreType::Round => Hole::Round,
+            BoreType::Keyway => Hole::Keyway {
+                width: self.key_width,
+                depth: self.key_depth,
+            },
+            BoreType::DFlat => Hole::Flat {
+                depth: self.flat_depth,
             },
         }
     }
@@ -297,6 +342,7 @@ impl GearShape {
             spec: self.spec(form, helix, herringbone, self.phase.to_radians()),
             module: self.module,
             pressure_angle,
+            hole: self.hole(),
         })
     }
 
@@ -341,6 +387,7 @@ impl GearShape {
                 spec,
                 module: partner.module,
                 pressure_angle: partner.pressure_angle,
+                hole: self.hole(),
             });
         }
         if self.is_worm()
@@ -377,6 +424,7 @@ impl GearShape {
             spec,
             module: partner.module,
             pressure_angle: partner.pressure_angle,
+            hole: self.hole(),
         })
     }
 }
@@ -437,6 +485,7 @@ impl GearShape {
             spec,
             module: partner.module,
             pressure_angle: partner.pressure_angle,
+            hole: self.hole(),
         })
     }
 }
@@ -568,7 +617,10 @@ pub(crate) fn build(
         }
         PrimitiveShape::Gear(shape) => {
             let spec = shape.placed(Plane::XY)?.spec;
-            (Ok(gear::build(&spec)?), caps(spec.length()))
+            (
+                Ok(gear::build_with(&spec, shape.hole())?),
+                caps(spec.length()),
+            )
         }
     };
     let body = body.map_err(at("Create primitive"))?;
@@ -598,7 +650,7 @@ pub(crate) fn build(
 
 /// A gear built in its frame.
 pub(crate) fn build_gear(gear: &PlacedGear) -> Result<PlacedBody, String> {
-    let body = gear::build(&gear.spec)?;
+    let body = gear::build_with(&gear.spec, gear.hole)?;
     let frame = gear.frame;
     let [x, y, z] = [frame.x, frame.y, cross(frame.x, frame.y)].map(|a| [a.x, a.y, a.z, 0.0]);
     let o = frame.origin;
