@@ -42,7 +42,7 @@ pub use pattern::{
     PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject,
     RectangularPatternStep, SampledPath,
 };
-pub use primitive::{CoilSection, CoilType, PipeStep, PrimitiveShape, PrimitiveStep};
+pub use primitive::{CoilSection, CoilType, GearType, PipeStep, PrimitiveShape, PrimitiveStep};
 pub use probe::{KernelProbe, run_probe};
 pub use pull::PullFrame;
 pub use remove::{RemovePick, RemoveStep};

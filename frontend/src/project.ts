@@ -1,4 +1,4 @@
-import { coilSections, coilTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
+import { coilSections, coilTypes, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
 import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
@@ -1210,7 +1210,8 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			if (typeof type !== 'string' || type === 'pipe' || !Object.hasOwn(primitiveNames, type)
 				|| (type === 'coil' && (typeof shape.coilType !== 'string' || !Object.hasOwn(coilTypes, shape.coilType)
 					|| typeof shape.section !== 'string' || !Object.hasOwn(coilSections, shape.section)
-					|| typeof shape.clockwise !== 'boolean' || typeof shape.reverseDirection !== 'boolean'))) {
+					|| typeof shape.clockwise !== 'boolean' || typeof shape.reverseDirection !== 'boolean'))
+				|| (type === 'gear' && (typeof shape.gearType !== 'string' || !Object.hasOwn(gearTypes, shape.gearType)))) {
 				throw new Error('Invalid primitive shape.');
 			}
 			const spec = shape as PrimitiveShape;

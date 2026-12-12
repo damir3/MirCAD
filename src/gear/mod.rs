@@ -1,8 +1,9 @@
 //! Gear geometry. `involute` and `bspline` hold the tooth math and know nothing of the
 //! modeling kernel; the gear feature builds solids from them.
 
-// The gear feature that uses these lands in the next phase.
+// Mesh and helical relations are used by the frontend's inspector and later gear types.
 #![allow(dead_code)]
 
 pub mod bspline;
+pub mod build;
 pub mod involute;

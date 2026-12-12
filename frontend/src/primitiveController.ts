@@ -11,9 +11,9 @@ import { sketchPoint } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, primitiveDimensions,
-	primitiveNames, validPipe, validShape, type CoilType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
-	type PrimitiveTool } from './primitives';
+import { activeDimensions, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+	gearTypes, primitiveDimensions, primitiveNames, validPipe, validShape, type CoilType, type GearType, type PipeType,
+	type PrimitiveDimension, type PrimitiveShape, type PrimitiveTool } from './primitives';
 import { type ConstructionViewportInput, type SketchPickTarget } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -56,6 +56,7 @@ export class PrimitiveController {
 	private readonly primitiveOperation = segmented<Operation>('primitive-operation');
 	private readonly primitiveTarget = select('primitive-target');
 	private readonly primitiveCoilType = select('primitive-coil-type');
+	private readonly primitiveGearType = select('primitive-gear-type');
 	private readonly primitivePipeType = segmented<PipeType>('primitive-pipe-type');
 	private readonly primitiveSection = select('primitive-section');
 	private readonly primitiveChain = input('primitive-chain');
@@ -117,7 +118,7 @@ export class PrimitiveController {
 	private pipeChain: { body: number; indices: number[] }[] = [];
 
 	constructor(private readonly workspace: Workspace) {
-		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections]] as const) {
+		for (const [control, options] of [[this.primitiveCoilType, coilTypes], [this.primitiveSection, coilSections], [this.primitiveGearType, gearTypes]] as const) {
 			control.replaceChildren(...Object.entries(options).map(([value, label]) => new Option(label, value)));
 		}
 		for (const [index, { control }] of this.cylinderModeButtons.entries()) {
@@ -203,6 +204,7 @@ export class PrimitiveController {
 		this.workspace.selectedFeatureId = feature?.id;
 		this.primitiveCoilType.value = shape?.type === 'coil' ? shape.coilType : 'revolution_pitch';
 		this.primitiveSection.value = shape?.type === 'coil' ? shape.section : 'circular';
+		this.primitiveGearType.value = shape?.type === 'gear' ? shape.gearType : 'spur';
 		this.primitiveClockwise.checked = shape?.type === 'coil' && shape.clockwise;
 		this.primitiveReverse.checked = shape?.type === 'coil' && shape.reverseDirection;
 		this.primitivePipeType.value = pipe?.wall != null ? 'hollow' : 'solid';
@@ -378,7 +380,8 @@ export class PrimitiveController {
 			suppressed: draft.feature?.suppressed, operation, target };
 		const coilType = this.primitiveCoilType.value as CoilType;
 		const pipeType = this.primitivePipeType.value as PipeType;
-		const active = activeDimensions(draft.kind, coilType, pipeType);
+		const gearType = this.primitiveGearType.value as GearType;
+		const active = activeDimensions(draft.kind, coilType, pipeType, gearType);
 		const values = Object.fromEntries(dimensionKeys(draft.kind).map(key => {
 			const value = active.includes(key) ? this.workspace.fieldNumber(input(dimensionId(key))) : defaultDimension(draft.kind, key);
 			return [key, value];
@@ -401,9 +404,31 @@ export class PrimitiveController {
 		const shape = (draft.kind === 'coil' ? {
 			type: draft.kind, ...values, coilType, section: this.primitiveSection.value,
 			clockwise: this.primitiveClockwise.checked, reverseDirection: this.primitiveReverse.checked,
-		} : { type: draft.kind, ...values }) as PrimitiveShape;
+		} : draft.kind === 'gear' ? { type: draft.kind, ...values, gearType } : { type: draft.kind, ...values }) as PrimitiveShape;
 		if (!validShape(shape)) return;
 		return { kind: 'primitive', ...settings, ...draft.profile, point, planePoint, pointOffset: pointOffset || undefined, shape, ...(pointReference ? { pointReference } : {}) };
+	}
+
+	/** The gear shape the fields describe, when every field holds a valid number. */
+	private readGearShape(draft: PrimitiveDraft): Extract<PrimitiveShape, { type: 'gear' }> | undefined {
+		const gearType = this.primitiveGearType.value as GearType;
+		const active = activeDimensions(draft.kind, 'revolution_pitch', 'solid', gearType);
+		const values = Object.fromEntries(dimensionKeys('gear').map(key =>
+			[key, active.includes(key) ? this.workspace.fieldNumber(input(dimensionId(key))) : defaultDimension('gear', key)]));
+		const shape = { type: 'gear', ...values, gearType } as Extract<PrimitiveShape, { type: 'gear' }>;
+		return dimensionKeys('gear').every(key => Number.isFinite(values[key])) ? shape : undefined;
+	}
+
+	private describeGear(shape: Extract<PrimitiveShape, { type: 'gear' }>): string {
+		const { pitch, tip, root } = gearDiameters(shape);
+		const mm = (value: number) => `${this.workspace.number.format(Math.round(value * 1000) / 1000)} mm`;
+		if (shape.gearType === 'rack') {
+			return `Pitch ${mm(pitch)} · Length ${mm(pitch * shape.teeth)} · Tooth height ${mm(tip + root)}`;
+		}
+		const ratio = Math.sin(shape.pressureAngle * Math.PI / 180) ** 2;
+		const undercut = shape.gearType === 'spur' && shape.teeth * ratio / 2 < shape.addendum - shape.shift;
+		return `Pitch Ø ${mm(pitch)} · Tip Ø ${mm(tip)} · Root Ø ${mm(root)}`
+			+ (undercut ? ` · Undercut: use a profile shift of at least ${this.workspace.number.format(Math.ceil((shape.addendum - shape.teeth * ratio / 2) * 100) / 100)}` : '');
 	}
 
 	private primitiveModelStep(feature: SolidPrimitiveFeature, resolvedPath?: SweepPathStep[]): PrimitiveModelStep | undefined {
@@ -457,6 +482,7 @@ export class PrimitiveController {
 		const plane = this.primitiveProfileFrame(draft);
 		const isPipe = draft.kind === 'pipe';
 		const isCoil = draft.kind === 'coil';
+		const isGear = draft.kind === 'gear';
 		element('primitive-cylinder-modes').hidden = draft.kind !== this.cylinderMode;
 		for (const { mode, control } of this.cylinderModeButtons) {
 			const active = draft.kind === mode;
@@ -467,8 +493,12 @@ export class PrimitiveController {
 		for (const field of ['profile', 'point']) element(`primitive-${field}-row`).hidden = isPipe;
 		for (const field of ['path', 'chain', 'pipe-type']) element(`primitive-${field}-row`).hidden = !isPipe;
 		for (const field of ['coil-type', 'section', 'clockwise', 'reverse']) element(`primitive-${field}-row`).hidden = !isCoil;
-		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType);
+		element('primitive-gear-type-row').hidden = !isGear;
+		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType,
+			this.primitiveGearType.value as GearType);
 		for (const { key, row } of this.dimensionFields) row.hidden = !active.includes(key);
+		// Shown in the tool's own order: a gear's module and teeth come before its width.
+		element('primitive-dimensions').append(...active.flatMap(key => this.dimensionFields.find(field => field.key === key)?.row ?? []));
 		element('primitive-target-row').hidden = this.primitiveOperation.value === 'new';
 		const profile = button('primitive-profile');
 		profile.textContent = draft.profileName ?? (draft.profile?.support ? 'Planar face'
@@ -516,6 +546,10 @@ export class PrimitiveController {
 			this.pipeChain = [];
 		}
 		const feature = this.readPrimitiveFeature(draft);
+		const gearShape = isGear ? this.readGearShape(draft) : undefined;
+		const gearInfo = element('primitive-gear-info');
+		gearInfo.textContent = gearShape ? this.describeGear(gearShape) : '';
+		gearInfo.hidden = !gearInfo.textContent;
 		const step = feature && this.primitiveModelStep(feature, pathSteps);
 		const previewStep = step?.kind === 'primitive' && plane ? { ...step, support: null, plane } : step;
 		const needsPathBodies = previewStep?.kind === 'pipe' && previewStep.path.some(item => item.kind === 'edge' || item.support);
@@ -527,7 +561,7 @@ export class PrimitiveController {
 			: !isPipe && !plane ? 'Loading the placement plane…'
 			: draft.pickingPoint ? 'Pick a point on the plane grid or select a reference point. Hold Alt to pick only on the plane.'
 			: missingPoint ? 'The selected point is unavailable. Select a point again.'
-			: draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
+			: (gearShape && gearError(gearShape)) ?? draft.previewError ?? (!this.primitivePreviewReady && step ? 'Updating preview…' : ''));
 		hint.hidden = !hint.textContent;
 		const missingTarget = step && step.operation !== 'new' && step.target === null;
 		this.primitiveApply.disabled = draft.pending || draft.pickingPoint || !step || !this.primitivePreviewReady || Boolean(missingTarget);

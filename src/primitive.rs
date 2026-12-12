@@ -5,6 +5,8 @@ use solidcore_ops::sweep::{Affine, Curve, Ends, MAX_STATIONS, screw_sweep, sweep
 use solidcore_ops::{Body, Error, make_box, make_cone, make_cylinder, make_sphere, make_torus};
 use solidcore_record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
+use crate::gear::build::{self as gear, GearKind, GearSpec};
+use crate::gear::involute::ToothForm;
 use crate::model::at;
 use crate::timeline::{BodyId, FaceKey, Operation, ProfilePlane, SweepPathItem, cross};
 
@@ -92,6 +94,35 @@ pub enum PrimitiveShape {
         clockwise: bool,
         reverse_direction: bool,
     },
+    /// An involute gear or rack: angles in degrees, lengths in mm.
+    Gear {
+        gear_type: GearType,
+        module: f64,
+        teeth: u32,
+        pressure_angle: f64,
+        shift: f64,
+        addendum: f64,
+        clearance: f64,
+        root_radius: f64,
+        backlash: f64,
+        width: f64,
+        #[serde(default)]
+        bore: f64,
+        #[serde(default)]
+        rim: f64,
+        #[serde(default)]
+        base: f64,
+        #[serde(default)]
+        phase: f64,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GearType {
+    Spur,
+    Internal,
+    Rack,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -205,6 +236,45 @@ pub(crate) fn build(
                 matches!(coil_type, CoilType::Spiral),
             )?;
             (Ok(body), faces)
+        }
+        PrimitiveShape::Gear {
+            gear_type,
+            module,
+            teeth,
+            pressure_angle,
+            shift,
+            addendum,
+            clearance,
+            root_radius,
+            backlash,
+            width,
+            bore,
+            rim,
+            base,
+            phase,
+        } => {
+            let form = ToothForm {
+                module,
+                teeth,
+                pressure_angle: pressure_angle.to_radians(),
+                shift,
+                addendum,
+                clearance,
+                root_radius,
+                backlash,
+            };
+            let kind = match gear_type {
+                GearType::Spur => GearKind::Spur { bore },
+                GearType::Internal => GearKind::Internal { rim },
+                GearType::Rack => GearKind::Rack { base },
+            };
+            let spec = GearSpec {
+                kind,
+                form,
+                width,
+                phase: phase.to_radians(),
+            };
+            (Ok(gear::build(&spec)?), caps(width))
         }
     };
     let body = body.map_err(at("Create primitive"))?;

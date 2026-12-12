@@ -4,6 +4,7 @@ import cone from './assets/icons/cone.svg?raw';
 import sphere from './assets/icons/sphere.svg?raw';
 import torus from './assets/icons/torus.svg?raw';
 import coil from './assets/icons/coil.svg?raw';
+import gear from './assets/icons/gear.svg?raw';
 import pipe from './assets/icons/pipe.svg?raw';
 import ambientOcclusion from './assets/icons/ambient-occlusion.svg?raw';
 import axis from './assets/icons/axis.svg?raw';
@@ -77,6 +78,7 @@ export const mircadIcons = {
 	sphere,
 	torus,
 	coil,
+	gear,
 	pipe,
 	revolve,
 	extrude,

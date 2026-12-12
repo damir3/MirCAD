@@ -347,6 +347,32 @@ pub fn external_mesh(a: &ToothForm, b: &ToothForm) -> Result<Mesh, String> {
     })
 }
 
+/// The mesh of an external `pinion` inside an internal `ring` (ISO 21771 with the ring's
+/// shift signed as in [`crate::gear::build::internal_radii`]). The contact ratio is left out
+/// (NaN): it needs the ring's tip geometry relative to the pinion's.
+pub fn internal_mesh(pinion: &ToothForm, ring: &ToothForm) -> Result<Mesh, String> {
+    if (pinion.module - ring.module).abs() > 1e-12 * pinion.module
+        || (pinion.pressure_angle - ring.pressure_angle).abs() > 1e-12
+    {
+        return Err("Meshing gears need the same module and pressure angle.".into());
+    }
+    if ring.teeth <= pinion.teeth {
+        return Err("The internal gear needs more teeth than the pinion.".into());
+    }
+    let (m, alpha) = (pinion.module, pinion.pressure_angle);
+    let teeth = f64::from(ring.teeth - pinion.teeth);
+    let inv_w = inv(alpha) - 2.0 * (pinion.shift + ring.shift) * alpha.tan() / teeth;
+    if inv_w <= 0.0 {
+        return Err("The profile shifts are too large to mesh.".into());
+    }
+    let alpha_w = inv_inverse(inv_w);
+    Ok(Mesh {
+        pressure_angle: alpha_w,
+        center_distance: m * teeth / 2.0 * alpha.cos() / alpha_w.cos(),
+        contact_ratio: f64::NAN,
+    })
+}
+
 /// Transverse module and pressure angle of a helical gear from its normal module and
 /// pressure angle and its helix angle.
 pub fn helical_transverse(normal_module: f64, normal_pressure: f64, helix: f64) -> (f64, f64) {
