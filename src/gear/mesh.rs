@@ -48,6 +48,16 @@ pub fn center_distance(
         (GearKind::Bevel { .. }, _) | (_, GearKind::Bevel { .. }) => {
             Err("A bevel gear meshes only with another bevel gear.".into())
         }
+        (GearKind::Worm { diameter, .. }, GearKind::WormWheel { .. }) => {
+            Ok(worm_distance(diameter, form))
+        }
+        (GearKind::WormWheel { .. }, GearKind::Worm { diameter, .. }) => {
+            Ok(worm_distance(diameter, &partner.form))
+        }
+        (GearKind::Worm { .. } | GearKind::WormWheel { .. }, _)
+        | (_, GearKind::Worm { .. } | GearKind::WormWheel { .. }) => {
+            Err("A worm meshes only with a worm wheel.".into())
+        }
         (GearKind::Spur { .. }, GearKind::Spur { .. }) => {
             Ok(external_mesh(&partner.form, form)?.center_distance)
         }
@@ -70,6 +80,12 @@ pub fn center_distance(
             Err("An internal gear meshes only with an external gear.".into())
         }
     }
+}
+
+/// The centre distance of a worm of pitch diameter `diameter` and its wheel with `wheel`'s
+/// form: the wheel's profile shift moves it away from the worm.
+fn worm_distance(diameter: f64, wheel: &ToothForm) -> f64 {
+    (diameter + wheel.module * f64::from(wheel.teeth)) / 2.0 + wheel.shift * wheel.module
 }
 
 /// The gear `kind` with transverse `form` placed to mesh with `partner`: at `at` radians
@@ -147,18 +163,20 @@ pub fn place(
 
 /// The helix of a gear meshing with a partner of helix `helix` (radians, positive for a
 /// right hand): an external pair and a rack and pinion have opposite hands, an internal pair
-/// the same hand.
+/// and a worm and its wheel the same hand.
 pub fn mate_helix(partner: GearKind, kind: GearKind, helix: f64) -> f64 {
     match (partner, kind) {
-        (GearKind::Internal { .. }, _) | (_, GearKind::Internal { .. }) => helix,
+        (GearKind::Internal { .. }, _)
+        | (_, GearKind::Internal { .. })
+        | (GearKind::Worm { .. } | GearKind::WormWheel { .. }, _) => helix,
         _ => -helix,
     }
 }
 
-/// A bevel gear's frame and phase in its partner's frame.
+/// A gear's frame and phase in its partner's frame, for a pair whose axes are not parallel.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BevelPlacement {
-    /// The centre of its heel's pitch circle.
+pub struct SpatialPlacement {
+    /// Its frame's origin (a bevel gear: the centre of its heel's pitch circle).
     pub origin: [f64; 3],
     /// Its x and y axes (its z axis, toward its apex, is `x` cross `y`).
     pub x: [f64; 3],
@@ -190,7 +208,11 @@ fn combine(a: f64, u: [f64; 3], b: f64, v: [f64; 3]) -> [f64; 3] {
 /// The bevel gear `own` placed to mesh with the bevel gear `partner`: their apexes meet,
 /// their pitch cones touch along the element at `at` radians about the partner's axis, and
 /// its teeth stand in the partner's tooth spaces there.
-pub fn place_bevel(partner: &GearSpec, own: &GearSpec, at: f64) -> Result<BevelPlacement, String> {
+pub fn place_bevel(
+    partner: &GearSpec,
+    own: &GearSpec,
+    at: f64,
+) -> Result<SpatialPlacement, String> {
     let (
         GearKind::Bevel {
             mate_teeth: partner_mate,
@@ -231,11 +253,73 @@ pub fn place_bevel(partner: &GearSpec, own: &GearSpec, at: f64) -> Result<BevelP
     let sense = dot(motion, y).signum();
     let (z1, z2) = (f64::from(partner.form.teeth), f64::from(own.form.teeth));
     let offset = wrap(at - partner.phase, TAU / z1);
-    Ok(BevelPlacement {
+    Ok(SpatialPlacement {
         origin,
         x,
         y,
         phase: PI / z2 - sense * offset * z1 / z2,
+    })
+}
+
+/// The worm `worm` placed to mesh with the worm wheel `wheel`: its axis crosses the wheel's
+/// mid-face at the centre distance, tangent to the circle about the wheel's axis at `at`
+/// radians, with the worm's length centred there; its x axis points at the wheel's axis and
+/// its y axis along it. A thread stands in the wheel's tooth space nearest `at`.
+pub fn place_worm(wheel: &GearSpec, worm: &GearSpec, at: f64) -> Result<SpatialPlacement, String> {
+    let GearKind::Worm { .. } = worm.kind else {
+        return Err("A worm wheel meshes only with a worm.".into());
+    };
+    if !at.is_finite() {
+        return Err("The mesh position must be a number.".into());
+    }
+    let distance = center_distance(wheel, worm.kind, &worm.form)?;
+    let u = [at.cos(), at.sin(), 0.0];
+    let t = [-at.sin(), at.cos(), 0.0];
+    let z = [0.0, 0.0, 1.0];
+    let origin = combine(distance, u, wheel.width / 2.0, z);
+    let origin = combine(1.0, origin, -worm.width / 2.0, t);
+    // The wheel's tooth space nearest `at` at mid-face, and how far along the worm it is.
+    let z2 = f64::from(wheel.form.teeth);
+    let space = wheel.phase + PI / z2 + wheel.twist_rate() * wheel.width / 2.0;
+    let offset = wrap(space - at, TAU / z2);
+    let along = worm.width / 2.0 + wheel.form.circles().pitch * offset;
+    let starts = f64::from(worm.form.teeth);
+    Ok(SpatialPlacement {
+        origin,
+        x: u.map(|c| -c),
+        y: z,
+        phase: wrap(-worm.twist_rate() * along, TAU / starts),
+    })
+}
+
+/// The worm wheel `wheel` placed to mesh with the worm `worm`: its axis crosses the worm's
+/// at the centre distance, `at` radians about the worm's axis, its mid-face through the
+/// worm's axis; its x axis points at the worm's axis. It stands at the thread nearest the
+/// worm's middle, a tooth space on that thread.
+pub fn place_wheel(worm: &GearSpec, wheel: &GearSpec, at: f64) -> Result<SpatialPlacement, String> {
+    let GearKind::Worm { .. } = worm.kind else {
+        return Err("A worm meshes only with a worm wheel.".into());
+    };
+    if !at.is_finite() {
+        return Err("The mesh position must be a number.".into());
+    }
+    let distance = center_distance(worm, wheel.kind, &wheel.form)?;
+    let toward = [at.cos(), at.sin(), 0.0];
+    let axis = [0.0, 0.0, 1.0];
+    // A thread centre crosses the direction `at` every axial pitch.
+    let rate = worm.twist_rate();
+    let pitch = PI * worm.form.module;
+    let middle = worm.width / 2.0;
+    let along = middle + wrap((at - worm.phase) / rate - middle, pitch);
+    let z = cross(axis, toward);
+    let origin = combine(along, axis, distance, toward);
+    let origin = combine(1.0, origin, -wheel.width / 2.0, z);
+    let z2 = f64::from(wheel.form.teeth);
+    Ok(SpatialPlacement {
+        origin,
+        x: toward.map(|c| -c),
+        y: axis,
+        phase: -PI / z2 - wheel.twist_rate() * wheel.width / 2.0,
     })
 }
 
@@ -259,7 +343,9 @@ mod tests {
         let f = &spec.form;
         let m = f.module;
         match spec.kind {
-            GearKind::Bevel { .. } => unreachable!("bevel gears are tested in 3D"),
+            GearKind::Bevel { .. } | GearKind::Worm { .. } | GearKind::WormWheel { .. } => {
+                unreachable!("bevel gears and worms are tested in 3D")
+            }
             GearKind::Spur { .. } => {
                 let c = f.circles();
                 let r = p[0].hypot(p[1]);
@@ -322,7 +408,9 @@ mod tests {
             for k in 0..=steps {
                 let t = f64::from(k) / f64::from(steps);
                 match spec.kind {
-                    GearKind::Bevel { .. } => unreachable!("bevel gears are tested in 3D"),
+                    GearKind::Bevel { .. } | GearKind::Worm { .. } | GearKind::WormWheel { .. } => {
+                        unreachable!("bevel gears and worms are tested in 3D")
+                    }
                     GearKind::Spur { .. } => {
                         let c = f.circles();
                         let r = c.base.max(c.root) + (c.tip - c.base.max(c.root)) * t;

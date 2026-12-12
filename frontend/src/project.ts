@@ -1220,6 +1220,8 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				shape.hand ??= 'right';
 				shape.mateTeeth ??= 30;
 				shape.shaftAngle ??= 90;
+				shape.starts ??= 1;
+				shape.wormDiameter ??= 10;
 				if (typeof shape.hand !== 'string' || !Object.hasOwn(gearHands, shape.hand)) throw new Error('Invalid gear hand.');
 				if (shape.mate !== undefined) {
 					const mate = object(shape.mate);

@@ -137,6 +137,20 @@ pub struct GearShape {
     pub mate_teeth: u32,
     #[serde(default = "right_angle")]
     pub shaft_angle: f64,
+    /// A worm's starts and pitch diameter (mm); a worm wheel's are its worm's. A worm and its
+    /// wheel take them from the partner they mesh with.
+    #[serde(default = "one_start")]
+    pub starts: u32,
+    #[serde(default = "worm_diameter")]
+    pub worm_diameter: f64,
+}
+
+fn one_start() -> u32 {
+    1
+}
+
+fn worm_diameter() -> f64 {
+    10.0
 }
 
 fn right_angle() -> f64 {
@@ -185,7 +199,43 @@ impl GearShape {
                 mate_teeth: self.mate_teeth,
                 shaft_angle: self.shaft_angle.to_radians(),
             },
+            GearType::Worm => GearKind::Worm {
+                diameter: self.worm_diameter,
+                bore: self.bore,
+            },
+            GearType::WormWheel => GearKind::WormWheel {
+                bore: self.bore,
+                starts: self.starts,
+                worm_diameter: self.worm_diameter,
+            },
         }
+    }
+
+    fn is_worm(&self) -> bool {
+        matches!(self.gear_type, GearType::Worm | GearType::WormWheel)
+    }
+
+    /// A worm's or worm wheel's signed lead angle, radians: positive for a right hand.
+    fn lead(&self, module: f64) -> Result<f64, String> {
+        use crate::gear::worm::{MAX_STARTS, lead_angle};
+        if !(1..=MAX_STARTS).contains(&self.starts) {
+            return Err(format!("A worm has 1 to {MAX_STARTS} starts."));
+        }
+        if !self.worm_diameter.is_finite() || self.worm_diameter <= 0.0 {
+            return Err("The worm diameter must be positive.".into());
+        }
+        let gamma = lead_angle(self.starts, module, self.worm_diameter);
+        if gamma > gear::MAX_HELIX + 1e-12 {
+            return Err(
+                "The lead angle is over 45 degrees: use fewer starts or a larger worm diameter."
+                    .into(),
+            );
+        }
+        Ok(if self.hand == Hand::Left {
+            -gamma
+        } else {
+            gamma
+        })
     }
 
     fn normal_form(&self, module: f64, pressure_angle: f64) -> ToothForm {
@@ -202,10 +252,20 @@ impl GearShape {
         }
     }
 
+    /// The gear's spec from its normal `form` (a worm's and worm wheel's is axial and
+    /// transverse already; a worm's teeth are its starts).
     fn spec(&self, form: ToothForm, helix: f64, herringbone: bool, phase: f64) -> GearSpec {
+        let form = match self.gear_type {
+            GearType::Worm => ToothForm {
+                teeth: self.starts,
+                ..form
+            },
+            GearType::WormWheel => form,
+            _ => form.transverse(helix),
+        };
         GearSpec {
             kind: self.kind(),
-            form: form.transverse(helix),
+            form,
             width: self.width,
             phase,
             helix,
@@ -217,6 +277,7 @@ impl GearShape {
     pub(crate) fn placed(&self, frame: Plane) -> Result<PlacedGear, String> {
         let helix = match self.gear_type {
             GearType::Spur | GearType::Bevel => 0.0,
+            GearType::Worm | GearType::WormWheel => self.lead(self.module)?,
             _ => {
                 if !self.helix.is_finite() || !(0.0..=45.0).contains(&self.helix) {
                     return Err("The helix angle must be between 0 and 45 degrees.".into());
@@ -282,6 +343,14 @@ impl GearShape {
                 pressure_angle: partner.pressure_angle,
             });
         }
+        if self.is_worm()
+            || matches!(
+                partner.spec.kind,
+                GearKind::Worm { .. } | GearKind::WormWheel { .. }
+            )
+        {
+            return self.meshed_worm(partner, position);
+        }
         let kind = self.kind();
         let external = matches!(kind, GearKind::Spur { .. });
         let herringbone = partner.spec.herringbone;
@@ -312,6 +381,66 @@ impl GearShape {
     }
 }
 
+impl GearShape {
+    /// A worm placed on its wheel, or a worm wheel on its worm: it takes the partner's module,
+    /// pressure angle, starts, worm diameter and hand.
+    fn meshed_worm(&self, partner: &PlacedGear, position: f64) -> Result<PlacedGear, String> {
+        let (starts, worm_diameter) = match (partner.spec.kind, self.gear_type) {
+            (
+                GearKind::WormWheel {
+                    starts,
+                    worm_diameter,
+                    ..
+                },
+                GearType::Worm,
+            ) => (starts, worm_diameter),
+            (GearKind::Worm { diameter, .. }, GearType::WormWheel) => {
+                (partner.spec.form.teeth, diameter)
+            }
+            (GearKind::Worm { .. }, _) => {
+                return Err("A worm meshes only with a worm wheel.".into());
+            }
+            (GearKind::WormWheel { .. }, _) => {
+                return Err("A worm wheel meshes only with a worm.".into());
+            }
+            _ => return Err("A worm and a worm wheel mesh only with each other.".into()),
+        };
+        let own = GearShape {
+            starts,
+            worm_diameter,
+            hand: if partner.spec.helix < 0.0 {
+                Hand::Left
+            } else {
+                Hand::Right
+            },
+            pressure_angle: partner.pressure_angle.to_degrees(),
+            ..*self
+        };
+        let helix = own.lead(partner.module)?;
+        let form = own.normal_form(partner.module, partner.pressure_angle);
+        let mut spec = own.spec(form, helix, false, 0.0);
+        let at = position.to_radians();
+        let place = match self.gear_type {
+            GearType::Worm => mesh::place_worm(&partner.spec, &spec, at)?,
+            _ => mesh::place_wheel(&partner.spec, &spec, at)?,
+        };
+        spec.phase = place.phase;
+        let f = partner.frame;
+        let normal = cross(f.x, f.y);
+        let map = |v: [f64; 3]| f.x * v[0] + f.y * v[1] + normal * v[2];
+        Ok(PlacedGear {
+            frame: Plane {
+                origin: f.origin + map(place.origin),
+                x: map(place.x),
+                y: map(place.y),
+            },
+            spec,
+            module: partner.module,
+            pressure_angle: partner.pressure_angle,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum GearType {
@@ -321,6 +450,8 @@ pub enum GearType {
     Internal,
     Rack,
     Bevel,
+    Worm,
+    WormWheel,
 }
 
 #[derive(Clone, Copy, Deserialize)]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, bevelCone, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, bevelCone, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
@@ -8,7 +8,7 @@ type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
 	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
-	mateTeeth: 30, shaftAngle: 90 };
+	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -169,4 +169,45 @@ test('Bevel gears show their mate and shaft angle, and mesh only with a bevel ge
 	assert.ok(!mated.includes('teeth') && activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', true).includes('teeth'));
 	const spurMate = resolveGear({ ...spur, mate: { gear: 1, position: 0 } }, lookup);
 	assert.ok('error' in spurMate && /bevel/.test(spurMate.error));
+});
+
+test('A worm and its wheel show their own fields and share the worm\'s', () => {
+	const worm = activeDimensions('gear', 'revolution_pitch', 'solid', 'worm');
+	assert.ok(worm.includes('starts') && worm.includes('wormDiameter') && worm.includes('bore'));
+	assert.ok(!worm.includes('teeth') && !worm.includes('helix') && !worm.includes('shift') && !worm.includes('rootRadius'));
+	const wheel = activeDimensions('gear', 'revolution_pitch', 'solid', 'worm_wheel');
+	assert.ok(wheel.includes('teeth') && wheel.includes('starts') && wheel.includes('wormDiameter') && !wheel.includes('helix'));
+	assert.ok(!activeDimensions('gear', 'revolution_pitch', 'solid', 'spur').includes('starts'));
+	const matedWheel = activeDimensions('gear', 'revolution_pitch', 'solid', 'worm_wheel', true);
+	assert.ok(matedWheel.includes('teeth') && !matedWheel.includes('starts') && !matedWheel.includes('wormDiameter'));
+	const screw: GearShape = { ...spur, gearType: 'worm', module: 1, starts: 2, wormDiameter: 12, width: 20, bore: 0, hand: 'left',
+		backlash: 0.15, clearance: 0.3 };
+	assert.equal(gearError(screw), undefined);
+	assert.ok(Math.abs(wormLead(screw) - Math.atan(2 / 12)) < 1e-12);
+	assert.deepEqual(gearDiameters(screw), { pitch: 12, tip: 14, root: 12 - 2.6 });
+	assert.match(gearError({ ...screw, wormDiameter: 4 }) ?? '', /worm diameter must be more than 4.6 mm/);
+	assert.match(gearError({ ...screw, starts: 9 }) ?? '', /1 to 8 starts/);
+	assert.match(gearError({ ...screw, starts: 8, wormDiameter: 6 }) ?? '', /lead angle/);
+	assert.match(gearError({ ...screw, addendum: 2.5, wormDiameter: 30 }) ?? '', /point/);
+	assert.ok(!validShape({ ...screw, starts: 1.5 }));
+	// A wheel meshing with the worm takes its starts, diameter and hand.
+	const gear: GearShape = { ...spur, gearType: 'worm_wheel', module: 3, teeth: 30, mate: { gear: 1, position: 0 } };
+	const lookup = (id: number) => id === 1 ? screw : undefined;
+	const resolved = resolveGear(gear, lookup);
+	assert.ok(!('error' in resolved));
+	assert.equal(resolved.shape.starts, 2);
+	assert.equal(resolved.shape.wormDiameter, 12);
+	assert.equal(resolved.shape.hand, 'left');
+	assert.equal(resolved.shape.module, 1);
+	assert.equal(gearDiameters(resolved.shape).pitch, 30);
+	const mesh = gearMesh(resolved.shape, screw);
+	assert.equal(mesh.distance, 21);
+	assert.equal(mesh.ratio, 15);
+	assert.match(gearError({ ...resolved.shape, teeth: 8 }) ?? '', /at least 10 teeth/);
+	// Neither meshes with anything else.
+	for (const [own, partner] of [[{ ...spur, mate: { gear: 1, position: 0 } }, screw], [{ ...screw, mate: { gear: 1, position: 0 } }, spur],
+		[{ ...screw, mate: { gear: 1, position: 0 } }, screw]] as const) {
+		const result = resolveGear(own, (id: number) => id === 1 ? partner : undefined);
+		assert.ok('error' in result && /worm/.test(result.error), JSON.stringify(result));
+	}
 });

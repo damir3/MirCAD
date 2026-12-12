@@ -11,7 +11,7 @@ import { sketchPoint } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, bevelCone, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+import { activeDimensions, bevelCone, isWorm, wormLead, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
 	gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, resolveGear, validPipe, validShape, type CoilType,
 	type GearHand, type GearShape, type GearType, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -518,6 +518,19 @@ export class PrimitiveController {
 		const parts = shape.gearType === 'rack'
 			? [`Pitch ${mm(pitch)}`, `Length ${mm(pitch * shape.teeth)}`, `Tooth height ${mm(tip + root)}`]
 			: [`Pitch Ø ${mm(pitch)}`, `Tip Ø ${mm(tip)}`, `Root Ø ${mm(root)}`];
+		if (isWorm(shape.gearType)) {
+			const lead = wormLead(shape) * 180 / Math.PI;
+			parts.push(`${gearHands[shape.hand]} hand, lead angle ${format(lead, 100)}°`);
+			if (shape.gearType === 'worm') parts.push(`Lead ${mm(Math.PI * shape.module * shape.starts)}`);
+			if (partner) {
+				const mesh = gearMesh(shape, partner);
+				parts.push(`Center distance ${mm(mesh.distance)}`);
+				const wheel = shape.gearType === 'worm_wheel' ? shape : partner;
+				parts.push(`Ratio ${format(wheel.teeth / wheel.starts, 1000)}:1`);
+			}
+			if (lead > 15 && lead <= 45) parts.push('Over 15° the worm wheel can drive the worm back');
+			return parts.join(' · ');
+		}
 		if (shape.gearType !== 'spur' && shape.helix > 0) {
 			parts.push(`${gearHands[shape.hand]} hand ${format(shape.helix, 100)}°`);
 		}
@@ -629,6 +642,9 @@ export class PrimitiveController {
 		element('primitive-gear-type-row').hidden = !isGear;
 		element('primitive-gear-mate-row').hidden = !isGear;
 		element('primitive-gear-hand-row').hidden = !isGear || mated || this.primitiveGearType.value === 'spur' || this.primitiveGearType.value === 'bevel';
+		// A worm's face width is its length.
+		const widthLabel = this.dimensionFields.find(field => field.key === 'width')?.row.querySelector('label');
+		if (widthLabel) widthLabel.textContent = isGear && this.primitiveGearType.value === 'worm' ? 'Length' : primitiveDimensions.width[0];
 		const partnerShape = mate === undefined ? undefined : this.gearShape(mate);
 		const positionUnit = this.dimensionFields.find(field => field.key === 'matePosition')?.field.nextElementSibling;
 		if (positionUnit) positionUnit.textContent = partnerShape?.gearType === 'rack' ? 'mm' : '°';

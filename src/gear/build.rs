@@ -37,6 +37,17 @@ pub enum GearKind {
         mate_teeth: u32,
         shaft_angle: f64,
     },
+    /// Worm of `form.teeth` starts and pitch diameter `diameter`, with an optional centre bore
+    /// (see [`super::worm`]). `helix` is its signed lead angle.
+    Worm { diameter: f64, bore: f64 },
+    /// Helical wheel for a worm of `starts` starts and pitch diameter `worm_diameter`, with an
+    /// optional centre bore: its `form` is transverse with the worm's axial module and
+    /// pressure angle, its `helix` the worm's signed lead angle (the same hand).
+    WormWheel {
+        bore: f64,
+        starts: u32,
+        worm_diameter: f64,
+    },
 }
 
 /// A bevel gear's pitch cone.
@@ -106,6 +117,7 @@ impl GearSpec {
     pub fn twist_rate(&self) -> f64 {
         match self.kind {
             GearKind::Rack { .. } | GearKind::Bevel { .. } => 0.0,
+            GearKind::Worm { .. } => super::worm::twist_rate(&self.form, self.helix),
             _ => 2.0 * self.helix.tan() / (self.form.module * f64::from(self.form.teeth)),
         }
     }
@@ -141,9 +153,23 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
     if !spec.helix.is_finite() || spec.helix.abs() > MAX_HELIX + 1e-12 {
         return Err("The helix angle must be between -45 and 45 degrees.".into());
     }
+    if let GearKind::Worm { .. } = spec.kind {
+        return super::worm::body(spec);
+    }
     let straight = spec.helix.abs() < 1e-12;
     if !straight && matches!(spec.kind, GearKind::Bevel { .. }) {
         return Err("Bevel gears have straight teeth.".into());
+    }
+    if let GearKind::WormWheel {
+        starts,
+        worm_diameter,
+        ..
+    } = spec.kind
+    {
+        let lead = super::worm::lead_angle(starts, m, worm_diameter);
+        if (spec.helix.abs() - lead).abs() > 1e-9 {
+            return Err("A worm wheel's helix must be its worm's lead angle.".into());
+        }
     }
     if spec.herringbone && (straight || !matches!(spec.kind, GearKind::Spur { .. })) {
         return Err("Only an external helical gear can be double helical.".into());
@@ -170,7 +196,7 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
     // Tools pass the faces they cut by this much, so no faces coincide.
     let over = 0.5 * m;
     match spec.kind {
-        GearKind::Spur { bore } => {
+        GearKind::Spur { bore } | GearKind::WormWheel { bore, .. } => {
             let body = solid(&spur_outline(&spec.form, spec.phase)?)?;
             if !bore.is_finite() || bore < 0.0 {
                 return Err("The bore diameter must be nonnegative.".into());
@@ -220,6 +246,7 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
             }
             bevel_body(&spec.form, &cone, spec.width, bore, spec.phase)
         }
+        GearKind::Worm { .. } => unreachable!("a worm is built above"),
         GearKind::Rack { base } => {
             let curves = rack_outline(&spec.form, base, spec.phase)?;
             if straight {
