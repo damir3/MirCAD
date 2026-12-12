@@ -297,6 +297,18 @@ mod tests {
             )
             .is_err()
         );
+        // A chamfer takes the thread's crest off at each end.
+        let chamfered = crate::gear::build::build_with(&spec, Hole::Round, 0.8).unwrap();
+        let rate = spec.twist_rate();
+        let crest = |z: f64| {
+            let a = rate * z;
+            [6.7 * a.cos(), 6.7 * a.sin(), z]
+        };
+        assert_eq!(inside(&body, &[crest(0.1), crest(5.9)]), [true, true]);
+        assert_eq!(
+            inside(&chamfered, &[crest(0.1), crest(5.9), crest(3.0)]),
+            [false, false, true]
+        );
     }
 
     #[test]

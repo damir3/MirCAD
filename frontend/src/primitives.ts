@@ -43,6 +43,8 @@ export type PrimitiveShape =
 		starts: number; wormDiameter: number;
 		/** The bore's shape: a keyway or a D-flat on the gear's x axis. */
 		boreType: BoreType; keyWidth: number; keyDepth: number; flatDepth: number;
+		/** The 45° chamfer on the teeth's tips at both faces, mm (0 for none). */
+		chamfer: number;
 		/** The gear this one meshes with (its feature id), and where: degrees about a round gear's
 		 * axis, mm along a rack. The mate takes that gear's module, pressure angle, helix and plane. */
 		mate?: { gear: number; position: number } };
@@ -73,6 +75,7 @@ export const primitiveDimensions = {
 	clearance: ['Clearance', '× m', 0.3],
 	rootRadius: ['Root Radius', '× m', 0.38],
 	backlash: ['Backlash', 'mm', 0.15],
+	chamfer: ['Tip Chamfer', 'mm', 0],
 	bore: ['Bore', 'mm', 0],
 	keyWidth: ['Key Width', 'mm', 2],
 	keyDepth: ['Key Depth', 'mm', 1],
@@ -95,7 +98,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	sphere: ['radius'],
 	torus: ['majorRadius', 'minorRadius'],
 	coil: ['diameter', 'revolutions', 'pitch', 'height', 'sectionSize', 'startAngle'],
-	gear: ['module', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width',
+	gear: ['module', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width', 'chamfer',
 		'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
 	pipe: ['diameter', 'wall'],
 };
@@ -126,6 +129,7 @@ export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: Pipe
 	if (tool === 'gear') {
 		const bored = gearOnly[gear] === 'bore';
 		const dimensions = shapeDimensions.gear.filter(key => (!Object.values(gearOnly).includes(key) || gearOnly[gear] === key)
+			&& (key !== 'chamfer' || gear !== 'bevel' && gear !== 'rack')
 			&& (key !== 'keyWidth' && key !== 'keyDepth' || bored && bore === 'keyway') && (key !== 'flatDepth' || bored && bore === 'd_flat')
 			&& (key !== 'helix' || !noHelix(gear)) && (!bevelOnly.includes(key) || gear === 'bevel')
 			&& (!wormOnly.includes(key) || isWorm(gear)) && (gear !== 'worm' || !notOnWorm.includes(key))
@@ -150,7 +154,7 @@ export function defaultDimension(tool: PrimitiveTool, key: PrimitiveDimension): 
 }
 
 const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'shift', 'phase', 'matePosition'];
-const nonnegativeDimensions: readonly PrimitiveDimension[] = ['topDiameter', 'clearance', 'rootRadius', 'backlash', 'bore'];
+const nonnegativeDimensions: readonly PrimitiveDimension[] = ['topDiameter', 'clearance', 'rootRadius', 'backlash', 'bore', 'chamfer'];
 
 export function validDimension(key: PrimitiveDimension, value: unknown): value is number {
 	if (typeof value !== 'number' || !Number.isFinite(value)) return false;
@@ -325,6 +329,10 @@ export function gearError(shape: GearShape): string | undefined {
 	const { gearType, module: m, teeth } = shape;
 	const hole = holeError(shape);
 	if (hole) return hole;
+	if (gearType !== 'bevel' && gearType !== 'rack' && shape.chamfer > 0) {
+		if (shape.chamfer > shape.addendum * m + 1e-9) return `The chamfer must be at most the addendum, ${Math.floor(shape.addendum * m * 100) / 100} mm.`;
+		if (2 * shape.chamfer >= shape.width) return 'The chamfers must leave some face width between them.';
+	}
 	if (isExternal(gearType) && teeth < 4) return 'A gear needs at least 4 teeth.';
 	if (gearType === 'internal' && teeth < 8) return 'An internal gear needs at least 8 teeth.';
 	if (gearType === 'herringbone' && !(shape.helix > 0)) return 'A herringbone gear needs a helix angle.';

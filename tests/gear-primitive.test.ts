@@ -9,7 +9,7 @@ type GearShape = Extract<PrimitiveShape, { type: 'gear' }>;
 const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, pressureAngle: 20, shift: 0, addendum: 1,
 	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
 	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10,
-	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5 };
+	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5, chamfer: 0 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -233,4 +233,14 @@ test('A bore takes a keyway or a flat, and a meshing gear a ratio', () => {
 	assert.ok(mated('spur', 'spur') && mated('internal', 'helical') && mated('worm_wheel', 'worm'));
 	assert.ok(!mated('spur') && !mated('rack', 'spur') && !mated('spur', 'rack') && !mated('bevel', 'bevel') && !mated('worm', 'worm_wheel'));
 	assert.ok(!activeDimensions('gear', 'revolution_pitch', 'solid', 'spur').includes('gearRatio'));
+});
+
+test('Gear teeth take a tip chamfer that fits the addendum and the face', () => {
+	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
+	assert.ok(fields('spur').includes('chamfer') && fields('internal').includes('chamfer') && fields('worm').includes('chamfer'));
+	assert.ok(!fields('bevel').includes('chamfer') && !fields('rack').includes('chamfer'));
+	assert.equal(gearError({ ...spur, chamfer: 1 }), undefined);
+	assert.match(gearError({ ...spur, chamfer: 2.5 }) ?? '', /at most the addendum, 2 mm/);
+	assert.match(gearError({ ...spur, chamfer: 1.5, width: 3 }) ?? '', /face width/);
+	assert.ok(!validShape({ ...spur, chamfer: -1 }));
 });

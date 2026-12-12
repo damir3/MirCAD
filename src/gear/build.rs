@@ -220,11 +220,75 @@ pub fn bore_tool(diameter: f64, hole: Hole, from: f64, length: f64) -> Result<Bo
 
 /// The gear's solid.
 pub fn build(spec: &GearSpec) -> Result<Body, String> {
-    build_with(spec, Hole::Round)
+    build_with(spec, Hole::Round, 0.0)
 }
 
-/// The gear's solid, its bore (if it has one) shaped `hole`.
-pub fn build_with(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
+/// The gear's solid, its bore (if it has one) shaped `hole`, and its teeth's tips chamfered
+/// `chamfer` mm at 45 degrees on both faces (none for 0; bevel gears and racks take none).
+pub fn build_with(spec: &GearSpec, hole: Hole, chamfer: f64) -> Result<Body, String> {
+    let body = body_with(spec, hole)?;
+    if matches!(spec.kind, GearKind::Bevel { .. } | GearKind::Rack { .. }) {
+        return Ok(body);
+    }
+    if !chamfer.is_finite() || chamfer < 0.0 {
+        return Err("The chamfer must be nonnegative.".into());
+    }
+    if chamfer == 0.0 {
+        return Ok(body);
+    }
+    let m = spec.form.module;
+    if chamfer > spec.form.addendum * m + 1e-9 {
+        return Err(format!(
+            "The chamfer must be at most the addendum, {:.2} mm.",
+            spec.form.addendum * m
+        ));
+    }
+    if 2.0 * chamfer >= spec.width {
+        return Err("The chamfers must leave some face width between them.".into());
+    }
+    let (length, over) = (spec.width, m);
+    let height = length + 2.0 * over;
+    let clip = |body: Body, tool: Body, op: BooleanOp| -> Result<Body, String> {
+        boolean(body, tool, op)
+            .map_err(|error| format!("Chamfer the teeth: {error}"))?
+            .ok_or_else(|| "The chamfer leaves no material.".to_string())
+    };
+    let cone = |z: f64, base: f64, top: f64, h: f64| {
+        make_cone([0.0, 0.0, z], base, top, h).map_err(|error| format!("Chamfer: {error}"))
+    };
+    if let GearKind::Internal { .. } = spec.kind {
+        // Open the tips' circle into a cone at each face.
+        let (tip, _) = internal_radii(&spec.form);
+        let wide = tip + chamfer + over;
+        let narrow = tip - over;
+        let h = chamfer + 2.0 * over;
+        let body = clip(body, cone(-over, wide, narrow, h)?, BooleanOp::Subtract)?;
+        return clip(
+            body,
+            cone(length - chamfer - over, narrow, wide, h)?,
+            BooleanOp::Subtract,
+        );
+    }
+    // Keep what lies inside a cone narrowing toward each face.
+    let tip = match spec.kind {
+        GearKind::Worm { diameter, .. } => super::worm::worm_radii(&spec.form, diameter).tip,
+        _ => spec.form.circles().tip,
+    };
+    let narrow = tip - chamfer - over;
+    let wide = narrow + height;
+    let body = clip(
+        body,
+        cone(-over, narrow, wide, height)?,
+        BooleanOp::Intersect,
+    )?;
+    clip(
+        body,
+        cone(-over, wide, narrow, height)?,
+        BooleanOp::Intersect,
+    )
+}
+
+fn body_with(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
     let m = spec.form.module;
     if !spec.width.is_finite() || spec.width <= 0.0 {
         return Err("The face width must be positive.".into());
@@ -1103,6 +1167,7 @@ mod tests {
                 width: 2.0,
                 depth: 1.5,
             },
+            0.0,
         )
         .unwrap();
         let classes = keyed
@@ -1118,7 +1183,7 @@ mod tests {
             .map(|c| c.as_ref().unwrap() == &PointClass::Inside)
             .collect();
         assert_eq!(got, [false, true, true, false]);
-        let flat = build_with(&spec, Hole::Flat { depth: 0.5 }).unwrap();
+        let flat = build_with(&spec, Hole::Flat { depth: 0.5 }, 0.0).unwrap();
         let classes = flat
             .classify_points(&[at(3.7, 0.0), at(3.3, 0.0), at(0.0, 3.9), at(-3.9, 0.0)])
             .unwrap();
@@ -1133,7 +1198,7 @@ mod tests {
             width: 2.0,
             depth: root - 1.5 - 4.0 + 0.1,
         };
-        assert!(build_with(&spec, deep).is_err());
+        assert!(build_with(&spec, deep, 0.0).is_err());
         assert!(
             hole_reach(
                 8.0,
@@ -1152,7 +1217,70 @@ mod tests {
             mate_teeth: 24,
             shaft_angle: FRAC_PI_2,
         };
-        build_with(&bored, Hole::Flat { depth: 0.5 }).unwrap();
+        build_with(&bored, Hole::Flat { depth: 0.5 }, 0.0).unwrap();
+    }
+
+    #[test]
+    fn teeth_tips_take_a_chamfer_on_both_faces() {
+        crate::model::enable_kernel_fixes();
+        let mut form = ToothForm::standard(2.0, 20);
+        form.backlash = 0.15;
+        let at = |r: f64, z: f64| [r, 0.0, z];
+        let inside = |body: &Body, points: &[[f64; 3]]| -> Vec<bool> {
+            body.classify_points(points)
+                .unwrap()
+                .iter()
+                .map(|c| c.as_ref().unwrap() == &PointClass::Inside)
+                .collect()
+        };
+        // Tooth 0 stands on +x: its tip corner is gone at both faces, its middle stays.
+        for (helix, herringbone) in [(0.0, false), (0.3, true)] {
+            let spec = helical(GearKind::Spur { bore: 0.0 }, form, 8.0, helix, herringbone);
+            let tip = spec.form.circles().tip;
+            let body = build_with(&spec, Hole::Round, 1.0).unwrap();
+            let turn = spec.twist_rate() * 4.0;
+            let middle = [(tip - 0.1) * turn.cos(), (tip - 0.1) * turn.sin(), 4.0];
+            let got = inside(
+                &body,
+                &[
+                    at(tip - 0.3, 0.2),
+                    at(tip - 0.3, 7.8),
+                    at(tip - 1.5, 0.2),
+                    middle,
+                ],
+            );
+            assert_eq!(got, [false, false, true, true], "helix {helix}");
+        }
+        // An internal gear's tips open out at each face.
+        let ring = GearSpec {
+            kind: GearKind::Internal { rim: 100.0 },
+            form: ToothForm { teeth: 40, ..form },
+            width: 6.0,
+            phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
+        };
+        let (tip, _) = internal_radii(&ring.form);
+        // Tooth 0's middle is half a pitch round from space 0 on +x.
+        let a = PI / 40.0;
+        let p = |r: f64, z: f64| [r * a.cos(), r * a.sin(), z];
+        let body = build_with(&ring, Hole::Round, 1.0).unwrap();
+        assert_eq!(
+            inside(
+                &body,
+                &[
+                    p(tip + 0.3, 0.2),
+                    p(tip + 0.3, 5.8),
+                    p(tip + 0.3, 3.0),
+                    p(tip + 1.5, 0.2)
+                ]
+            ),
+            [false, false, true, true]
+        );
+        // Too large a chamfer is refused; a rack ignores it.
+        let spur = helical(GearKind::Spur { bore: 0.0 }, form, 8.0, 0.0, false);
+        assert!(build_with(&spur, Hole::Round, 2.5).is_err());
+        assert!(build_with(&GearSpec { width: 1.5, ..spur }, Hole::Round, 1.0).is_err());
     }
 
     #[test]

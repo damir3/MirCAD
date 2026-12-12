@@ -152,6 +152,9 @@ pub struct GearShape {
     pub key_depth: f64,
     #[serde(default = "flat_depth")]
     pub flat_depth: f64,
+    /// The 45 degree chamfer on the teeth's tips at both faces, mm (0 for none).
+    #[serde(default)]
+    pub chamfer: f64,
 }
 
 fn key_width() -> f64 {
@@ -216,6 +219,8 @@ pub(crate) struct PlacedGear {
     pub pressure_angle: f64,
     /// Its bore's shape.
     pub hole: Hole,
+    /// Its teeth's tip chamfer, mm.
+    pub chamfer: f64,
 }
 
 impl GearShape {
@@ -343,6 +348,7 @@ impl GearShape {
             module: self.module,
             pressure_angle,
             hole: self.hole(),
+            chamfer: self.chamfer,
         })
     }
 
@@ -388,6 +394,7 @@ impl GearShape {
                 module: partner.module,
                 pressure_angle: partner.pressure_angle,
                 hole: self.hole(),
+                chamfer: self.chamfer,
             });
         }
         if self.is_worm()
@@ -425,6 +432,7 @@ impl GearShape {
             module: partner.module,
             pressure_angle: partner.pressure_angle,
             hole: self.hole(),
+            chamfer: self.chamfer,
         })
     }
 }
@@ -486,6 +494,7 @@ impl GearShape {
             module: partner.module,
             pressure_angle: partner.pressure_angle,
             hole: self.hole(),
+            chamfer: self.chamfer,
         })
     }
 }
@@ -618,7 +627,7 @@ pub(crate) fn build(
         PrimitiveShape::Gear(shape) => {
             let spec = shape.placed(Plane::XY)?.spec;
             (
-                Ok(gear::build_with(&spec, shape.hole())?),
+                Ok(gear::build_with(&spec, shape.hole(), shape.chamfer)?),
                 caps(spec.length()),
             )
         }
@@ -650,7 +659,7 @@ pub(crate) fn build(
 
 /// A gear built in its frame.
 pub(crate) fn build_gear(gear: &PlacedGear) -> Result<PlacedBody, String> {
-    let body = gear::build_with(&gear.spec, gear.hole)?;
+    let body = gear::build_with(&gear.spec, gear.hole, gear.chamfer)?;
     let frame = gear.frame;
     let [x, y, z] = [frame.x, frame.y, cross(frame.x, frame.y)].map(|a| [a.x, a.y, a.z, 0.0]);
     let o = frame.origin;
