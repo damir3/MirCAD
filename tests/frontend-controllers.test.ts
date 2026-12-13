@@ -1836,7 +1836,7 @@ test('resolveFeatureHoverGeometry and featurePresentation report faces, fallback
 		undefined,
 		true,
 	);
-	assert.equal(sketchInfo.icon, 'sketch');
+	assert.equal(sketchInfo.icon, 'new');
 	assert.equal(sketchInfo.detail, 'XY · 10 mm');
 	assert.equal(sketchInfo.status, 'Hidden');
 

@@ -647,28 +647,6 @@
   pointer-events: none;
 }
 
-.timeline-node[data-kind="sketch"] .timeline-node-button::after,
-.timeline-node[data-kind="construction"] .timeline-node-button::after {
-  content: '';
-  position: absolute;
-  left: 5px;
-  right: 5px;
-  bottom: 1px;
-  height: 2px;
-  border-radius: 999px;
-  pointer-events: none;
-}
-
-.timeline-node[data-kind="sketch"] .timeline-node-button::after {
-  background: var(--cad-blue);
-  opacity: 0.65;
-}
-
-.timeline-node[data-kind="construction"] .timeline-node-button::after {
-  background: var(--gizmo-axis-stroke, #f4a428);
-  opacity: 0.85;
-}
-
 .timeline-node-button {
   position: relative;
   display: inline-flex;

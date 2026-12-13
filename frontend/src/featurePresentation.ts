@@ -9,7 +9,7 @@ import { revolutionAngles, type Feature, type SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer'
+	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -176,7 +176,7 @@ export function describeSketch(
 	const blockedReason = state?.projectionError;
 	const status = blockedReason ? 'Projection error' : hidden ? 'Hidden' : undefined;
 	return {
-		icon: 'sketch',
+		icon: 'new',
 		label: sketch.name,
 		detail,
 		status,
