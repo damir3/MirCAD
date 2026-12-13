@@ -1,3 +1,4 @@
+import { cellGridSettingsError } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
@@ -92,6 +93,13 @@ function featureInputs(feature: Feature): NumericInput[] {
 			}
 		}
 		case 'draft': return [scalar('draft-angle', feature, 'angle')];
+		case 'cell_grid': return [
+			scalar('cell-grid-size', feature, 'cellSize'),
+			scalar('cell-grid-web', feature, 'web'),
+			scalar('cell-grid-margin', feature, 'margin', 0),
+			scalar('cell-grid-angle', feature, 'angle'),
+			...(feature.throughAll ? [] : [scalar('cell-grid-depth', feature, 'depth')]),
+		];
 		case 'rectangular_pattern': return [
 			{ id: 'pattern-quantity-1', assign: value => { feature.quantity1 = Math.round(value); }, min: 1, max: maxPatternQuantity },
 			scalar('pattern-spacing-1', feature, 'spacing1', -maxPatternSpacing, maxPatternSpacing),
@@ -156,6 +164,7 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'thread': return threadError(feature.settings, feature.faces);
 		case 'primitive': return validShape(feature.shape) ? undefined : 'Invalid primitive dimensions.';
 		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
+		case 'cell_grid': return cellGridSettingsError(feature);
 		case 'extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';
 			break;

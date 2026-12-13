@@ -57,7 +57,7 @@ export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
 type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -253,6 +253,7 @@ export function createViewport(
 	let revolvePlane: SketchPlane | undefined;
 	let revolvePreviewOperation: Operation = 'new';
 	let loftProfiles: readonly ProfilePick[] = [];
+	let cellGridProfiles: readonly ProfilePick[] = [];
 	let loftFaces: readonly BodyPick[] = [];
 	let loftPreviewOperation: Operation = 'new';
 	let sweepProfiles: readonly ProfilePick[] = [];
@@ -619,6 +620,17 @@ export function createViewport(
 	sweepPreviewEdges.visible = false;
 	sweepPreviewEdges.renderOrder = VIEWPORT_STYLES.renderOrder.previewEdges;
 	scene.add(sweepPreviewEdges);
+	// Planned cell outlines, drawn over the model while the Cell Grid panel is open.
+	const cellGridOutlines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({
+		color: resolveColor(operationColor('cut', VIEWPORT_STYLES.previews.extrude.color), theme),
+		transparent: true,
+		opacity: 0.95,
+		depthTest: false,
+		toneMapped: false,
+	}));
+	cellGridOutlines.visible = false;
+	cellGridOutlines.renderOrder = VIEWPORT_STYLES.renderOrder.selectedEdges;
+	scene.add(cellGridOutlines);
 	const primitivePreviewMaterial = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial, side: DoubleSide });
 	const primitivePreviewEdgeMaterial = new LineBasicMaterial({
 		transparent: true, opacity: VIEWPORT_STYLES.previews.sweep.edgeOpacity, toneMapped: false,
@@ -1050,7 +1062,7 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
 			|| (pickMode === 'thread' && hovered !== undefined)
@@ -1072,10 +1084,11 @@ export function createViewport(
 	}
 
 	function syncProfileHighlights(): boolean {
-		const pickingProfiles = pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep';
+		const pickingProfiles = pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid';
 		const selecting = pickMode === 'select';
 		const profiles = pickMode === 'extrude'
 			? extrudeGizmo.getState()?.selectedProfiles ?? []
+			: pickMode === 'cellGrid' ? cellGridProfiles
 			: pickMode === 'loft' ? loftProfiles
 				: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepProfiles
 					: revolveProfiles;
@@ -2498,6 +2511,8 @@ export function createViewport(
 				const hit = target && (
 					pickMode === 'select'
 						? true
+						: pickMode === 'cellGrid'
+						? target.kind === 'profile'
 						: (pickMode === 'loft' || pickMode === 'sweep')
 							? (target.kind === 'profile' || isPlanarFace(target.pick))
 							: isTargetCompatibleWithExtrudePlane(target)
@@ -2918,6 +2933,7 @@ export function createViewport(
 		const showLoftPreview = (pickMode === 'loft' || heldPreviews.has('loft')) && loftPreview.geometry.hasAttribute('position');
 		loftPreview.visible = showLoftPreview;
 		loftPreviewEdges.visible = showLoftPreview && loftPreviewEdges.geometry.hasAttribute('position');
+		cellGridOutlines.visible = pickMode === 'cellGrid' && cellGridOutlines.geometry.hasAttribute('position');
 		const showSweepPreview = (pickMode === 'sweep' || pickMode === 'sweepPath' || heldPreviews.has('sweep')) && sweepPreview.geometry.hasAttribute('position');
 		sweepPreview.visible = showSweepPreview;
 		sweepPreviewEdges.visible = showSweepPreview && sweepPreviewEdges.geometry.hasAttribute('position');
@@ -3985,7 +4001,8 @@ export function createViewport(
 		}
 		syncGizmoSelectedPoints();
 		if (mode !== 'shell') for (const { gizmo } of shellArrows) gizmo.setHoveredArrow(false);
-		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'select') hoveredProfile = undefined;
+		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'cellGrid' && mode !== 'select') hoveredProfile = undefined;
+		if (mode === 'cellGrid') hovered = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
 		if (mode !== 'edge' && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
 		if (mode !== 'patternConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
@@ -4598,6 +4615,28 @@ export function createViewport(
 		loftPreviewEdges.material.opacity = VIEWPORT_STYLES.previews.loft.edgeOpacity;
 	}
 
+	function setCellGridPreview(profiles: readonly ProfilePick[], outlines: readonly (readonly Point3[])[]): void {
+		cellGridProfiles = profiles;
+		cellGridOutlines.material.color.set(resolveColor(operationColor('cut', VIEWPORT_STYLES.previews.extrude.color), theme));
+		cellGridOutlines.geometry.dispose();
+		cellGridOutlines.geometry = new BufferGeometry();
+		const count = outlines.reduce((sum, outline) => sum + outline.length, 0);
+		if (count) {
+			const positions = new Float32Array(count * 6);
+			let offset = 0;
+			for (const outline of outlines) {
+				for (let i = 0; i < outline.length; i++) {
+					positions.set(outline[i], offset);
+					positions.set(outline[(i + 1) % outline.length], offset + 3);
+					offset += 6;
+				}
+			}
+			cellGridOutlines.geometry.setAttribute('position', new BufferAttribute(positions, 3));
+		}
+		syncSelection();
+		render();
+	}
+
 	function setLoftSelection(profiles: readonly ProfilePick[], faces: readonly BodyPick[]): void {
 		loftProfiles = profiles;
 		loftFaces = faces;
@@ -4954,5 +4993,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

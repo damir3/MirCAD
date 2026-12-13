@@ -1,6 +1,6 @@
 import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
-import { validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
+import type { CellGridSettings, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import { cellGridSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
@@ -130,8 +130,8 @@ export function sketchAxis(state: SketchState | undefined, line: string, project
 	if (state && !state.projectionError) return sketchAxisLines(state.drawing, projection).get(line);
 }
 
-export function profileSources(feature: ProfileFeature): ProfileSourceRef[] {
-	if (feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep') return feature.sources;
+export function profileSources(feature: ProfileFeature | CellGridFeature): ProfileSourceRef[] {
+	if (feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'cell_grid') return feature.sources;
 	if (feature.sources?.length) return feature.sources;
 	if (feature.sketch !== null) return [{ kind: 'sketch', sketch: feature.sketch, region: feature.region }];
 	if (feature.face) return [{ kind: 'face', face: feature.face }];
@@ -187,6 +187,16 @@ export type CircularPatternFeature = CircularPatternStep & { name?: string; supp
 export type PathPatternFeature = Omit<PathPatternStep, 'path'> & { path: SweepPathRef[]; name?: string; suppressed?: boolean };
 
 export type ProfileFeature = ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature;
+/** Cells laid over sketch profiles and cut out of bodies. */
+export type CellGridFeature = CellGridSettings & {
+	kind: 'cell_grid';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	sources: ProfileSourceRef[];
+	/** Bodies to cut; every body under the grid when empty. */
+	targets: number[];
+};
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type SplitBodyFeatureTool =
 	| { kind: 'datum'; axis: DatumAxis }
@@ -205,16 +215,16 @@ export interface SplitBodyFeature {
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
 export type StepImportFeature = StepImportStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature | StepImportFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature {
-	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft'
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature {
+	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid'
 		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
 		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch')
 		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature): Set<number> {
 	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
 	if (feature.kind === 'split_body') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
@@ -302,7 +312,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
 			const createsBody = feature.kind === 'step_import'
-				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole') || feature.kind === 'primitive') && feature.operation === 'new')
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -349,7 +359,9 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 												: feature.features.some(id => removedFeatures.has(id)))
 											|| feature.path.some(entry => entry.kind === 'edge' && missing(entry.body))
 											|| (feature.target != null && missing(feature.target))
-										: (feature.kind !== 'step_import' && feature.target !== null && missing(feature.target))
+										: feature.kind === 'cell_grid'
+											? feature.targets.some(missing)
+											: (feature.kind !== 'step_import' && feature.target !== null && missing(feature.target))
 							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 							|| (feature.kind === 'union' && missing(feature.source))
 							|| (feature.kind === 'combine' && feature.tools.some(missing))
@@ -432,6 +444,7 @@ export class FeatureChain {
 			case 'pipe':
 			case 'sweep': return [...(feature.target === null ? [] : [feature.target]),
 				...feature.path.flatMap(path => path.kind === 'edge' ? [path.body] : [])];
+			case 'cell_grid': return feature.targets;
 			default: return feature.target === null ? [] : [feature.target];
 		}
 	}
@@ -453,7 +466,8 @@ export class FeatureChain {
 			case 'thread':
 			case 'remove': outputs = this.inputBodies(feature); break;
 			case 'combine': outputs = feature.keepTools ? [feature.target] : this.inputBodies(feature); break;
-			case 'union': outputs = this.inputBodies(feature); break;
+			case 'union':
+			case 'cell_grid': outputs = this.inputBodies(feature); break;
 			default: outputs = feature.target === null ? [] : [feature.target];
 		}
 		for (const body of outputs) {
@@ -568,6 +582,10 @@ export class FeatureChain {
 				return `Target ${defaultBodyName(feature.target)} is unavailable.`;
 			}
 			return undefined;
+		}
+		if (feature.kind === 'cell_grid') {
+			const missing = feature.targets.find(body => !this.bodies.has(body));
+			return missing === undefined ? undefined : `Target ${defaultBodyName(missing)} is unavailable.`;
 		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
@@ -806,6 +824,24 @@ function optionalName(value: unknown): string | undefined {
 	if (value === undefined) return undefined;
 	if (typeof value !== 'string') throw new Error('Invalid item name.');
 	return value.trim().slice(0, 120) || undefined;
+}
+
+function readCellGridSettings(feature: Record<string, unknown>): CellGridSettings {
+	const { mode, shape, clip, direction, throughAll } = feature;
+	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth'] as const;
+	const [cellSize, web, margin, angle, depth] = numbers.map(key => feature[key]);
+	if (mode !== 'cut' || clip !== 'whole'
+		|| (shape !== 'hexagon' && shape !== 'square' && shape !== 'circle')
+		|| (direction !== 'along' && direction !== 'reverse' && direction !== 'symmetric')
+		|| typeof throughAll !== 'boolean'
+		|| ![cellSize, web, margin, angle, depth].every(value => typeof value === 'number' && Number.isFinite(value))) {
+		throw new Error('Invalid Cell Grid settings.');
+	}
+	const settings: CellGridSettings = { mode, shape, clip, direction, throughAll,
+		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number };
+	const error = cellGridSettingsError(settings);
+	if (error) throw new Error(error);
+	return settings;
 }
 
 function region(value: unknown): RegionRef | null {
@@ -1817,6 +1853,24 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				suppression, suppressedIndices, operation,
 				...(target !== null ? { target } : {}), suppressed,
 			};
+		}
+		if (kind === 'cell_grid') {
+			if (!Array.isArray(feature.sources) || !feature.sources.length) throw new Error('Choose a profile for Cell Grid.');
+			const sources = feature.sources.map((entry): ProfileSourceRef => {
+				const src = object(entry);
+				if (src.kind !== 'sketch') throw new Error('Invalid Cell Grid profile.');
+				const sketch = id(src.sketch);
+				const owner = sketches.find(candidate => candidate.id === sketch);
+				if (!owner || (owner.support && !priorFeatures.has(owner.support.feature))) throw new Error('Invalid sketch dependency.');
+				return { kind: 'sketch', sketch, region: region(src.region) };
+			});
+			const rawTargets = feature.targets ?? [];
+			if (!Array.isArray(rawTargets)) throw new Error('Invalid Cell Grid bodies.');
+			const targets = rawTargets.map(body);
+			if (new Set(targets).size !== targets.length) throw new Error('A body can only be selected once.');
+			const settings = readCellGridSettings(feature);
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, targets, ...settings, suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {

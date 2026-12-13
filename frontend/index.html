@@ -71,6 +71,8 @@
                 title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
               <button id="hole-tool" class="tool-btn" type="button" data-icon="hole"
                 title="Hole (H)" aria-label="Hole" aria-keyshortcuts="H" aria-pressed="false" disabled></button>
+              <button id="cell-grid-tool" class="tool-btn" type="button" data-icon="cellGrid"
+                title="Cell Grid" aria-label="Cell Grid" aria-pressed="false" disabled></button>
               <button id="thread-tool" class="tool-btn" type="button" data-icon="thread"
                 title="Thread" aria-label="Thread" aria-pressed="false" disabled></button>
             </div>
@@ -1813,6 +1815,86 @@
                 <button id="cancel-hole" class="btn-header" type="button">Cancel</button>
               </div>
               <p id="hole-status" class="mircad-hint" role="status" aria-live="polite"></p>
+            </form>
+            <form id="cell-grid-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="cellGrid"></span>Cell Grid</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Profiles</span>
+                <span class="mircad-profile-picker">
+                  <span id="cell-grid-profiles-status" class="mircad-profile-status empty">Select</span>
+                  <button id="cell-grid-clear-profiles" class="mircad-clear-btn" type="button"
+                    title="Clear selection" aria-label="Clear profile selection" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" id="cell-grid-bodies-row" for="cell-grid-bodies">
+                <span class="inspector-param-label">Bodies</span>
+                <select id="cell-grid-bodies" class="mircad-field"><option value="">Auto</option></select>
+              </label>
+              <div class="inspector-param-row" id="cell-grid-anchor-row">
+                <span class="inspector-param-label">Anchor</span>
+                <span id="cell-grid-anchor" class="mircad-profile-status">Centroid</span>
+              </div>
+              <label class="inspector-param-row" id="cell-grid-mode-row" for="cell-grid-mode">
+                <span class="inspector-param-label">Mode</span>
+                <select id="cell-grid-mode" class="mircad-field" disabled><option value="cut">Cut</option></select>
+              </label>
+              <label class="inspector-param-row" id="cell-grid-shape-row" for="cell-grid-shape">
+                <span class="inspector-param-label">Shape</span>
+                <select id="cell-grid-shape" class="mircad-field"><option value="hexagon">Hexagon</option><option value="square">Square</option><option value="circle">Circle</option></select>
+              </label>
+              <div class="inspector-param-row" id="cell-grid-size-row">
+                <label class="inspector-param-label" for="cell-grid-size">Cell Size</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-size" class="mircad-field" type="number" step="any" value="6">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="cell-grid-web-row">
+                <label class="inspector-param-label" for="cell-grid-web">Web</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-web" class="mircad-field" type="number" step="any" value="1.5">
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" id="cell-grid-through-all-row" for="cell-grid-through-all">
+                <span class="inspector-param-label">Through All</span>
+                <input id="cell-grid-through-all" type="checkbox" checked>
+              </label>
+              <label class="inspector-param-row" id="cell-grid-direction-row" for="cell-grid-direction">
+                <span class="inspector-param-label">Direction</span>
+                <select id="cell-grid-direction" class="mircad-field"><option value="along">Along the normal</option><option value="reverse">Reverse</option><option value="symmetric">Symmetric</option></select>
+              </label>
+              <div class="inspector-param-row" id="cell-grid-depth-row">
+                <label class="inspector-param-label" for="cell-grid-depth">Depth</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-depth" class="mircad-field" type="number" step="any" value="3">
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" id="cell-grid-clip-row" for="cell-grid-clip">
+                <span class="inspector-param-label">Clip</span>
+                <select id="cell-grid-clip" class="mircad-field" disabled><option value="whole">Whole</option></select>
+              </label>
+              <div class="inspector-param-row" id="cell-grid-margin-row">
+                <label class="inspector-param-label" for="cell-grid-margin">Margin</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-margin" class="mircad-field" type="number" step="any" value="2">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="cell-grid-angle-row">
+                <label class="inspector-param-label" for="cell-grid-angle">Angle</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-angle" class="mircad-field" type="number" step="any" value="0">
+                  <span>°</span>
+                </span>
+              </div>
+              <p id="cell-grid-summary" class="mircad-hint" role="status" aria-live="polite"></p>
+              <div class="mircad-inspector-actions">
+                <button id="cell-grid-apply" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="cancel-cell-grid" class="btn-header" type="button">Cancel</button>
+              </div>
+              <p id="cell-grid-status" class="mircad-hint" role="status" aria-live="polite"></p>
             </form>
             <form id="thread-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="thread"></span>Thread</h2>

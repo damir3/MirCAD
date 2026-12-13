@@ -1,0 +1,286 @@
+import { button, element, input, select } from './dom';
+import { reprojectProfile } from './extrudeGizmo';
+import {
+	cellGridSettingsError, defaultCellGridSettings,
+	type CellGridDirection, type CellGridPreview, type CellGridSettings, type CellGridShape, type CellGridStep, type ModelResult,
+} from './modelProtocol';
+import type { ProfileSelectionItem } from './profileSelection';
+import { bodyIdsBefore, type CellGridFeature, type Feature } from './project';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+type Workspace = Pick<WorkspaceBindings,
+	| 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
+	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
+	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
+	| 'selectedFeatureId' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
+	| 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
+>;
+
+interface Preview {
+	key: string;
+	request: number;
+	step: CellGridStep;
+	result?: CellGridPreview;
+	failure?: string;
+}
+
+type SketchProfile = Extract<ProfileSelectionItem, { kind: 'profile' }>;
+
+const prompt = 'Select a closed sketch profile: its outline is the field, its holes are keep-out zones.';
+export const largeGridWarning = 'Large grid: building may take several seconds.';
+
+/** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies. */
+export class CellGridController {
+	readonly toolButton = button('cell-grid-tool');
+	readonly form = element<HTMLFormElement>('cell-grid-settings');
+	readonly applyButton = button('cell-grid-apply');
+	/** The feature being edited; undefined while a new grid is drawn. */
+	feature: CellGridFeature | undefined;
+
+	private readonly profilesStatus = element('cell-grid-profiles-status');
+	private readonly clearProfiles = button('cell-grid-clear-profiles');
+	private readonly bodies = select('cell-grid-bodies');
+	private readonly shape = select('cell-grid-shape');
+	private readonly cellSize = input('cell-grid-size');
+	private readonly web = input('cell-grid-web');
+	private readonly throughAll = input('cell-grid-through-all');
+	private readonly direction = select('cell-grid-direction');
+	private readonly depth = input('cell-grid-depth');
+	private readonly margin = input('cell-grid-margin');
+	private readonly angle = input('cell-grid-angle');
+	private readonly summary = element('cell-grid-summary');
+	private readonly status = element('cell-grid-status');
+	private active = false;
+	private preview: Preview | undefined;
+	private inFlight = false;
+	private timer: number | undefined;
+
+	constructor(private readonly workspace: Workspace) {
+		this.toolButton.onclick = () => void this.begin();
+		button('cancel-cell-grid').onclick = () => this.cancel();
+		this.form.onsubmit = event => { event.preventDefault(); this.apply(); };
+		this.form.oninput = event => {
+			if (event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') this.sync();
+		};
+		this.form.onchange = () => this.workspace.updateInspector(false);
+		this.clearProfiles.onclick = () => {
+			if (this.workspace.tool !== 'cellGrid') return;
+			this.workspace.profileRequestSeq++;
+			this.workspace.profileSelection = [];
+			this.workspace.updateInspector();
+			this.workspace.show(prompt);
+		};
+	}
+
+	async begin(feature?: CellGridFeature): Promise<void> {
+		const { sketchSession, documents, modelBuild } = this.workspace;
+		if (!sketchSession.isReady || documents.isOpening || (!feature && (!modelBuild.bodies.length || modelBuild.solidRevision !== modelBuild.revision))) return;
+		if (this.workspace.tool === 'cellGrid' && this.feature === feature) return;
+		const sketchId = feature ? undefined : this.workspace.selectedSketch();
+		const regions = this.workspace.selectedRegions;
+		const seq = ++this.workspace.profileRequestSeq;
+		this.workspace.currentUnion = undefined;
+		this.workspace.sceneSelection = [];
+		this.workspace.selectedFeatureId = feature?.id;
+		this.workspace.profileSelection = [];
+		this.feature = feature;
+		this.active = true;
+		this.preview = undefined;
+		this.workspace.tool = 'cellGrid';
+		this.writeSettings(feature ?? defaultCellGridSettings);
+		this.workspace.restoreFeatureExpressions(feature);
+		const candidates = this.candidateBodies();
+		const chosen = feature?.targets.length === 1 ? feature.targets[0] : undefined;
+		this.workspace.bodyOptions(this.bodies, candidates, chosen, 'Auto');
+		if (sketchId !== undefined && regions !== undefined) this.workspace.addSketchProfiles(sketchId, regions);
+		this.workspace.updateInspector();
+		this.workspace.show(this.workspace.profileSelection.length ? 'Adjust the cells, then select OK.' : prompt);
+		if (!feature) return;
+		await modelBuild.whenPrepared;
+		if (seq !== this.workspace.profileRequestSeq || this.workspace.tool !== 'cellGrid' || this.feature !== feature) return;
+		await this.workspace.loadProfileSelection(feature, seq);
+	}
+
+	cancel(): void {
+		this.workspace.profileRequestSeq++;
+		this.workspace.profileSelection = [];
+		this.workspace.tool = 'select';
+		this.workspace.updateInspector();
+	}
+
+	private candidateBodies(): number[] {
+		const index = this.workspace.featureIndexById(this.feature?.id);
+		return bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index,
+			this.workspace.modelBuild.splitBodiesByFeature);
+	}
+
+	private writeSettings(settings: CellGridSettings): void {
+		this.shape.value = settings.shape;
+		this.cellSize.value = String(settings.cellSize);
+		this.web.value = String(settings.web);
+		this.throughAll.checked = settings.throughAll;
+		this.direction.value = settings.direction;
+		this.depth.value = String(settings.depth);
+		this.margin.value = String(settings.margin);
+		this.angle.value = String(settings.angle);
+	}
+
+	readSettings(): CellGridSettings {
+		const number = (field: HTMLInputElement) => this.workspace.fieldNumber(field);
+		const throughAll = this.throughAll.checked;
+		return {
+			mode: 'cut',
+			shape: this.shape.value as CellGridShape,
+			cellSize: number(this.cellSize),
+			web: number(this.web),
+			margin: number(this.margin),
+			angle: number(this.angle),
+			clip: 'whole',
+			throughAll,
+			// A hidden depth keeps its last value without being read as an expression.
+			depth: throughAll ? this.feature?.depth ?? (Number(this.depth.value) || defaultCellGridSettings.depth) : number(this.depth),
+			direction: this.direction.value as CellGridDirection,
+		};
+	}
+
+	private baseReady(): boolean {
+		const { modelBuild, documents, tool } = this.workspace;
+		return tool === 'cellGrid' && !documents.isOpening && modelBuild.preparedSequence === modelBuild.buildSequence
+			&& modelBuild.rolledBackFeatureId === this.feature?.id
+			&& (this.feature ? modelBuild.filletBaseRevision : modelBuild.solidRevision) === modelBuild.revision;
+	}
+
+	private profiles(): SketchProfile[] {
+		return this.workspace.profileSelection.filter((item): item is SketchProfile => item.kind === 'profile');
+	}
+
+	private step(settings: CellGridSettings): CellGridStep | undefined {
+		const profiles = this.profiles();
+		const first = profiles[0];
+		if (!first) return;
+		return {
+			kind: 'cell_grid', id: this.feature?.id ?? this.workspace.newId(), support: null, plane: first.plane,
+			profiles: profiles.map(item => reprojectProfile(item.region.profile, item.plane, first.plane)),
+			targets: this.bodies.value ? [Number(this.bodies.value)] : [],
+			...settings,
+		};
+	}
+
+	private dispatch(): void {
+		if (this.inFlight || !this.preview || this.preview.result || this.preview.failure !== undefined || !this.baseReady()) return;
+		this.inFlight = true;
+		this.workspace.modelWorker.send({ type: 'cell-grid-preview', request: this.preview.request, step: this.preview.step, steps: this.workspace.modelBuild.builtSteps });
+	}
+
+	private syncPreview(step: CellGridStep | undefined): void {
+		const key = step && JSON.stringify([this.workspace.modelBuild.revision, step]);
+		if (key === this.preview?.key) return;
+		window.clearTimeout(this.timer);
+		this.preview = key && step ? { key, step, request: this.workspace.nextRequest() } : undefined;
+		if (this.preview) this.timer = window.setTimeout(() => this.dispatch(), 60);
+	}
+
+	sync(): void {
+		if (this.workspace.tool !== 'cellGrid' || this.workspace.documents.isOpening) {
+			if (!this.active) return;
+			this.active = false;
+			this.feature = undefined;
+			this.syncPreview(undefined);
+			this.workspace.view?.setCellGridPreview([], []);
+			return;
+		}
+		const settings = this.readSettings();
+		this.depth.disabled = settings.throughAll;
+		element('cell-grid-depth-row').hidden = settings.throughAll;
+		element('cell-grid-direction-row').hidden = settings.throughAll;
+		const invalid = cellGridSettingsError(settings);
+		const profiles = this.profiles();
+		const ready = this.baseReady();
+		this.syncPreview(invalid ? undefined : this.step(settings));
+		const result = this.preview?.result;
+		const failure = this.preview?.failure;
+		this.profilesStatus.textContent = profiles.length ? `${profiles.length} profile${profiles.length === 1 ? '' : 's'}` : 'Select';
+		this.profilesStatus.classList.toggle('empty', !profiles.length);
+		this.clearProfiles.hidden = !profiles.length;
+		this.workspace.view?.setCellGridPreview(
+			profiles.map(({ sketchId, regionIndex }) => ({ kind: 'profile' as const, sketchId, regionIndex })),
+			result && !invalid ? result.outlines : [],
+		);
+		const targets = this.targets();
+		this.summary.textContent = result && !invalid ? cellGridSummary(result, this.workspace.number) : '';
+		this.summary.hidden = !this.summary.textContent;
+		const error = invalid ?? failure ?? (result && !targets.length ? 'No body lies under the cell grid. Choose a body.' : undefined);
+		this.status.textContent = error ?? (!profiles.length ? prompt
+			: !ready ? 'Preparing model…'
+				: result ? (result.large ? largeGridWarning : 'Select OK to cut the cells.')
+					: 'Planning cells…');
+		this.status.classList.toggle('error', Boolean(error));
+		this.applyButton.disabled = !ready || !result || Boolean(invalid) || !targets.length;
+	}
+
+	private targets(): number[] {
+		return this.bodies.value ? [Number(this.bodies.value)] : this.preview?.result?.targets ?? [];
+	}
+
+	receive(data: Extract<ModelResult, { type: 'cell-grid-preview' }>): void {
+		this.inFlight = false;
+		const preview = this.preview;
+		if (this.baseReady() && preview?.request === data.request) {
+			preview.result = data.preview;
+			preview.failure = data.preview ? undefined : data.failure ?? 'The cell grid could not be planned.';
+			this.sync();
+		} else {
+			this.dispatch();
+		}
+	}
+
+	workerFailed(): void {
+		this.inFlight = false;
+		if (this.preview) this.preview.failure = 'The modelling worker could not plan the Cell Grid.';
+		this.sync();
+	}
+
+	apply(): void {
+		this.sync();
+		const result = this.preview?.result;
+		if (!result || this.applyButton.disabled) return;
+		const previous = this.feature;
+		const settings = this.readSettings();
+		const updated: CellGridFeature = {
+			kind: 'cell_grid', id: previous?.id ?? this.workspace.newId(),
+			...(previous?.name ? { name: previous.name } : {}), ...(previous?.suppressed ? { suppressed: true } : {}),
+			sources: this.workspace.selectedProfileSources(), targets: this.targets(), ...settings,
+		};
+		this.workspace.saveFeatureExpressions(updated);
+		const changed = !previous || cellGridKey(previous) !== cellGridKey(updated);
+		if (changed) {
+			const before = this.workspace.checkpoint();
+			if (previous) {
+				const index = this.workspace.documents.project.features.indexOf(previous);
+				if (index < 0) return;
+				this.workspace.documents.project.features[index] = updated;
+			} else {
+				this.workspace.insertFeature(updated);
+			}
+			this.workspace.history.record(before);
+		}
+		const rolledBack = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
+		this.workspace.profileSelection = [];
+		this.workspace.tool = 'select';
+		this.workspace.selectedFeatureId = updated.id;
+		this.workspace.updateInspector();
+		if (result.large) this.workspace.show(`Cutting ${result.count} cells…`);
+		if (changed && !rolledBack) void this.workspace.modelBuild.rebuild(updated);
+	}
+}
+
+/** Everything that changes the built grid, to tell whether an edit changed anything. */
+function cellGridKey(feature: Feature & { kind: 'cell_grid' }): string {
+	const { sources, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction, expressions } = feature;
+	return JSON.stringify([sources, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction, expressions]);
+}
+
+export function cellGridSummary(preview: CellGridPreview, number: Intl.NumberFormat): string {
+	const percent = preview.fieldArea > 0 ? preview.openArea / preview.fieldArea * 100 : 0;
+	return `${preview.count} cell${preview.count === 1 ? '' : 's'} · ${number.format(Math.round(percent * 10) / 10)}% open`;
+}

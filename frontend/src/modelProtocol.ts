@@ -898,6 +898,59 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	circularSides?: NamedCircle[];
 };
 
+export type CellGridShape = 'hexagon' | 'square' | 'circle';
+export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
+
+/** Cell Grid settings shared by the saved feature and the timeline step. */
+export interface CellGridSettings {
+	mode: 'cut';
+	shape: CellGridShape;
+	cellSize: number;
+	web: number;
+	margin: number;
+	/** Lattice rotation, degrees. */
+	angle: number;
+	clip: 'whole';
+	throughAll: boolean;
+	depth: number;
+	direction: CellGridDirection;
+}
+
+export const defaultCellGridSettings: CellGridSettings = {
+	mode: 'cut', shape: 'hexagon', cellSize: 6, web: 1.5, margin: 2, angle: 0, clip: 'whole', throughAll: true, depth: 3, direction: 'along',
+};
+
+export type CellGridStep = CellGridSettings & {
+	kind: 'cell_grid';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	profiles: Profile[];
+	/** Bodies to cut; every body under the grid when empty. */
+	targets: number[];
+};
+
+export interface CellGridPreview {
+	count: number;
+	openArea: number;
+	fieldArea: number;
+	/** Closed outlines in world coordinates. */
+	outlines: Point3[][];
+	large: boolean;
+	/** The bodies the grid cuts: those chosen, or every body under it. */
+	targets: number[];
+}
+
+export function cellGridSettingsError(settings: CellGridSettings): string | undefined {
+	const { cellSize, web, margin, angle, depth } = settings;
+	if (![cellSize, web, margin, angle, depth].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
+	if (cellSize <= 0) return 'Cell size must be greater than zero.';
+	if (web <= 0) return 'Web must be greater than zero.';
+	if (margin < 0) return 'Margin must not be negative.';
+	if (!settings.throughAll && depth <= 0) return 'Depth must be greater than zero.';
+	return undefined;
+}
+
 export interface ExtrusionTargets {
 	operation: 'new' | 'join' | 'cut';
 	targets: number[];
@@ -938,6 +991,7 @@ export type ModelStep =
 	| RemoveStep
 	| CombineStep
 	| SplitBodyStep
+	| CellGridStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -1225,6 +1279,7 @@ export type ModelRequest =
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
+	| { type: 'cell-grid-preview'; request: number; steps: ModelStep[]; step: CellGridStep }
 	| { type: 'thread-face'; request: number; steps: ModelStep[]; pick: FacePick }
 	| { type: 'thread-preview'; request: number; steps: ModelStep[]; step: ThreadStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
@@ -1271,6 +1326,7 @@ export type ModelResult =
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
 	| { type: 'thread-face'; request: number; face?: ThreadFaceInfo; failure?: string }
 	| { type: 'thread-preview'; request: number; guides?: LocatedThreadGuide[]; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }

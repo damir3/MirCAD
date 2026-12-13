@@ -3,12 +3,12 @@ import { sameFace } from './modelInputs';
 import type { BodyPick, FaceKey, ModelStep } from './modelProtocol';
 import { coplanarPlanes, profileCentroid2D } from './extrudeGizmo';
 import { profileSources, resolvedRegion, type RegionRef } from './project';
-import type { ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
+import type { CellGridFeature, ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
 import { type ModelPickTarget, type SketchRegionSelection } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual'
+	| 'cellGridToolController' | 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual'
 	| 'modelBuild' | 'modelWorker' | 'pickingAxis' | 'pickingSweepPath' | 'planarFaceKey' | 'primitiveDraft'
 	| 'revolveAxis' | 'revolveAxisSource' | 'revolveExtent' | 'revolveFeatureId' | 'revolveOperationManual'
 	| 'sceneSelection' | 'setDefaultsForFirstExtrudePick' | 'setLoftProfileDefaults' | 'setLoftTargets'
@@ -28,6 +28,7 @@ export class ProfileSelectionController {
 		if (this.workspace.tool === 'revolve') return this.workspace.revolveFeatureId;
 		if (this.workspace.tool === 'loft') return this.workspace.loftFeatureId;
 		if (this.workspace.tool === 'sweep') return this.workspace.sweepFeatureId;
+		if (this.workspace.tool === 'cellGrid') return this.workspace.cellGridToolController.feature?.id;
 		return this.workspace.extrudeFeatureId;
 	}
 
@@ -45,6 +46,7 @@ export class ProfileSelectionController {
 	}
 
 	private setDefaultsForFirstSketchProfilePick(preferredBodyId: number | undefined): void {
+		if (this.workspace.tool === 'cellGrid') return;
 		if (this.workspace.tool === 'extrude') {
 			this.workspace.setDefaultsForFirstExtrudePick(preferredBodyId);
 		} else if (this.workspace.tool === 'loft') {
@@ -88,7 +90,7 @@ export class ProfileSelectionController {
 	}
 
 	async pickProfileTarget(target: ModelPickTarget): Promise<void> {
-		if ((this.workspace.tool !== 'extrude' && this.workspace.tool !== 'revolve' && this.workspace.tool !== 'loft' && this.workspace.tool !== 'sweep') || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if ((this.workspace.tool !== 'extrude' && this.workspace.tool !== 'revolve' && this.workspace.tool !== 'loft' && this.workspace.tool !== 'sweep' && this.workspace.tool !== 'cellGrid') || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
 		const activeTool = this.workspace.tool;
 		const seq = ++this.profileRequestSeq;
 		if (target.kind === 'profile') {
@@ -101,6 +103,10 @@ export class ProfileSelectionController {
 			return;
 		}
 
+		if (activeTool === 'cellGrid') {
+			this.workspace.show('Select a closed sketch profile for the Cell Grid.', true);
+			return;
+		}
 		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === target.pick.body);
 		const key = this.workspace.planarFaceKey(body, target.pick.face);
 		if (!body || !key) {
@@ -190,7 +196,10 @@ export class ProfileSelectionController {
 	}
 
 	showProfileHint(): void {
-		if (this.workspace.tool === 'extrude') this.workspace.show(this.workspace.extrudeDragHint);
+		if (this.workspace.tool === 'cellGrid') this.workspace.show(this.profileSelection.length
+			? 'Select more profiles on the same plane, or adjust the cells and select OK.'
+			: 'Select a closed sketch profile: its outline is the field, its holes are keep-out zones.');
+		else if (this.workspace.tool === 'extrude') this.workspace.show(this.workspace.extrudeDragHint);
 		else if (this.workspace.tool === 'loft') {
 			if (!this.profileSelection.length) this.workspace.show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
 			else if (this.profileSelection.length === 1) this.workspace.show('Select at least one more profile or planar face on a different plane.');
@@ -224,7 +233,7 @@ export class ProfileSelectionController {
 		return undefined;
 	}
 
-	async loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature, seq: number): Promise<void> {
+	async loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature | CellGridFeature, seq: number): Promise<void> {
 		const sources = profileSources(feature);
 		const earlierSteps = this.profileSteps();
 		const activeTool = this.workspace.tool;
@@ -257,7 +266,7 @@ export class ProfileSelectionController {
 						resolved.push({
 							kind: 'face',
 							face: src.face,
-							bodyId: match?.body ?? feature.target ?? src.face.feature,
+							bodyId: match?.body ?? ('target' in feature ? feature.target : null) ?? src.face.feature,
 							pick: match,
 							plane: projected.frame,
 							profile: projected.region,

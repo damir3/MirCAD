@@ -10,7 +10,7 @@ import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sketch' | 'fillet' | 'chamfer'
-	| 'pull' | 'shell' | 'hole' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
+	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
 
@@ -126,6 +126,10 @@ export function describeFeature(
 		const { tapType, size, pitch } = feature.settings;
 		const diameter = context.number.format(holeDiameter(feature.settings));
 		detail = tapType === 'tapped' ? `M${size} × ${pitch}` : `Ø${diameter} mm`;
+	} else if (feature.kind === 'cell_grid') {
+		icon = 'cellGrid';
+		const shape = feature.shape[0].toUpperCase() + feature.shape.slice(1);
+		detail = `${shape} ${context.number.format(feature.cellSize)} mm · Web ${context.number.format(feature.web)} mm`;
 	} else if (feature.kind === 'pull') {
 		icon = 'pull';
 		detail = `${context.number.format(feature.distance)} mm`;

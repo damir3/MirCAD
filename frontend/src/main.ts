@@ -33,6 +33,7 @@ import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { SplitBodyController } from './splitBodyController';
 import { HoleController } from './holeController';
+import { CellGridController } from './cellGridController';
 import { ThreadController } from './threadController';
 import { MoveController } from './moveController';
 import { ScaleController } from './scaleController';
@@ -358,6 +359,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'pull') return `Pull ${index + 1}`;
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'hole') return `Hole ${index + 1}`;
+	if (feature.kind === 'cell_grid') return `Cell Grid ${index + 1}`;
 	if (feature.kind === 'thread') return `Thread ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
@@ -493,6 +495,7 @@ const workspace: WorkspaceBindings = {
 	get mirrorToolController() { return mirrorToolController; },
 	get splitBodyToolController() { return splitBodyToolController; },
 	get holeToolController() { return holeToolController; },
+	get cellGridToolController() { return cellGridToolController; },
 	get threadToolController() { return threadToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
@@ -662,6 +665,7 @@ const draftToolController = new DraftController(workspace);
 const mirrorToolController = new MirrorController(workspace);
 const splitBodyToolController = new SplitBodyController(workspace);
 const holeToolController = new HoleController(workspace);
+const cellGridToolController = new CellGridController(workspace);
 const threadToolController = new ThreadController(workspace);
 const patternToolController = new RectangularPatternController(workspace);
 const circularPatternToolController = new CircularPatternController(workspace);
@@ -814,6 +818,10 @@ modelWorker.connect(data => {
 		holeToolController.receive(data);
 		return;
 	}
+	if (data.type === 'cell-grid-preview') {
+		cellGridToolController.receive(data);
+		return;
+	}
 	if (data.type === 'thread-face') {
 		threadToolController.receive(data);
 		return;
@@ -900,6 +908,7 @@ modelWorker.connect(data => {
 	mirrorToolController.workerFailed();
 	splitBodyToolController.workerFailed();
 	holeToolController.workerFailed();
+	cellGridToolController.workerFailed();
 	threadToolController.workerFailed();
 	patternToolController.workerFailed();
 	circularPatternToolController.workerFailed();
@@ -963,6 +972,7 @@ bindWorkspaceKeyboard({
 		mirror: () => mirrorToolController.cancelMirror(),
 		splitBody: () => splitBodyToolController.cancelSplitBody(),
 		hole: () => holeToolController.cancel(),
+		cellGrid: () => cellGridToolController.cancel(),
 		thread: () => threadToolController.cancel(),
 		pattern: () => patternToolController.cancelPattern(),
 		circularPattern: () => circularPatternToolController.cancelCircularPattern(),
@@ -981,6 +991,7 @@ bindWorkspaceKeyboard({
 		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
 		splitBody: { available: () => !splitBodyToolController.applyButton.disabled, run: () => splitBodyToolController.applySplitBody() },
 		hole: { available: () => !holeToolController.applyButton.disabled, run: () => holeToolController.apply() },
+		cellGrid: { available: () => !cellGridToolController.applyButton.disabled, run: () => cellGridToolController.apply() },
 		thread: { available: () => !threadToolController.applyButton.disabled, run: () => threadToolController.apply() },
 		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
 		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },

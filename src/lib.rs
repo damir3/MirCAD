@@ -1,3 +1,4 @@
+mod cell_grid;
 mod chamfer;
 mod draft;
 mod fillet;
@@ -30,6 +31,7 @@ pub use timeline::{
     ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
+pub use cell_grid::step::CellGridStep;
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
@@ -312,6 +314,16 @@ mod browser {
                 fillet_chain: Vec::new(),
                 pull_meta: Vec::new(),
             })
+        }
+
+        pub fn preview_cell_grid(&self, step: &str) -> Result<String, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read Cell Grid"))
+                .map_err(js_error)?;
+            let preview = self.part()?.cell_grid_preview(&step).map_err(js_error)?;
+            serde_json::to_string(&preview)
+                .map_err(model::at("Write cell grid preview"))
+                .map_err(js_error)
         }
 
         pub fn thread_face(&self, pick: &str) -> Result<String, JsError> {

@@ -24,6 +24,9 @@ use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::brep::{Brep, Curve, Edge, Face, Loop, Surface};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
+use crate::cell_grid::build::{Joining, batch_prisms};
+use crate::cell_grid::lattice::CellShape;
+use crate::cell_grid::step::CellGridStep;
 use crate::chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters, chamfer_edge_frame};
 #[cfg(any(test, target_arch = "wasm32"))]
 use crate::draft::DraftFrame;
@@ -474,6 +477,8 @@ pub enum Step {
     Combine(CombineStep),
     #[serde(rename = "split_body")]
     SplitBody(SplitBodyStep),
+    #[serde(rename = "cell_grid")]
+    CellGrid(CellGridStep),
     Union {
         id: u32,
         target: BodyId,
@@ -507,6 +512,7 @@ impl Step {
             Self::Remove(step) => step.id,
             Self::Combine(step) => step.id,
             Self::SplitBody(step) => step.id,
+            Self::CellGrid(step) => step.id,
             Self::Union { id, .. } => *id,
         }
     }
@@ -2123,6 +2129,13 @@ impl Part {
                 }
                 Err(error) => return Err(error),
             },
+            Step::CellGrid(step) => {
+                for cut in self.cell_grid(&step)? {
+                    let slot = self.bodies.iter_mut().find(|body| body.id == cut.id).unwrap();
+                    *slot = cut;
+                }
+                return Ok(());
+            }
             Step::Hole(step) => match self.hole(&step) {
                 Ok(body) => body,
                 Err(error) if error == MISSING_HOLE_REFERENCE => {
@@ -2577,6 +2590,125 @@ impl Part {
             self.finish_feature(step.id, Operation::Cut, Some(step.target), tool, &[])?;
         result.name_hole_faces(step.id, frame, &profiles)?;
         Ok(result)
+    }
+
+    /// The cell grid's outlines and counts, and the bodies it would cut, without building any
+    /// solid.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn cell_grid_preview(
+        &self,
+        step: &CellGridStep,
+    ) -> Result<crate::cell_grid::step::CellGridPreview, String> {
+        step.check()?;
+        let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
+        let grid = step.plan()?;
+        let mut preview = crate::cell_grid::step::preview(&grid, &plane);
+        preview.targets = self
+            .cell_grid_targets(step, plane, &grid)
+            .map(|targets| targets.iter().map(|(body, _)| body.id).collect())
+            .unwrap_or_default();
+        Ok(preview)
+    }
+
+    /// The bodies a cell grid cuts, each with its box in plane coordinates: `(u, v)` across
+    /// the sketch plane, `w` along its normal. Without chosen bodies, every body whose box
+    /// meets the cells' box (and their depth, unless they go through all).
+    fn cell_grid_targets(
+        &self,
+        step: &CellGridStep,
+        plane: Plane,
+        grid: &crate::cell_grid::step::PlannedGrid,
+    ) -> Result<Vec<(&ModelBody, [[f64; 2]; 3])>, String> {
+        let normal = cross(plane.x, plane.y);
+        let local_box = |body: &ModelBody| -> Result<[[f64; 2]; 3], String> {
+            let (min, max) = body.solid.body.bounds().map_err(at("Measure cell grid target"))?;
+            let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+            for corner in 0..8 {
+                let p = Vec3::new(
+                    if corner & 1 == 0 { min[0] } else { max[0] },
+                    if corner & 2 == 0 { min[1] } else { max[1] },
+                    if corner & 4 == 0 { min[2] } else { max[2] },
+                ) - plane.origin;
+                for (axis, value) in [dot(p, plane.x), dot(p, plane.y), dot(p, normal)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    span[axis][0] = span[axis][0].min(value);
+                    span[axis][1] = span[axis][1].max(value);
+                }
+            }
+            Ok(span)
+        };
+        let mut targets = Vec::new();
+        if !step.targets.is_empty() {
+            let mut seen = HashSet::new();
+            for &id in &step.targets {
+                if !seen.insert(id) {
+                    return Err("A body can only be selected once.".into());
+                }
+                let body = self.body(id)?;
+                targets.push((body, local_box(body)?));
+            }
+            return Ok(targets);
+        }
+        let mut cells_box = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        for cell in &grid.cells {
+            let b = crate::cell_grid::build::region_box(cell)
+                .ok_or("A cell outline has a segment other than a line or an arc.")?;
+            cells_box[0] = [cells_box[0][0].min(b.min.x), cells_box[0][1].max(b.max.x)];
+            cells_box[1] = [cells_box[1][0].min(b.min.y), cells_box[1][1].max(b.max.y)];
+        }
+        let span = step.span();
+        for body in &self.bodies {
+            let b = local_box(body)?;
+            let across = (0..2).all(|k| b[k][0] <= cells_box[k][1] && cells_box[k][0] <= b[k][1]);
+            let along = span.is_none_or(|(start, end)| b[2][0] < end && start < b[2][1]);
+            if across && along {
+                targets.push((body, b));
+            }
+        }
+        if targets.is_empty() {
+            return Err("No body lies under the cell grid.".into());
+        }
+        Ok(targets)
+    }
+
+    /// Cut the planned cells out of each target body. Cells are extruded in batches whose
+    /// prisms lie apart, so the kernel builds each batch without booleans between cells.
+    pub(crate) fn cell_grid(&self, step: &CellGridStep) -> Result<Vec<ModelBody>, String> {
+        step.check()?;
+        let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
+        let grid = step.plan()?;
+        let targets = self.cell_grid_targets(step, plane, &grid)?;
+        let span = step.span();
+        let joining = match step.shape {
+            CellShape::Hexagon => Joining::SubtractEach,
+            _ => Joining::UniteThenSubtract,
+        };
+        targets
+            .into_iter()
+            .map(|(target, b)| {
+                let (start, end) = span.unwrap_or_else(|| {
+                    let pad = 1.0 + (b[2][1] - b[2][0]).abs() * 0.01;
+                    (b[2][0].min(0.0) - pad, b[2][1].max(0.0) + pad)
+                });
+                let mut tools = batch_prisms(&plane, &grid.cells, start, end)?;
+                if joining == Joining::UniteThenSubtract && tools.len() > 1 {
+                    tools = vec![union_all(tools).map_err(at("Join cell prisms"))?];
+                }
+                let base = &target.solid.body;
+                let (_, order) = base.to_record().map_err(at("Read cell grid target"))?;
+                let (body, history) = recorded_into(base, &order, Made::Plain, || {
+                    let mut body = base.copy()?;
+                    for tool in tools {
+                        body = boolean(body, tool, BooleanOp::Subtract)?.ok_or(Error::Empty)?;
+                    }
+                    Ok(body)
+                })
+                .map_err(at("Cut cells"))?;
+                finish_body(target.id, body, Some((target, &history)), step.id, &[])
+            })
+            .collect()
     }
 
     pub(crate) fn split_body(&self, step: &SplitBodyStep) -> Result<SplitBodyResult, String> {
@@ -14193,6 +14325,137 @@ mod tests {
             assert!(body.solid.body.is_manifold_solid().unwrap());
             let volume = body.solid.volume().unwrap();
             assert!((volume - expected_volume).abs() < 0.01, "depth={depth}, volume={volume}");
+        }
+    }
+    fn cell_grid(extra: serde_json::Value) -> Step {
+        let mut step = serde_json::json!({
+            "kind": "cell_grid",
+            "id": 2,
+            "profiles": [rectangle(0.0, 0.0, 100.0, 60.0)],
+            "shape": "hexagon",
+            "cellSize": 6.0,
+            "web": 1.5,
+            "margin": 2.0,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            step[key] = value.clone();
+        }
+        serde_json::from_value(step).unwrap()
+    }
+
+    fn cell_plan(step: &Step) -> crate::cell_grid::step::PlannedGrid {
+        let Step::CellGrid(step) = step else { panic!() };
+        step.plan().unwrap()
+    }
+
+    fn plate_with(grid: Step) -> Result<Part, String> {
+        Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), grid])
+    }
+
+    #[test]
+    fn cell_grid_cuts_each_shape_through_a_plate() {
+        for (shape, angle) in [("hexagon", 0.0), ("square", 0.0), ("circle", 0.0), ("hexagon", 30.0), ("square", 20.0)] {
+            let grid = cell_grid(serde_json::json!({ "shape": shape, "angle": angle }));
+            let open = cell_plan(&grid).open_area;
+            let part = plate_with(grid).unwrap_or_else(|err| panic!("{shape} {angle}: {err}"));
+            assert_eq!(part.bodies.len(), 1);
+            let volume = part.bodies[0].solid.volume().unwrap();
+            let expected = 18000.0 - 3.0 * open;
+            assert!((volume - expected).abs() < 1e-3 * expected, "{shape} {angle}: {volume} vs {expected}");
+            // The plate keeps its own face names through the cut.
+            let keys = part.bodies[0].face_keys();
+            assert!(keys.iter().flatten().any(|key| key.feature == 1 && key.role == "end"), "{shape}: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn cell_grid_keeps_out_of_profile_holes() {
+        let mut field = rectangle(0.0, 0.0, 100.0, 60.0);
+        field.holes.push(Loop2::circle(Vec2::new(50.0, 30.0), 12.0));
+        let grid = cell_grid(serde_json::json!({ "profiles": [field] }));
+        let plain = cell_plan(&cell_grid(serde_json::json!({})));
+        let plan = cell_plan(&grid);
+        assert!(plan.cells.len() < plain.cells.len());
+        let part = plate_with(grid).unwrap();
+        let volume = part.bodies[0].solid.volume().unwrap();
+        let expected = 18000.0 - 3.0 * plan.open_area;
+        assert!((volume - expected).abs() < 1e-3 * expected, "{volume} vs {expected}");
+    }
+
+    #[test]
+    fn cell_grid_depth_and_direction() {
+        let open = cell_plan(&cell_grid(serde_json::json!({}))).open_area;
+        for (direction, depth, cut) in [("along", 1.0, 1.0), ("symmetric", 1.0, 1.0), ("along", 5.0, 3.0)] {
+            let grid = cell_grid(serde_json::json!({ "throughAll": false, "direction": direction, "depth": depth }));
+            let part = plate_with(grid).unwrap_or_else(|err| panic!("{direction}: {err}"));
+            let volume = part.bodies[0].solid.volume().unwrap();
+            let expected = 18000.0 - cut * open;
+            assert!((volume - expected).abs() < 1e-3 * expected, "{direction} {depth}: {volume} vs {expected}");
+        }
+        // Against the normal, the cells start at the plate's bottom and miss it.
+        let grid = cell_grid(serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 }));
+        let error = plate_with(grid).err().unwrap();
+        assert!(error.contains("No body"), "{error}");
+        // Through all reaches the plate from a sketch plane above it.
+        let above = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 10.0), ..Plane::XY }).unwrap();
+        let part = plate_with(cell_grid(serde_json::json!({ "plane": above }))).unwrap();
+        let volume = part.bodies[0].solid.volume().unwrap();
+        assert!((volume - (18000.0 - 3.0 * open)).abs() < 1.0, "{volume}");
+    }
+
+    #[test]
+    fn cell_grid_cuts_only_the_chosen_bodies() {
+        let steps = |targets: serde_json::Value| {
+            vec![
+                new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 3.0),
+                new_solid(3, rectangle(60.0, 0.0, 40.0, 30.0), 3.0),
+                cell_grid(serde_json::json!({ "id": 4, "profiles": [rectangle(0.0, 0.0, 100.0, 30.0)], "targets": targets })),
+            ]
+        };
+        let volumes = |part: &Part| part.bodies.iter().map(|body| body.solid.volume().unwrap()).collect::<Vec<_>>();
+        let all = volumes(&Part::build(steps(serde_json::json!([]))).unwrap());
+        assert!(all.iter().all(|v| *v < 3600.0 - 1.0), "{all:?}");
+        let one = volumes(&Part::build(steps(serde_json::json!([3]))).unwrap());
+        assert!((one[0] - 3600.0).abs() < 1e-6 && one[1] < 3600.0 - 1.0, "{one:?}");
+    }
+
+    #[test]
+    fn cell_grid_reports_bad_input() {
+        let cases = [
+            (serde_json::json!({ "cellSize": 200.0 }), "No cells fit"),
+            (serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }), "5000"),
+            (serde_json::json!({ "clip": "free" }), "Whole"),
+            (serde_json::json!({ "mode": "raised" }), "Raised"),
+            (serde_json::json!({ "web": 0.0 }), "Web"),
+            (serde_json::json!({ "profiles": [] }), "profile"),
+            (serde_json::json!({ "throughAll": false, "depth": 0.0 }), "depth"),
+        ];
+        for (extra, expected) in cases {
+            let error = plate_with(cell_grid(extra.clone())).err().unwrap();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
+    }
+
+    #[test]
+    fn cell_grid_preview_has_outlines_on_the_plane() {
+        let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
+        let Step::CellGrid(step) = cell_grid(serde_json::json!({ "shape": "circle" })) else { panic!() };
+        let preview = part.cell_grid_preview(&step).unwrap();
+        assert_eq!(preview.count, preview.outlines.len());
+        assert!(preview.count > 50 && !preview.large);
+        assert_eq!(preview.targets, vec![1]);
+        assert!(preview.outlines.iter().flatten().all(|p| p[2] == 0.0 && (0.0..=100.0).contains(&p[0])));
+        assert!(preview.open_area > 0.0 && preview.open_area < preview.field_area);
+    }
+    #[test]
+    #[ignore = "timing: cargo test --release --lib cell_grid_timing -- --ignored --nocapture"]
+    fn cell_grid_timing() {
+        for shape in ["hexagon", "square", "circle"] {
+            let grid = cell_grid(serde_json::json!({ "shape": shape }));
+            let cells = cell_plan(&grid).cells.len();
+            let started = std::time::Instant::now();
+            plate_with(grid).unwrap();
+            println!("{shape}: {cells} cells in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
     }
 }

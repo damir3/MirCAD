@@ -162,6 +162,7 @@ export class WorkspaceViewport {
 							? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 							: feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'
 								? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [feature.id])
+								: feature.kind === 'cell_grid' ? feature.targets
 								: feature.kind === 'remove' ? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
 					: ['target' in feature ? feature.target ?? feature.id : feature.id]);
 		for (const id of this.model.splitBodiesByFeature.get(feature.id) ?? []) results.add(id);

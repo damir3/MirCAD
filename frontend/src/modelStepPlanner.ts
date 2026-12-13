@@ -403,7 +403,7 @@ export async function prepareModelSteps(
 			continue;
 		}
 		const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
-		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep'
+		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep' || saved.kind === 'cell_grid'
 			? profileSources(saved) : [];
 		if (!sources.length && feature.kind !== 'pipe' && feature.kind !== 'path_pattern') {
 			if (validateGeometry) {
@@ -735,6 +735,26 @@ export async function prepareModelSteps(
 				...(target != null ? { target } : {}),
 			});
 			await acceptFeature(feature, (feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect')) || feature.object === 'features');
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'cell_grid') {
+			if (faces.length || !profiles.length) {
+				const message = `Operation ${feature.id}: Choose a sketch profile for the Cell Grid.`;
+				if (validateGeometry) {
+					block(feature, message);
+					continue features;
+				}
+				incomplete = message;
+				break;
+			}
+			const { id, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction } = feature;
+			steps.push({
+				kind: 'cell_grid', id, support: anchorSupport, ...(anchorPlane ? { plane: anchorPlane } : {}), profiles, targets,
+				mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction,
+			});
+			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
 			continue;
