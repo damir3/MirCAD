@@ -6,7 +6,7 @@ import { createMeasureOverlay } from './measureOverlay';
 import type { MeasureAnnotation, MeasureFilter, MeasureTarget } from './measureProtocol';
 import {
 	AgXToneMapping, Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
-	HemisphereLight, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
+	EqualStencilFunc, HemisphereLight, IncrementStencilOp, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -200,7 +200,7 @@ function highlightOutlineMaterial(linewidth: number, opacity = 1): LineMaterial 
 
 function halfSpaceOrder(coordinate: number, viewer: number): number {
 	if (coordinate === 0) return 1;
-	return (coordinate > 0) === (viewer >= 0) ? 2 : 0;
+	return (coordinate > 0) === (viewer >= 0) ? 0 : 2;
 }
 
 function samePlane(a: SketchPlane | undefined, b: SketchPlane | undefined): boolean {
@@ -781,15 +781,22 @@ export function createViewport(
 	const highlightedPoints = sketchPoints.clone();
 	highlightedPoints.size = VIEWPORT_STYLES.sketches.points.highlightedSize;
 	const originQuadrantGeometry = new PlaneGeometry(0.5, 0.5);
-	const originOutlineGeometry = new EdgesGeometry(originQuadrantGeometry);
+	const originOutlineGeometry = new LineSegmentsGeometry().setPositions([
+		-0.5, -0.5, 0,  0.5, -0.5, 0,
+		 0.5, -0.5, 0,  0.5,  0.5, 0,
+		 0.5,  0.5, 0, -0.5,  0.5, 0,
+		-0.5,  0.5, 0, -0.5, -0.5, 0,
+	]);
 	const originPlanes = new Group();
 	originPlanes.visible = false;
 	scene.add(originPlanes);
 	const originPlaneViews = ORIGIN_AXES.map(axis => {
 		const fillMaterial = new MeshBasicMaterial({
 			side: DoubleSide, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
+			// Only the nearest fill may tint each sample. Leave the model depth intact.
+			stencilWrite: true, stencilFunc: EqualStencilFunc, stencilRef: 0, stencilZPass: IncrementStencilOp,
 		});
-		const outlineMaterial = new LineBasicMaterial({
+		const outlineMaterial = new LineMaterial({
 			transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
 		});
 		const quadrants = [-0.25, 0.25].flatMap(u => [-0.25, 0.25].map(v => {
@@ -804,25 +811,26 @@ export function createViewport(
 			} else {
 				fill.position.set(u, v, 0);
 			}
-			const outline = new LineSegments(originOutlineGeometry, outlineMaterial);
-			outline.rotation.copy(fill.rotation);
-			outline.position.copy(fill.position);
-			originPlanes.add(fill, outline);
-			return { fill, outline };
+			originPlanes.add(fill);
+			return fill;
 		}));
+		// Draw one continuous perimeter above all fills, without seams along the axes.
+		const outline = new LineSegments2(originOutlineGeometry, outlineMaterial);
+		outline.rotation.copy(quadrants[0].rotation);
+		outline.renderOrder = ORIGIN_PLANE_RENDER_ORDER + 27;
+		originPlanes.add(outline);
 		const labelMaterial = new SpriteMaterial({
 			transparent: true, opacity: VIEWPORT_STYLES.originPlanes.label.opacity.idle, depthTest: false, depthWrite: false, toneMapped: false,
 		});
 		const label = new Sprite(labelMaterial);
 		label.userData.axis = axis;
 		label.position.set(...originLabelPositions[axis]);
-		label.scale.set(28 / ORIGIN_PLANE_PX, 17.5 / ORIGIN_PLANE_PX, 1);
-		label.renderOrder = ORIGIN_PLANE_RENDER_ORDER + 2 * 27;
+		label.scale.set(36 / ORIGIN_PLANE_PX, 22.5 / ORIGIN_PLANE_PX, 1);
+		label.renderOrder = outline.renderOrder + 1;
 		originPlanes.add(label);
 		return { axis, quadrants, fillMaterial, outlineMaterial, label, labelMaterial };
 	});
-	const originPlaneQuadrants = originPlaneViews.flatMap(view => view.quadrants);
-	const originPlaneMeshes = originPlaneQuadrants.map(quadrant => quadrant.fill);
+	const originPlaneMeshes = originPlaneViews.flatMap(view => view.quadrants);
 	const originPlaneLabels = originPlaneViews.map(view => view.label);
 	const originAxes = new Group();
 	originAxes.visible = false;
@@ -887,7 +895,8 @@ export function createViewport(
 	let hoveredProfile: ProfilePick | undefined;
 	const raycaster = new Raycaster();
 	let pointerStart: { id: number; x: number; y: number; construction?: ConstructionViewportInput; movePoint?: ScenePointPick } | undefined;
-	let hoverPosition: { x: number; y: number; altKey: boolean } | undefined;
+	let hoverPosition: { x: number; y: number } | undefined;
+	let altHeld = false;
 	let hoverFrame = 0;
 
 	const gizmoScene = new Scene();
@@ -998,27 +1007,32 @@ export function createViewport(
 		const worldUnitsPerPixel = worldPerPixelAt(renderCamera, ORIGIN_POINT, height);
 		originPlanes.scale.setScalar(ORIGIN_PLANE_PX * worldUnitsPerPixel);
 		originPlanes.updateMatrixWorld(true);
-		// The axes split the quadrants into half-spaces. Draw the far side of each
-		// split, its plane, then the near side so intersecting fills blend in order.
+		// Let the hovered plane claim its entire footprint in the stencil.
+		// Draw the remaining quadrants front to back in the uncovered area.
 		const viewer = cameraDirectionFrom(renderCamera, ORIGIN_POINT, originViewDir);
-		for (const { fill, outline } of originPlaneQuadrants) {
+		for (const fill of originPlaneMeshes) {
+			if (fill.userData.axis === hoveredPlane) {
+				fill.renderOrder = ORIGIN_PLANE_RENDER_ORDER - 1;
+				continue;
+			}
 			const { x, y, z } = fill.position;
 			const order = 9 * halfSpaceOrder(x, viewer.x) + 3 * halfSpaceOrder(y, viewer.y) + halfSpaceOrder(z, viewer.z);
-			fill.renderOrder = ORIGIN_PLANE_RENDER_ORDER + 2 * order;
-			outline.renderOrder = fill.renderOrder + 1;
+			fill.renderOrder = ORIGIN_PLANE_RENDER_ORDER + order;
 		}
 	}
 
 	function syncOriginPlaneStyles(): void {
-		const { fillOpacity, outlineOpacity, label } = VIEWPORT_STYLES.originPlanes;
-		const idleFillOpacity = resolveNumber(fillOpacity.idle, theme);
+		const { fillOpacity, outlineWidth, outlineOpacity, label, inactiveOpacityScale } = VIEWPORT_STYLES.originPlanes;
+		const idleScale = altHeld ? VIEWPORT_STYLES.originPlanes.altOpacityScale : hoveredPlane === undefined ? 1 : inactiveOpacityScale;
+		const idleFillOpacity = resolveNumber(fillOpacity.idle, theme) * idleScale;
 		const hoverFillOpacity = resolveNumber(fillOpacity.hover, theme);
 		for (const view of originPlaneViews) {
-			const selected = pickMode === 'construction' && constructionSelection?.datums.includes(view.axis);
-			const active = selected || hoveredPlane === view.axis;
+			const selected = !altHeld && pickMode === 'construction' && constructionSelection?.datums.includes(view.axis);
+			const active = selected || (!altHeld && hoveredPlane === view.axis);
 			view.fillMaterial.opacity = selected ? resolveNumber(fillOpacity.selected, theme) : active ? hoverFillOpacity : idleFillOpacity;
-			view.outlineMaterial.opacity = active ? outlineOpacity.hover : outlineOpacity.idle;
-			view.labelMaterial.opacity = active ? label.opacity.hover : label.opacity.idle;
+			view.outlineMaterial.linewidth = active ? outlineWidth.hover : outlineWidth.idle;
+			view.outlineMaterial.opacity = active ? outlineOpacity.hover : outlineOpacity.idle * idleScale;
+			view.labelMaterial.opacity = active ? label.opacity.hover : label.opacity.idle * idleScale;
 		}
 	}
 
@@ -1084,7 +1098,7 @@ export function createViewport(
 	}
 
 	function syncProfileHighlights(): boolean {
-		const pickingProfiles = pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid';
+		const pickingProfiles = isProfilePickMode();
 		const selecting = pickMode === 'select';
 		const profiles = pickMode === 'extrude'
 			? extrudeGizmo.getState()?.selectedProfiles ?? []
@@ -1172,6 +1186,10 @@ export function createViewport(
 		return faceCoplanarWithPlane(target.pick, activePlane);
 	}
 
+	function isProfilePickMode(): boolean {
+		return pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid';
+	}
+
 	function pickModelTargetAt(x: number, y: number, preferFace = false): ModelPickTarget | undefined {
 		if (preferFace) {
 			const pick = pickAt(x, y);
@@ -1193,12 +1211,14 @@ export function createViewport(
 		const surfaces = [...models.values()].map(model => model.surface).filter(surface => surface.visible);
 		const bodyHit = surfaces.length ? raycaster.intersectObjects(surfaces, false).find(hit => !isPointClipped(hit.point)) : undefined;
 
-		if (profileHit && (!bodyHit || profileHit.distance <= bodyHit.distance + 1e-2)) {
-			return {
+		if (profileHit) {
+			const profile: ProfilePick = {
 				kind: 'profile',
 				sketchId: profileHit.object.userData.sketchId as number,
 				regionIndex: profileHit.object.userData.regionIndex as number,
 			};
+			const preferProfile = isProfilePickMode() && (pickMode !== 'extrude' || isTargetCompatibleWithExtrudePlane(profile));
+			if (preferProfile || !bodyHit || profileHit.distance <= bodyHit.distance + 1e-2) return profile;
 		}
 		if (bodyHit) {
 			const body = bodyHit.object.userData.body as number;
@@ -1750,11 +1770,11 @@ export function createViewport(
 					: sketchRef;
 				return { input: reference, profile: sketch.profile };
 			}
-			if (ref && hit) return { input: ref, face: hit.pick };
 			if (midplane && !preferFace) {
 				const datum = pickOriginPlaneAt(x, y);
 				if (datum) return { input: { kind: 'datum', axis: datum }, datum };
 			}
+			if (ref && hit) return { input: ref, face: hit.pick };
 			return;
 		}
 		const picked = pickScenePoint(x, y, radius, {
@@ -1954,17 +1974,20 @@ export function createViewport(
 		return result;
 	}
 
+	function pickReferencePlaneAt(x: number, y: number): Exclude<SketchPickTarget, { kind: 'face' }> | undefined {
+		const label = pickOriginPlaneAt(x, y, true);
+		if (label) return { kind: 'plane', axis: label };
+		const id = constructionGizmo.pick(x, y, 'plane', excludedConstruction, 0);
+		if (id !== undefined) return { kind: 'construction', id };
+		const axis = pickOriginPlaneAt(x, y);
+		return axis ? { kind: 'plane', axis } : undefined;
+	}
+
 	function pickSketchSupportAt(x: number, y: number, preferFace: boolean): SketchPickTarget | undefined {
-		if (!preferFace) {
-			const label = pickOriginPlaneAt(x, y, true);
-			if (label) return { kind: 'plane', axis: label };
-			const id = constructionGizmo.pick(x, y, 'plane', excludedConstruction, 0);
-			if (id !== undefined) return { kind: 'construction', id };
-		}
+		const plane = preferFace ? undefined : pickReferencePlaneAt(x, y);
+		if (plane) return plane;
 		const pick = pickAt(x, y);
 		if (pick && isPlanarFace(pick)) return { kind: 'face', pick };
-		const axis = !preferFace ? pickOriginPlaneAt(x, y) : undefined;
-		return axis ? { kind: 'plane', axis } : undefined;
 	}
 
 	function pickAt(x: number, y: number): BodyPick | undefined {
@@ -2109,31 +2132,21 @@ export function createViewport(
 	}
 
 	function pickDraftPlaneAt(x: number, y: number, preferFace: boolean): SketchPickTarget | undefined {
-		if (!preferFace) {
-			const axis = pickOriginPlaneAt(x, y, true);
-			if (axis) return { kind: 'plane', axis };
-			const id = constructionGizmo.pick(x, y, 'plane', excludedConstruction, 0);
-			if (id !== undefined) return { kind: 'construction', id };
-		}
+		const plane = preferFace ? undefined : pickReferencePlaneAt(x, y);
+		if (plane) return plane;
 		const pick = pickFaceToolFaceAt(x, y);
 		if (pick && isPlanarFace(pick)) return { kind: 'face', pick };
-		const axis = !preferFace ? pickOriginPlaneAt(x, y) : undefined;
-		return axis ? { kind: 'plane', axis } : undefined;
 	}
 
 	function pickSplitToolAt(x: number, y: number, preferFace: boolean, curveRadius: number): { target: SplitToolPickTarget; points?: readonly Point3[] } | undefined {
 		if (!preferFace) {
 			const curve = pickSketchCurveAt(x, y, curveRadius);
 			if (curve) return { target: curve.target, points: curve.points };
-			const axis = pickOriginPlaneAt(x, y, true);
-			if (axis) return { target: { kind: 'plane', axis } };
-			const id = constructionGizmo.pick(x, y, 'plane', excludedConstruction, 0);
-			if (id !== undefined) return { target: { kind: 'construction', id } };
+			const plane = pickReferencePlaneAt(x, y);
+			if (plane) return { target: plane };
 		}
 		const pick = pickFaceToolFaceAt(x, y);
 		if (pick) return { target: { kind: 'face', pick } };
-		const axis = !preferFace ? pickOriginPlaneAt(x, y) : undefined;
-		return axis ? { target: { kind: 'plane', axis } } : undefined;
 	}
 
 	function pickFaceToolFaceAt(x: number, y: number): BodyPick | undefined {
@@ -2341,7 +2354,8 @@ export function createViewport(
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
 			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition) return;
-			const { x, y, altKey } = hoverPosition;
+			const { x, y } = hoverPosition;
+			const altKey = altHeld;
 			if (pickMode === 'measure') {
 				const oldBody = hoveredBody();
 				const hit = pickMeasureAt(x, y, 9);
@@ -2611,17 +2625,30 @@ export function createViewport(
 		return event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
 	}
 
+	function setAltHeld(held: boolean): void {
+		if (altHeld === held) return;
+		altHeld = held;
+		if (originPlanes.visible) {
+			syncOriginPlaneStyles();
+			render();
+		}
+	}
+
 	function updateAltHover(event: KeyboardEvent): void {
-		if (event.key !== 'Alt' || !hoverPosition) return;
-		hoverPosition.altKey = event.altKey;
+		if (event.key !== 'Alt') return;
+		setAltHeld(event.altKey);
 		scheduleHover();
 	}
 	window.addEventListener('keydown', updateAltHover);
 	window.addEventListener('keyup', updateAltHover);
-	window.addEventListener('blur', clearHover);
+	window.addEventListener('blur', () => {
+		clearHover();
+		setAltHeld(false);
+	});
 
 	renderer.domElement.addEventListener('pointerdown', event => {
 		if (!event.isPrimary) return;
+		setAltHeld(event.altKey);
 		completedSceneClick = false;
 		const { clientX: x, clientY: y } = event;
 		if (event.button === 0) {
@@ -2636,6 +2663,7 @@ export function createViewport(
 	});
 	renderer.domElement.addEventListener('pointermove', event => {
 		if (!event.isPrimary) return;
+		setAltHeld(event.altKey);
 		if (chamferGizmo.isDragging()) {
 			const ndc = pointerNdc(event.clientX, event.clientY);
 			if (ndc) chamferGizmo.moveArrowDrag(event, ndc);
@@ -2667,7 +2695,7 @@ export function createViewport(
 			clearHover();
 			return;
 		}
-		hoverPosition = { x: event.clientX, y: event.clientY, altKey: event.altKey };
+		hoverPosition = { x: event.clientX, y: event.clientY };
 		scheduleHover();
 	});
 	renderer.domElement.addEventListener('pointerleave', () => {
@@ -2685,12 +2713,13 @@ export function createViewport(
 		clearHover();
 	});
 	renderer.domElement.addEventListener('pointerup', event => {
+		setAltHeld(event.altKey);
 		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || pathPatternGizmo.endSpacingDrag(event) || transformDragging()?.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
 			if (event.pointerType !== 'touch' && !event.buttons) {
-				hoverPosition = { x: event.clientX, y: event.clientY, altKey: event.altKey };
+				hoverPosition = { x: event.clientX, y: event.clientY };
 				scheduleHover();
 			}
 			syncCursor();
@@ -2699,7 +2728,7 @@ export function createViewport(
 		const start = pointerStart;
 		pointerStart = undefined;
 		if (event.pointerType !== 'touch' && !event.buttons) {
-			hoverPosition = { x: event.clientX, y: event.clientY, altKey: event.altKey };
+			hoverPosition = { x: event.clientX, y: event.clientY };
 			scheduleHover();
 		}
 		if (pickMode === 'none' || !start || start.id !== event.pointerId) return;

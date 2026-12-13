@@ -1,6 +1,8 @@
+import { Vector3 } from 'three';
+import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
 import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
@@ -19,6 +21,28 @@ export function datumFrame({ axis, offset, z_up }: DatumPlane): SketchPlane {
 	const origin: SketchPlane['origin'] = axis === 'XY' ? [0, 0, offset]
 		: axis === 'XZ' ? [0, offset, 0] : [offset, 0, 0];
 	return { origin, ...(axis === 'XZ' && z_up ? xzUpAxes : datumAxes[axis]) };
+}
+
+/** Choose the visible side once, keeping the sketch upright when viewed from behind. */
+export function sketchPlaneFacingCamera(plane: ProfilePlane, camera?: ModelCameraState): ProfilePlane {
+	if (!camera) return plane;
+	const frame = 'axis' in plane ? datumFrame(plane) : plane;
+	const x = new Vector3(...frame.x_dir);
+	const y = new Vector3(...frame.y_dir);
+	const normal = new Vector3().crossVectors(x, y);
+	const anchor = camera.projection === 'perspective' ? frame.origin : camera.target;
+	const viewer = new Vector3(...camera.position).sub(new Vector3(...anchor)).normalize();
+	const reverse = normal.dot(viewer) < -1e-8;
+	if (Math.abs(normal.z) < 1e-8 && y.z < 0) {
+		// Construction planes can start with their local Y pointing down.
+		x.negate();
+		y.negate();
+	} else if (!reverse) return plane;
+	if (reverse) {
+		if (Math.abs(normal.z) > 1 - 1e-8) y.negate();
+		else x.negate();
+	}
+	return { origin: frame.origin, x_dir: x.toArray(), y_dir: y.toArray() };
 }
 
 export function sameFace(a: FaceKey | null, b: FaceKey): boolean {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Quaternion, Scene, Vector3 } from 'three';
+import type { ModelCameraState } from '../frontend/src/camera';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
@@ -8,7 +9,7 @@ import { computeCircularPatternInstances, computePathPatternInstances, computePa
 import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
 import { bodySnapPoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { constructionPickMode, readConstruction, resolveConstruction } from '../frontend/src/construction';
-import { datumFrame, resolveSplitBodyTool } from '../frontend/src/modelInputs';
+import { datumFrame, resolveSplitBodyTool, sketchPlaneFacingCamera } from '../frontend/src/modelInputs';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
@@ -30,6 +31,47 @@ import { countActiveFeatures, deriveTimelineOrder, resolveFeatureHoverGeometry, 
 const noop = () => {};
 const unexpectedStepImport = async () => assert.fail('Unexpected STEP import');
 const unexpectedRecordConversion = async () => assert.fail('Unexpected imported solid conversion');
+
+test('sketch planes face the camera from either side and keep vertical Z up', () => {
+	const camera: ModelCameraState = { projection: 'orthographic', position: [-5, 5, -5], target: [0, 0, 0],
+		zoom: 1, near: 0.1, far: 100, halfHeight: 10, center: [0, 0], framingPlaneZ: 0 };
+	for (const axis of ['XY', 'XZ', 'YZ'] as const) {
+		const datum = { axis, offset: 0, z_up: true } as const;
+		const reverse = sketchPlaneFacingCamera(datum, camera);
+		assert.ok(!('axis' in reverse));
+		const normal = new Vector3(...reverse.x_dir).cross(new Vector3(...reverse.y_dir));
+		assert.ok(normal.dot(new Vector3(...camera.position)) > 0);
+		if (axis !== 'XY') assert.equal(reverse.y_dir[2], 1);
+		assert.equal(sketchPlaneFacingCamera(datum, { ...camera, position: [5, -5, 5] }), datum);
+	}
+	const offset = datumFrame({ axis: 'XZ', offset: 8 });
+	const perspective: ModelCameraState = { projection: 'perspective', position: camera.position, target: camera.target,
+		zoom: 1, near: 0.1, far: 100, center: [0, 0], framingPlaneZ: 0 };
+	const side = sketchPlaneFacingCamera(offset, perspective);
+	assert.ok(!('axis' in side));
+	assert.deepEqual(side.origin, offset.origin);
+	assert.equal(side.y_dir[2], 1);
+	assert.equal(side.x_dir[0], 1);
+});
+
+test('project round trip preserves reversed planes, upright face sketches and legacy face axes', () => {
+	const base = { snapshot: { points: [], constraints: [] }, links: [], constructionEdges: [] };
+	const support = { feature: 1, role: 'back' };
+	const plane = { origin: [0, 0, 0], x_dir: [-1, 0, 0], y_dir: [0, 0, 1] };
+	const loaded = readProject(JSON.stringify({
+		...emptyProject(),
+		features: [{ kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+			point: [0, 0, 0], shape: { type: 'box', length: 20, width: 16, height: 10 }, operation: 'new', target: null }],
+		sketches: [
+			{ ...base, id: 2, support: null, plane },
+			{ ...base, id: 3, support: { ...support, z_up: true } },
+			{ ...base, id: 4, support },
+		],
+	}));
+	assert.deepEqual(loaded.sketches[0].plane, plane);
+	assert.deepEqual(loaded.sketches[1].support, { ...support, z_up: true });
+	assert.deepEqual(loaded.sketches[2].support, support);
+});
 
 test('Plane at Angle resolves the saved X, Y, and Z axes through the origin', () => {
 	const axes = ['X', 'Y', 'Z'] as const;

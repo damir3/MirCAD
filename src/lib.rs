@@ -255,10 +255,20 @@ mod browser {
         }
 
         pub fn projection(&self, reference: &str) -> Result<String, JsError> {
-            let reference = serde_json::from_str(reference)
+            #[derive(serde::Deserialize)]
+            struct ProjectionRequest {
+                #[serde(flatten)]
+                face: crate::FaceKey,
+                #[serde(default)]
+                z_up: bool,
+            }
+            let request: ProjectionRequest = serde_json::from_str(reference)
                 .map_err(model::at("Read face reference"))
                 .map_err(js_error)?;
-            let projection = self.part()?.face_projection(&reference).map_err(js_error)?;
+            let projection = self
+                .part()?
+                .sketch_projection(&request.face, request.z_up)
+                .map_err(js_error)?;
             serde_json::to_string(&projection)
                 .map_err(model::at("Write face projection"))
                 .map_err(js_error)

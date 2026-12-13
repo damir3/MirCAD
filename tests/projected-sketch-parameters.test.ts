@@ -57,6 +57,33 @@ async function ensureKernels(): Promise<void> {
 	initialized = true;
 }
 
+test('new back and left face sketches keep Z up and preserve the projected box edges', async () => {
+	await ensureKernels();
+	const box: PrimitiveFeature = {
+		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+		point: [0, 0, 0], shape: { type: 'box', length: 20, width: 16, height: 10 }, operation: 'new', target: null,
+	};
+	const part = rebuild_part(JSON.stringify([box]));
+	try {
+		for (const role of ['back', 'left']) {
+			const key = { feature: 1, role };
+			const legacy: FaceProjection = JSON.parse(part.projection(JSON.stringify(key)));
+			const upright: FaceProjection = JSON.parse(part.projection(JSON.stringify({ ...key, z_up: true })));
+			assert.equal(legacy.frame.y_dir[2], -1);
+			assert.equal(upright.frame.y_dir[2], 1);
+			assert.equal(upright.frame.x_dir[role === 'back' ? 0 : 1], -1);
+			assert.equal(upright.edges.length, 4);
+			for (const edge of upright.edges) {
+				const original = legacy.edges.find(item => item.key === edge.key)!;
+				assert.deepEqual(edge.vertices.map(v => sketchPoint(upright.frame, v)),
+					original.vertices.map(v => sketchPoint(legacy.frame, v)));
+			}
+		}
+	} finally {
+		part.free();
+	}
+});
+
 test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async () => {
 	await ensureKernels();
 	assert.throws(() => import_step('invalid'), /Read STEP/);

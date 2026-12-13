@@ -1,4 +1,4 @@
-import { defaultPlane, sameFace } from './modelInputs';
+import { defaultPlane, sameFace, sketchPlaneFacingCamera } from './modelInputs';
 import type { FaceKey, FaceProjection, ProfilePlane } from './modelProtocol';
 import type { SketchFeature } from './project';
 import { type SketchPickTarget } from './viewport';
@@ -10,7 +10,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'currentUnion' | 'documents' | 'extrusion' | 'history' | 'modelBuild' | 'modelWorker' | 'newId' | 'newSketch'
 	| 'pickedFace' | 'planarFaceKey' | 'primitives' | 'profiles' | 'reattach' | 'sceneSelection' | 'selectedEdges'
 	| 'selectedFeatureId' | 'show' | 'sketchFeatureIndex' | 'sketchProjectionSteps' | 'sketchSession' | 'timeline' | 'tool'
-	| 'updateInspector' | 'updateSketchViewport'
+	| 'updateInspector' | 'updateSketchViewport' | 'view'
 >;
 
 export class SketchCommands {
@@ -47,7 +47,8 @@ export class SketchCommands {
 			return;
 		}
 		if (this.workspace.tool !== 'sketch' || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
-		const place = (support: FaceKey | null, plane?: ProfilePlane) => {
+		const place = (support: FaceKey | null, reference?: ProfilePlane) => {
+			const plane = reference && sketchPlaneFacingCamera(reference, this.workspace.view?.captureCamera());
 			if (this.sketchPlaneEdit) void this.changeSketchPlane(this.sketchPlaneEdit, support, plane);
 			else this.addSketch(support, plane);
 		};
@@ -108,7 +109,8 @@ export class SketchCommands {
 		if (placement === true) this.workspace.sketchSession.pendingCopies.add(id);
 		this.workspace.sketchSession.beginNewEdit(id);
 		const sketch: SketchFeature = {
-			id, name: `Sketch ${this.workspace.documents.project.sketches.length + 1}`, support, plane,
+			id, name: `Sketch ${this.workspace.documents.project.sketches.length + 1}`,
+			support: support && { ...support, z_up: true }, plane,
 			snapshot: undefined, links: [], constructionEdges: [],
 		};
 		this.workspace.timeline.insertSketch(sketch);
@@ -124,6 +126,7 @@ export class SketchCommands {
 			this.workspace.show(`${sketch.name} is already on that plane.`);
 			return;
 		}
+		const newSupport: SketchFeature['support'] = support && { ...support, z_up: true };
 		const sequence = ++this.workspace.profiles.profileRequestSeq;
 		const build = this.workspace.modelBuild.buildSequence;
 		const activeTool = this.workspace.tool;
@@ -132,14 +135,14 @@ export class SketchCommands {
 			&& !this.workspace.documents.isOpening && this.workspace.currentSketch() === sketch && sketch.snapshot === snapshot;
 		try {
 			let projection: FaceProjection | undefined;
-			if (support) {
+			if (newSupport) {
 				await this.workspace.modelBuild.whenPrepared;
 				if (!isCurrent()) return;
 				const steps = this.workspace.sketchProjectionSteps(sketch.id, this.workspace.modelBuild.builtSteps);
-				if (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence || !steps.some(step => step.id === support.feature)) {
+				if (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence || !steps.some(step => step.id === newSupport.feature)) {
 					throw new Error('Select a planar face available before the first operation that uses this sketch.');
 				}
-				projection = await this.workspace.modelWorker.projectFace(support, steps);
+				projection = await this.workspace.modelWorker.projectFace(newSupport, steps);
 				if (!isCurrent()) return;
 			}
 			const edges = projection?.edges ?? [];
@@ -159,13 +162,13 @@ export class SketchCommands {
 				if (choice !== 'change' || !isCurrent()) return;
 			}
 			const before = this.workspace.checkpoint();
-			sketch.support = support;
+			sketch.support = newSupport;
 			sketch.plane = plane;
 			sketch.snapshot = state.snapshot;
 			sketch.links = reattachment.links;
 			sketch.constructionEdges = constructionEdges;
 			this.workspace.sketchSession.states.set(sketch.id, state);
-			if (support && projection) this.workspace.modelBuild.setPlacement(sketch.id, { support, projection });
+			if (newSupport && projection) this.workspace.modelBuild.setPlacement(sketch.id, { support: newSupport, projection });
 			else this.workspace.modelBuild.removePlacement(sketch.id);
 			this.workspace.history.record(before);
 			this.workspace.show(`Changed the plane of ${sketch.name}.`);

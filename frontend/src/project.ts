@@ -26,7 +26,7 @@ export interface RegionRef {
 export interface SketchFeature {
 	id: number;
 	name: string;
-	support: FaceKey | null;
+	support: (FaceKey & { z_up?: true }) | null;
 	plane?: ProfilePlane;
 	snapshot: unknown;
 	links: PointLink[];
@@ -1041,7 +1041,10 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		return {
 			constructionEdges: [...new Set(construction)] as string[],
 			id: unique(sketch.id), name: name(sketch.name), snapshot: snapshot(sketch.snapshot), links: readLinks(sketch.links),
-			support: reference ? { feature: id(reference.feature), role: reference.role as string } : null, plane,
+			support: reference ? {
+				feature: id(reference.feature), role: reference.role as string,
+				...(reference.z_up === true ? { z_up: true as const } : {}),
+			} : null, plane,
 		};
 	});
 	const construction = readConstruction(data.construction, unique);

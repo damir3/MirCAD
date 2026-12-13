@@ -1977,7 +1977,25 @@ impl Part {
     }
 
     pub(crate) fn face_projection(&self, support: &FaceKey) -> Result<FaceProjection, String> {
-        let (body, index, support) = self.support(support)?;
+        self.sketch_projection(support, false)
+    }
+
+    pub(crate) fn sketch_projection(
+        &self,
+        support: &FaceKey,
+        z_up: bool,
+    ) -> Result<FaceProjection, String> {
+        let (body, index, mut support) = self.support(support)?;
+        // Orient the frame before projecting curves so their local coordinates
+        // and the outward normal stay consistent. Older sketches keep their axes.
+        let frame = &mut support.frame;
+        let normal = cross(frame.x, frame.y);
+        if z_up && normal.z.abs() < 1e-8 {
+            if let Some(right) = unit(cross(Vec3::Z, normal)) {
+                frame.x = right;
+                frame.y = cross(normal, right);
+            }
+        }
         Ok(FaceProjection {
             frame: support.frame,
             edges: body.projection(index, &support)?,

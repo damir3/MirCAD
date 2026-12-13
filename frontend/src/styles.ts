@@ -194,25 +194,28 @@ export const VIEWPORT_STYLES = {
 	},
 
 	originPlanes: {
-		sizePx: 200,
+		sizePx: 140,
 		renderOrder: 20,
+		inactiveOpacityScale: 0.4,
+		altOpacityScale: 0.2,
 		colors: {
-			XY: (t: Theme) => t.ui['cad-blue'],
-			XZ: (t: Theme) => t.ui['cad-green'],
-			YZ: (t: Theme) => t.ui['cad-red'],
+			XY: { light: '#1655d8', dark: '#79aaff' },
+			XZ: { light: '#00804e', dark: '#51e4a2' },
+			YZ: { light: '#ce400d', dark: '#ff895c' },
 		} satisfies Record<DatumAxis, ThemedColor>,
 		fillOpacity: {
 			idle: { light: 0.26, dark: 0.30 },
-			hover: { light: 0.46, dark: 0.52 },
+			hover: { light: 0.48, dark: 0.54 },
 			selected: { light: 0.64, dark: 0.70 },
 		},
+		outlineWidth: { idle: 1.6, hover: 2.4 },
 		outlineOpacity: {
-			idle: 0.78,
+			idle: 0.95,
 			hover: 1,
 		},
 		label: {
 			opacity: {
-				idle: 0.85,
+				idle: 1,
 				hover: 1,
 			},
 			haloColor: (t: Theme) => t.canvas.background,
