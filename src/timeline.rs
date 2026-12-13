@@ -2051,8 +2051,10 @@ impl Part {
                     gear.placed(Plane { origin, ..plane })?
                 };
                 let (tool, faces) = primitive::build_gear(&placed)?;
+                let mut body = self.finish_feature(id, operation, target, tool, &faces)?;
+                body.name_gear_faces(id, &placed)?;
                 self.gears.insert(id, placed);
-                self.finish_feature(id, operation, target, tool, &faces)?
+                body
             }
             Step::Primitive(step) => {
                 if step.support.is_some() == step.plane.is_some() {
@@ -4334,6 +4336,81 @@ impl ModelBody {
                 });
             }
         }
+    }
+
+    /// Names the faces a gear feature added by tooth, so references to them outlast changes
+    /// to its parameters (see [`crate::gear::faces`]).
+    fn name_gear_faces(
+        &mut self,
+        feature: u32,
+        gear: &primitive::PlacedGear,
+    ) -> Result<(), String> {
+        use crate::gear::faces::{FaceKind, face_role};
+        let (record, _) = self.solid.body.to_record().map_err(at("Read gear faces"))?;
+        let frame = gear.frame;
+        let axis = cross(frame.x, frame.y);
+        let local = |p: Vec3| {
+            let d = p - frame.origin;
+            [dot(d, frame.x), dot(d, frame.y), dot(d, axis)]
+        };
+        let tolerance = record.tolerance.max(1e-5);
+        let mut roles = Vec::new();
+        for (index, face) in record.faces.iter().enumerate() {
+            // Only the faces this feature made, and not those already named.
+            let new = self.topology_faces[index]
+                .as_ref()
+                .is_some_and(|key| key.feature == feature && key.role.starts_with("face:"));
+            if !new || self.faces[index].is_some() || self.edge_faces[index].is_some() {
+                continue;
+            }
+            let kind = match &face.surface {
+                Surface::Plane { .. } | Surface::PlaneThrough { .. } => FaceKind::Plane,
+                Surface::Cylinder { frame: f, radius } => {
+                    let normal = cross(f.x_axis.into(), f.y_axis.into());
+                    let centre = Vec3::from(f.origin) - frame.origin;
+                    if magnitude(cross(axis, normal)) < 1e-6
+                        && magnitude(cross(axis, centre)) <= tolerance
+                    {
+                        FaceKind::Cylinder { radius: *radius }
+                    } else {
+                        FaceKind::Other
+                    }
+                }
+                Surface::Cone { .. } => FaceKind::Cone,
+                _ => FaceKind::Other,
+            };
+            let mut vertices: Vec<u32> = face
+                .loops
+                .iter()
+                .flat_map(|ring| match ring {
+                    Loop::Edges { edges } => edges
+                        .iter()
+                        .flat_map(|link| record.edges[link.edge as usize].vertices)
+                        .collect::<Vec<_>>(),
+                    Loop::Vertex { vertex } => vec![*vertex],
+                })
+                .collect();
+            vertices.sort_unstable();
+            vertices.dedup();
+            let points: Vec<_> = vertices
+                .iter()
+                .map(|&v| local(Vec3::from(record.vertices[v as usize].point)))
+                .collect();
+            if let Some(role) = face_role(&gear.spec, gear.hole, kind, &points) {
+                roles.push((index, role));
+            }
+        }
+        let mut counts = HashMap::new();
+        for (_, role) in &roles {
+            *counts.entry(role.clone()).or_insert(0) += 1;
+        }
+        for (index, role) in roles {
+            // A name two faces would share names neither.
+            if counts[&role] == 1 {
+                self.edge_faces[index] = Some(FaceKey { feature, role });
+            }
+        }
+        Ok(())
     }
 
     fn name_extrusion_circles(

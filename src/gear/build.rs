@@ -1754,6 +1754,130 @@ mod tests {
         )
     }
 
+    /// The face roles a gear part's edges are keyed by.
+    fn edge_roles(part: &crate::Part, body: u64) -> std::collections::HashSet<String> {
+        let body = part.body(body).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        body.edge_keys(&record)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| match key {
+                crate::timeline::EdgeKey::Faces { faces } => Some(faces),
+                _ => None,
+            })
+            .flat_map(|faces| faces.map(|face| face.role))
+            .collect()
+    }
+
+    #[test]
+    fn gear_faces_are_named_by_tooth_and_a_fillet_outlives_new_parameters() {
+        crate::model::enable_kernel_fixes();
+        let gear = |extra: &str| {
+            gear_json(
+                1,
+                &format!(
+                    r#""gearType":"spur","width":6,"bore":6,"boreType":"keyway","keyWidth":2,"keyDepth":1,{extra}"#
+                ),
+            )
+        };
+        let part = crate::Part::build(
+            serde_json::from_str(&format!("[{}]", gear(r#""teeth":20"#))).unwrap(),
+        )
+        .unwrap();
+        let roles = edge_roles(&part, 1);
+        for role in [
+            "start",
+            "end",
+            "tooth0:tip",
+            "tooth19:tip",
+            "tooth3:flank:ccw",
+            "tooth3:flank:cw",
+            "tooth3:fillet:ccw",
+            "space19:root",
+            "bore",
+            "bore:key:ccw",
+            "bore:key:cw",
+            "bore:key:bottom",
+        ] {
+            assert!(roles.contains(role), "{role} missing from {roles:?}");
+        }
+        // Every tooth face is named: 20 tips, 40 flanks, 40 fillets and 20 root lands.
+        assert_eq!(
+            roles
+                .iter()
+                .filter(|role| role.starts_with("tooth"))
+                .count(),
+            100,
+            "{roles:?}"
+        );
+        assert_eq!(
+            roles
+                .iter()
+                .filter(|role| role.starts_with("space"))
+                .count(),
+            20,
+            "{roles:?}"
+        );
+
+        // A fillet on tooth 3's tip edge and on the keyway's bottom edges keeps them through
+        // a new module and tooth count.
+        let fillet = r#"{"kind":"fillet","id":2,"edges":[
+            {"body":1,"edge":{"faces":[{"feature":1,"role":"end"},{"feature":1,"role":"tooth3:tip"}]}},
+            {"body":1,"edge":{"faces":[{"feature":1,"role":"bore:key:bottom"},{"feature":1,"role":"bore:key:ccw"}]}}
+          ],"parameters":{"type":"constant","radius":0.2},"tangentChain":false}"#;
+        for (module, extra) in [
+            (1.0, r#""teeth":20"#),
+            (1.25, r#""teeth":27"#),
+            (1.0, r#""teeth":16"#),
+        ] {
+            let gear = gear(extra).replace(r#""module":1,"#, &format!(r#""module":{module},"#));
+            let part =
+                crate::Part::build(serde_json::from_str(&format!("[{gear},{fillet}]")).unwrap())
+                    .unwrap();
+            assert!(
+                part.blocked_fillets.is_empty(),
+                "{extra}: the fillet lost its edges"
+            );
+            assert!(
+                part.body(1)
+                    .unwrap()
+                    .solid
+                    .body
+                    .is_manifold_solid()
+                    .unwrap(),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_helical_and_internal_gear_faces_are_named() {
+        crate::model::enable_kernel_fixes();
+        let steps = format!(
+            "[{},{}]",
+            gear_json(
+                1,
+                r#""gearType":"herringbone","teeth":18,"width":8,"helix":20,"hand":"right","chamfer":0.3"#
+            ),
+            gear_json(2, r#""gearType":"internal","teeth":40,"width":5,"rim":50"#)
+                .replace(r#""point":[0,0,0]"#, r#""point":[100,0,0]"#),
+        );
+        let part = crate::Part::build(serde_json::from_str(&steps).unwrap()).unwrap();
+        let roles = edge_roles(&part, 1);
+        for role in [
+            "tooth5:flank:ccw:lower",
+            "tooth5:flank:ccw:upper",
+            "tooth5:chamfer:start",
+            "tooth17:chamfer:end",
+        ] {
+            assert!(roles.contains(role), "{role} missing from {roles:?}");
+        }
+        let roles = edge_roles(&part, 2);
+        for role in ["rim", "tooth0:tip", "tooth39:flank:cw", "space0:root"] {
+            assert!(roles.contains(role), "{role} missing from {roles:?}");
+        }
+    }
+
     #[test]
     fn helical_gears_mesh_through_the_part() {
         crate::model::enable_kernel_fixes();
@@ -2071,6 +2195,105 @@ mod tests {
             assert!(
                 crate::Part::build(serde_json::from_str(&steps).unwrap()).is_err(),
                 "{extra}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    /// The largest distance from a mesh edge between two outline points to the outline itself.
+    fn mesh_deviation(m: f64, teeth: u32) -> (f64, usize) {
+        crate::model::enable_kernel_fixes();
+        let form = ToothForm::standard(m, teeth);
+        let body = build(&GearSpec {
+            kind: GearKind::Spur { bore: 0.0 },
+            form,
+            width: 2.0,
+            phase: 0.0,
+            helix: 0.0,
+            herringbone: false,
+        })
+        .unwrap();
+        let p = tooth_profile(&form).unwrap();
+        let mut half = p.fillet.clone();
+        half.extend(p.involute.iter().skip(1));
+        let mut tooth = half.clone();
+        tooth.extend(half.iter().rev().map(|q| [q[0], -q[1]]));
+        let step = std::f64::consts::TAU / f64::from(teeth);
+        // The tooth on +x and its neighbours' flanks that face it, which bound its half-pitch sector.
+        let mut outline = Vec::new();
+        for k in [-1.0, 0.0, 1.0] {
+            let (s, c) = (k * step).sin_cos();
+            outline.extend(
+                tooth
+                    .iter()
+                    .map(|q| [c * q[0] - s * q[1], s * q[0] + c * q[1]]),
+            );
+        }
+        let distance = |x: f64, y: f64| {
+            let r = x.hypot(y);
+            if r <= p.circles.root + 1e-9 || r >= p.circles.tip - 1e-9 {
+                return 0.0; // On the root or tip circle, which the samples cut as chords.
+            }
+            // Turned into the sector of the tooth on +x.
+            let turn = (y.atan2(x) / step).round() * step;
+            let (s, c) = (-turn).sin_cos();
+            let (x, y) = (c * x - s * y, s * x + c * y);
+            let mut best = f64::INFINITY;
+            for i in 0..outline.len() - 1 {
+                let (a, b) = (outline[i], outline[i + 1]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                best = best.min((x - a[0] - t * dx).hypot(y - a[1] - t * dy));
+            }
+            best
+        };
+        // As print_mesh exports it (that module builds only for the web).
+        use solidcore_tess::{MeshSpec, MeshTolerance, mesh};
+        let (record, _) = body.to_record().unwrap();
+        let size = crate::model::body_size(&body).unwrap();
+        let spec = MeshSpec::chord(MeshTolerance::export_of(size).chord);
+        let (plan, _) = mesh(&record, &spec, size, None).unwrap();
+        let (mesh, _) = plan.welded().unwrap();
+        let on = |v: &solidcore_record::Vec3| distance(v.x, v.y) < 1e-4 * m;
+        let mut worst: f64 = 0.0;
+        for tri in &mesh.triangles {
+            // Only the side faces: an end face's triangles join outline points across the teeth.
+            let [p, q, r] = tri.map(|i| &mesh.positions[i as usize]);
+            let (u, v) = (
+                [q.x - p.x, q.y - p.y, q.z - p.z],
+                [r.x - p.x, r.y - p.y, r.z - p.z],
+            );
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            if n[2].abs() > 1e-6 * n[0].hypot(n[1]).hypot(n[2]) {
+                continue;
+            }
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                let (a, b) = (&mesh.positions[a as usize], &mesh.positions[b as usize]);
+                if on(a) && on(b) {
+                    worst = worst.max(distance((a.x + b.x) / 2.0, (a.y + b.y) / 2.0));
+                }
+            }
+        }
+        (worst, mesh.triangles.len())
+    }
+
+    #[test]
+    fn export_mesh_follows_the_flanks_finer_than_a_printer() {
+        for (m, z) in [(0.5, 20), (0.5, 200), (2.0, 18)] {
+            let (worst, triangles) = mesh_deviation(m, z);
+            println!("m {m} z {z}: {triangles} triangles, worst flank chord {worst:.5} mm");
+            // Finer than a printer resolves (about 0.02 mm across, at best).
+            assert!(
+                worst < 0.02,
+                "m {m} z {z}: the export mesh strays {worst} mm from the flanks"
             );
         }
     }
