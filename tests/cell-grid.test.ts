@@ -15,7 +15,7 @@ import { featureInputIds, resolveFeature } from '../frontend/src/featureParamete
 import { cellGridSettingsError, defaultCellGridSettings, type CellGridPreview, type ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { exportStl } from '../frontend/src/printExport';
-import { emptyProject, planDeletion, readProject, type CellGridFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
+import { bodyIdsBefore, cellGridCreatesBody, emptyProject, planDeletion, readProject, type CellGridFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
 
 const root = process.cwd();
@@ -112,7 +112,7 @@ test('Cell Grid defaults are valid and bad settings are named', () => {
 
 test('Cell Grid features resolve expressions and round-trip through a project file', async () => {
 	await ensureKernels();
-	assert.deepEqual(featureInputIds(gridFeature()), ['cell-grid-size', 'cell-grid-web', 'cell-grid-margin', 'cell-grid-angle']);
+	assert.deepEqual(featureInputIds(gridFeature()), ['cell-grid-corner', 'cell-grid-size', 'cell-grid-web', 'cell-grid-margin', 'cell-grid-angle']);
 	assert.ok(featureInputIds(gridFeature({ throughAll: false })).includes('cell-grid-depth'));
 	const feature = gridFeature({ shape: 'circle', angle: 15, expressions: { 'cell-grid-size': 'cell' } });
 	const project = plateProject(feature);
@@ -125,7 +125,102 @@ test('Cell Grid features resolve expressions and round-trip through a project fi
 	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
 	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
 	assert.deepEqual([...planDeletion(saved, { kind: 'sketch', id: 2 }, new Map())!.features], [3]);
-	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, shape: 'triangle' }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, shape: 'star' }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, clip: 'snap' }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, mode: 'raised', throughAll: false, targets: [1, 1] }] })));
+});
+
+test('Cell Grid checks shapes, rounded corners, clipping and raised cells', () => {
+	const settings = { ...defaultCellGridSettings };
+	assert.deepEqual([settings.sides, settings.cornerRadius, settings.keepOutClip], [8, 0, 'same']);
+	assert.equal(cellGridSettingsError({ ...settings, shape: 'triangle' }), undefined);
+	assert.equal(cellGridSettingsError({ ...settings, shape: 'polygon', sides: 12, clip: 'free', keepOutClip: 'whole' }), undefined);
+	assert.match(cellGridSettingsError({ ...settings, shape: 'polygon', sides: 2 }) ?? '', /3 to 24 sides/);
+	assert.match(cellGridSettingsError({ ...settings, shape: 'polygon', sides: 25 }) ?? '', /3 to 24 sides/);
+	assert.match(cellGridSettingsError({ ...settings, shape: 'polygon', sides: 6.5 }) ?? '', /sides/);
+	assert.equal(cellGridSettingsError({ ...settings, sides: 2 }), undefined, 'sides only count for polygons');
+	// A 6 mm hexagon's flats are 3 mm from its centre; a 6 mm triangle's sides √3 mm.
+	assert.equal(cellGridSettingsError({ ...settings, cornerRadius: 2.9 }), undefined);
+	assert.match(cellGridSettingsError({ ...settings, cornerRadius: 3 }) ?? '', /under 3 mm/);
+	assert.match(cellGridSettingsError({ ...settings, shape: 'triangle', cornerRadius: 1.8 }) ?? '', /under 1\.732 mm/);
+	assert.equal(cellGridSettingsError({ ...settings, shape: 'circle', cornerRadius: 9 }), undefined, 'circles have no corners');
+	assert.match(cellGridSettingsError({ ...settings, cornerRadius: -1 }) ?? '', /negative/);
+	assert.match(cellGridSettingsError({ ...settings, mode: 'raised' }) ?? '', /Through all/);
+	assert.equal(cellGridSettingsError({ ...settings, mode: 'raised', throughAll: false }), undefined);
+
+	assert.deepEqual(featureInputIds(gridFeature({ shape: 'polygon' })).slice(0, 2), ['cell-grid-sides', 'cell-grid-corner']);
+	assert.deepEqual(featureInputIds(gridFeature({ shape: 'circle' }))[0], 'cell-grid-size');
+
+	// Projects saved before these settings read them as their defaults.
+	const project = plateProject(gridFeature());
+	const old = JSON.parse(JSON.stringify(project));
+	for (const key of ['sides', 'cornerRadius', 'keepOutClip']) delete old.features[1][key];
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(old)).features[1])), gridFeature());
+
+	// Raised cells on no chosen body make a body of their own, under the feature's id.
+	const raised = plateProject(gridFeature({ mode: 'raised', throughAll: false, depth: 2, targets: [] }));
+	assert.deepEqual(bodyIdsBefore(raised, 2, new Map()), [1, 3]);
+	assert.ok(cellGridCreatesBody(raised.features[1]));
+	assert.ok(!cellGridCreatesBody(gridFeature({ mode: 'raised', throughAll: false })));
+	assert.ok(!cellGridCreatesBody(gridFeature({ targets: [] })));
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(raised)).features[1])), raised.features[1]);
+});
+
+async function buildVolumes(project: Project): Promise<{ preview: CellGridPreview; volumes: Map<number, number>; elapsed: number }> {
+	const { steps, blocked } = await plan(project);
+	assert.equal(blocked.size, 0);
+	const step = steps[1];
+	assert.ok(step.kind === 'cell_grid');
+	const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+	let preview: CellGridPreview;
+	try { preview = JSON.parse(base.preview_cell_grid(JSON.stringify(step))); } finally { base.free(); }
+	const started = performance.now();
+	const part = rebuild_part(JSON.stringify(steps));
+	const elapsed = performance.now() - started;
+	const volumes = new Map<number, number>();
+	try {
+		assert.equal(part.failure(), undefined);
+		for (const id of Array.from(part.body_ids(), Number)) {
+			const mesh = part.print_mesh(BigInt(id));
+			try { volumes.set(id, meshVolume(exportStl([{ name: 'Body', positions: mesh.positions(), indices: mesh.indices() }])).volume); }
+			finally { mesh.free(); }
+		}
+	} finally { part.free(); }
+	return { preview, volumes, elapsed };
+}
+
+test('Cell Grid cuts triangles, rounded polygons and freely clipped cells', async () => {
+	await ensureKernels();
+	for (const extra of [
+		{ shape: 'triangle' as const },
+		{ shape: 'polygon' as const, sides: 8, cornerRadius: 1 },
+		{ shape: 'square' as const, clip: 'free' as const, angle: 20 },
+	]) {
+		const { preview, volumes, elapsed } = await buildVolumes(plateProject(gridFeature(extra)));
+		assert.ok(preview.count > 40, `${JSON.stringify(extra)}: ${preview.count}`);
+		assert.equal(preview.outlines.length, preview.count);
+		const expected = 100 * 60 * 3 - preview.openArea * 3;
+		// Rounded corners are meshed as chords, which leave a little more material.
+		const slack = 'cornerRadius' in extra ? 30 : 0.5;
+		assert.ok(Math.abs(volumes.get(1)! - expected) < slack, `${JSON.stringify(extra)}: ${volumes.get(1)} vs ${expected}`);
+		console.log(`cell grid ${JSON.stringify(extra)}: ${preview.count} cells, wasm rebuild ${elapsed.toFixed(0)} ms`);
+	}
+});
+
+test('Cell Grid raises cells onto the plate they stand on', async () => {
+	await ensureKernels();
+	const project = plateProject(gridFeature({ mode: 'raised', throughAll: false, depth: 2, targets: [] }));
+	const { steps } = await plan(project);
+	const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+	try {
+		const auto: CellGridPreview = JSON.parse(base.preview_cell_grid(JSON.stringify(steps[1])));
+		assert.deepEqual(auto.targets, [1], 'the preview finds the plate the cells stand on');
+	} finally { base.free(); }
+	const { preview, volumes, elapsed } = await buildVolumes(plateProject(gridFeature({ mode: 'raised', throughAll: false, depth: 2, targets: [1] })));
+	assert.deepEqual([...volumes.keys()], [1]);
+	const expected = 100 * 60 * 3 + preview.openArea * 2;
+	assert.ok(Math.abs(volumes.get(1)! - expected) < 0.5, `${volumes.get(1)} vs ${expected}`);
+	console.log(`cell grid raised: ${preview.count} cells, wasm rebuild ${elapsed.toFixed(0)} ms`);
 });
 
 test('Cell Grid plans a step from its sketch and cuts a 100×60×3 plate', async () => {

@@ -1,8 +1,9 @@
 import { button, element, input, select } from './dom';
 import { reprojectProfile } from './extrudeGizmo';
 import {
-	cellGridSettingsError, defaultCellGridSettings,
-	type CellGridDirection, type CellGridPreview, type CellGridSettings, type CellGridShape, type CellGridStep, type ModelResult,
+	cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings,
+	type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
+	type CellGridShape, type CellGridStep, type ModelResult,
 } from './modelProtocol';
 import type { ProfileSelectionItem } from './profileSelection';
 import { bodyIdsBefore, type CellGridFeature, type Feature } from './project';
@@ -29,7 +30,8 @@ type SketchProfile = Extract<ProfileSelectionItem, { kind: 'profile' }>;
 const prompt = 'Select a closed sketch profile: its outline is the field, its holes are keep-out zones.';
 export const largeGridWarning = 'Large grid: building may take several seconds.';
 
-/** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies. */
+/** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies, or
+ * raises them as material. */
 export class CellGridController {
 	readonly toolButton = button('cell-grid-tool');
 	readonly form = element<HTMLFormElement>('cell-grid-settings');
@@ -40,7 +42,12 @@ export class CellGridController {
 	private readonly profilesStatus = element('cell-grid-profiles-status');
 	private readonly clearProfiles = button('cell-grid-clear-profiles');
 	private readonly bodies = select('cell-grid-bodies');
+	private readonly mode = select('cell-grid-mode');
 	private readonly shape = select('cell-grid-shape');
+	private readonly sides = input('cell-grid-sides');
+	private readonly cornerRadius = input('cell-grid-corner');
+	private readonly clip = select('cell-grid-clip');
+	private readonly keepOutClip = select('cell-grid-keep-out-clip');
 	private readonly cellSize = input('cell-grid-size');
 	private readonly web = input('cell-grid-web');
 	private readonly throughAll = input('cell-grid-through-all');
@@ -62,7 +69,11 @@ export class CellGridController {
 		this.form.oninput = event => {
 			if (event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') this.sync();
 		};
-		this.form.onchange = () => this.workspace.updateInspector(false);
+		this.form.onchange = event => {
+			// Raised cells need a height: leaving Cut turns Through all off.
+			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
+			this.workspace.updateInspector(false);
+		};
 		this.clearProfiles.onclick = () => {
 			if (this.workspace.tool !== 'cellGrid') return;
 			this.workspace.profileRequestSeq++;
@@ -115,7 +126,12 @@ export class CellGridController {
 	}
 
 	private writeSettings(settings: CellGridSettings): void {
+		this.mode.value = settings.mode;
 		this.shape.value = settings.shape;
+		this.sides.value = String(settings.sides);
+		this.cornerRadius.value = String(settings.cornerRadius);
+		this.clip.value = settings.clip;
+		this.keepOutClip.value = settings.keepOutClip;
 		this.cellSize.value = String(settings.cellSize);
 		this.web.value = String(settings.web);
 		this.throughAll.checked = settings.throughAll;
@@ -127,15 +143,23 @@ export class CellGridController {
 
 	readSettings(): CellGridSettings {
 		const number = (field: HTMLInputElement) => this.workspace.fieldNumber(field);
-		const throughAll = this.throughAll.checked;
+		const mode = this.mode.value as CellGridMode;
+		const shape = this.shape.value as CellGridShape;
+		const throughAll = mode === 'cut' && this.throughAll.checked;
+		// Hidden fields keep their last values without being read as expressions.
+		const hidden = (field: HTMLInputElement, saved: number | undefined, fallback: number) =>
+			saved ?? (Number.isFinite(Number(field.value)) && field.value.trim() ? Number(field.value) : fallback);
 		return {
-			mode: 'cut',
-			shape: this.shape.value as CellGridShape,
+			mode,
+			shape,
+			sides: shape === 'polygon' ? number(this.sides) : hidden(this.sides, this.feature?.sides, defaultCellGridSettings.sides),
+			cornerRadius: cellGridHasCorners(shape) ? number(this.cornerRadius) : hidden(this.cornerRadius, this.feature?.cornerRadius, 0),
 			cellSize: number(this.cellSize),
 			web: number(this.web),
 			margin: number(this.margin),
 			angle: number(this.angle),
-			clip: 'whole',
+			clip: this.clip.value as CellGridClip,
+			keepOutClip: this.keepOutClip.value as CellGridKeepOutClip,
 			throughAll,
 			// A hidden depth keeps its last value without being read as an expression.
 			depth: throughAll ? this.feature?.depth ?? (Number(this.depth.value) || defaultCellGridSettings.depth) : number(this.depth),
@@ -190,9 +214,16 @@ export class CellGridController {
 			return;
 		}
 		const settings = this.readSettings();
+		const raised = settings.mode === 'raised';
 		this.depth.disabled = settings.throughAll;
 		element('cell-grid-depth-row').hidden = settings.throughAll;
 		element('cell-grid-direction-row').hidden = settings.throughAll;
+		this.throughAll.disabled = raised;
+		element('cell-grid-through-all-row').hidden = raised;
+		element('cell-grid-sides-row').hidden = settings.shape !== 'polygon';
+		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
+		const depthLabel = element('cell-grid-depth-row').querySelector('label');
+		if (depthLabel) depthLabel.textContent = raised ? 'Height' : 'Depth';
 		const invalid = cellGridSettingsError(settings);
 		const profiles = this.profiles();
 		const ready = this.baseReady();
@@ -209,13 +240,17 @@ export class CellGridController {
 		const targets = this.targets();
 		this.summary.textContent = result && !invalid ? cellGridSummary(result, this.workspace.number) : '';
 		this.summary.hidden = !this.summary.textContent;
-		const error = invalid ?? failure ?? (result && !targets.length ? 'No body lies under the cell grid. Choose a body.' : undefined);
+		const error = invalid ?? failure ?? (result && !targets.length && !raised ? 'No body lies under the cell grid. Choose a body.'
+			: result && raised && targets.length > 1 ? 'The raised cells touch several bodies: choose one under Bodies.' : undefined);
+		const done = !raised ? 'Select OK to cut the cells.'
+			: targets.length ? 'Select OK to raise the cells on the body.'
+				: 'The cells touch no body: select OK to make them a body of their own.';
 		this.status.textContent = error ?? (!profiles.length ? prompt
 			: !ready ? 'Preparing model…'
-				: result ? (result.large ? largeGridWarning : 'Select OK to cut the cells.')
+				: result ? (result.large ? largeGridWarning : done)
 					: 'Planning cells…');
 		this.status.classList.toggle('error', Boolean(error));
-		this.applyButton.disabled = !ready || !result || Boolean(invalid) || !targets.length;
+		this.applyButton.disabled = !ready || !result || Boolean(error) || (!targets.length && !raised);
 	}
 
 	private targets(): number[] {
@@ -269,15 +304,15 @@ export class CellGridController {
 		this.workspace.tool = 'select';
 		this.workspace.selectedFeatureId = updated.id;
 		this.workspace.updateInspector();
-		if (result.large) this.workspace.show(`Cutting ${result.count} cells…`);
+		if (result.large) this.workspace.show(`${settings.mode === 'raised' ? 'Raising' : 'Cutting'} ${result.count} cells…`);
 		if (changed && !rolledBack) void this.workspace.modelBuild.rebuild(updated);
 	}
 }
 
 /** Everything that changes the built grid, to tell whether an edit changed anything. */
 function cellGridKey(feature: Feature & { kind: 'cell_grid' }): string {
-	const { sources, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction, expressions } = feature;
-	return JSON.stringify([sources, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction, expressions]);
+	const { sources, targets, mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions } = feature;
+	return JSON.stringify([sources, targets, mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions]);
 }
 
 export function cellGridSummary(preview: CellGridPreview, number: Intl.NumberFormat): string {

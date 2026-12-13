@@ -898,26 +898,58 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	circularSides?: NamedCircle[];
 };
 
-export type CellGridShape = 'hexagon' | 'square' | 'circle';
+export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
+export type CellGridMode = 'cut' | 'raised';
+export type CellGridClip = 'whole' | 'free';
+export type CellGridKeepOutClip = 'same' | CellGridClip;
+export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon'];
+export const cellGridMinSides = 3;
+export const cellGridMaxSides = 24;
+
+/** Whether the cells of a shape have corners to round. */
+export function cellGridHasCorners(shape: CellGridShape): boolean {
+	return shape !== 'circle';
+}
+
+/** The largest circle inside one cell, before its corners are rounded: the most Corner radius. */
+export function cellGridInradius(settings: Pick<CellGridSettings, 'shape' | 'cellSize' | 'sides'>): number {
+	const { shape, cellSize: s, sides } = settings;
+	switch (shape) {
+		case 'hexagon':
+		case 'square':
+		case 'circle': return s / 2;
+		case 'triangle': return s / (2 * Math.sqrt(3));
+		case 'polygon': return s / 2 * Math.cos(Math.PI / sides);
+	}
+}
 
 /** Cell Grid settings shared by the saved feature and the timeline step. */
 export interface CellGridSettings {
-	mode: 'cut';
+	/** Cut cells out of bodies, or raise them as material standing on the sketch plane. */
+	mode: CellGridMode;
 	shape: CellGridShape;
+	/** The polygon's sides. */
+	sides: number;
+	/** Fillet radius at the corners of polygonal cells. */
+	cornerRadius: number;
 	cellSize: number;
 	web: number;
 	margin: number;
 	/** Lattice rotation, degrees. */
 	angle: number;
-	clip: 'whole';
+	/** How cells meet the field's outline. */
+	clip: CellGridClip;
+	/** How cells meet the keep-outs (the profile's holes). */
+	keepOutClip: CellGridKeepOutClip;
 	throughAll: boolean;
 	depth: number;
 	direction: CellGridDirection;
 }
 
 export const defaultCellGridSettings: CellGridSettings = {
-	mode: 'cut', shape: 'hexagon', cellSize: 6, web: 1.5, margin: 2, angle: 0, clip: 'whole', throughAll: true, depth: 3, direction: 'along',
+	mode: 'cut', shape: 'hexagon', sides: 8, cornerRadius: 0, cellSize: 6, web: 1.5, margin: 2, angle: 0,
+	clip: 'whole', keepOutClip: 'same', throughAll: true, depth: 3, direction: 'along',
 };
 
 export type CellGridStep = CellGridSettings & {
@@ -926,7 +958,8 @@ export type CellGridStep = CellGridSettings & {
 	support: FaceKey | null;
 	plane?: ProfilePlane;
 	profiles: Profile[];
-	/** Bodies to cut; every body under the grid when empty. */
+	/** Bodies to cut or raise cells on; when empty, every body under the grid (cut), or the
+	 * body the raised cells touch, else a new body of their own. */
 	targets: number[];
 };
 
@@ -942,11 +975,20 @@ export interface CellGridPreview {
 }
 
 export function cellGridSettingsError(settings: CellGridSettings): string | undefined {
-	const { cellSize, web, margin, angle, depth } = settings;
-	if (![cellSize, web, margin, angle, depth].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
+	const { cellSize, web, margin, angle, depth, sides, cornerRadius, shape } = settings;
+	if (![cellSize, web, margin, angle, depth, sides, cornerRadius].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
 	if (cellSize <= 0) return 'Cell size must be greater than zero.';
 	if (web <= 0) return 'Web must be greater than zero.';
 	if (margin < 0) return 'Margin must not be negative.';
+	if (shape === 'polygon' && (!Number.isInteger(sides) || sides < cellGridMinSides || sides > cellGridMaxSides)) {
+		return `A polygon cell has ${cellGridMinSides} to ${cellGridMaxSides} sides.`;
+	}
+	if (cornerRadius < 0) return 'Corner radius must not be negative.';
+	if (cellGridHasCorners(shape) && cornerRadius > 0) {
+		const most = cellGridInradius(settings);
+		if (cornerRadius >= most) return `Corner radius is too large for the cell: keep it under ${Number(most.toFixed(3))} mm.`;
+	}
+	if (settings.mode === 'raised' && settings.throughAll) return 'Raised cells need a height: turn off Through all and set Depth.';
 	if (!settings.throughAll && depth <= 0) return 'Depth must be greater than zero.';
 	return undefined;
 }

@@ -128,8 +128,10 @@ export function describeFeature(
 		detail = tapType === 'tapped' ? `M${size} × ${pitch}` : `Ø${diameter} mm`;
 	} else if (feature.kind === 'cell_grid') {
 		icon = 'cellGrid';
-		const shape = feature.shape[0].toUpperCase() + feature.shape.slice(1);
-		detail = `${shape} ${context.number.format(feature.cellSize)} mm · Web ${context.number.format(feature.web)} mm`;
+		const shape = feature.shape === 'polygon'
+			? `${context.number.format(feature.sides)}-gon`
+			: feature.shape[0].toUpperCase() + feature.shape.slice(1);
+		detail = `${feature.mode === 'raised' ? 'Raised ' : ''}${shape} ${context.number.format(feature.cellSize)} mm · Web ${context.number.format(feature.web)} mm`;
 	} else if (feature.kind === 'pull') {
 		icon = 'pull';
 		detail = `${context.number.format(feature.distance)} mm`;

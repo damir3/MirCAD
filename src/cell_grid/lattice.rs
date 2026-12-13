@@ -12,12 +12,18 @@ pub enum CellShape {
     Square,
     /// Circle of diameter `cell_size`, on a triangular lattice (closest packing).
     Circle,
+    /// Equilateral triangle of side `cell_size`, two to a node of a triangular lattice: one
+    /// pointing along the lattice's `b`, one against it.
+    Triangle,
+    /// Regular polygon of `sides` sides in a circle of diameter `cell_size`, on a triangular
+    /// lattice like the circle.
+    Polygon,
 }
 
 impl CellShape {
     /// Whether the cells sit on a triangular lattice (else a square one).
     pub fn triangular(self) -> bool {
-        matches!(self, CellShape::Hexagon | CellShape::Circle)
+        !matches!(self, CellShape::Square)
     }
 }
 
@@ -37,8 +43,12 @@ impl Lattice {
     /// The lattice of `shape` cells of `cell_size` with `web` of material between neighbours,
     /// turned by `angle` (radians, counter-clockwise) about `origin`, which is node `(0, 0)`.
     pub fn new(shape: CellShape, cell_size: f64, web: f64, angle: f64, origin: Vec2) -> Lattice {
-        let pitch = cell_size + web;
-        let (a, b) = if shape.triangular() {
+        Lattice::with_pitch(shape.triangular(), cell_size + web, angle, origin)
+    }
+
+    /// A triangular or square lattice of `pitch` between neighbouring nodes.
+    pub fn with_pitch(triangular: bool, pitch: f64, angle: f64, origin: Vec2) -> Lattice {
+        let (a, b) = if triangular {
             (
                 Vec2::new(pitch, 0.0),
                 Vec2::new(pitch / 2.0, pitch * 3f64.sqrt() / 2.0),

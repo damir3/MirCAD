@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod build;
+pub mod clip;
 pub mod lattice;
 pub mod plan;
 pub mod shapes;

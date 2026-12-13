@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use solidcore_ops::prism::segment_point;
-use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+use solidcore_record::{Plane, Region2, Seg2, Vec2, Vec3};
 
 use super::lattice::CellShape;
 use super::plan::{CellGridParams, ClipMode, MAX_CELLS, field_centroid, plan_cells};
@@ -21,7 +21,8 @@ pub enum CellGridDirection {
     Symmetric,
 }
 
-/// Clip modes the frontend may name; only `whole` is built so far.
+/// How cells meet the field's outline: whole cells only, or cut off at it. Snap is not built
+/// yet and is refused.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CellGridClip {
@@ -29,6 +30,27 @@ pub enum CellGridClip {
     Whole,
     Free,
     Snap,
+}
+
+/// How cells meet the keep-outs: as at the outline, or their own way.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CellGridKeepOutClip {
+    #[default]
+    Same,
+    Whole,
+    Free,
+    Snap,
+}
+
+fn clip_mode(clip: CellGridClip) -> Result<ClipMode, String> {
+    match clip {
+        CellGridClip::Whole => Ok(ClipMode::Whole),
+        CellGridClip::Free => Ok(ClipMode::Free),
+        CellGridClip::Snap => {
+            Err("Snap clipping is not available yet: choose Whole or Free.".into())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -41,6 +63,10 @@ pub enum CellGridMode {
 
 fn yes() -> bool {
     true
+}
+
+fn eight() -> u32 {
+    8
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -59,6 +85,12 @@ pub struct CellGridStep {
     #[serde(default)]
     pub mode: CellGridMode,
     pub shape: CellShape,
+    /// The polygon's sides.
+    #[serde(default = "eight")]
+    pub sides: u32,
+    /// Fillet radius at the corners of polygonal cells.
+    #[serde(default)]
+    pub corner_radius: f64,
     pub cell_size: f64,
     pub web: f64,
     #[serde(default)]
@@ -71,6 +103,8 @@ pub struct CellGridStep {
     pub anchor: Option<Vec2>,
     #[serde(default)]
     pub clip: CellGridClip,
+    #[serde(default)]
+    pub keep_out_clip: CellGridKeepOutClip,
     #[serde(default = "yes")]
     pub through_all: bool,
     #[serde(default)]
@@ -82,6 +116,11 @@ pub struct CellGridStep {
 /// Grids above this many cells take seconds to cut; the panel warns.
 pub const LARGE_GRID: usize = 300;
 
+/// Rounded corners cost about four plain cells each to cut (a 100×60×3 plate of 81 rounded
+/// hexagons takes 3 s against 0.8 s plain, release): they count that much against
+/// [`LARGE_GRID`].
+pub const ROUNDED_CELL_COST: usize = 4;
+
 /// The planned cells of every field, in sketch coordinates.
 #[derive(Clone, Debug)]
 pub struct PlannedGrid {
@@ -92,11 +131,9 @@ pub struct PlannedGrid {
 
 impl CellGridStep {
     pub fn check(&self) -> Result<(), String> {
-        if self.mode != CellGridMode::Cut {
-            return Err("Raised cells are not available yet: choose Cut.".into());
-        }
-        if self.clip != CellGridClip::Whole {
-            return Err("Only Whole clipping is available yet.".into());
+        self.clip_modes()?;
+        if self.mode == CellGridMode::Raised && self.through_all {
+            return Err("Raised cells need a height: turn off Through all and set Depth.".into());
         }
         if self.profiles.is_empty() {
             return Err("Choose a closed sketch profile for the cell grid.".into());
@@ -110,20 +147,36 @@ impl CellGridStep {
         Ok(())
     }
 
+    /// The planner's clip modes at the outline and at the keep-outs.
+    pub fn clip_modes(&self) -> Result<(ClipMode, ClipMode), String> {
+        let clip = clip_mode(self.clip)?;
+        let keep_out = match self.keep_out_clip {
+            CellGridKeepOutClip::Same => clip,
+            CellGridKeepOutClip::Whole => ClipMode::Whole,
+            CellGridKeepOutClip::Free => ClipMode::Free,
+            CellGridKeepOutClip::Snap => clip_mode(CellGridClip::Snap)?,
+        };
+        Ok((clip, keep_out))
+    }
+
     pub fn plan(&self) -> Result<PlannedGrid, String> {
         self.check()?;
         let anchor = match self.anchor {
             Some(anchor) => anchor,
             None => fields_centroid(&self.profiles)?,
         };
+        let (clip, keep_out_clip) = self.clip_modes()?;
         let params = CellGridParams {
             shape: self.shape,
+            sides: self.sides,
+            corner_radius: self.corner_radius,
+            keep_out_clip,
             cell_size: self.cell_size,
             web: self.web,
             margin: self.margin,
             angle: self.angle.to_radians(),
             anchor: Some(anchor),
-            clip: ClipMode::Whole,
+            clip,
         };
         let mut grid = PlannedGrid {
             cells: Vec::new(),
@@ -131,7 +184,7 @@ impl CellGridStep {
             field_area: 0.0,
         };
         for field in &self.profiles {
-            let plan = plan_cells(&split_long_arcs(field), &params)?;
+            let plan = plan_cells(field, &params)?;
             grid.open_area += plan.open_area;
             grid.field_area += plan.field_area;
             grid.cells
@@ -158,46 +211,6 @@ impl CellGridStep {
             CellGridDirection::Reverse => (-self.depth, 0.0),
             CellGridDirection::Symmetric => (-self.depth, self.depth),
         })
-    }
-}
-
-/// The field with every arc past a half turn split in two: a full circle arrives as one arc,
-/// which the placement test cannot probe.
-fn split_long_arcs(field: &Region2) -> Region2 {
-    let split = |lp: &Loop2| Loop2 {
-        segs: lp
-            .segs
-            .iter()
-            .flat_map(|seg| match *seg {
-                Seg2::Arc {
-                    center,
-                    radius,
-                    start,
-                    sweep,
-                } if sweep.abs() > std::f64::consts::PI => {
-                    let half = sweep / 2.0;
-                    vec![
-                        Seg2::Arc {
-                            center,
-                            radius,
-                            start,
-                            sweep: half,
-                        },
-                        Seg2::Arc {
-                            center,
-                            radius,
-                            start: start + half,
-                            sweep: half,
-                        },
-                    ]
-                }
-                ref other => vec![other.clone()],
-            })
-            .collect(),
-    };
-    Region2 {
-        outer: split(&field.outer),
-        holes: field.holes.iter().map(split).collect(),
     }
 }
 
@@ -234,14 +247,19 @@ pub struct CellGridPreview {
     pub targets: Vec<BodyId>,
 }
 
-/// Sample a cell outline: lines by their ends, arcs every 15° at most.
-pub fn outline(region: &Region2, plane: &Plane) -> Vec<[f64; 3]> {
+/// Sample each loop of a cell (a clipped cell may have holes): lines by their ends, arcs every
+/// 15° at most.
+pub fn outlines(region: &Region2, plane: &Plane) -> Vec<Vec<[f64; 3]>> {
+    region.loops().map(|lp| outline(lp, plane)).collect()
+}
+
+fn outline(lp: &solidcore_record::Loop2, plane: &Plane) -> Vec<[f64; 3]> {
     let world = |p: Vec2| {
         let w: Vec3 = plane.origin + plane.x * p.x + plane.y * p.y;
         [w.x, w.y, w.z]
     };
     let mut points = Vec::new();
-    for seg in &region.outer.segs {
+    for seg in &lp.segs {
         let steps = match seg {
             Seg2::Arc { sweep, .. } => ((sweep.abs() / 15f64.to_radians()).ceil() as usize).max(2),
             _ => 1,
@@ -253,13 +271,18 @@ pub fn outline(region: &Region2, plane: &Plane) -> Vec<[f64; 3]> {
     points
 }
 
-pub fn preview(grid: &PlannedGrid, plane: &Plane) -> CellGridPreview {
+pub fn preview(grid: &PlannedGrid, plane: &Plane, rounded: bool) -> CellGridPreview {
+    let cost = grid.cells.len() * if rounded { ROUNDED_CELL_COST } else { 1 };
     CellGridPreview {
         count: grid.cells.len(),
         open_area: grid.open_area,
         field_area: grid.field_area,
-        outlines: grid.cells.iter().map(|cell| outline(cell, plane)).collect(),
-        large: grid.cells.len() > LARGE_GRID,
+        outlines: grid
+            .cells
+            .iter()
+            .flat_map(|cell| outlines(cell, plane))
+            .collect(),
+        large: cost > LARGE_GRID,
         targets: Vec::new(),
     }
 }

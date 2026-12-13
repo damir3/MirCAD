@@ -1,10 +1,11 @@
 //! Which cells of a lattice fit a field: the pure planning step, before any solid is built.
 
 use solidcore_ops::prism::{LoopPlacement, loop_placement, region_area, segment_point};
-use solidcore_record::{Loop2, Region2, Vec2};
+use solidcore_record::{Loop2, Region2, Seg2, Vec2};
 
+use super::clip::{self, clip, inset, worth_keeping};
 use super::lattice::{CellShape, Lattice};
-use super::shapes::{cell_area, cell_region, circumradius};
+use super::shapes::CellSpec;
 
 /// The most cells one grid may have.
 pub const MAX_CELLS: usize = 5000;
@@ -19,19 +20,27 @@ const MIN_CLEARANCE: f64 = 1e-6;
 /// Samples per segment when measuring a field's box and centroid.
 const SAMPLES: usize = 32;
 
-/// How cells meeting the field's edge are treated. Only whole cells for now.
+/// How cells meeting an edge (the field's outline, or a keep-out's) are treated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ClipMode {
-    /// Keep only cells clear of the edge and the keep-outs by the margin.
+    /// Keep only cells clear of the edge by the margin.
     #[default]
     Whole,
+    /// Cut cells off `margin` short of the edge, dropping pieces narrower than the web
+    /// ([`clip::worth_keeping`]).
+    Free,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellGridParams {
     pub shape: CellShape,
-    /// Across flats (hexagon), side (square) or diameter (circle), mm.
+    /// Across flats (hexagon), side (square, triangle) or diameter (circle; the polygon's
+    /// circumscribed circle), mm.
     pub cell_size: f64,
+    /// The polygon's sides.
+    pub sides: u32,
+    /// Fillet radius at the corners of polygonal cells, mm.
+    pub corner_radius: f64,
     /// Material between neighbouring cells, mm.
     pub web: f64,
     /// Least material between a cell and the field's edge or a keep-out, mm.
@@ -40,15 +49,33 @@ pub struct CellGridParams {
     pub angle: f64,
     /// Node `(0, 0)`; the field's centroid when `None`.
     pub anchor: Option<Vec2>,
+    /// At the field's outline.
     pub clip: ClipMode,
+    /// At the keep-outs.
+    pub keep_out_clip: ClipMode,
+}
+
+impl CellGridParams {
+    pub fn spec(&self) -> CellSpec {
+        CellSpec {
+            shape: self.shape,
+            size: self.cell_size,
+            sides: self.sides,
+            corner_radius: self.corner_radius,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
-    /// Lattice index `(i, j)`: the cell is at `origin + i·a + j·b`.
+    /// Lattice index `(i, j)`: the cell's node is at `origin + i·a + j·b`.
     pub index: (i64, i64),
+    /// Which cell of the node's motif (the flipped triangle is 1).
+    pub part: usize,
     pub centre: Vec2,
+    /// The cell, or one piece of it where it was clipped.
     pub region: Region2,
+    pub clipped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +132,10 @@ impl Bounds {
             min: Vec2::new(self.min.x - by, self.min.y - by),
             max: Vec2::new(self.max.x + by, self.max.y + by),
         }
+    }
+
+    fn contains(&self, p: Vec2) -> bool {
+        (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y)
     }
 
     fn overlaps(&self, other: &Bounds) -> bool {
@@ -169,39 +200,170 @@ fn check_params(p: &CellGridParams) -> Result<(), String> {
     Ok(())
 }
 
+/// The field with every arc past a half turn split in two: a full circle arrives as one arc,
+/// which the placement test cannot probe.
+pub fn split_long_arcs(field: &Region2) -> Region2 {
+    let split = |lp: &Loop2| Loop2 {
+        segs: lp
+            .segs
+            .iter()
+            .flat_map(|seg| match *seg {
+                Seg2::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } if sweep.abs() > std::f64::consts::PI => {
+                    let half = sweep / 2.0;
+                    vec![
+                        Seg2::Arc {
+                            center,
+                            radius,
+                            start,
+                            sweep: half,
+                        },
+                        Seg2::Arc {
+                            center,
+                            radius,
+                            start: start + half,
+                            sweep: half,
+                        },
+                    ]
+                }
+                ref other => vec![*other],
+            })
+            .collect(),
+    };
+    Region2 {
+        outer: split(&field.outer),
+        holes: field.holes.iter().map(split).collect(),
+    }
+}
+
+/// A region the cells may open, with its box and its keep-outs' boxes.
+struct Allowed {
+    region: Region2,
+    bounds: Bounds,
+    holes: Vec<Bounds>,
+    /// Every boundary segment with its box, and whether the region lies on its left.
+    edges: Vec<(Seg2, Bounds, bool)>,
+}
+
+impl Allowed {
+    fn new(region: &Region2) -> Result<Allowed, String> {
+        let region = split_long_arcs(region);
+        let mut edges = Vec::new();
+        for (k, lp) in region.loops().enumerate() {
+            let turn = region_area(&Region2 {
+                outer: lp.clone(),
+                holes: Vec::new(),
+            })
+            .map_err(|e| format!("Measure the cell grid field: {e}"))?
+            .value;
+            // Inside lies left of a counter-clockwise outline, and right of a counter-clockwise
+            // keep-out.
+            let left = (turn > 0.0) == (k == 0);
+            for seg in &lp.segs {
+                let bounds = match *seg {
+                    Seg2::Line { a, b } => Bounds {
+                        min: Vec2::new(a.x.min(b.x), a.y.min(b.y)),
+                        max: Vec2::new(a.x.max(b.x), a.y.max(b.y)),
+                    },
+                    Seg2::Arc { center, radius, .. } => Bounds::around(center, radius),
+                    _ => return Err(clip::NOT_LINES_AND_ARCS.into()),
+                };
+                edges.push((*seg, bounds, left));
+            }
+        }
+        Ok(Allowed {
+            bounds: Bounds::of(&region.outer),
+            holes: region.holes.iter().map(Bounds::of).collect(),
+            edges,
+            region,
+        })
+    }
+}
+
+/// A cell cut by the one straight edge that crosses its box, without a kernel boolean: most
+/// clipped cells, along the field's straight sides. `None` when the box holds more edges, a
+/// curved one, or one that ends inside it.
+fn clip_by_one_edge(cell: &Region2, reach: &Bounds, allowed: &[Allowed]) -> Option<Vec<Region2>> {
+    let reach = reach.grow(1e-6);
+    let mut crossing = None;
+    for a in allowed {
+        for (seg, bounds, left) in &a.edges {
+            if !bounds.overlaps(&reach) {
+                continue;
+            }
+            if crossing.is_some() {
+                return None;
+            }
+            crossing = Some((seg, *left));
+        }
+    }
+    let (Seg2::Line { a, b }, left) = crossing? else {
+        return None;
+    };
+    if reach.contains(*a) || reach.contains(*b) || !cell.holes.is_empty() {
+        return None;
+    }
+    let (from, to) = if left { (*a, *b) } else { (*b, *a) };
+    Some(
+        clip::left_of(&cell.outer, from, to)
+            .map(|outer| Region2 {
+                outer,
+                holes: Vec::new(),
+            })
+            .into_iter()
+            .collect(),
+    )
+}
+
 /// The cells of the grid `params` lays over `field` (outer loop: the field's edge; holes:
-/// keep-outs) that lie clear of the edge and every keep-out by `margin`.
+/// keep-outs). Where an edge clips whole, cells lie clear of it by `margin`; where it clips
+/// free, cells are cut off `margin` short of it.
 pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, String> {
     check_params(params)?;
+    let spec = params.spec();
+    spec.check()?;
     if field.outer.segs.is_empty() {
         return Err("The cell grid field has no outline".into());
     }
+    let field = &split_long_arcs(field);
     let field_area = region_area(field)
         .map_err(|e| format!("Measure cell grid field: {e}"))?
         .value
         .abs();
     let origin = params.anchor.unwrap_or_else(|| field_centroid(field));
-    let lattice = Lattice::new(
-        params.shape,
-        params.cell_size,
-        params.web,
-        params.angle,
-        origin,
-    );
+    let lattice = spec.lattice(params.web, params.angle, origin);
+    let motif = spec.motif(&lattice);
     let clearance = params.margin.max(MIN_CLEARANCE);
-    let r = circumradius(params.shape, params.cell_size);
+    let r = spec.circumradius();
+    let outer_free = params.clip == ClipMode::Free;
+    let holes_free = params.keep_out_clip == ClipMode::Free && !field.holes.is_empty();
     let outer = Bounds::of(&field.outer);
-    // Centres a whole cell can have: the field's box shrunk by the cell and the margin.
-    let inner = outer.grow(-(r + params.margin));
+    // Nodes a cell can have: whole, inside the field's box shrunk by the cell and the margin;
+    // clipped, anywhere its cell meets the box. The motif's offsets widen it by one pitch.
+    let reach_out = motif
+        .iter()
+        .map(|(o, _)| o.x.hypot(o.y))
+        .fold(0.0, f64::max);
+    let inner = if outer_free {
+        outer.grow(r)
+    } else {
+        outer.grow(-(r + params.margin))
+    };
+    let empty = CellPlan {
+        lattice,
+        cells: Vec::new(),
+        open_area: 0.0,
+        field_area,
+    };
     if inner.min.x > inner.max.x || inner.min.y > inner.max.y {
-        return Ok(CellPlan {
-            lattice,
-            cells: Vec::new(),
-            open_area: 0.0,
-            field_area,
-        });
+        return Ok(empty);
     }
-    let candidates = lattice.candidates(inner.min, inner.max);
+    let nodes = inner.grow(reach_out);
+    let candidates = lattice.candidates(nodes.min, nodes.max) * motif.len() as u64;
     if candidates > MAX_CANDIDATES {
         return Err(format!(
             "The cell grid would need over {MAX_CELLS} cells: make the cells larger or the field \
@@ -213,27 +375,78 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
         .iter()
         .map(|h| (h, Bounds::of(h).grow(params.margin)))
         .collect();
+    let allowed: Vec<Allowed> = if outer_free || holes_free {
+        inset(field, params.margin, outer_free, holes_free)?
+            .iter()
+            .map(Allowed::new)
+            .collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+    if (outer_free || holes_free) && allowed.is_empty() {
+        return Ok(empty);
+    }
+    let whole_area = spec.area();
 
     let mut cells = Vec::new();
-    for (index, centre) in lattice.nodes_in(inner.min, inner.max) {
-        let reach = Bounds::around(centre, r);
-        let region = cell_region(params.shape, params.cell_size, params.angle, centre);
-        if !fits(&region.outer, &reach, &field.outer, &keep_outs, clearance)? {
-            continue;
+    let mut open_area = 0.0;
+    for (index, node) in lattice.nodes_in(nodes.min, nodes.max) {
+        for (part, &(offset, flipped)) in motif.iter().enumerate() {
+            let centre = Vec2::new(node.x + offset.x, node.y + offset.y);
+            if centre.x < inner.min.x
+                || centre.x > inner.max.x
+                || centre.y < inner.min.y
+                || centre.y > inner.max.y
+            {
+                continue;
+            }
+            let reach = Bounds::around(centre, r);
+            let region = spec.region(params.angle, centre, flipped);
+            let whole_outer = if outer_free { None } else { Some(&field.outer) };
+            let whole_holes: &[(&Loop2, Bounds)] = if holes_free { &[] } else { &keep_outs };
+            if !fits(&region.outer, &reach, whole_outer, whole_holes, clearance)? {
+                continue;
+            }
+            let pieces = if outer_free || holes_free {
+                match place(&region, &reach, &allowed)? {
+                    Placed::Outside => continue,
+                    Placed::Inside => vec![(region, whole_area, false)],
+                    Placed::Across(regions) => {
+                        let pieces = match clip_by_one_edge(&region, &reach, &allowed) {
+                            Some(pieces) => pieces,
+                            None => clip(&region, &regions)?,
+                        };
+                        let mut kept = Vec::new();
+                        for piece in pieces {
+                            let area = clip::area(&piece)?;
+                            if worth_keeping(area, clip::perimeter(&piece), params.web) {
+                                kept.push((piece, area, true));
+                            }
+                        }
+                        kept
+                    }
+                }
+            } else {
+                vec![(region, whole_area, false)]
+            };
+            for (region, area, clipped) in pieces {
+                if cells.len() == MAX_CELLS {
+                    return Err(format!(
+                        "The cell grid would need over {MAX_CELLS} cells: make the cells larger \
+                         or the field smaller"
+                    ));
+                }
+                open_area += area;
+                cells.push(Cell {
+                    index,
+                    part,
+                    centre,
+                    region,
+                    clipped,
+                });
+            }
         }
-        if cells.len() == MAX_CELLS {
-            return Err(format!(
-                "The cell grid would need over {MAX_CELLS} cells: make the cells larger or the \
-                 field smaller"
-            ));
-        }
-        cells.push(Cell {
-            index,
-            centre,
-            region,
-        });
     }
-    let open_area = cells.len() as f64 * cell_area(params.shape, params.cell_size);
     Ok(CellPlan {
         lattice,
         cells,
@@ -242,18 +455,71 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     })
 }
 
-/// Whether a cell lies inside the field's edge and outside every keep-out, `clearance` clear.
+enum Placed {
+    /// Clear of every region the cells may open.
+    Outside,
+    /// Clear inside one of them: the cell opens whole.
+    Inside,
+    /// Across their edges: clip it to these.
+    Across(Vec<Region2>),
+}
+
+fn undecided() -> String {
+    "The cell grid cannot place a cell against the field's outline".to_string()
+}
+
+/// Where a cell lies against the regions it may open.
+fn place(cell: &Region2, reach: &Bounds, allowed: &[Allowed]) -> Result<Placed, String> {
+    let near: Vec<&Allowed> = allowed
+        .iter()
+        .filter(|a| a.bounds.overlaps(reach))
+        .collect();
+    if near.is_empty() {
+        return Ok(Placed::Outside);
+    }
+    for a in &near {
+        if loop_placement(&cell.outer, &a.region.outer, MIN_CLEARANCE).ok_or_else(undecided)?
+            != LoopPlacement::Inside
+        {
+            continue;
+        }
+        let mut clear = true;
+        for (hole, bounds) in a.region.holes.iter().zip(&a.holes) {
+            if !bounds.overlaps(reach) {
+                continue;
+            }
+            if loop_placement(&cell.outer, hole, MIN_CLEARANCE).ok_or_else(undecided)?
+                != LoopPlacement::Outside
+                || loop_placement(hole, &cell.outer, MIN_CLEARANCE).ok_or_else(undecided)?
+                    != LoopPlacement::Outside
+            {
+                clear = false;
+                break;
+            }
+        }
+        if clear {
+            return Ok(Placed::Inside);
+        }
+    }
+    Ok(Placed::Across(
+        near.iter().map(|a| a.region.clone()).collect(),
+    ))
+}
+
+/// Whether a cell lies inside the field's edge (when it clips whole) and outside every
+/// keep-out given (those that clip whole), `clearance` clear.
 fn fits(
     cell: &Loop2,
     reach: &Bounds,
-    edge: &Loop2,
+    edge: Option<&Loop2>,
     keep_outs: &[(&Loop2, Bounds)],
     clearance: f64,
 ) -> Result<bool, String> {
-    let undecided = || "The cell grid cannot place a cell against the field's outline".to_string();
-    match loop_placement(cell, edge, clearance).ok_or_else(undecided)? {
-        LoopPlacement::Inside => {}
-        _ => return Ok(false),
+    if let Some(edge) = edge {
+        match loop_placement(cell, edge, clearance).ok_or_else(undecided)? {
+            LoopPlacement::Inside => {}
+            _ => return Ok(false),
+        }
     }
     for (keep_out, bounds) in keep_outs {
         if !reach.overlaps(bounds) {
@@ -295,6 +561,9 @@ mod tests {
             angle,
             anchor: None,
             clip: ClipMode::Whole,
+            sides: 8,
+            corner_radius: 0.0,
+            keep_out_clip: ClipMode::Whole,
         }
     }
 
@@ -362,7 +631,7 @@ mod tests {
         let (n, r, phase) = match shape {
             CellShape::Hexagon => (6, S / 3f64.sqrt(), FRAC_PI_6),
             CellShape::Square => (4, S / 2f64.sqrt(), PI / 4.0),
-            CellShape::Circle => unreachable!(),
+            _ => unreachable!(),
         };
         (0..n)
             .map(|k| {
@@ -661,6 +930,284 @@ mod tests {
     #[test]
     fn a_field_smaller_than_a_cell_has_none() {
         let plan = plan_cells(&rect(5.0, 5.0), &params(CellShape::Hexagon, 0.0)).unwrap();
+        assert_eq!(plan.count(), 0);
+    }
+
+    /// The corners of a triangle or regular polygon cell, from first principles.
+    fn polygon_corners(n: usize, r: f64, first: f64, c: Vec2) -> Vec<Vec2> {
+        (0..n)
+            .map(|k| {
+                let t = first + k as f64 * TAU / n as f64;
+                Vec2::new(c.x + r * t.cos(), c.y + r * t.sin())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn triangles_and_polygons_match_a_brute_force_count() {
+        let field = rect(100.0, 60.0);
+        for (shape, sides, angle) in [
+            (CellShape::Triangle, 3, 0.0),
+            (CellShape::Triangle, 3, 0.3),
+            (CellShape::Polygon, 5, 0.0),
+            (CellShape::Polygon, 8, 0.2),
+        ] {
+            let plan = plan_cells(
+                &field,
+                &CellGridParams {
+                    sides,
+                    ..params(shape, angle)
+                },
+            )
+            .unwrap();
+            let o = plan.lattice.origin;
+            // Triangles: pitch s + √3·w, an up and a down triangle per node at the centroids
+            // of the lattice's two triangles. Polygons: pitch s + w, one per node.
+            let p = if shape == CellShape::Triangle {
+                S + 3f64.sqrt() * WEB
+            } else {
+                S + WEB
+            };
+            let (a, b) = (
+                rot(Vec2::new(p, 0.0), angle),
+                rot(Vec2::new(p / 2.0, p * 3f64.sqrt() / 2.0), angle),
+            );
+            let third = Vec2::new((a.x + b.x) / 3.0, (a.y + b.y) / 3.0);
+            let mut expected = Vec::new();
+            for i in -60..=60 {
+                for j in -60..=60 {
+                    let node = Vec2::new(
+                        o.x + i as f64 * a.x + j as f64 * b.x,
+                        o.y + i as f64 * a.y + j as f64 * b.y,
+                    );
+                    let cells: Vec<(Vec2, Vec<Vec2>)> = if shape == CellShape::Triangle {
+                        let up = Vec2::new(node.x + third.x, node.y + third.y);
+                        let down = Vec2::new(node.x + 2.0 * third.x, node.y + 2.0 * third.y);
+                        let r = S / 3f64.sqrt();
+                        vec![
+                            (up, polygon_corners(3, r, angle + FRAC_PI_2, up)),
+                            (down, polygon_corners(3, r, angle - FRAC_PI_2, down)),
+                        ]
+                    } else {
+                        vec![(
+                            node,
+                            polygon_corners(
+                                sides as usize,
+                                S / 2.0,
+                                angle + PI / sides as f64,
+                                node,
+                            ),
+                        )]
+                    };
+                    for (c, pts) in cells {
+                        if pts.iter().all(|q| in_rect(*q, 100.0, 60.0, MARGIN)) {
+                            expected.push(c);
+                        }
+                    }
+                }
+            }
+            assert!(expected.len() > 40, "{shape:?}");
+            same_centres(&plan, &expected);
+            let area = CellGridParams {
+                sides,
+                ..params(shape, angle)
+            }
+            .spec()
+            .area();
+            assert!((plan.open_area - plan.count() as f64 * area).abs() < 1e-6);
+        }
+    }
+
+    /// The least distance between points of different cells, from dense samples.
+    fn least_web(plan: &CellPlan) -> f64 {
+        let samples: Vec<Vec<Vec2>> = plan
+            .cells
+            .iter()
+            .map(|c| {
+                c.region
+                    .outer
+                    .segs
+                    .iter()
+                    .flat_map(|seg| (0..200).map(move |k| segment_point(seg, k as f64 / 200.0)))
+                    .collect()
+            })
+            .collect();
+        let mut least = f64::MAX;
+        for (i, a) in samples.iter().enumerate() {
+            for (j, b) in samples.iter().enumerate().skip(i + 1) {
+                let (ca, cb) = (plan.cells[i].centre, plan.cells[j].centre);
+                if (ca.x - cb.x).hypot(ca.y - cb.y) > 3.0 * S {
+                    continue;
+                }
+                for p in a {
+                    for q in b {
+                        least = least.min((p.x - q.x).hypot(p.y - q.y));
+                    }
+                }
+            }
+        }
+        least
+    }
+
+    #[test]
+    fn neighbours_keep_the_web_between_them() {
+        let field = rect(40.0, 30.0);
+        for (shape, sides, corner, exact) in [
+            (CellShape::Hexagon, 8, 0.0, true),
+            (CellShape::Square, 8, 0.0, true),
+            (CellShape::Triangle, 3, 0.0, true),
+            (CellShape::Triangle, 3, 0.5, true),
+            (CellShape::Polygon, 8, 0.0, false),
+            (CellShape::Polygon, 5, 1.0, false),
+            (CellShape::Circle, 8, 0.0, true),
+        ] {
+            let p = CellGridParams {
+                sides,
+                corner_radius: corner,
+                ..params(shape, 0.25)
+            };
+            let plan = plan_cells(&field, &p).unwrap();
+            assert!(plan.count() > 4, "{shape:?}");
+            let web = least_web(&plan);
+            assert!(web >= WEB - 1e-6, "{shape:?} {sides} {corner}: {web}");
+            if exact {
+                assert!(web < WEB + 0.02, "{shape:?} {sides} {corner}: {web}");
+            }
+        }
+    }
+
+    fn free(shape: CellShape, keep_out_clip: ClipMode) -> CellGridParams {
+        CellGridParams {
+            clip: ClipMode::Free,
+            keep_out_clip,
+            ..params(shape, 0.3)
+        }
+    }
+
+    #[test]
+    fn free_clipping_cuts_cells_at_the_margin() {
+        let field = rect(100.0, 60.0);
+        for shape in [
+            CellShape::Hexagon,
+            CellShape::Square,
+            CellShape::Circle,
+            CellShape::Triangle,
+        ] {
+            let whole = plan_cells(&field, &params(shape, 0.3)).unwrap();
+            let plan = plan_cells(&field, &free(shape, ClipMode::Free)).unwrap();
+            assert!(plan.count() > whole.count(), "{shape:?}");
+            assert!(plan.open_area > whole.open_area, "{shape:?}");
+            assert!(plan.cells.iter().any(|c| c.clipped), "{shape:?}");
+            // No piece reaches past the margin, none is a sliver, and the open area adds up.
+            for q in outline_points(&plan) {
+                assert!(in_rect(q, 100.0, 60.0, MARGIN - 1e-6), "{shape:?} {q:?}");
+            }
+            let mut total = 0.0;
+            for c in &plan.cells {
+                let area = clip::area(&c.region).unwrap();
+                total += area;
+                if c.clipped {
+                    assert!(
+                        worth_keeping(area, clip::perimeter(&c.region), WEB),
+                        "{shape:?}"
+                    );
+                }
+            }
+            assert!((total - plan.open_area).abs() < 1e-6);
+            // Pieces cut along one straight side without the kernel match the kernel's cut.
+            let allowed = inset(&field, MARGIN, true, false).unwrap();
+            let spec = params(shape, 0.3).spec();
+            for c in plan.cells.iter().filter(|c| c.clipped) {
+                let whole = spec.region(0.3, c.centre, c.part == 1);
+                let by_kernel: f64 = clip(&whole, &allowed)
+                    .unwrap()
+                    .iter()
+                    .map(|r| clip::area(r).unwrap())
+                    .sum();
+                let own: f64 = plan
+                    .cells
+                    .iter()
+                    .filter(|o| o.centre == c.centre)
+                    .map(|o| clip::area(&o.region).unwrap())
+                    .sum();
+                assert!(
+                    (own - by_kernel).abs() < 1e-6,
+                    "{shape:?} {:?}: {own} vs {by_kernel}",
+                    c.centre
+                );
+            }
+            // The pieces fill the inset field but for the webs: about the whole grid's open
+            // fraction of it, less the slivers dropped.
+            let inset_area = 96.0 * 56.0;
+            let fraction = whole.count() as f64 * p_area(shape) / plan.lattice_area(&whole);
+            assert!(plan.open_area < inset_area * fraction * 1.05, "{shape:?}");
+            assert!(plan.open_area > inset_area * fraction * 0.8, "{shape:?}");
+        }
+    }
+
+    fn p_area(shape: CellShape) -> f64 {
+        params(shape, 0.0).spec().area()
+    }
+
+    impl CellPlan {
+        /// The lattice's area per node times the nodes of a plan: the area its cells tile.
+        fn lattice_area(&self, plan: &CellPlan) -> f64 {
+            let (a, b) = (self.lattice.a, self.lattice.b);
+            let cells_per_node = if plan.cells.iter().any(|c| c.part == 1) {
+                2.0
+            } else {
+                1.0
+            };
+            (a.x * b.y - a.y * b.x).abs() * plan.count() as f64 / cells_per_node
+        }
+    }
+
+    #[test]
+    fn keep_out_clip_chooses_how_cells_meet_keep_outs() {
+        let (centre, r) = (Vec2::new(35.0, 25.0), 7.0);
+        let mut field = rect(100.0, 60.0);
+        field.holes.push(hole(centre, r));
+        let near_hole =
+            |c: &Cell| (c.centre.x - centre.x).hypot(c.centre.y - centre.y) < r + MARGIN + S;
+        for (clip, keep_out) in [
+            (ClipMode::Whole, ClipMode::Free),
+            (ClipMode::Free, ClipMode::Whole),
+            (ClipMode::Free, ClipMode::Free),
+        ] {
+            let p = CellGridParams {
+                clip,
+                keep_out_clip: keep_out,
+                ..params(CellShape::Hexagon, 0.0)
+            };
+            let plan = plan_cells(&field, &p).unwrap();
+            for q in outline_points(&plan) {
+                assert!(
+                    (q.x - centre.x).hypot(q.y - centre.y) >= r + MARGIN - 1e-6,
+                    "{clip:?}/{keep_out:?} {q:?}"
+                );
+                assert!(
+                    in_rect(q, 100.0, 60.0, MARGIN - 1e-6),
+                    "{clip:?}/{keep_out:?} {q:?}"
+                );
+            }
+            let clipped_at_hole = plan.cells.iter().any(|c| c.clipped && near_hole(c));
+            assert_eq!(
+                clipped_at_hole,
+                keep_out == ClipMode::Free,
+                "{clip:?}/{keep_out:?}"
+            );
+            let clipped_at_edge = plan.cells.iter().any(|c| c.clipped && !near_hole(c));
+            assert_eq!(
+                clipped_at_edge,
+                clip == ClipMode::Free,
+                "{clip:?}/{keep_out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn free_clipping_of_a_field_thinner_than_the_margins_has_no_cells() {
+        let plan = plan_cells(&rect(100.0, 3.5), &free(CellShape::Square, ClipMode::Free)).unwrap();
         assert_eq!(plan.count(), 0);
     }
 

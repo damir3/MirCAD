@@ -1,6 +1,6 @@
 import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CellGridSettings, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
-import { cellGridSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
+import type { CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
@@ -311,7 +311,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = feature.kind === 'step_import'
+			const createsBody = feature.kind === 'step_import' || cellGridCreatesBody(feature)
 				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.operation === 'new')
@@ -623,6 +623,8 @@ export class FeatureChain {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
+		} else if (feature.kind === 'cell_grid') {
+			if (cellGridCreatesBody(feature)) this.bodies.add(feature.id);
 		} else if (feature.kind === 'step_import' || ('operation' in feature && feature.operation === 'new')) {
 			this.bodies.add(feature.id);
 		}
@@ -773,6 +775,11 @@ export function featurePointInputs(project: Pick<Project, 'construction'>, featu
 	return pointReferenceInputs(project.construction, featurePointReferences(feature));
 }
 
+/** Raised cells that stand on no body make a body of their own, under the feature's id. */
+export function cellGridCreatesBody(feature: Feature | ModelStep): boolean {
+	return feature.kind === 'cell_grid' && feature.mode === 'raised' && !feature.targets.length;
+}
+
 export function bodyIdsBefore(project: Project, end: number, splitBodiesByFeature: ReadonlyMap<number, number[]>): number[] {
 	const chain = new FeatureChain();
 	for (const feature of project.features.slice(0, end)) {
@@ -827,17 +834,22 @@ function optionalName(value: unknown): string | undefined {
 }
 
 function readCellGridSettings(feature: Record<string, unknown>): CellGridSettings {
-	const { mode, shape, clip, direction, throughAll } = feature;
-	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth'] as const;
-	const [cellSize, web, margin, angle, depth] = numbers.map(key => feature[key]);
-	if (mode !== 'cut' || clip !== 'whole'
-		|| (shape !== 'hexagon' && shape !== 'square' && shape !== 'circle')
+	// Projects saved before triangles, polygons, rounded corners, Free clipping and raised
+	// cells lack those fields: they read as the defaults.
+	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll } = feature;
+	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth', 'sides', 'cornerRadius'] as const;
+	const [cellSize, web, margin, angle, depth, sides = defaultCellGridSettings.sides, cornerRadius = 0] = numbers.map(key => feature[key]);
+	if ((mode !== 'cut' && mode !== 'raised')
+		|| (clip !== 'whole' && clip !== 'free')
+		|| (keepOutClip !== 'same' && keepOutClip !== 'whole' && keepOutClip !== 'free')
+		|| !cellGridShapes.includes(shape as CellGridShape)
 		|| (direction !== 'along' && direction !== 'reverse' && direction !== 'symmetric')
 		|| typeof throughAll !== 'boolean'
-		|| ![cellSize, web, margin, angle, depth].every(value => typeof value === 'number' && Number.isFinite(value))) {
+		|| ![cellSize, web, margin, angle, depth, sides, cornerRadius].every(value => typeof value === 'number' && Number.isFinite(value))) {
 		throw new Error('Invalid Cell Grid settings.');
 	}
-	const settings: CellGridSettings = { mode, shape, clip, direction, throughAll,
+	const settings: CellGridSettings = { mode, shape: shape as CellGridShape, clip, keepOutClip, direction, throughAll,
+		sides: sides as number, cornerRadius: cornerRadius as number,
 		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number };
 	const error = cellGridSettingsError(settings);
 	if (error) throw new Error(error);
@@ -1869,7 +1881,9 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			const targets = rawTargets.map(body);
 			if (new Set(targets).size !== targets.length) throw new Error('A body can only be selected once.');
 			const settings = readCellGridSettings(feature);
+			if (settings.mode === 'raised' && targets.length > 1) throw new Error('Raised cells stand on one body.');
 			priorFeatures.add(featureId);
+			if (settings.mode === 'raised' && !targets.length) priorBodies.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, targets, ...settings, suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');

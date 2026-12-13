@@ -749,10 +749,10 @@ export async function prepareModelSteps(
 				incomplete = message;
 				break;
 			}
-			const { id, targets, mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction } = feature;
+			const { id, targets, mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction } = feature;
 			steps.push({
 				kind: 'cell_grid', id, support: anchorSupport, ...(anchorPlane ? { plane: anchorPlane } : {}), profiles, targets,
-				mode, shape, cellSize, web, margin, angle, clip, throughAll, depth, direction,
+				mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction,
 			});
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;

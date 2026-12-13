@@ -1,4 +1,4 @@
-import { cellGridSettingsError } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
@@ -94,6 +94,8 @@ function featureInputs(feature: Feature): NumericInput[] {
 		}
 		case 'draft': return [scalar('draft-angle', feature, 'angle')];
 		case 'cell_grid': return [
+			...(feature.shape === 'polygon' ? [scalar('cell-grid-sides', feature, 'sides', 3)] : []),
+			...(cellGridHasCorners(feature.shape) ? [scalar('cell-grid-corner', feature, 'cornerRadius', 0)] : []),
 			scalar('cell-grid-size', feature, 'cellSize'),
 			scalar('cell-grid-web', feature, 'web'),
 			scalar('cell-grid-margin', feature, 'margin', 0),

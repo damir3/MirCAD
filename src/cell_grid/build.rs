@@ -244,6 +244,9 @@ mod tests {
             angle,
             anchor: None,
             clip: ClipMode::Whole,
+            sides: 8,
+            corner_radius: 0.0,
+            keep_out_clip: ClipMode::Whole,
         };
         plan_cells(&rect(w, h), &params)
             .unwrap()
