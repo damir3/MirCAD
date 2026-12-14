@@ -18,6 +18,7 @@ import fillet from './assets/icons/fillet.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
 import cellGrid from './assets/icons/cell-grid.svg?raw';
 import thread from './assets/icons/thread.svg?raw';
+import shuffle from './assets/icons/shuffle.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
@@ -108,6 +109,7 @@ export const mircadIcons = {
 	open,
 	undo,
 	redo,
+	shuffle,
 	pause,
 	resume,
 	edit,

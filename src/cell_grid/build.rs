@@ -247,6 +247,8 @@ mod tests {
             sides: 8,
             corner_radius: 0.0,
             keep_out_clip: ClipMode::Whole,
+            seed: 0,
+            irregularity: 0.7,
         };
         plan_cells(&rect(w, h), &params)
             .unwrap()

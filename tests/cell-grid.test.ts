@@ -12,7 +12,7 @@ import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
 import { cellGridSummary } from '../frontend/src/cellGridController';
 import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
-import { cellGridSettingsError, defaultCellGridSettings, type CellGridPreview, type ModelStep } from '../frontend/src/modelProtocol';
+import { cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed, type CellGridPreview, type ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { exportStl } from '../frontend/src/printExport';
 import { bodyIdsBefore, cellGridCreatesBody, emptyProject, planDeletion, readProject, type CellGridFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
@@ -205,6 +205,44 @@ test('Cell Grid cuts triangles, rounded polygons and freely clipped cells', asyn
 		assert.ok(Math.abs(volumes.get(1)! - expected) < slack, `${JSON.stringify(extra)}: ${volumes.get(1)} vs ${expected}`);
 		console.log(`cell grid ${JSON.stringify(extra)}: ${preview.count} cells, wasm rebuild ${elapsed.toFixed(0)} ms`);
 	}
+});
+
+test('Cell Grid Voronoi cells match the native build and repeat with their seed', async () => {
+	await ensureKernels();
+	const settings = { ...defaultCellGridSettings, shape: 'voronoi' as const };
+	assert.equal(cellGridSettingsError(settings), undefined);
+	assert.match(cellGridSettingsError({ ...settings, irregularity: 1.2 }) ?? '', /Irregularity/);
+	assert.match(cellGridSettingsError({ ...settings, seed: 1.5 }) ?? '', /Seed/);
+	assert.match(cellGridSettingsError({ ...settings, seed: -1 }) ?? '', /Seed/);
+	assert.match(cellGridSettingsError({ ...settings, cornerRadius: 2.25 }) ?? '', /under 2\.25 mm/);
+	assert.equal(cellGridSettingsError({ ...settings, cornerRadius: 2.2 }), undefined);
+	assert.deepEqual(featureInputIds(gridFeature({ shape: 'voronoi' })).slice(0, 3), ['cell-grid-seed', 'cell-grid-irregularity', 'cell-grid-corner']);
+	const seed = randomCellGridSeed();
+	assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff);
+
+	const preview = async (extra: Partial<CellGridFeature>) => {
+		const { steps } = await plan(plateProject(gridFeature({ shape: 'voronoi', ...extra })));
+		const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+		try { return JSON.parse(base.preview_cell_grid(JSON.stringify(steps[1]))) as CellGridPreview; } finally { base.free(); }
+	};
+	// The same layout the native planner gives the plate (src/timeline.rs, cell_grid_cuts_and_raises_voronoi_cells).
+	const defaults = await preview({});
+	assert.equal(defaults.count, 149);
+	assert.ok(Math.abs(defaults.openArea - 2503.203445366) < 1e-6, `${defaults.openArea}`);
+	assert.deepEqual((await preview({})).outlines, defaults.outlines);
+	assert.notDeepEqual((await preview({ seed: 1 })).outlines, defaults.outlines);
+
+	// Projects saved before Voronoi read the new settings as their defaults.
+	const project = plateProject(gridFeature({ shape: 'voronoi', seed: 42, irregularity: 0.3 }));
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(project)).features[1])), project.features[1]);
+	const old = JSON.parse(JSON.stringify(plateProject(gridFeature())));
+	for (const key of ['seed', 'irregularity']) delete old.features[1][key];
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(old)).features[1])), gridFeature());
+
+	const { volumes, elapsed } = await buildVolumes(plateProject(gridFeature({ shape: 'voronoi' })));
+	const expected = 100 * 60 * 3 - defaults.openArea * 3;
+	assert.ok(Math.abs(volumes.get(1)! - expected) < 0.5, `${volumes.get(1)} vs ${expected}`);
+	console.log(`cell grid voronoi: ${defaults.count} cells, wasm rebuild ${elapsed.toFixed(0)} ms`);
 });
 
 test('Cell Grid raises cells onto the plate they stand on', async () => {

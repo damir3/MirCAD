@@ -95,6 +95,7 @@ function featureInputs(feature: Feature): NumericInput[] {
 		case 'draft': return [scalar('draft-angle', feature, 'angle')];
 		case 'cell_grid': return [
 			...(feature.shape === 'polygon' ? [scalar('cell-grid-sides', feature, 'sides', 3)] : []),
+			...(feature.shape === 'voronoi' ? [scalar('cell-grid-seed', feature, 'seed', 0), scalar('cell-grid-irregularity', feature, 'irregularity', 0, 1)] : []),
 			...(cellGridHasCorners(feature.shape) ? [scalar('cell-grid-corner', feature, 'cornerRadius', 0)] : []),
 			scalar('cell-grid-size', feature, 'cellSize'),
 			scalar('cell-grid-web', feature, 'web'),

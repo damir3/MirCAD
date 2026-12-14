@@ -69,6 +69,10 @@ fn eight() -> u32 {
     8
 }
 
+fn irregular() -> f64 {
+    0.7
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellGridStep {
@@ -91,6 +95,12 @@ pub struct CellGridStep {
     /// Fillet radius at the corners of polygonal cells.
     #[serde(default)]
     pub corner_radius: f64,
+    /// Voronoi cells: which random layout.
+    #[serde(default)]
+    pub seed: u32,
+    /// Voronoi cells: how far sites stray from the regular grid, 0…1.
+    #[serde(default = "irregular")]
+    pub irregularity: f64,
     pub cell_size: f64,
     pub web: f64,
     #[serde(default)]
@@ -171,6 +181,8 @@ impl CellGridStep {
             sides: self.sides,
             corner_radius: self.corner_radius,
             keep_out_clip,
+            seed: self.seed,
+            irregularity: self.irregularity,
             cell_size: self.cell_size,
             web: self.web,
             margin: self.margin,

@@ -837,19 +837,20 @@ function readCellGridSettings(feature: Record<string, unknown>): CellGridSetting
 	// Projects saved before triangles, polygons, rounded corners, Free clipping and raised
 	// cells lack those fields: they read as the defaults.
 	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll } = feature;
-	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth', 'sides', 'cornerRadius'] as const;
-	const [cellSize, web, margin, angle, depth, sides = defaultCellGridSettings.sides, cornerRadius = 0] = numbers.map(key => feature[key]);
+	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth', 'sides', 'cornerRadius', 'seed', 'irregularity'] as const;
+	const [cellSize, web, margin, angle, depth, sides = defaultCellGridSettings.sides, cornerRadius = 0,
+		seed = defaultCellGridSettings.seed, irregularity = defaultCellGridSettings.irregularity] = numbers.map(key => feature[key]);
 	if ((mode !== 'cut' && mode !== 'raised')
 		|| (clip !== 'whole' && clip !== 'free')
 		|| (keepOutClip !== 'same' && keepOutClip !== 'whole' && keepOutClip !== 'free')
 		|| !cellGridShapes.includes(shape as CellGridShape)
 		|| (direction !== 'along' && direction !== 'reverse' && direction !== 'symmetric')
 		|| typeof throughAll !== 'boolean'
-		|| ![cellSize, web, margin, angle, depth, sides, cornerRadius].every(value => typeof value === 'number' && Number.isFinite(value))) {
+		|| ![cellSize, web, margin, angle, depth, sides, cornerRadius, seed, irregularity].every(value => typeof value === 'number' && Number.isFinite(value))) {
 		throw new Error('Invalid Cell Grid settings.');
 	}
 	const settings: CellGridSettings = { mode, shape: shape as CellGridShape, clip, keepOutClip, direction, throughAll,
-		sides: sides as number, cornerRadius: cornerRadius as number,
+		sides: sides as number, cornerRadius: cornerRadius as number, seed: seed as number, irregularity: irregularity as number,
 		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number };
 	const error = cellGridSettingsError(settings);
 	if (error) throw new Error(error);

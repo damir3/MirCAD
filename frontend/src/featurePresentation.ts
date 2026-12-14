@@ -130,6 +130,7 @@ export function describeFeature(
 		icon = 'cellGrid';
 		const shape = feature.shape === 'polygon'
 			? `${context.number.format(feature.sides)}-gon`
+			: feature.shape === 'voronoi' ? `Voronoi #${feature.seed}`
 			: feature.shape[0].toUpperCase() + feature.shape.slice(1);
 		detail = `${feature.mode === 'raised' ? 'Raised ' : ''}${shape} ${context.number.format(feature.cellSize)} mm · Web ${context.number.format(feature.web)} mm`;
 	} else if (feature.kind === 'pull') {

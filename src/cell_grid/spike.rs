@@ -94,6 +94,8 @@ pub fn run(scale: f64) -> Result<SpikeTimes, String> {
         sides: 8,
         corner_radius: 0.0,
         keep_out_clip: ClipMode::Whole,
+        seed: 0,
+        irregularity: 0.7,
     };
     let mut times = SpikeTimes::default();
 
@@ -202,6 +204,8 @@ pub fn variants(scale: f64, which: &[&str]) -> Result<Vec<(String, f64)>, String
         sides: 8,
         corner_radius: 0.0,
         keep_out_clip: ClipMode::Whole,
+        seed: 0,
+        irregularity: 0.7,
     };
     let plan = plan_cells(&field, &params)?;
     let n = plan.cells.len();
@@ -421,6 +425,8 @@ pub fn run_batched(
         sides: 8,
         corner_radius: 0.0,
         keep_out_clip: ClipMode::Whole,
+        seed: 0,
+        irregularity: 0.7,
     };
     let mut times = BatchTimes::default();
     let t = Instant::now();

@@ -1,11 +1,14 @@
 //! Which cells of a lattice fit a field: the pure planning step, before any solid is built.
 
+use std::collections::BTreeSet;
+
 use solidcore_ops::prism::{LoopPlacement, loop_placement, region_area, segment_point};
 use solidcore_record::{Loop2, Region2, Seg2, Vec2};
 
 use super::clip::{self, clip, inset, worth_keeping};
 use super::lattice::{CellShape, Lattice};
 use super::shapes::CellSpec;
+use super::voronoi::{self, Voronoi};
 
 /// The most cells one grid may have.
 pub const MAX_CELLS: usize = 5000;
@@ -53,9 +56,25 @@ pub struct CellGridParams {
     pub clip: ClipMode,
     /// At the keep-outs.
     pub keep_out_clip: ClipMode,
+    /// Voronoi cells: which random layout.
+    pub seed: u32,
+    /// Voronoi cells: how far sites stray from the regular grid, 0…1.
+    pub irregularity: f64,
 }
 
 impl CellGridParams {
+    /// Voronoi cells on `lattice`, for a Voronoi grid.
+    pub fn voronoi(&self, lattice: Lattice) -> Option<Voronoi> {
+        (self.shape == CellShape::Voronoi).then_some(Voronoi {
+            lattice,
+            pitch: self.cell_size,
+            seed: self.seed,
+            irregularity: self.irregularity,
+            web: self.web,
+            corner_radius: self.corner_radius,
+        })
+    }
+
     pub fn spec(&self) -> CellSpec {
         CellSpec {
             shape: self.shape,
@@ -86,6 +105,8 @@ pub struct CellPlan {
     pub open_area: f64,
     /// The field's area (its keep-outs taken out), mm².
     pub field_area: f64,
+    /// Voronoi nodes whose sites left the grid, their cells cut down to slivers.
+    pub removed: Vec<(i64, i64)>,
 }
 
 impl CellPlan {
@@ -118,6 +139,25 @@ impl Bounds {
         // Sampling an arc can miss its extreme by r·(1 − cos(π/SAMPLES·sweep/2π)): pad well past it.
         let pad = 1e-2 * (b.max.x - b.min.x).max(b.max.y - b.min.y);
         b.grow(pad)
+    }
+
+    /// The box of a convex loop of lines and arcs no sharper than a half turn: its ends'
+    /// box, grown by each arc's radius (arcs bulge no farther).
+    fn of_polygon(lp: &Loop2) -> Bounds {
+        let mut b = Bounds {
+            min: Vec2::new(f64::MAX, f64::MAX),
+            max: Vec2::new(f64::MIN, f64::MIN),
+        };
+        for seg in &lp.segs {
+            let (p, pad) = match *seg {
+                Seg2::Line { a, .. } => (a, 0.0),
+                Seg2::Arc { center, radius, .. } => (center, radius),
+                _ => (segment_point(seg, 0.0), 0.0),
+            };
+            b.min = Vec2::new(b.min.x.min(p.x - pad), b.min.y.min(p.y - pad));
+            b.max = Vec2::new(b.max.x.max(p.x + pad), b.max.y.max(p.y + pad));
+        }
+        b
     }
 
     fn around(centre: Vec2, r: f64) -> Bounds {
@@ -337,27 +377,41 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     let origin = params.anchor.unwrap_or_else(|| field_centroid(field));
     let lattice = spec.lattice(params.web, params.angle, origin);
     let motif = spec.motif(&lattice);
+    let voronoi = params.voronoi(lattice);
+    if let Some(v) = &voronoi {
+        v.check()?;
+    }
     let clearance = params.margin.max(MIN_CLEARANCE);
-    let r = spec.circumradius();
+    // How far a cell reaches from its centre at least (in every direction: its inscribed
+    // circle) and at most. A Voronoi cell may be tiny, and stray `REACH` pitches; twice that
+    // when neighbours left the grid for it (see below).
+    let (r_least, r) = match &voronoi {
+        Some(_) => (0.0, 2.0 * voronoi::REACH * params.cell_size),
+        None => (spec.inradius(), spec.circumradius()),
+    };
     let outer_free = params.clip == ClipMode::Free;
     let holes_free = params.keep_out_clip == ClipMode::Free && !field.holes.is_empty();
     let outer = Bounds::of(&field.outer);
     // Nodes a cell can have: whole, inside the field's box shrunk by the cell and the margin;
     // clipped, anywhere its cell meets the box. The motif's offsets widen it by one pitch.
-    let reach_out = motif
-        .iter()
-        .map(|(o, _)| o.x.hypot(o.y))
-        .fold(0.0, f64::max);
+    let reach_out = match &voronoi {
+        Some(v) => v.shake(),
+        None => motif
+            .iter()
+            .map(|(o, _)| o.x.hypot(o.y))
+            .fold(0.0, f64::max),
+    };
     let inner = if outer_free {
         outer.grow(r)
     } else {
-        outer.grow(-(r + params.margin))
+        outer.grow(-(r_least + params.margin))
     };
     let empty = CellPlan {
         lattice,
         cells: Vec::new(),
         open_area: 0.0,
         field_area,
+        removed: Vec::new(),
     };
     if inner.min.x > inner.max.x || inner.min.y > inner.max.y {
         return Ok(empty);
@@ -388,20 +442,57 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     }
     let whole_area = spec.area();
 
-    let mut cells = Vec::new();
-    let mut open_area = 0.0;
-    for (index, node) in lattice.nodes_in(nodes.min, nodes.max) {
+    // Near a node of `removed` (or any, `None`): within the rings of sites that shape its cell.
+    let near = |index: (i64, i64), removed: &BTreeSet<(i64, i64)>| {
+        removed.iter().any(|&(i, j)| {
+            let (di, dj) = (index.0 - i, index.1 - j);
+            (di.abs() + dj.abs() + (di + dj).abs()) / 2 <= voronoi::RINGS
+        })
+    };
+    // Sites whose cells reach the field with every neighbour in place.
+    let usual = match &voronoi {
+        Some(_) if outer_free => outer.grow(voronoi::REACH * params.cell_size),
+        _ => inner,
+    };
+    // The cells of one node, with the Voronoi sites of `removed` taken out of the grid; and
+    // whether the outline cut its cell down to pieces all too narrow to keep.
+    let lay_out = |index: (i64, i64),
+                   node: Vec2,
+                   removed: &BTreeSet<(i64, i64)>|
+     -> Result<(Vec<(f64, Cell)>, bool), String> {
+        let mut cells = Vec::new();
+        let mut sliver = false;
         for (part, &(offset, flipped)) in motif.iter().enumerate() {
-            let centre = Vec2::new(node.x + offset.x, node.y + offset.y);
-            if centre.x < inner.min.x
-                || centre.x > inner.max.x
-                || centre.y < inner.min.y
-                || centre.y > inner.max.y
+            let centre = match &voronoi {
+                Some(v) => v.site(index.0, index.1),
+                None => Vec2::new(node.x + offset.x, node.y + offset.y),
+            };
+            let box_ = if near(index, removed) { inner } else { usual };
+            if centre.x < box_.min.x
+                || centre.x > box_.max.x
+                || centre.y < box_.min.y
+                || centre.y > box_.max.y
             {
                 continue;
             }
-            let reach = Bounds::around(centre, r);
-            let region = spec.region(params.angle, centre, flipped);
+            let (region, whole_area, reach) = match &voronoi {
+                Some(v) => {
+                    let Some((region, area)) = v.cell_without(index.0, index.1, removed) else {
+                        continue;
+                    };
+                    // Cells narrower than the web are slivers, as when clipping.
+                    if !worth_keeping(area, clip::perimeter(&region), params.web) {
+                        continue;
+                    }
+                    let reach = Bounds::of_polygon(&region.outer);
+                    (region, area, reach)
+                }
+                None => (
+                    spec.region(params.angle, centre, flipped),
+                    whole_area,
+                    Bounds::around(centre, r),
+                ),
+            };
             let whole_outer = if outer_free { None } else { Some(&field.outer) };
             let whole_holes: &[(&Loop2, Bounds)] = if holes_free { &[] } else { &keep_outs };
             if !fits(&region.outer, &reach, whole_outer, whole_holes, clearance)? {
@@ -417,12 +508,13 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                             None => clip(&region, &regions)?,
                         };
                         let mut kept = Vec::new();
-                        for piece in pieces {
-                            let area = clip::area(&piece)?;
-                            if worth_keeping(area, clip::perimeter(&piece), params.web) {
-                                kept.push((piece, area, true));
+                        for piece in &pieces {
+                            let area = clip::area(piece)?;
+                            if worth_keeping(area, clip::perimeter(piece), params.web) {
+                                kept.push((piece.clone(), area, true));
                             }
                         }
+                        sliver |= kept.is_empty() && !pieces.is_empty();
                         kept
                     }
                 }
@@ -430,28 +522,70 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                 vec![(region, whole_area, false)]
             };
             for (region, area, clipped) in pieces {
-                if cells.len() == MAX_CELLS {
-                    return Err(format!(
-                        "The cell grid would need over {MAX_CELLS} cells: make the cells larger \
-                         or the field smaller"
-                    ));
-                }
-                open_area += area;
-                cells.push(Cell {
-                    index,
-                    part,
-                    centre,
-                    region,
-                    clipped,
-                });
+                cells.push((
+                    area,
+                    Cell {
+                        index,
+                        part,
+                        centre,
+                        region,
+                        clipped,
+                    },
+                ));
+            }
+        }
+        Ok((cells, sliver))
+    };
+
+    let nodes: Vec<((i64, i64), Vec2)> = lattice.nodes_in(nodes.min, nodes.max).collect();
+    let none = BTreeSet::new();
+    let mut laid = nodes
+        .iter()
+        .map(|&(index, node)| lay_out(index, node, &none))
+        .collect::<Result<Vec<_>, _>>()?;
+    // A Voronoi cell the outline cuts down to a sliver is not dropped, which would leave a solid
+    // patch wider than the web: its site leaves the grid, and its neighbours grow over the room,
+    // still a web apart. Their new pieces may be slivers in turn, so repeat until none are; only
+    // the cells of the leaving sites' neighbours change.
+    let mut removed = BTreeSet::new();
+    while let Some(v) = voronoi.as_ref().filter(|_| removed.len() <= MAX_CELLS) {
+        let leaving: BTreeSet<(i64, i64)> = nodes
+            .iter()
+            .zip(&laid)
+            .filter(|(_, (_, sliver))| *sliver)
+            .map(|(&(index, _), _)| index)
+            .collect();
+        if leaving.is_empty() {
+            break;
+        }
+        let changing: BTreeSet<(i64, i64)> = leaving
+            .iter()
+            .flat_map(|&(i, j)| v.neighbours_without(i, j, &removed))
+            .collect();
+        removed.extend(leaving.iter().copied());
+        for (&(index, node), slot) in nodes.iter().zip(laid.iter_mut()) {
+            if removed.contains(&index) {
+                *slot = (Vec::new(), false);
+            } else if changing.contains(&index) {
+                *slot = lay_out(index, node, &removed)?;
             }
         }
     }
+    let cells: Vec<(f64, Cell)> = laid.into_iter().flat_map(|(cells, _)| cells).collect();
+    if cells.len() > MAX_CELLS {
+        return Err(format!(
+            "The cell grid would need over {MAX_CELLS} cells: make the cells larger or the field \
+             smaller"
+        ));
+    }
+    let open_area = cells.iter().map(|(area, _)| area).sum();
+    let cells = cells.into_iter().map(|(_, cell)| cell).collect();
     Ok(CellPlan {
         lattice,
         cells,
         open_area,
         field_area,
+        removed: removed.into_iter().collect(),
     })
 }
 
@@ -564,6 +698,8 @@ mod tests {
             sides: 8,
             corner_radius: 0.0,
             keep_out_clip: ClipMode::Whole,
+            seed: 0,
+            irregularity: 0.7,
         }
     }
 
@@ -1209,6 +1345,303 @@ mod tests {
     fn free_clipping_of_a_field_thinner_than_the_margins_has_no_cells() {
         let plan = plan_cells(&rect(100.0, 3.5), &free(CellShape::Square, ClipMode::Free)).unwrap();
         assert_eq!(plan.count(), 0);
+    }
+
+    fn voronoi(seed: u32, irregularity: f64) -> CellGridParams {
+        CellGridParams {
+            seed,
+            irregularity,
+            ..params(CellShape::Voronoi, 0.2)
+        }
+    }
+
+    /// The corners of a cell of straight sides.
+    fn corners_of(region: &Region2) -> Vec<Vec2> {
+        region
+            .outer
+            .segs
+            .iter()
+            .map(|seg| segment_point(seg, 0.0))
+            .collect()
+    }
+
+    /// The least distance between two convex polygons that do not overlap: a corner of one to
+    /// a side of the other.
+    fn polygon_gap(p: &[Vec2], q: &[Vec2]) -> f64 {
+        let to_side = |c: Vec2, a: Vec2, b: Vec2| {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let t = (((c.x - a.x) * dx + (c.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (c.x - a.x - t * dx).hypot(c.y - a.y - t * dy)
+        };
+        let one_way = |p: &[Vec2], q: &[Vec2]| {
+            p.iter()
+                .flat_map(|&c| (0..q.len()).map(move |k| to_side(c, q[k], q[(k + 1) % q.len()])))
+                .fold(f64::MAX, f64::min)
+        };
+        one_way(p, q).min(one_way(q, p))
+    }
+
+    #[test]
+    fn voronoi_cells_repeat_with_their_seed() {
+        let field = rect(100.0, 60.0);
+        let a = plan_cells(&field, &voronoi(4, 0.7)).unwrap();
+        let b = plan_cells(&field, &voronoi(4, 0.7)).unwrap();
+        let c = plan_cells(&field, &voronoi(5, 0.7)).unwrap();
+        assert!(a.count() > 60);
+        assert_eq!(a, b);
+        assert_ne!(
+            a.cells.iter().map(|c| c.centre).collect::<Vec<_>>(),
+            c.cells.iter().map(|c| c.centre).collect::<Vec<_>>()
+        );
+        // A cell does not change when the field grows elsewhere.
+        let wider = plan_cells(
+            &rect(130.0, 60.0),
+            &CellGridParams {
+                anchor: Some(a.lattice.origin),
+                ..voronoi(4, 0.7)
+            },
+        )
+        .unwrap();
+        for cell in a.cells.iter().filter(|c| c.centre.x < 80.0) {
+            assert!(
+                wider.cells.iter().any(|w| w.region == cell.region),
+                "{:?}",
+                cell.index
+            );
+        }
+    }
+
+    #[test]
+    fn regular_voronoi_cells_are_the_hexagon_grid() {
+        // Sites a cell size apart, narrowed by the web: hexagons of cell size − web across
+        // flats on the lattice of the Hexagon shape of that size.
+        let field = rect(100.0, 60.0);
+        let v = plan_cells(&field, &voronoi(9, 0.0)).unwrap();
+        let h = plan_cells(
+            &field,
+            &CellGridParams {
+                cell_size: S - WEB,
+                ..params(CellShape::Hexagon, 0.2)
+            },
+        )
+        .unwrap();
+        assert_eq!(v.count(), h.count());
+        assert!((v.open_area - h.open_area).abs() < 1e-6);
+        for (a, b) in v.cells.iter().zip(&h.cells) {
+            assert!(
+                (a.centre.x - b.centre.x).abs() < 1e-9 && (a.centre.y - b.centre.y).abs() < 1e-9
+            );
+        }
+    }
+
+    /// Every point of the open area `[x0, x1] × [y0, y1]` (the field less its margin) lies in a
+    /// web, or in the Voronoi region of a site whose cell was cut: nothing else stays solid.
+    fn assert_voronoi_covers(plan: &CellPlan, params: &CellGridParams, open: [f64; 4]) {
+        let [x0, y0, x1, y1] = open;
+        let v = params.voronoi(plan.lattice).unwrap();
+        let p = params.cell_size;
+        let removed: BTreeSet<_> = plan.removed.iter().copied().collect();
+        let kept: BTreeSet<_> = plan.cells.iter().map(|c| c.index).collect();
+        let sites: Vec<((i64, i64), Vec2)> = plan
+            .lattice
+            .nodes_in(
+                Vec2::new(x0 - 3.0 * p, y0 - 3.0 * p),
+                Vec2::new(x1 + 3.0 * p, y1 + 3.0 * p),
+            )
+            .filter(|(index, _)| !removed.contains(index))
+            .map(|(index, _)| (index, v.site(index.0, index.1)))
+            .collect();
+        let d2 = |a: Vec2, b: Vec2| (a.x - b.x).powi(2) + (a.y - b.y).powi(2);
+        let steps = 120;
+        for a in 0..=steps {
+            for b in 0..=steps {
+                let x = Vec2::new(
+                    x0 + (x1 - x0) * a as f64 / steps as f64,
+                    y0 + (y1 - y0) * b as f64 / steps as f64,
+                );
+                let &(index, site) = sites
+                    .iter()
+                    .min_by(|l, r| d2(x, l.1).total_cmp(&d2(x, r.1)))
+                    .unwrap();
+                if kept.contains(&index) {
+                    continue;
+                }
+                // How far x lies inside the site's region, from its nearest bisector.
+                let depth = sites
+                    .iter()
+                    .filter(|(other, _)| *other != index)
+                    .map(|&(_, o)| (d2(x, o) - d2(x, site)) / (2.0 * d2(o, site).sqrt()))
+                    .fold(f64::MAX, f64::min);
+                assert!(
+                    depth <= params.web / 2.0 + 1e-9,
+                    "({:.3}, {:.3}) stays solid, {depth:.3} deep in the region of {index:?}",
+                    x.x,
+                    x.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn voronoi_cells_leave_no_solid_patches_at_the_outline() {
+        // A 10 mm square, centred, with 3 mm cells: the outline cut three cells down to slivers,
+        // and dropping them left solid patches. Their sites now leave the grid instead.
+        let square = |w: f64, h: f64| Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(-w / 2.0, -h / 2.0),
+                Vec2::new(w / 2.0, -h / 2.0),
+                Vec2::new(w / 2.0, h / 2.0),
+                Vec2::new(-w / 2.0, h / 2.0),
+            ]),
+            holes: Vec::new(),
+        };
+        let case = |cell_size: f64, seed: u32, irregularity: f64| CellGridParams {
+            shape: CellShape::Voronoi,
+            cell_size,
+            web: 0.5,
+            margin: 0.5,
+            clip: ClipMode::Free,
+            keep_out_clip: ClipMode::Free,
+            seed,
+            irregularity,
+            ..params(CellShape::Voronoi, 0.0)
+        };
+        let reported = plan_cells(&square(10.0, 10.0), &case(3.0, 0, 0.7)).unwrap();
+        assert!(!reported.removed.is_empty());
+        let mut removals = 0;
+        for (w, h, cell_size) in [
+            (10.0, 10.0, 3.0),
+            (10.0, 10.0, 5.0),
+            (6.0, 4.0, 3.0),
+            (40.0, 25.0, 4.0),
+        ] {
+            for (seed, irregularity) in [(0, 0.7), (1, 0.7), (2, 1.0), (3, 0.3), (4, 0.0)] {
+                let params = case(cell_size, seed, irregularity);
+                let plan = plan_cells(&square(w, h), &params).unwrap();
+                removals += plan.removed.len();
+                let open = [-w / 2.0 + 0.5, -h / 2.0 + 0.5, w / 2.0 - 0.5, h / 2.0 - 0.5];
+                assert_voronoi_covers(&plan, &params, open);
+                // Laid out again only near the sites that left, the cells are those of the
+                // final grid.
+                let v = params.voronoi(plan.lattice).unwrap();
+                let removed: BTreeSet<_> = plan.removed.iter().copied().collect();
+                for c in plan.cells.iter().filter(|c| !c.clipped) {
+                    let (fresh, _) = v.cell_without(c.index.0, c.index.1, &removed).unwrap();
+                    let (a, b) = (corners_of(&c.region), corners_of(&fresh));
+                    assert_eq!(a.len(), b.len(), "{:?}", c.index);
+                    for p in &a {
+                        let gap = b
+                            .iter()
+                            .map(|q| (p.x - q.x).hypot(p.y - q.y))
+                            .fold(f64::MAX, f64::min);
+                        assert!(gap < 1e-9, "{:?}: {gap}", c.index);
+                    }
+                }
+                // The webs stay a web wide, and every piece is wider than the web.
+                let polys: Vec<Vec<Vec2>> =
+                    plan.cells.iter().map(|c| corners_of(&c.region)).collect();
+                for i in 0..polys.len() {
+                    for j in i + 1..polys.len() {
+                        assert!(polygon_gap(&polys[i], &polys[j]) >= 0.5 - 1e-9);
+                    }
+                }
+                for c in &plan.cells {
+                    for q in &corners_of(&c.region) {
+                        assert!(
+                            q.x.abs() <= w / 2.0 - 0.5 + 1e-9 && q.y.abs() <= h / 2.0 - 0.5 + 1e-9
+                        );
+                    }
+                    let area = clip::area(&c.region).unwrap();
+                    assert!(worth_keeping(area, clip::perimeter(&c.region), 0.5));
+                }
+                let sum: f64 = plan
+                    .cells
+                    .iter()
+                    .map(|c| clip::area(&c.region).unwrap())
+                    .sum();
+                assert!((sum - plan.open_area).abs() < 1e-6);
+            }
+        }
+        assert!(removals > 5, "{removals}");
+    }
+
+    #[test]
+    fn voronoi_webs_are_never_thinner_than_the_web() {
+        let field = rect(60.0, 40.0);
+        for (seed, irregularity) in [(0, 0.7), (1, 1.0), (2, 0.4)] {
+            let plan = plan_cells(&field, &voronoi(seed, irregularity)).unwrap();
+            let polys: Vec<Vec<Vec2>> = plan.cells.iter().map(|c| corners_of(&c.region)).collect();
+            let mut least = f64::MAX;
+            for i in 0..polys.len() {
+                for j in i + 1..polys.len() {
+                    least = least.min(polygon_gap(&polys[i], &polys[j]));
+                }
+            }
+            assert!(least >= WEB - 1e-9, "{seed}: {least}");
+            assert!(
+                least < WEB + 1e-6,
+                "neighbours touch the web exactly: {least}"
+            );
+            // Every cell fits, and is wider than the web.
+            for c in &plan.cells {
+                for q in corners_of(&c.region) {
+                    assert!(in_rect(q, 60.0, 40.0, MARGIN - 1e-9));
+                }
+                let area = clip::area(&c.region).unwrap();
+                assert!(worth_keeping(area, clip::perimeter(&c.region), WEB));
+            }
+            let sum: f64 = plan
+                .cells
+                .iter()
+                .map(|c| clip::area(&c.region).unwrap())
+                .sum();
+            assert!((sum - plan.open_area).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn voronoi_cells_clip_free_and_round_their_corners() {
+        let mut field = rect(100.0, 60.0);
+        field.holes.push(hole(Vec2::new(40.0, 30.0), 10.0));
+        for corner_radius in [0.0, 1.0] {
+            let p = CellGridParams {
+                clip: ClipMode::Free,
+                keep_out_clip: ClipMode::Free,
+                corner_radius,
+                ..voronoi(3, 0.7)
+            };
+            let plan = plan_cells(&field, &p).unwrap();
+            let whole = plan_cells(
+                &field,
+                &CellGridParams {
+                    corner_radius,
+                    ..voronoi(3, 0.7)
+                },
+            )
+            .unwrap();
+            assert!(plan.count() > whole.count());
+            assert!(plan.cells.iter().any(|c| c.clipped));
+            let mut sum = 0.0;
+            for c in &plan.cells {
+                let area = clip::area(&c.region).unwrap();
+                sum += area;
+                assert!(worth_keeping(area, clip::perimeter(&c.region), WEB));
+            }
+            assert!((sum - plan.open_area).abs() < 1e-6);
+            for q in outline_points(&plan) {
+                assert!(in_rect(q, 100.0, 60.0, MARGIN - 1e-6));
+                assert!((q.x - 40.0).hypot(q.y - 30.0) >= 10.0 + MARGIN - 1e-6);
+            }
+            // Cells and webs fill the inset field: the open part is near the regular grid's
+            // share of it, (s − w)² / s² for hexagons.
+            let inset_area = 96.0 * 56.0 - std::f64::consts::PI * 12.0 * 12.0;
+            let share = plan.open_area / inset_area;
+            let regular = (S - WEB) * (S - WEB) / (S * S);
+            assert!(
+                share > regular * 0.8 && share < regular * 1.05,
+                "{corner_radius}: {share} vs {regular}"
+            );
+        }
     }
 
     #[test]

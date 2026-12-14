@@ -2727,10 +2727,11 @@ impl Part {
             let (start, end) = span.ok_or("Raised cells need a height.")?;
             return self.raise_cells(step, &plane, &grid.cells, start, end, targets);
         }
-        // Measured on a 100×60×3 plate (release): plain hexagons and round-cornered triangles
-        // cut a little faster one batch at a time; every other shape faster united first.
+        // Measured on a 100×60×3 plate (release): plain hexagons, Voronoi cells and
+        // round-cornered triangles cut faster one batch at a time; other shapes united first.
         let joining = match step.shape {
             CellShape::Hexagon if step.corner_radius == 0.0 => Joining::SubtractEach,
+            CellShape::Voronoi => Joining::SubtractEach,
             CellShape::Triangle if step.corner_radius > 0.0 => Joining::SubtractEach,
             _ => Joining::UniteThenSubtract,
         };
@@ -14582,6 +14583,35 @@ mod tests {
         assert!(preview.open_area > 0.0 && preview.open_area < preview.field_area);
     }
     #[test]
+    fn cell_grid_cuts_and_raises_voronoi_cells() {
+        let top = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        for extra in [
+            serde_json::json!({ "shape": "voronoi" }),
+            serde_json::json!({ "shape": "voronoi", "seed": 12, "irregularity": 1.0, "cornerRadius": 0.8 }),
+            serde_json::json!({ "shape": "voronoi", "clip": "free", "angle": 20.0 }),
+            serde_json::json!({
+                "shape": "voronoi", "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0,
+                "targets": [1],
+            }),
+        ] {
+            let grid = cell_grid(extra.clone());
+            let open = cell_plan(&grid).open_area;
+            let raised = extra["mode"] == "raised";
+            let part = plate_with(grid).unwrap_or_else(|err| panic!("{extra}: {err}"));
+            assert_eq!(part.bodies.len(), 1);
+            let volume = part.bodies[0].solid.volume().unwrap();
+            let expected = if raised { 18000.0 + 2.0 * open } else { 18000.0 - 3.0 * open };
+            assert!((volume - expected).abs() < 1e-3 * expected, "{extra}: {volume} vs {expected}");
+        }
+        // The plate's defaults: the WebAssembly test (tests/cell-grid.test.ts) expects the same.
+        let plan = cell_plan(&cell_grid(serde_json::json!({ "shape": "voronoi" })));
+        assert_eq!(plan.cells.len(), 149);
+        assert!((plan.open_area - 2503.203445366).abs() < 1e-6, "{}", plan.open_area);
+        let error = plate_with(cell_grid(serde_json::json!({ "shape": "voronoi", "irregularity": 1.5 }))).err().unwrap();
+        assert!(error.contains("Irregularity"), "{error}");
+    }
+
+    #[test]
     fn cell_grid_cuts_triangles_polygons_and_round_corners() {
         for extra in [
             serde_json::json!({ "shape": "triangle" }),
@@ -14695,6 +14725,9 @@ mod tests {
             ("hexagon r1", serde_json::json!({ "cornerRadius": 1.0 })),
             ("triangle r0.5", serde_json::json!({ "shape": "triangle", "cornerRadius": 0.5 })),
             ("hexagon free+hole", serde_json::json!({ "clip": "free", "profiles": [field] })),
+            ("voronoi", serde_json::json!({ "shape": "voronoi" })),
+            ("voronoi r1", serde_json::json!({ "shape": "voronoi", "cornerRadius": 1.0 })),
+            ("voronoi 3 mm", serde_json::json!({ "shape": "voronoi", "cellSize": 3.0, "web": 0.8, "margin": 1.0 })),
             ("hexagon raised", serde_json::json!({ "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0, "targets": [1] })),
         ] {
             let grid = cell_grid(extra);

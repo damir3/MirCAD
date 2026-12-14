@@ -898,12 +898,19 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	circularSides?: NamedCircle[];
 };
 
-export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon';
+export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
 export type CellGridMode = 'cut' | 'raised';
 export type CellGridClip = 'whole' | 'free';
 export type CellGridKeepOutClip = 'same' | CellGridClip;
-export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon'];
+export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon', 'voronoi'];
+/** The largest Voronoi seed: seeds are unsigned 32-bit integers. */
+export const cellGridMaxSeed = 0xffffffff;
+
+/** A new random Voronoi seed. */
+export function randomCellGridSeed(): number {
+	return Math.floor(Math.random() * (cellGridMaxSeed + 1));
+}
 export const cellGridMinSides = 3;
 export const cellGridMaxSides = 24;
 
@@ -912,10 +919,12 @@ export function cellGridHasCorners(shape: CellGridShape): boolean {
 	return shape !== 'circle';
 }
 
-/** The largest circle inside one cell, before its corners are rounded: the most Corner radius. */
-export function cellGridInradius(settings: Pick<CellGridSettings, 'shape' | 'cellSize' | 'sides'>): number {
+/** The largest circle inside one cell, before its corners are rounded: the most Corner radius.
+ * For Voronoi cells, that of the regular grid's hexagons (cell size − web across flats). */
+export function cellGridInradius(settings: Pick<CellGridSettings, 'shape' | 'cellSize' | 'sides' | 'web'>): number {
 	const { shape, cellSize: s, sides } = settings;
 	switch (shape) {
+		case 'voronoi': return (s - settings.web) / 2;
 		case 'hexagon':
 		case 'square':
 		case 'circle': return s / 2;
@@ -933,6 +942,10 @@ export interface CellGridSettings {
 	sides: number;
 	/** Fillet radius at the corners of polygonal cells. */
 	cornerRadius: number;
+	/** Voronoi cells: which random layout, an unsigned 32-bit integer. */
+	seed: number;
+	/** Voronoi cells: how far sites stray from the regular grid, 0…1. */
+	irregularity: number;
 	cellSize: number;
 	web: number;
 	margin: number;
@@ -948,7 +961,7 @@ export interface CellGridSettings {
 }
 
 export const defaultCellGridSettings: CellGridSettings = {
-	mode: 'cut', shape: 'hexagon', sides: 8, cornerRadius: 0, cellSize: 6, web: 1.5, margin: 2, angle: 0,
+	mode: 'cut', shape: 'hexagon', sides: 8, cornerRadius: 0, seed: 0, irregularity: 0.7, cellSize: 6, web: 1.5, margin: 2, angle: 0,
 	clip: 'whole', keepOutClip: 'same', throughAll: true, depth: 3, direction: 'along',
 };
 
@@ -975,13 +988,18 @@ export interface CellGridPreview {
 }
 
 export function cellGridSettingsError(settings: CellGridSettings): string | undefined {
-	const { cellSize, web, margin, angle, depth, sides, cornerRadius, shape } = settings;
-	if (![cellSize, web, margin, angle, depth, sides, cornerRadius].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
+	const { cellSize, web, margin, angle, depth, sides, cornerRadius, shape, seed, irregularity } = settings;
+	if (![cellSize, web, margin, angle, depth, sides, cornerRadius, seed, irregularity].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
 	if (cellSize <= 0) return 'Cell size must be greater than zero.';
 	if (web <= 0) return 'Web must be greater than zero.';
 	if (margin < 0) return 'Margin must not be negative.';
 	if (shape === 'polygon' && (!Number.isInteger(sides) || sides < cellGridMinSides || sides > cellGridMaxSides)) {
 		return `A polygon cell has ${cellGridMinSides} to ${cellGridMaxSides} sides.`;
+	}
+	if (shape === 'voronoi') {
+		if (!Number.isInteger(seed) || seed < 0 || seed > cellGridMaxSeed) return `Seed must be a whole number from 0 to ${cellGridMaxSeed}.`;
+		if (irregularity < 0 || irregularity > 1) return 'Irregularity must be between 0 and 1.';
+		if (cellSize <= web) return 'Cell size must be larger than the web for Voronoi cells.';
 	}
 	if (cornerRadius < 0) return 'Corner radius must not be negative.';
 	if (cellGridHasCorners(shape) && cornerRadius > 0) {

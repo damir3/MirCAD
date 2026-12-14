@@ -18,6 +18,9 @@ pub enum CellShape {
     /// Regular polygon of `sides` sides in a circle of diameter `cell_size`, on a triangular
     /// lattice like the circle.
     Polygon,
+    /// Voronoi cells round the nodes of a triangular lattice of pitch `cell_size`, each node's
+    /// site shaken at random (see [`super::voronoi`]).
+    Voronoi,
 }
 
 impl CellShape {

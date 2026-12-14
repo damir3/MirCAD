@@ -1840,12 +1840,28 @@
               </label>
               <label class="inspector-param-row" id="cell-grid-shape-row" for="cell-grid-shape">
                 <span class="inspector-param-label">Shape</span>
-                <select id="cell-grid-shape" class="mircad-field"><option value="hexagon">Hexagon</option><option value="square">Square</option><option value="circle">Circle</option><option value="triangle">Triangle</option><option value="polygon">Polygon</option></select>
+                <select id="cell-grid-shape" class="mircad-field"><option value="hexagon">Hexagon</option><option value="square">Square</option><option value="circle">Circle</option><option value="triangle">Triangle</option><option value="polygon">Polygon</option><option value="voronoi">Voronoi</option></select>
               </label>
               <div class="inspector-param-row" id="cell-grid-sides-row">
                 <label class="inspector-param-label" for="cell-grid-sides">Sides</label>
                 <span class="inspector-value-group mircad-unit-input">
                   <input id="cell-grid-sides" class="mircad-field" type="number" step="1" value="8">
+                  <span></span>
+                </span>
+              </div>
+              <div class="inspector-param-row" id="cell-grid-seed-row">
+                <label class="inspector-param-label" for="cell-grid-seed">Seed</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-seed" class="mircad-field" type="number" step="1" min="0" value="0">
+                  <span></span>
+                </span>
+                <button id="cell-grid-shuffle" class="mircad-clear-btn cell-grid-shuffle" type="button" data-icon="shuffle"
+                  title="New random seed" aria-label="Shuffle the Voronoi seed"></button>
+              </div>
+              <div class="inspector-param-row" id="cell-grid-irregularity-row">
+                <label class="inspector-param-label" for="cell-grid-irregularity">Irregularity</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-irregularity" class="mircad-field" type="number" step="0.1" min="0" max="1" value="0.7">
                   <span></span>
                 </span>
               </div>

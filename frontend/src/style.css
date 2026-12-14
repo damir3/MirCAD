@@ -1546,6 +1546,15 @@
   cursor: pointer;
 }
 
+.cell-grid-shuffle {
+  margin-left: 4px;
+}
+
+.cell-grid-shuffle svg {
+  width: 15px;
+  height: 15px;
+}
+
 .mircad-clear-btn:hover {
   color: var(--text-primary);
   background: var(--bg-surface-hover);

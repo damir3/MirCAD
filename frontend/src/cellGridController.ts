@@ -1,7 +1,7 @@
 import { button, element, input, select } from './dom';
 import { reprojectProfile } from './extrudeGizmo';
 import {
-	cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings,
+	cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed,
 	type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
 	type CellGridShape, type CellGridStep, type ModelResult,
 } from './modelProtocol';
@@ -46,6 +46,8 @@ export class CellGridController {
 	private readonly shape = select('cell-grid-shape');
 	private readonly sides = input('cell-grid-sides');
 	private readonly cornerRadius = input('cell-grid-corner');
+	private readonly seed = input('cell-grid-seed');
+	private readonly irregularity = input('cell-grid-irregularity');
 	private readonly clip = select('cell-grid-clip');
 	private readonly keepOutClip = select('cell-grid-keep-out-clip');
 	private readonly cellSize = input('cell-grid-size');
@@ -73,6 +75,10 @@ export class CellGridController {
 			// Raised cells need a height: leaving Cut turns Through all off.
 			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
 			this.workspace.updateInspector(false);
+		};
+		button('cell-grid-shuffle').onclick = () => {
+			this.seed.value = String(randomCellGridSeed());
+			this.seed.dispatchEvent(new Event('input', { bubbles: true }));
 		};
 		this.clearProfiles.onclick = () => {
 			if (this.workspace.tool !== 'cellGrid') return;
@@ -130,6 +136,8 @@ export class CellGridController {
 		this.shape.value = settings.shape;
 		this.sides.value = String(settings.sides);
 		this.cornerRadius.value = String(settings.cornerRadius);
+		this.seed.value = String(settings.seed);
+		this.irregularity.value = String(settings.irregularity);
 		this.clip.value = settings.clip;
 		this.keepOutClip.value = settings.keepOutClip;
 		this.cellSize.value = String(settings.cellSize);
@@ -154,6 +162,9 @@ export class CellGridController {
 			shape,
 			sides: shape === 'polygon' ? number(this.sides) : hidden(this.sides, this.feature?.sides, defaultCellGridSettings.sides),
 			cornerRadius: cellGridHasCorners(shape) ? number(this.cornerRadius) : hidden(this.cornerRadius, this.feature?.cornerRadius, 0),
+			seed: shape === 'voronoi' ? number(this.seed) : hidden(this.seed, this.feature?.seed, defaultCellGridSettings.seed),
+			irregularity: shape === 'voronoi' ? number(this.irregularity)
+				: hidden(this.irregularity, this.feature?.irregularity, defaultCellGridSettings.irregularity),
 			cellSize: number(this.cellSize),
 			web: number(this.web),
 			margin: number(this.margin),
@@ -222,6 +233,8 @@ export class CellGridController {
 		element('cell-grid-through-all-row').hidden = raised;
 		element('cell-grid-sides-row').hidden = settings.shape !== 'polygon';
 		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
+		element('cell-grid-seed-row').hidden = settings.shape !== 'voronoi';
+		element('cell-grid-irregularity-row').hidden = settings.shape !== 'voronoi';
 		const depthLabel = element('cell-grid-depth-row').querySelector('label');
 		if (depthLabel) depthLabel.textContent = raised ? 'Height' : 'Depth';
 		const invalid = cellGridSettingsError(settings);
@@ -311,8 +324,8 @@ export class CellGridController {
 
 /** Everything that changes the built grid, to tell whether an edit changed anything. */
 function cellGridKey(feature: Feature & { kind: 'cell_grid' }): string {
-	const { sources, targets, mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions } = feature;
-	return JSON.stringify([sources, targets, mode, shape, sides, cornerRadius, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions]);
+	const { sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions } = feature;
+	return JSON.stringify([sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions]);
 }
 
 export function cellGridSummary(preview: CellGridPreview, number: Intl.NumberFormat): string {
