@@ -88,7 +88,7 @@ export const VIEWPORT_STYLES = {
 
 	body: {
 		surface: {
-			color: { light: '#8eb3d4', dark: '#557f9e' },
+			color: { light: '#aeaeae', dark: '#7a7a7a' },
 		},
 		edges: {
 			color: { light: '#294966', dark: '#a5c6df' },
@@ -108,13 +108,12 @@ export const VIEWPORT_STYLES = {
 	},
 
 	faces: {
+		color: (t: Theme) => t.canvas.regionHoverFill,
 		hover: {
-			color: { light: '#f3b63f', dark: '#ffdd82' },
-			opacity: 0.3,
+			opacity: 0.5,
 		},
 		selected: {
-			color: { light: '#e5a11b', dark: '#ffcb4f' },
-			opacity: 0.5,
+			opacity: 0.75,
 		},
 		neutral: {
 			color: { light: '#8953c4', dark: '#b78af4' },
@@ -123,26 +122,26 @@ export const VIEWPORT_STYLES = {
 			planeOpacity: 0.26,
 		},
 		outline: {
-			color: { light: '#704508', dark: '#fff0c4' },
-			linewidth: 2.5,
+			color: (t: Theme) => t.canvas.primary,
+			linewidth: 1,
 			opacity: 1,
 		},
 	},
 
 	edges: {
 		hover: {
-			color: { light: '#ff922b', dark: '#ffb35c' },
+			color: { light: '#005bd6', dark: (t: Theme) => t.canvas.selected },
 			opacity: 1,
-			linewidth: 4,
+			linewidth: 3,
 			depthTest: false,
 			alphaToCoverage: false,
 		},
 		selected: {
-			color: { light: '#f06400', dark: '#ff8533' },
+			color: { light: '#0039ad', dark: (t: Theme) => t.canvas.selected },
 			opacity: 1,
 			/** Opacity of selected edges while Fillet or Chamfer tools are active. */
 			edgeToolOpacity: 0.4,
-			linewidth: 4,
+			linewidth: 3,
 			depthTest: false,
 			alphaToCoverage: false,
 		},

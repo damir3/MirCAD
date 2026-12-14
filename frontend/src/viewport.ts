@@ -1023,7 +1023,8 @@ export function createViewport(
 
 	function syncOriginPlaneStyles(): void {
 		const { fillOpacity, outlineWidth, outlineOpacity, label, inactiveOpacityScale } = VIEWPORT_STYLES.originPlanes;
-		const idleScale = altHeld ? VIEWPORT_STYLES.originPlanes.altOpacityScale : hoveredPlane === undefined ? 1 : inactiveOpacityScale;
+		const dimPlanes = hoveredPlane !== undefined || hoverOverlay.surface.visible;
+		const idleScale = altHeld ? VIEWPORT_STYLES.originPlanes.altOpacityScale : dimPlanes ? inactiveOpacityScale : 1;
 		const idleFillOpacity = resolveNumber(fillOpacity.idle, theme) * idleScale;
 		const hoverFillOpacity = resolveNumber(fillOpacity.hover, theme);
 		for (const view of originPlaneViews) {
@@ -2303,6 +2304,7 @@ export function createViewport(
 			: pointerHoverActive;
 		const hoverTransform = !externalFaces.length && isTransformPointMode() && movePointHover?.movedPreview ? moveBodyPreview?.matrix : undefined;
 		const hoverChanged = paintOverlays(hoverOverlay, hoverActive, hoverTransform);
+		if (hoverChanged && originPlanes.visible) syncOriginPlaneStyles();
 		const selectionChanged = paintOverlays(selectedOverlay, activeSelections);
 		const neutralChanged = paintOverlays(draftNeutralOverlay, activePlaneFace ? [activePlaneFace] : []);
 		return hoverChanged || selectionChanged || neutralChanged;
@@ -4789,8 +4791,9 @@ export function createViewport(
 		syncPatternPendingColor();
 		bodyHoverMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.hover.surfaceColor, theme));
 		bodyHoverEdges.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
-		hoverOverlay.surface.material.color.set(resolveColor(VIEWPORT_STYLES.faces.hover.color, theme));
-		selectedOverlay.surface.material.color.set(resolveColor(VIEWPORT_STYLES.faces.selected.color, theme));
+		const faceColor = resolveColor(VIEWPORT_STYLES.faces.color, theme);
+		hoverOverlay.surface.material.color.set(faceColor);
+		selectedOverlay.surface.material.color.set(faceColor);
 		faceOutlineMaterial.color.set(resolveColor(VIEWPORT_STYLES.faces.outline.color, theme));
 		const neutral = resolveColor(draftNeutralStyle.color, theme);
 		const neutralOutline = resolveColor(draftNeutralStyle.outline, theme);
