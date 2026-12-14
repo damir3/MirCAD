@@ -1832,7 +1832,12 @@
               </label>
               <div class="inspector-param-row" id="cell-grid-anchor-row">
                 <span class="inspector-param-label">Anchor</span>
-                <span id="cell-grid-anchor" class="mircad-profile-status">Centroid</span>
+                <span class="mircad-profile-picker">
+                  <button id="cell-grid-anchor" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select the grid's anchor point" aria-pressed="false">Centroid</button>
+                  <button id="cell-grid-clear-anchor" class="mircad-clear-btn" type="button"
+                    title="Anchor at the centroid" aria-label="Reset the anchor to the centroid" hidden>&times;</button>
+                </span>
               </div>
               <label class="inspector-param-row" id="cell-grid-mode-row" for="cell-grid-mode">
                 <span class="inspector-param-label">Mode</span>
@@ -1903,12 +1908,19 @@
               </div>
               <label class="inspector-param-row" id="cell-grid-clip-row" for="cell-grid-clip">
                 <span class="inspector-param-label">Clip</span>
-                <select id="cell-grid-clip" class="mircad-field"><option value="whole">Whole</option><option value="free">Free</option></select>
+                <select id="cell-grid-clip" class="mircad-field"><option value="whole">Whole</option><option value="free">Free</option><option value="snap">Snap</option></select>
               </label>
               <label class="inspector-param-row" id="cell-grid-keep-out-clip-row" for="cell-grid-keep-out-clip">
                 <span class="inspector-param-label">Keep-out Clip</span>
-                <select id="cell-grid-keep-out-clip" class="mircad-field"><option value="same">Same as Clip</option><option value="whole">Whole</option><option value="free">Free</option></select>
+                <select id="cell-grid-keep-out-clip" class="mircad-field"><option value="same">Same as Clip</option><option value="whole">Whole</option><option value="free">Free</option><option value="snap">Snap</option></select>
               </label>
+              <div class="inspector-param-row" id="cell-grid-snap-inset-row">
+                <label class="inspector-param-label" for="cell-grid-snap-inset">Snap Inset</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="cell-grid-snap-inset" class="mircad-field" type="number" step="1" min="0" max="1000" value="0">
+                  <span>rows</span>
+                </span>
+              </div>
               <div class="inspector-param-row" id="cell-grid-margin-row">
                 <label class="inspector-param-label" for="cell-grid-margin">Margin</label>
                 <span class="inspector-value-group mircad-unit-input">

@@ -14556,8 +14556,8 @@ mod tests {
         let cases = [
             (serde_json::json!({ "cellSize": 200.0 }), "No cells fit"),
             (serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }), "5000"),
-            (serde_json::json!({ "clip": "snap" }), "Snap"),
-            (serde_json::json!({ "keepOutClip": "snap" }), "Snap"),
+            (serde_json::json!({ "clip": "snap", "shape": "voronoi" }), "Snap"),
+            (serde_json::json!({ "suppressedCells": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, -1, 0]], "cellSize": 30.0, "margin": 2.0 }), "suppressed"),
             (serde_json::json!({ "mode": "raised" }), "Through all"),
             (serde_json::json!({ "shape": "polygon", "sides": 2 }), "sides"),
             (serde_json::json!({ "cornerRadius": 4.0 }), "Corner radius"),
@@ -14569,6 +14569,41 @@ mod tests {
             let error = plate_with(cell_grid(extra.clone())).err().unwrap();
             assert!(error.contains(expected), "{extra}: {error}");
         }
+    }
+
+    #[test]
+    fn cell_grid_snaps_and_suppresses_cells() {
+        // Snap: the plate's long edges run along the hexagons' rows, so they move onto the
+        // grid; fewer, whole cells along them.
+        let free = cell_plan(&cell_grid(serde_json::json!({ "clip": "free" })));
+        let snap = cell_plan(&cell_grid(serde_json::json!({ "clip": "snap" })));
+        let inset = cell_plan(&cell_grid(serde_json::json!({ "clip": "snap", "snapInset": 1 })));
+        assert!(snap.cells.len() < free.cells.len() && inset.cells.len() < snap.cells.len());
+        assert!(inset.open_area < snap.open_area);
+        // Suppressed cells leave the grid, and the preview shows them apart.
+        let all = cell_plan(&cell_grid(serde_json::json!({})));
+        let (first, second) = (all.keys[0], all.keys[7]);
+        let grid = cell_grid(serde_json::json!({ "suppressedCells": [first, second, [999, 999, 0]] }));
+        let fewer = cell_plan(&grid);
+        assert_eq!(fewer.cells.len(), all.cells.len() - 2);
+        assert!(!fewer.keys.contains(&first) && !fewer.keys.contains(&second));
+        assert!((all.open_area - fewer.open_area - 2.0 * all.open_area / all.cells.len() as f64).abs() < 1e-6);
+        let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
+        let Step::CellGrid(step) = grid else { panic!() };
+        let preview = part.cell_grid_preview(&step).unwrap();
+        assert_eq!(preview.count, all.cells.len() - 2);
+        assert_eq!(preview.outlines.len(), all.cells.len());
+        assert_eq!(preview.outline_suppressed.iter().filter(|s| **s).count(), 2);
+        let dimmed: Vec<_> = preview.outline_cells.iter().zip(&preview.outline_suppressed).filter(|(_, s)| **s).map(|(k, _)| *k).collect();
+        assert_eq!(dimmed, vec![first, second]);
+        // The anchor: the plate's centre unless given.
+        assert_eq!(preview.anchor, [50.0, 30.0, 0.0]);
+        let Step::CellGrid(moved) = cell_grid(serde_json::json!({ "anchor": [10.0, 5.0] })) else { panic!() };
+        assert_eq!(part.cell_grid_preview(&moved).unwrap().anchor, [10.0, 5.0, 0.0]);
+        let volume = |grid: Step| plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
+        let whole = volume(cell_grid(serde_json::json!({})));
+        let less = volume(cell_grid(serde_json::json!({ "suppressedCells": [first, second] })));
+        assert!((less - whole - 2.0 * 3.0 * all.open_area / all.cells.len() as f64).abs() < 1e-3, "{whole} {less}");
     }
 
     #[test]

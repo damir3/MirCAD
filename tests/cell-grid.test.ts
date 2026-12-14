@@ -106,8 +106,17 @@ test('Cell Grid defaults are valid and bad settings are named', () => {
 	assert.equal(cellGridSettingsError({ ...defaultCellGridSettings, depth: 0 }), undefined, 'depth only counts without Through all');
 	assert.match(cellGridSettingsError({ ...defaultCellGridSettings, throughAll: false, depth: 0 }) ?? '', /depth/i);
 	const feature = gridFeature();
-	const preview: CellGridPreview = { count: 12, openArea: 30, fieldArea: 100, outlines: [], large: false, targets: [1] };
+	const preview: CellGridPreview = { count: 12, openArea: 30, fieldArea: 100, outlines: [], outlineCells: [], outlineSuppressed: [],
+		anchor: [0, 0, 0], large: false, targets: [1] };
 	assert.equal(cellGridSummary(preview, new Intl.NumberFormat('en-US')), '12 cells · 30% open');
+	const square: [number, number, number][] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
+	const dimmed = { ...preview, outlines: [square, square, square], outlineCells: [[0, 0, 0], [2, 1, 1], [2, 1, 1]] as [number, number, number][],
+		outlineSuppressed: [false, true, true] };
+	assert.equal(cellGridSummary(dimmed, new Intl.NumberFormat('en-US')), '12 cells · 30% open · 1 suppressed');
+	assert.equal(cellGridSettingsError({ ...defaultCellGridSettings, clip: 'snap', snapInset: 2 }), undefined);
+	assert.match(cellGridSettingsError({ ...defaultCellGridSettings, clip: 'snap', snapInset: 1.5 }) ?? '', /snap inset/i);
+	assert.match(cellGridSettingsError({ ...defaultCellGridSettings, snapInset: -1 }) ?? '', /snap inset/i);
+	assert.match(cellGridSettingsError({ ...defaultCellGridSettings, shape: 'voronoi', keepOutClip: 'snap' }) ?? '', /not available for Voronoi/);
 });
 
 test('Cell Grid features resolve expressions and round-trip through a project file', async () => {
@@ -126,7 +135,13 @@ test('Cell Grid features resolve expressions and round-trip through a project fi
 	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
 	assert.deepEqual([...planDeletion(saved, { kind: 'sketch', id: 2 }, new Map())!.features], [3]);
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, shape: 'star' }] })));
-	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, clip: 'snap' }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, clip: 'snip' }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, suppressedCells: [[1, 2]] }] })));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, clip: 'snap', snapInset: -1 }] })));
+	// Projects saved before Snap and suppressed cells read with the defaults.
+	const { snapInset: _inset, suppressedCells: _cells, ...older } = feature;
+	const reopened = readProject(JSON.stringify({ ...project, features: [plate, older] })).features[1];
+	assert.ok(reopened.kind === 'cell_grid' && reopened.snapInset === 0 && reopened.suppressedCells.length === 0);
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, mode: 'raised', throughAll: false, targets: [1, 1] }] })));
 });
 
@@ -307,4 +322,72 @@ test('Cell Grid blocks a feature whose sketch profile is gone', async () => {
 	const { steps, blocked, incomplete } = await plan(project);
 	assert.deepEqual(steps.map(step => step.kind), ['primitive']);
 	assert.ok(blocked.get(3) ?? incomplete, 'the grid reports its missing profile');
+});
+
+test('Cell Grid snaps edges to the grid, anchors at a sketch point and suppresses cells', async () => {
+	await ensureKernels();
+	// Snap: the plate's long edges run along the hexagons' rows and move onto the grid.
+	const built = async (extra: Partial<CellGridFeature>) => {
+		const result = await buildVolumes(plateProject(gridFeature(extra)));
+		const expected = 100 * 60 * 3 - result.preview.openArea * 3;
+		assert.ok(Math.abs(result.volumes.get(1)! - expected) < 0.5, `${JSON.stringify(extra)}: ${result.volumes.get(1)} vs ${expected}`);
+		console.log(`cell grid ${JSON.stringify(extra)}: ${result.preview.count} cells, wasm rebuild ${result.elapsed.toFixed(0)} ms`);
+		return result.preview;
+	};
+	const free = await built({ clip: 'free' });
+	const snap = await built({ clip: 'snap' });
+	const inset = await built({ clip: 'snap', snapInset: 1 });
+	assert.ok(snap.count < free.count && inset.count < snap.count, `${free.count} ${snap.count} ${inset.count}`);
+
+	// Anchor: node (0, 0) of the lattice sits on the sketch's corner point, and follows it.
+	const withPoint = (feature: CellGridFeature) => {
+		const project = plateProject(feature);
+		const doc = new SketchDocument();
+		doc.restoreSnapshot(project.sketches[0].snapshot as never);
+		const point = doc.addPoint({ x: -21.5, y: 7.25 });
+		project.sketches[0].snapshot = sketchState(doc).snapshot;
+		return { project, point };
+	};
+	const { point: corner } = withPoint(gridFeature());
+	const anchorReference = { kind: 'sketchPoint' as const, id: 2, sample: JSON.stringify(['point', corner.id]) };
+	const anchored = gridFeature({ anchorReference, anchorPoint: [0, 0, 3] });
+	const { steps, blocked, incomplete } = await plan(withPoint(anchored).project);
+	assert.equal(blocked.size, 0, `${[...blocked.values()]} ${incomplete}`);
+	const step = steps[1];
+	assert.ok(step.kind === 'cell_grid' && step.anchor);
+	// The planner places it from the sketch, not from the point saved with the feature.
+	assert.deepEqual(step.anchor.map(value => Math.abs(Math.round(value * 1e6) / 1e6)), [21.5, 7.25]);
+	const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+	let centred: CellGridPreview, moved: CellGridPreview;
+	try {
+		const { anchor: _anchor, ...plain } = step;
+		centred = JSON.parse(base.preview_cell_grid(JSON.stringify(plain)));
+		moved = JSON.parse(base.preview_cell_grid(JSON.stringify(step)));
+	} finally { base.free(); }
+	assert.deepEqual(centred.anchor.map(Math.round), [0, 0, 3]);
+	assert.deepEqual(moved.anchor.map(value => Math.round(value * 1e6) / 1e6), [step.anchor[0], step.anchor[1], 3].map(value => Math.round(value * 1e6) / 1e6));
+	assert.notDeepEqual(moved.outlines[0], centred.outlines[0]);
+	// A cell sits centred on the anchor.
+	const centredOn = (preview: CellGridPreview) => preview.outlines.some(outline => {
+		const [x, y] = [0, 1].map(axis => outline.reduce((sum, point) => sum + point[axis], 0) / outline.length);
+		return Math.hypot(x - preview.anchor[0], y - preview.anchor[1]) < 1e-6;
+	});
+	assert.ok(centredOn(centred) && centredOn(moved));
+	const reread = readProject(JSON.stringify(withPoint(anchored).project)).features[1];
+	assert.deepEqual(JSON.parse(JSON.stringify(reread)), anchored);
+
+	// Suppression: the chosen cells leave the grid and stay out through a save, a missing cell
+	// is ignored.
+	const keys = centred.outlineCells.filter((_, i) => i % 9 === 4).slice(0, 3);
+	const suppressedCells = [...keys, [999, 999, 0] as [number, number, number]];
+	const fewer = await built({ suppressedCells });
+	const all = await built({});
+	assert.equal(fewer.count, all.count - keys.length);
+	assert.equal(fewer.outlineSuppressed.filter(Boolean).length, keys.length);
+	assert.ok(Math.abs(all.openArea - fewer.openArea - keys.length * all.openArea / all.count) < 1e-6);
+	const saved = await readProjectFile(await writeProjectFile(plateProject(gridFeature({ suppressedCells }))), async () => assert.fail('No imported solids'));
+	assert.deepEqual(saved.features[1].kind === 'cell_grid' && saved.features[1].suppressedCells, suppressedCells);
+	// A different web moves no node: the same cells stay suppressed.
+	const thinner = await built({ suppressedCells, web: 1.2 });
+	assert.equal(thinner.outlineSuppressed.filter(Boolean).length, keys.length);
 });

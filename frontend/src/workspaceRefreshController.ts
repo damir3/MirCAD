@@ -256,6 +256,7 @@ export class WorkspaceRefreshController {
 				if (edit && edit.pickSlot !== 'selection') return 'movePoint';
 				return edit?.object === 'faces' ? 'moveFace' : 'moveBody';
 			}
+			case 'cellGrid': return this.workspace.cellGridToolController.pickingAnchor ? 'cellGridPoint' : 'cellGrid';
 			case 'scale': {
 				const edit = this.workspace.scaleToolController.scaleEdit;
 				if (edit?.pickSlot === 'point') return 'scalePoint';

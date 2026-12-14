@@ -5,7 +5,7 @@ import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
-import { sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
+import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
@@ -222,6 +222,9 @@ export async function prepareModelSteps(
 				if (feature.kind === 'move') {
 					const transform = moveReferenceTransform(feature, resolve);
 					if (transform) located = { ...feature, ...transform };
+				} else if (feature.kind === 'cell_grid' && feature.anchorReference) {
+					const anchorPoint = resolve(feature.anchorReference);
+					if (anchorPoint) located = { ...feature, anchorPoint };
 				} else if ((feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference) {
 					const point = resolve(feature.pointReference);
 					if (point) located = { ...feature, point };
@@ -749,10 +752,15 @@ export async function prepareModelSteps(
 				incomplete = message;
 				break;
 			}
-			const { id, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction } = feature;
+			const {
+				id, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
+				snapInset, suppressedCells, throughAll, depth, direction, anchorPoint,
+			} = feature;
+			const anchor = anchorPoint && anchorFrame ? cellGridAnchor(anchorFrame, anchorPoint) : undefined;
 			steps.push({
 				kind: 'cell_grid', id, support: anchorSupport, ...(anchorPlane ? { plane: anchorPlane } : {}), profiles, targets,
-				mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction,
+				mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
+				snapInset, suppressedCells, throughAll, depth, direction, ...(anchor ? { anchor } : {}),
 			});
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;

@@ -716,6 +716,7 @@ try {
 		moveToolController.pickMoveBody.bind(moveToolController),
 		(point, reference, movedPreview) => {
 			if (selection.tool === 'scale') scaleToolController.pickScalePoint(point, reference);
+			else if (selection.tool === 'cellGrid') cellGridToolController.pickAnchor(point, reference);
 			else moveToolController.pickMovePoint(point, reference, movedPreview);
 		},
 		(...args) => workspaceViewport.fit(...args),

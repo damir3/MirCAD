@@ -1,9 +1,10 @@
 import { button, element, input, select } from './dom';
 import { reprojectProfile } from './extrudeGizmo';
+import type { PointReference } from './construction';
 import {
-	cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed,
-	type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
-	type CellGridShape, type CellGridStep, type ModelResult,
+	cellGridAnchor, cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed,
+	type CellGridCellKey, type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
+	type CellGridShape, type CellGridStep, type ModelResult, type Point3,
 } from './modelProtocol';
 import type { ProfileSelectionItem } from './profileSelection';
 import { bodyIdsBefore, type CellGridFeature, type Feature } from './project';
@@ -13,6 +14,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
+	| 'constructionResolver' | 'roundCoord'
 	| 'selectedFeatureId' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
 	| 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
 >;
@@ -50,6 +52,9 @@ export class CellGridController {
 	private readonly irregularity = input('cell-grid-irregularity');
 	private readonly clip = select('cell-grid-clip');
 	private readonly keepOutClip = select('cell-grid-keep-out-clip');
+	private readonly snapInset = input('cell-grid-snap-inset');
+	private readonly anchorButton = button('cell-grid-anchor');
+	private readonly clearAnchor = button('cell-grid-clear-anchor');
 	private readonly cellSize = input('cell-grid-size');
 	private readonly web = input('cell-grid-web');
 	private readonly throughAll = input('cell-grid-through-all');
@@ -63,6 +68,13 @@ export class CellGridController {
 	private preview: Preview | undefined;
 	private inFlight = false;
 	private timer: number | undefined;
+	/** The last outlines drawn, kept on screen while the next plan is worked out. */
+	private shown: CellGridPreview | undefined;
+	private suppressed: CellGridCellKey[] = [];
+	private anchorPoint: Point3 | undefined;
+	private anchorReference: PointReference | undefined;
+	/** The viewport picks the anchor point rather than profiles and cells. */
+	pickingAnchor = false;
 
 	constructor(private readonly workspace: Workspace) {
 		this.toolButton.onclick = () => void this.begin();
@@ -79,6 +91,17 @@ export class CellGridController {
 		button('cell-grid-shuffle').onclick = () => {
 			this.seed.value = String(randomCellGridSeed());
 			this.seed.dispatchEvent(new Event('input', { bubbles: true }));
+		};
+		this.anchorButton.onclick = () => {
+			if (this.workspace.tool !== 'cellGrid') return;
+			this.pickingAnchor = !this.pickingAnchor;
+			this.workspace.updateInspector(false);
+		};
+		this.clearAnchor.onclick = () => {
+			if (this.workspace.tool !== 'cellGrid') return;
+			this.anchorPoint = this.anchorReference = undefined;
+			this.pickingAnchor = false;
+			this.workspace.updateInspector(false);
 		};
 		this.clearProfiles.onclick = () => {
 			if (this.workspace.tool !== 'cellGrid') return;
@@ -103,6 +126,11 @@ export class CellGridController {
 		this.feature = feature;
 		this.active = true;
 		this.preview = undefined;
+		this.shown = undefined;
+		this.suppressed = feature?.suppressedCells.map(key => [...key] as CellGridCellKey) ?? [];
+		this.anchorPoint = feature?.anchorPoint;
+		this.anchorReference = feature?.anchorReference;
+		this.pickingAnchor = false;
 		this.workspace.tool = 'cellGrid';
 		this.writeSettings(feature ?? defaultCellGridSettings);
 		this.workspace.restoreFeatureExpressions(feature);
@@ -140,6 +168,7 @@ export class CellGridController {
 		this.irregularity.value = String(settings.irregularity);
 		this.clip.value = settings.clip;
 		this.keepOutClip.value = settings.keepOutClip;
+		this.snapInset.value = String(settings.snapInset);
 		this.cellSize.value = String(settings.cellSize);
 		this.web.value = String(settings.web);
 		this.throughAll.checked = settings.throughAll;
@@ -154,6 +183,9 @@ export class CellGridController {
 		const mode = this.mode.value as CellGridMode;
 		const shape = this.shape.value as CellGridShape;
 		const throughAll = mode === 'cut' && this.throughAll.checked;
+		const clip = this.clip.value as CellGridClip;
+		const keepOutClip = this.keepOutClip.value as CellGridKeepOutClip;
+		const snapping = clip === 'snap' || keepOutClip === 'snap';
 		// Hidden fields keep their last values without being read as expressions.
 		const hidden = (field: HTMLInputElement, saved: number | undefined, fallback: number) =>
 			saved ?? (Number.isFinite(Number(field.value)) && field.value.trim() ? Number(field.value) : fallback);
@@ -169,8 +201,10 @@ export class CellGridController {
 			web: number(this.web),
 			margin: number(this.margin),
 			angle: number(this.angle),
-			clip: this.clip.value as CellGridClip,
-			keepOutClip: this.keepOutClip.value as CellGridKeepOutClip,
+			clip,
+			keepOutClip,
+			snapInset: snapping ? number(this.snapInset) : hidden(this.snapInset, this.feature?.snapInset, 0),
+			suppressedCells: this.suppressed,
 			throughAll,
 			// A hidden depth keeps its last value without being read as an expression.
 			depth: throughAll ? this.feature?.depth ?? (Number(this.depth.value) || defaultCellGridSettings.depth) : number(this.depth),
@@ -193,12 +227,37 @@ export class CellGridController {
 		const profiles = this.profiles();
 		const first = profiles[0];
 		if (!first) return;
+		const anchor = this.anchor();
 		return {
 			kind: 'cell_grid', id: this.feature?.id ?? this.workspace.newId(), support: null, plane: first.plane,
 			profiles: profiles.map(item => reprojectProfile(item.region.profile, item.plane, first.plane)),
 			targets: this.bodies.value ? [Number(this.bodies.value)] : [],
 			...settings,
+			...(anchor ? { anchor: cellGridAnchor(first.plane, anchor) } : {}),
 		};
+	}
+
+	/** The picked anchor point, where it is now; undefined for the centroid, or when the picked
+	 * point is gone. */
+	private anchor(): Point3 | undefined {
+		if (!this.anchorReference) return this.anchorPoint;
+		return this.workspace.constructionResolver().resolvePoint(this.anchorReference)?.point.toArray() as Point3 | undefined;
+	}
+
+	pickAnchor(point: Point3, reference?: PointReference): void {
+		if (this.workspace.tool !== 'cellGrid') return;
+		this.anchorReference = reference;
+		this.anchorPoint = [this.workspace.roundCoord(point[0]), this.workspace.roundCoord(point[1]), this.workspace.roundCoord(point[2])];
+		this.pickingAnchor = false;
+		this.workspace.updateInspector(false);
+	}
+
+	/** Suppress the cell, or bring it back. */
+	toggleCell(key: CellGridCellKey): void {
+		if (this.workspace.tool !== 'cellGrid') return;
+		const index = this.suppressed.findIndex(cell => sameCell(cell, key));
+		this.suppressed = index < 0 ? [...this.suppressed, key] : this.suppressed.filter((_, i) => i !== index);
+		this.workspace.updateInspector(false);
 	}
 
 	private dispatch(): void {
@@ -220,8 +279,11 @@ export class CellGridController {
 			if (!this.active) return;
 			this.active = false;
 			this.feature = undefined;
+			this.pickingAnchor = false;
+			this.shown = undefined;
 			this.syncPreview(undefined);
-			this.workspace.view?.setCellGridPreview([], []);
+			this.workspace.view?.setCellGridPreview([], undefined);
+			this.workspace.view?.setMovePointOverlay();
 			return;
 		}
 		const settings = this.readSettings();
@@ -235,6 +297,15 @@ export class CellGridController {
 		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
 		element('cell-grid-seed-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-irregularity-row').hidden = settings.shape !== 'voronoi';
+		element('cell-grid-snap-inset-row').hidden = settings.clip !== 'snap' && settings.keepOutClip !== 'snap';
+		const explicitAnchor = Boolean(this.anchorPoint || this.anchorReference);
+		const anchor = this.anchor();
+		this.anchorButton.textContent = this.pickingAnchor ? 'Select a point'
+			: !explicitAnchor ? 'Centroid'
+				: anchor ? anchor.map(value => this.workspace.number.format(value)).join(', ') : 'Point unavailable';
+		this.anchorButton.classList.toggle('empty', !explicitAnchor);
+		this.anchorButton.setAttribute('aria-pressed', String(this.pickingAnchor));
+		this.clearAnchor.hidden = !explicitAnchor;
 		const depthLabel = element('cell-grid-depth-row').querySelector('label');
 		if (depthLabel) depthLabel.textContent = raised ? 'Height' : 'Depth';
 		const invalid = cellGridSettingsError(settings);
@@ -243,22 +314,28 @@ export class CellGridController {
 		this.syncPreview(invalid ? undefined : this.step(settings));
 		const result = this.preview?.result;
 		const failure = this.preview?.failure;
+		if (result) this.shown = result;
+		const drawn = invalid || failure !== undefined || !this.preview ? undefined : result ?? this.shown;
 		this.profilesStatus.textContent = profiles.length ? `${profiles.length} profile${profiles.length === 1 ? '' : 's'}` : 'Select';
 		this.profilesStatus.classList.toggle('empty', !profiles.length);
 		this.clearProfiles.hidden = !profiles.length;
 		this.workspace.view?.setCellGridPreview(
 			profiles.map(({ sketchId, regionIndex }) => ({ kind: 'profile' as const, sketchId, regionIndex })),
-			result && !invalid ? result.outlines : [],
+			drawn,
+			key => this.toggleCell(key),
 		);
+		this.workspace.view?.setMovePointOverlay(drawn?.anchor);
 		const targets = this.targets();
 		this.summary.textContent = result && !invalid ? cellGridSummary(result, this.workspace.number) : '';
 		this.summary.hidden = !this.summary.textContent;
-		const error = invalid ?? failure ?? (result && !targets.length && !raised ? 'No body lies under the cell grid. Choose a body.'
+		const anchorGone = explicitAnchor && !anchor ? 'The anchor point is unavailable. Select it again, or reset it to the centroid.' : undefined;
+		const error = invalid ?? anchorGone ?? failure ?? (result && !targets.length && !raised ? 'No body lies under the cell grid. Choose a body.'
 			: result && raised && targets.length > 1 ? 'The raised cells touch several bodies: choose one under Bodies.' : undefined);
-		const done = !raised ? 'Select OK to cut the cells.'
+		const done = !raised ? 'Select a cell to leave it uncut, or OK to cut the cells.'
 			: targets.length ? 'Select OK to raise the cells on the body.'
 				: 'The cells touch no body: select OK to make them a body of their own.';
-		this.status.textContent = error ?? (!profiles.length ? prompt
+		this.status.textContent = error ?? (this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
+			: !profiles.length ? prompt
 			: !ready ? 'Preparing model…'
 				: result ? (result.large ? largeGridWarning : done)
 					: 'Planning cells…');
@@ -298,6 +375,11 @@ export class CellGridController {
 			kind: 'cell_grid', id: previous?.id ?? this.workspace.newId(),
 			...(previous?.name ? { name: previous.name } : {}), ...(previous?.suppressed ? { suppressed: true } : {}),
 			sources: this.workspace.selectedProfileSources(), targets: this.targets(), ...settings,
+			// Suppressed cells the grid no longer has are dropped.
+			suppressedCells: settings.suppressedCells.filter(key =>
+				result.outlineCells.some((cell, i) => result.outlineSuppressed[i] && sameCell(cell, key))),
+			...(this.anchorPoint ? { anchorPoint: this.anchorPoint } : {}),
+			...(this.anchorReference ? { anchorReference: this.anchorReference } : {}),
 		};
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = !previous || cellGridKey(previous) !== cellGridKey(updated);
@@ -324,11 +406,23 @@ export class CellGridController {
 
 /** Everything that changes the built grid, to tell whether an edit changed anything. */
 function cellGridKey(feature: Feature & { kind: 'cell_grid' }): string {
-	const { sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions } = feature;
-	return JSON.stringify([sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip, throughAll, depth, direction, expressions]);
+	const {
+		sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
+		snapInset, suppressedCells, anchorPoint, anchorReference, throughAll, depth, direction, expressions,
+	} = feature;
+	return JSON.stringify([
+		sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
+		snapInset, suppressedCells, anchorPoint, anchorReference, throughAll, depth, direction, expressions,
+	]);
+}
+
+function sameCell(a: CellGridCellKey, b: CellGridCellKey): boolean {
+	return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 }
 
 export function cellGridSummary(preview: CellGridPreview, number: Intl.NumberFormat): string {
 	const percent = preview.fieldArea > 0 ? preview.openArea / preview.fieldArea * 100 : 0;
-	return `${preview.count} cell${preview.count === 1 ? '' : 's'} · ${number.format(Math.round(percent * 10) / 10)}% open`;
+	const suppressed = new Set(preview.outlineCells.filter((_, i) => preview.outlineSuppressed[i]).map(key => key.join(','))).size;
+	return `${preview.count} cell${preview.count === 1 ? '' : 's'} · ${number.format(Math.round(percent * 10) / 10)}% open`
+		+ (suppressed ? ` · ${suppressed} suppressed` : '');
 }

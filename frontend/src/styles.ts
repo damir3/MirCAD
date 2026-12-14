@@ -310,6 +310,8 @@ export const VIEWPORT_STYLES = {
 			color: OPERATION_COLORS.default,
 			edgeOpacity: 0.9,
 		},
+		/** Suppressed cells of a Cell Grid preview: neutral, so they read as left uncut. */
+		cellGridSuppressed: { light: '#f8fafc', dark: '#1e293b' },
 		splitSeam: {
 			color: { light: '#dc2626', dark: '#f87171' },
 			linewidth: 3,

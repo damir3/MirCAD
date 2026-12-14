@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use solidcore_ops::prism::{LoopPlacement, loop_placement, region_area, segment_point};
 use solidcore_record::{Loop2, Region2, Seg2, Vec2};
 
-use super::clip::{self, clip, inset, worth_keeping};
+use super::clip::{self, CLIP_TOLERANCE, clip, inset, worth_keeping};
 use super::lattice::{CellShape, Lattice};
 use super::shapes::CellSpec;
+use super::snap;
 use super::voronoi::{self, Voronoi};
 
 /// The most cells one grid may have.
@@ -29,9 +30,12 @@ pub enum ClipMode {
     /// Keep only cells clear of the edge by the margin.
     #[default]
     Whole,
-    /// Cut cells off `margin` short of the edge, dropping pieces narrower than the web
-    /// ([`clip::worth_keeping`]).
+    /// Cut cells off `margin` short of the edge: cells are trimmed, never dropped, but for
+    /// pieces too thin to matter ([`CellGridParams::sliver_width`]).
     Free,
+    /// Move the edge's straight runs along the rows onto the grid, then cut free: the cells
+    /// along them come whole ([`super::snap`]).
+    Snap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,9 +64,30 @@ pub struct CellGridParams {
     pub seed: u32,
     /// Voronoi cells: how far sites stray from the regular grid, 0…1.
     pub irregularity: f64,
+    /// Snap: rows of solid rim beyond the outermost row of whole cells.
+    pub snap_inset: u32,
+    /// The cells are raised as material rather than cut.
+    pub raised: bool,
 }
 
+/// Cut cells trimmed to a mean width under this are dropped, mm: slots too thin to print or
+/// even to see, which only burden the kernel with slivers.
+pub const MIN_PIECE_WIDTH: f64 = 0.05;
+
 impl CellGridParams {
+    /// The mean width (twice the area over the perimeter) under which a clipped piece of a
+    /// cell is dropped. Cut cells are only trimmed: a dropped piece leaves as much solid
+    /// beside the web as it was wide, so only a negligible one may go. Raised pieces thinner
+    /// than the web are fins too thin to print, and go. Voronoi cells drop thin pieces too,
+    /// their sites leaving the grid so that their neighbours grow over the gap.
+    pub fn sliver_width(&self) -> f64 {
+        if self.raised || self.shape == CellShape::Voronoi {
+            self.web
+        } else {
+            MIN_PIECE_WIDTH.min(self.web)
+        }
+    }
+
     /// Voronoi cells on `lattice`, for a Voronoi grid.
     pub fn voronoi(&self, lattice: Lattice) -> Option<Voronoi> {
         (self.shape == CellShape::Voronoi).then_some(Voronoi {
@@ -94,6 +119,8 @@ pub struct Cell {
     pub centre: Vec2,
     /// The cell, or one piece of it where it was clipped.
     pub region: Region2,
+    /// The region's area, mm².
+    pub area: f64,
     pub clipped: bool,
 }
 
@@ -389,8 +416,16 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
         Some(_) => (0.0, 2.0 * voronoi::REACH * params.cell_size),
         None => (spec.inradius(), spec.circumradius()),
     };
-    let outer_free = params.clip == ClipMode::Free;
-    let holes_free = params.keep_out_clip == ClipMode::Free && !field.holes.is_empty();
+    let outer_snap = params.clip == ClipMode::Snap;
+    let holes_snap = params.keep_out_clip == ClipMode::Snap && !field.holes.is_empty();
+    if (outer_snap || holes_snap) && voronoi.is_some() {
+        return Err(
+            "Snap clipping is not available for Voronoi cells: choose Whole or Free.".into(),
+        );
+    }
+    // Snap cuts free, at edges moved onto the grid.
+    let outer_free = params.clip != ClipMode::Whole;
+    let holes_free = params.keep_out_clip != ClipMode::Whole && !field.holes.is_empty();
     let outer = Bounds::of(&field.outer);
     // Nodes a cell can have: whole, inside the field's box shrunk by the cell and the margin;
     // clipped, anywhere its cell meets the box. The motif's offsets widen it by one pitch.
@@ -429,11 +464,47 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
         .iter()
         .map(|h| (h, Bounds::of(h).grow(params.margin)))
         .collect();
+    // Strips moved edges crossed, with their bounds: cells reaching into one are beyond a
+    // snapped edge.
+    let mut strips: Vec<(Region2, Bounds)> = Vec::new();
     let allowed: Vec<Allowed> = if outer_free || holes_free {
-        inset(field, params.margin, outer_free, holes_free)?
-            .iter()
-            .map(Allowed::new)
-            .collect::<Result<_, _>>()?
+        let snapped = if outer_snap || holes_snap {
+            let cells: Vec<Region2> = motif
+                .iter()
+                .map(|&(offset, flipped)| spec.region(params.angle, offset, flipped))
+                .collect();
+            let grid = snap::Grid {
+                lattice: &lattice,
+                motif: &cells,
+                triangular: params.shape.triangular(),
+            };
+            let snapped = snap::snap_field(
+                field,
+                &grid,
+                params.margin,
+                params.snap_inset,
+                outer_snap,
+                holes_snap,
+            )?;
+            strips = snapped
+                .strips
+                .into_iter()
+                .map(|strip| {
+                    let bounds = Bounds::of(&strip.outer);
+                    (strip, bounds)
+                })
+                .collect();
+            snapped.field
+        } else {
+            vec![field.clone()]
+        };
+        let mut allowed = Vec::new();
+        for part in &snapped {
+            for region in inset(part, params.margin, outer_free, holes_free)? {
+                allowed.push(Allowed::new(&region)?);
+            }
+        }
+        allowed
     } else {
         Vec::new()
     };
@@ -456,6 +527,7 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     };
     // The cells of one node, with the Voronoi sites of `removed` taken out of the grid; and
     // whether the outline cut its cell down to pieces all too narrow to keep.
+    let least_width = params.sliver_width();
     let lay_out = |index: (i64, i64),
                    node: Vec2,
                    removed: &BTreeSet<(i64, i64)>|
@@ -503,6 +575,9 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                     Placed::Outside => continue,
                     Placed::Inside => vec![(region, whole_area, false)],
                     Placed::Across(regions) => {
+                        if beyond_snapped_edge(&region, &reach, &strips)? {
+                            continue;
+                        }
                         let pieces = match clip_by_one_edge(&region, &reach, &allowed) {
                             Some(pieces) => pieces,
                             None => clip(&region, &regions)?,
@@ -510,7 +585,7 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                         let mut kept = Vec::new();
                         for piece in &pieces {
                             let area = clip::area(piece)?;
-                            if worth_keeping(area, clip::perimeter(piece), params.web) {
+                            if worth_keeping(area, clip::perimeter(piece), least_width) {
                                 kept.push((piece.clone(), area, true));
                             }
                         }
@@ -529,6 +604,7 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                         part,
                         centre,
                         region,
+                        area,
                         clipped,
                     },
                 ));
@@ -640,6 +716,29 @@ fn place(cell: &Region2, reach: &Bounds, allowed: &[Allowed]) -> Result<Placed, 
     ))
 }
 
+/// Whether a cell reaches into one of the strips snapped edges moved across: it lies in a row
+/// beyond the moved edge, and is left out whole.
+fn beyond_snapped_edge(
+    cell: &Region2,
+    reach: &Bounds,
+    strips: &[(Region2, Bounds)],
+) -> Result<bool, String> {
+    for (strip, bounds) in strips {
+        if !bounds.overlaps(reach) {
+            continue;
+        }
+        let apart = loop_placement(&cell.outer, &strip.outer, CLIP_TOLERANCE)
+            .ok_or_else(undecided)?
+            == LoopPlacement::Outside
+            && loop_placement(&strip.outer, &cell.outer, CLIP_TOLERANCE).ok_or_else(undecided)?
+                == LoopPlacement::Outside;
+        if !apart {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a cell lies inside the field's edge (when it clips whole) and outside every
 /// keep-out given (those that clip whole), `clearance` clear.
 fn fits(
@@ -700,6 +799,8 @@ mod tests {
             keep_out_clip: ClipMode::Whole,
             seed: 0,
             irregularity: 0.7,
+            snap_inset: 0,
+            raised: false,
         }
     }
 
@@ -1234,7 +1335,8 @@ mod tests {
             assert!(plan.count() > whole.count(), "{shape:?}");
             assert!(plan.open_area > whole.open_area, "{shape:?}");
             assert!(plan.cells.iter().any(|c| c.clipped), "{shape:?}");
-            // No piece reaches past the margin, none is a sliver, and the open area adds up.
+            // No piece reaches past the margin, none is negligibly thin, and the open area
+            // adds up.
             for q in outline_points(&plan) {
                 assert!(in_rect(q, 100.0, 60.0, MARGIN - 1e-6), "{shape:?} {q:?}");
             }
@@ -1244,7 +1346,7 @@ mod tests {
                 total += area;
                 if c.clipped {
                     assert!(
-                        worth_keeping(area, clip::perimeter(&c.region), WEB),
+                        worth_keeping(area, clip::perimeter(&c.region), MIN_PIECE_WIDTH),
                         "{shape:?}"
                     );
                 }
@@ -1480,6 +1582,352 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A loop as a closed polyline, arcs in short chords.
+    fn polyline(lp: &Loop2) -> Vec<Vec2> {
+        lp.segs
+            .iter()
+            .flat_map(|seg| {
+                let steps = if matches!(seg, Seg2::Line { .. }) {
+                    1
+                } else {
+                    48
+                };
+                (0..steps).map(move |k| segment_point(seg, k as f64 / steps as f64))
+            })
+            .collect()
+    }
+
+    fn inside(poly: &[Vec2], x: Vec2) -> bool {
+        let mut inside = false;
+        for k in 0..poly.len() {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            if (a.y > x.y) != (b.y > x.y) && x.x < (b.x - a.x) * (x.y - a.y) / (b.y - a.y) + a.x {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    fn distance(poly: &[Vec2], x: Vec2) -> f64 {
+        (0..poly.len())
+            .map(|k| {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let t =
+                    (((x.x - a.x) * dx + (x.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (x.x - a.x - t * dx).hypot(x.y - a.y - t * dy)
+            })
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// How far x lies from the nearest of the cells, 0 inside one.
+    fn gap(cells: &[Vec<Vec2>], x: Vec2) -> f64 {
+        cells
+            .iter()
+            .map(|c| if inside(c, x) { 0.0 } else { distance(c, x) })
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// The points of the field, `margin` clear of its loops, that the unclipped lattice opens
+    /// but no kept cell does, with how far each lies from the nearest kept cell: those further
+    /// than `slack`. Free clipping should only trim cells, never leave such patches.
+    fn uncovered(
+        field: &Region2,
+        params: &CellGridParams,
+        plan: &CellPlan,
+        slack: f64,
+        steps: usize,
+    ) -> Vec<(Vec2, f64)> {
+        let spec = params.spec();
+        let outer = polyline(&field.outer);
+        let holes: Vec<Vec<Vec2>> = field.holes.iter().map(polyline).collect();
+        let b = Bounds::of(&field.outer);
+        let motif = spec.motif(&plan.lattice);
+        let lattice: Vec<Vec<Vec2>> = plan
+            .lattice
+            .nodes_in(
+                b.grow(2.0 * params.cell_size).min,
+                b.grow(2.0 * params.cell_size).max,
+            )
+            .flat_map(|(_, node)| {
+                motif
+                    .iter()
+                    .map(move |&(o, f)| (Vec2::new(node.x + o.x, node.y + o.y), f))
+            })
+            .map(|(c, f)| polyline(&spec.region(params.angle, c, f).outer))
+            .collect();
+        let kept: Vec<Vec<Vec2>> = plan
+            .cells
+            .iter()
+            .map(|c| polyline(&c.region.outer))
+            .collect();
+        let mut bad = Vec::new();
+        for i in 0..=steps {
+            for j in 0..=steps {
+                let x = Vec2::new(
+                    b.min.x + (b.max.x - b.min.x) * i as f64 / steps as f64,
+                    b.min.y + (b.max.y - b.min.y) * j as f64 / steps as f64,
+                );
+                let clear = params.margin + 1e-6;
+                if !inside(&outer, x)
+                    || distance(&outer, x) < clear
+                    || holes.iter().any(|h| inside(h, x) || distance(h, x) < clear)
+                {
+                    continue;
+                }
+                let Some(cell) = lattice.iter().find(|c| inside(c, x)) else {
+                    continue;
+                };
+                if gap(&kept, x) <= 1e-9 {
+                    continue;
+                }
+                // How deep x lies in the part of its cell that should have opened.
+                let excess = holes
+                    .iter()
+                    .map(|h| distance(h, x))
+                    .chain([distance(&outer, x)])
+                    .map(|d| d - params.margin)
+                    .fold(distance(cell, x), f64::min);
+                if excess > slack {
+                    bad.push((x, excess));
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn free_cells_are_trimmed_not_dropped() {
+        // Free clipping used to drop every piece of a cell narrower than the web (twice its area
+        // over its perimeter), leaving solid patches along the outline and the keep-outs. Cut
+        // cells are now only trimmed: every point the lattice opens, clear of the margin, opens.
+        let mut keep_out = rect(60.0, 40.0);
+        keep_out.holes.push(hole(Vec2::new(30.0, 20.0), 9.0));
+        let cases = [
+            (rect(10.0, 10.0), 3.0, 0.5, 0.5, 0.0),
+            (rect(10.0, 10.0), 3.0, 0.5, 0.5, 17f64.to_radians()),
+            (keep_out.clone(), 6.0, 1.5, 2.0, 0.0),
+            (keep_out, 6.0, 1.5, 2.0, 17f64.to_radians()),
+        ];
+        for (field, cell_size, web, margin, angle) in &cases {
+            for shape in [
+                CellShape::Hexagon,
+                CellShape::Square,
+                CellShape::Triangle,
+                CellShape::Circle,
+                CellShape::Polygon,
+            ] {
+                let free = CellGridParams {
+                    cell_size: *cell_size,
+                    web: *web,
+                    margin: *margin,
+                    clip: ClipMode::Free,
+                    keep_out_clip: ClipMode::Free,
+                    ..params(shape, *angle)
+                };
+                let plan = plan_cells(field, &free).unwrap();
+                let bad = uncovered(field, &free, &plan, 2.0 * MIN_PIECE_WIDTH, 100);
+                assert!(
+                    bad.is_empty(),
+                    "{shape:?} {:.0}° on {cell_size} mm cells: {} solid samples, as at {:?}",
+                    angle.to_degrees(),
+                    bad.len(),
+                    bad[0]
+                );
+                // Raised, pieces thinner than the web would be fins too thin to print: those
+                // still go, and every piece kept is at least a web wide.
+                let raised = CellGridParams {
+                    raised: true,
+                    ..free
+                };
+                let fins = plan_cells(field, &raised).unwrap();
+                assert!(fins.count() <= plan.count());
+                for c in fins.cells.iter().filter(|c| c.clipped) {
+                    assert!(worth_keeping(c.area, clip::perimeter(&c.region), *web));
+                }
+            }
+        }
+    }
+
+    /// The lowest and highest y any point of the region reaches.
+    fn y_span(region: &Region2) -> (f64, f64) {
+        let down = -snap::support(&region.outer, Vec2::new(0.0, -1.0));
+        (down, snap::support(&region.outer, Vec2::new(0.0, 1.0)))
+    }
+
+    fn snapped(shape: CellShape, inset: u32) -> CellGridParams {
+        CellGridParams {
+            clip: ClipMode::Snap,
+            snap_inset: inset,
+            ..params(shape, 0.0)
+        }
+    }
+
+    #[test]
+    fn snap_moves_edges_along_the_rows_onto_the_grid() {
+        let (w, h) = (100.0, 60.0);
+        for shape in [
+            CellShape::Hexagon,
+            CellShape::Square,
+            CellShape::Triangle,
+            CellShape::Circle,
+            CellShape::Polygon,
+        ] {
+            let whole = params(shape, 0.0).spec().area();
+            let lattice = plan_cells(&rect(w, h), &snapped(shape, 0)).unwrap().lattice;
+            // Rows along a: the top and bottom edges snap, a row spacing apart per inset.
+            let rows = (lattice.a.x * lattice.b.y - lattice.a.y * lattice.b.x).abs() / lattice.a.x;
+            let mut rims = Vec::new();
+            for inset in 0..3 {
+                let plan = plan_cells(&rect(w, h), &snapped(shape, inset)).unwrap();
+                assert!(plan.count() > 20, "{shape:?} {inset}");
+                let (mut low, mut high) = (f64::MAX, f64::MIN);
+                for cell in &plan.cells {
+                    let (y0, y1) = y_span(&cell.region);
+                    low = low.min(y0);
+                    high = high.max(y1);
+                    // Away from the side edges (which do not snap, but cut free), every cell
+                    // is whole: the rows along the top and bottom come whole.
+                    let side = cell.centre.x < 2.0 * S || cell.centre.x > w - 2.0 * S;
+                    if !side {
+                        assert!(
+                            (cell.area - whole).abs() < 1e-6 * whole,
+                            "{shape:?} {inset}: a cut cell at {:?}: {} of {whole}",
+                            cell.centre,
+                            cell.area
+                        );
+                    }
+                }
+                // The rim is the margin, or more: less than a row more.
+                for rim in [low, h - high] {
+                    assert!(rim >= MARGIN - 1e-9, "{shape:?} {inset}: {rim}");
+                    assert!(
+                        rim < MARGIN + rows * f64::from(inset + 1) + 1e-9,
+                        "{shape:?} {inset}: {rim}"
+                    );
+                }
+                rims.push((low, h - high));
+            }
+            for k in 1..rims.len() {
+                assert!(
+                    (rims[k].0 - rims[k - 1].0 - rows).abs() < 1e-5,
+                    "{shape:?}: {rims:?} rows {rows}"
+                );
+                assert!(
+                    (rims[k].1 - rims[k - 1].1 - rows).abs() < 1e-5,
+                    "{shape:?}: {rims:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn snapped_squares_keep_whole_rows_on_every_side() {
+        // Every edge of a rectangle runs along the rows of squares: snap keeps the cells Whole
+        // would, and each inset row takes a row off every side.
+        // Not an exact fit: Whole keeps cells strictly clear of the margin, snap lets them touch.
+        let field = rect(103.0, 64.0);
+        let whole = plan_cells(&field, &params(CellShape::Square, 0.0)).unwrap();
+        let snap = plan_cells(&field, &snapped(CellShape::Square, 0)).unwrap();
+        assert_eq!(snap.count(), whole.count());
+        assert!(snap.cells.iter().all(|c| (c.area - S * S).abs() < 1e-6));
+        let across = |plan: &CellPlan| {
+            let xs: BTreeSet<i64> = plan.cells.iter().map(|c| c.index.0).collect();
+            let ys: BTreeSet<i64> = plan.cells.iter().map(|c| c.index.1).collect();
+            (xs.len(), ys.len())
+        };
+        let (nx, ny) = across(&snap);
+        assert_eq!(snap.count(), nx * ny);
+        let one = plan_cells(&field, &snapped(CellShape::Square, 1)).unwrap();
+        assert_eq!(across(&one), (nx - 2, ny - 2));
+        assert_eq!(one.count(), (nx - 2) * (ny - 2));
+    }
+
+    #[test]
+    fn snap_cuts_free_at_edges_across_the_rows() {
+        // Turned 15°, no edge of the rectangle runs along a row: nothing moves, and snap cuts
+        // as Free does.
+        let field = rect(100.0, 60.0);
+        let turned = |clip| CellGridParams {
+            clip,
+            ..params(CellShape::Hexagon, 15f64.to_radians())
+        };
+        let free = plan_cells(&field, &turned(ClipMode::Free)).unwrap();
+        let snap = plan_cells(&field, &turned(ClipMode::Snap)).unwrap();
+        assert_eq!(free, snap);
+        // Arcs do not move either: a disc field snaps as Free.
+        let disc = Region2 {
+            outer: Loop2 {
+                segs: vec![Seg2::Arc {
+                    center: Vec2::new(0.0, 0.0),
+                    radius: 30.0,
+                    start: 0.0,
+                    sweep: TAU,
+                }],
+            },
+            holes: Vec::new(),
+        };
+        let free = plan_cells(
+            &disc,
+            &CellGridParams {
+                clip: ClipMode::Free,
+                ..params(CellShape::Square, 0.0)
+            },
+        )
+        .unwrap();
+        let snap = plan_cells(&disc, &snapped(CellShape::Square, 0)).unwrap();
+        assert_eq!(free, snap);
+    }
+
+    #[test]
+    fn keep_outs_snap_out_into_the_field() {
+        let mut field = rect(100.0, 60.0);
+        let hole =
+            [(41.0, 22.0), (41.0, 39.0), (63.0, 39.0), (63.0, 22.0)].map(|(x, y)| Vec2::new(x, y));
+        field.holes.push(Loop2::polygon(&hole));
+        let keep_out = |clip| CellGridParams {
+            keep_out_clip: clip,
+            ..params(CellShape::Square, 0.0)
+        };
+        let free = plan_cells(&field, &keep_out(ClipMode::Free)).unwrap();
+        let snap = plan_cells(&field, &keep_out(ClipMode::Snap)).unwrap();
+        // Free cuts cells at the keep-out; snapped, every cell is whole and clear of it by the
+        // margin at least.
+        assert!(
+            free.cells
+                .iter()
+                .any(|c| c.clipped && c.area < S * S - 1e-6)
+        );
+        for c in &snap.cells {
+            assert!((c.area - S * S).abs() < 1e-6, "{:?}", c.centre);
+            let corners = corners_of(&c.region);
+            let gap = polygon_gap(&corners, &hole);
+            let inside = corners
+                .iter()
+                .all(|q| q.x > 41.0 && q.x < 63.0 && q.y > 22.0 && q.y < 39.0);
+            assert!(!inside && gap >= MARGIN - 1e-9, "{:?}: {gap}", c.centre);
+        }
+        let inset = plan_cells(
+            &field,
+            &CellGridParams {
+                snap_inset: 1,
+                ..keep_out(ClipMode::Snap)
+            },
+        )
+        .unwrap();
+        assert!(inset.count() < snap.count());
+        // Voronoi cells have no rows to snap to.
+        let voronoi = CellGridParams {
+            clip: ClipMode::Snap,
+            ..voronoi(0, 0.7)
+        };
+        assert!(
+            plan_cells(&rect(100.0, 60.0), &voronoi)
+                .unwrap_err()
+                .contains("Snap")
+        );
     }
 
     #[test]

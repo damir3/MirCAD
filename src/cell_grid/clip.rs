@@ -362,10 +362,10 @@ pub fn area(region: &Region2) -> Result<f64, String> {
 }
 
 /// Whether a clipped piece is worth opening: its mean width, twice its area over its
-/// perimeter (a strip's width; a disc's radius), is at least the web. Narrower slivers would
-/// leave material thinner than the web on either side of them, or barely open at all.
-pub fn worth_keeping(area: f64, perimeter: f64, web: f64) -> bool {
-    perimeter > 0.0 && 2.0 * area / perimeter >= web
+/// perimeter (a strip's width; a disc's radius), is at least `least` (see
+/// [`super::plan::CellGridParams::sliver_width`]).
+pub fn worth_keeping(area: f64, perimeter: f64, least: f64) -> bool {
+    perimeter > 0.0 && 2.0 * area / perimeter >= least
 }
 
 #[cfg(test)]

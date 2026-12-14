@@ -249,6 +249,8 @@ mod tests {
             keep_out_clip: ClipMode::Whole,
             seed: 0,
             irregularity: 0.7,
+            snap_inset: 0,
+            raised: false,
         };
         plan_cells(&rect(w, h), &params)
             .unwrap()

@@ -1,5 +1,5 @@
 import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import type { CellGridCellKey, CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
@@ -196,6 +196,10 @@ export type CellGridFeature = CellGridSettings & {
 	sources: ProfileSourceRef[];
 	/** Bodies to cut; every body under the grid when empty. */
 	targets: number[];
+	/** Where the lattice is anchored: a picked point (and the reference that keeps it in step
+	 * with the model); the profiles' centroid when absent. */
+	anchorPoint?: Point3;
+	anchorReference?: PointReference;
 };
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type SplitBodyFeatureTool =
@@ -768,6 +772,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 	if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
 		return [{ kind: 'construction', id: feature.tool.id }];
 	}
+	if (feature.kind === 'cell_grid') return feature.anchorReference ? [feature.anchorReference] : [];
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
 }
 
@@ -833,16 +838,26 @@ function optionalName(value: unknown): string | undefined {
 	return value.trim().slice(0, 120) || undefined;
 }
 
+function point3(value: unknown, message: string): Point3 {
+	if (!Array.isArray(value) || value.length !== 3 || !value.every(entry => typeof entry === 'number' && Number.isFinite(entry))) {
+		throw new Error(message);
+	}
+	return [value[0], value[1], value[2]];
+}
+
 function readCellGridSettings(feature: Record<string, unknown>): CellGridSettings {
-	// Projects saved before triangles, polygons, rounded corners, Free clipping and raised
-	// cells lack those fields: they read as the defaults.
-	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll } = feature;
+	// Projects saved before triangles, polygons, rounded corners, Free and Snap clipping,
+	// suppressed cells and raised cells lack those fields: they read as the defaults.
+	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll, snapInset = 0, suppressedCells = [] } = feature;
 	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth', 'sides', 'cornerRadius', 'seed', 'irregularity'] as const;
 	const [cellSize, web, margin, angle, depth, sides = defaultCellGridSettings.sides, cornerRadius = 0,
 		seed = defaultCellGridSettings.seed, irregularity = defaultCellGridSettings.irregularity] = numbers.map(key => feature[key]);
 	if ((mode !== 'cut' && mode !== 'raised')
-		|| (clip !== 'whole' && clip !== 'free')
-		|| (keepOutClip !== 'same' && keepOutClip !== 'whole' && keepOutClip !== 'free')
+		|| (clip !== 'whole' && clip !== 'free' && clip !== 'snap')
+		|| (keepOutClip !== 'same' && keepOutClip !== 'whole' && keepOutClip !== 'free' && keepOutClip !== 'snap')
+		|| typeof snapInset !== 'number'
+		|| !Array.isArray(suppressedCells)
+		|| !suppressedCells.every(key => Array.isArray(key) && key.length === 3 && key.every(Number.isSafeInteger))
 		|| !cellGridShapes.includes(shape as CellGridShape)
 		|| (direction !== 'along' && direction !== 'reverse' && direction !== 'symmetric')
 		|| typeof throughAll !== 'boolean'
@@ -850,6 +865,7 @@ function readCellGridSettings(feature: Record<string, unknown>): CellGridSetting
 		throw new Error('Invalid Cell Grid settings.');
 	}
 	const settings: CellGridSettings = { mode, shape: shape as CellGridShape, clip, keepOutClip, direction, throughAll,
+		snapInset, suppressedCells: suppressedCells.map(key => [...key] as CellGridCellKey),
 		sides: sides as number, cornerRadius: cornerRadius as number, seed: seed as number, irregularity: irregularity as number,
 		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number };
 	const error = cellGridSettingsError(settings);
@@ -1886,9 +1902,12 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			if (new Set(targets).size !== targets.length) throw new Error('A body can only be selected once.');
 			const settings = readCellGridSettings(feature);
 			if (settings.mode === 'raised' && targets.length > 1) throw new Error('Raised cells stand on one body.');
+			const anchorReference = readFeaturePoint(feature.anchorReference);
+			const anchorPoint = feature.anchorPoint === undefined ? undefined : point3(feature.anchorPoint, 'Invalid Cell Grid anchor.');
 			priorFeatures.add(featureId);
 			if (settings.mode === 'raised' && !targets.length) priorBodies.add(featureId);
-			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, targets, ...settings, suppressed };
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, targets, ...settings,
+				...(anchorPoint ? { anchorPoint } : {}), ...(anchorReference ? { anchorReference } : {}), suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {

@@ -42,7 +42,7 @@ import { isHoleCenter, type HoleCenterReference } from './holeParameters';
 import { createHoleGizmo, type HoleDistancePreview } from './holeGizmo';
 export type { HoleDistancePreview } from './holeGizmo';
 import { createViewportGrid } from './viewportGrid';
-import type { LocatedThreadGuide, ThreadGuide } from './modelProtocol';
+import type { CellGridCellKey, CellGridPreview, LocatedThreadGuide, ThreadGuide } from './modelProtocol';
 
 export type { CameraProjection, SketchTransitionTarget } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
@@ -57,7 +57,7 @@ export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
 type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -631,6 +631,20 @@ export function createViewport(
 	cellGridOutlines.visible = false;
 	cellGridOutlines.renderOrder = VIEWPORT_STYLES.renderOrder.selectedEdges;
 	scene.add(cellGridOutlines);
+	// Suppressed cells, dimmed: selecting one brings it back.
+	const cellGridSuppressed = new LineSegments(new BufferGeometry(), new LineBasicMaterial({
+		color: resolveColor(operationColor('cut', VIEWPORT_STYLES.previews.extrude.color), theme),
+		transparent: true,
+		opacity: 0.7,
+		depthTest: false,
+		toneMapped: false,
+	}));
+	cellGridSuppressed.visible = false;
+	cellGridSuppressed.renderOrder = VIEWPORT_STYLES.renderOrder.selectedEdges;
+	scene.add(cellGridSuppressed);
+	/** The previewed cells' outlines and keys, for selecting a cell to suppress. */
+	let cellGridCells: { outline: readonly Point3[]; key: CellGridCellKey }[] = [];
+	let onCellGridCell: ((key: CellGridCellKey) => void) | undefined;
 	const primitivePreviewMaterial = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial, side: DoubleSide });
 	const primitivePreviewEdgeMaterial = new LineBasicMaterial({
 		transparent: true, opacity: VIEWPORT_STYLES.previews.sweep.edgeOpacity, toneMapped: false,
@@ -682,7 +696,7 @@ export function createViewport(
 		| { kind: 'meshes'; hiddenBodies: number[]; meshes: ReturnType<typeof makeSolidPreview>[] }
 		| undefined;
 	const isTransformPreviewMode = (mode = pickMode) => mode === 'moveBody' || mode === 'movePoint' || mode === 'scaleBody' || mode === 'scalePoint';
-	const isTransformPointMode = (mode = pickMode) => mode === 'movePoint' || mode === 'scalePoint';
+	const isTransformPointMode = (mode = pickMode) => mode === 'movePoint' || mode === 'scalePoint' || mode === 'cellGridPoint';
 	const isTransformBodyMode = (mode = pickMode) => mode === 'moveBody' || mode === 'scaleBody';
 
 	let moveBodyPreview: {
@@ -2802,6 +2816,13 @@ export function createViewport(
 				}
 			} else if (pickMode === 'select') {
 				completedSceneClick = true;
+			} else if (pickMode === 'cellGrid' && onCellGridCell && cellGridCells.length) {
+				// Over the planned cells a click suppresses a cell or brings it back; the webs
+				// between them leave the chosen profiles as they are (× clears them).
+				const key = pickCellGridCellAt(event.clientX, event.clientY);
+				const target = key ? undefined : pickModelTargetAt(event.clientX, event.clientY, false);
+				if (key) onCellGridCell(key);
+				else if (target && !(target.kind === 'profile' && cellGridProfiles.some(profile => sameProfilePick(profile, target)))) onProfilePick(target);
 			} else if (pickMode === 'edge') {
 				const edge = pickEdgeAt(event.clientX, event.clientY, event.pointerType === 'touch' ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
 				if (edge) {
@@ -2964,7 +2985,8 @@ export function createViewport(
 		const showLoftPreview = (pickMode === 'loft' || heldPreviews.has('loft')) && loftPreview.geometry.hasAttribute('position');
 		loftPreview.visible = showLoftPreview;
 		loftPreviewEdges.visible = showLoftPreview && loftPreviewEdges.geometry.hasAttribute('position');
-		cellGridOutlines.visible = pickMode === 'cellGrid' && cellGridOutlines.geometry.hasAttribute('position');
+		cellGridOutlines.visible = (pickMode === 'cellGrid' || pickMode === 'cellGridPoint') && cellGridOutlines.geometry.hasAttribute('position');
+		cellGridSuppressed.visible = (pickMode === 'cellGrid' || pickMode === 'cellGridPoint') && cellGridSuppressed.geometry.hasAttribute('position');
 		const showSweepPreview = (pickMode === 'sweep' || pickMode === 'sweepPath' || heldPreviews.has('sweep')) && sweepPreview.geometry.hasAttribute('position');
 		sweepPreview.visible = showSweepPreview;
 		sweepPreviewEdges.visible = showSweepPreview && sweepPreviewEdges.geometry.hasAttribute('position');
@@ -4646,26 +4668,52 @@ export function createViewport(
 		loftPreviewEdges.material.opacity = VIEWPORT_STYLES.previews.loft.edgeOpacity;
 	}
 
-	function setCellGridPreview(profiles: readonly ProfilePick[], outlines: readonly (readonly Point3[])[]): void {
+	function setCellGridPreview(profiles: readonly ProfilePick[], preview: CellGridPreview | undefined, onCell?: (key: CellGridCellKey) => void): void {
 		cellGridProfiles = profiles;
-		cellGridOutlines.material.color.set(resolveColor(operationColor('cut', VIEWPORT_STYLES.previews.extrude.color), theme));
-		cellGridOutlines.geometry.dispose();
-		cellGridOutlines.geometry = new BufferGeometry();
-		const count = outlines.reduce((sum, outline) => sum + outline.length, 0);
-		if (count) {
+		onCellGridCell = onCell;
+		const outlines = preview?.outlines ?? [];
+		cellGridCells = outlines.map((outline, i) => ({ outline, key: preview!.outlineCells[i] }));
+		const color = resolveColor(operationColor('cut', VIEWPORT_STYLES.previews.extrude.color), theme);
+		const fill = (lines: LineSegments<BufferGeometry, LineBasicMaterial>, suppressed: boolean) => {
+			lines.material.color.set(suppressed ? resolveColor(VIEWPORT_STYLES.previews.cellGridSuppressed, theme) : color);
+			lines.geometry.dispose();
+			lines.geometry = new BufferGeometry();
+			const chosen = outlines.filter((_, i) => Boolean(preview?.outlineSuppressed[i]) === suppressed);
+			const count = chosen.reduce((sum, outline) => sum + outline.length, 0);
+			if (!count) return;
 			const positions = new Float32Array(count * 6);
 			let offset = 0;
-			for (const outline of outlines) {
+			for (const outline of chosen) {
 				for (let i = 0; i < outline.length; i++) {
 					positions.set(outline[i], offset);
 					positions.set(outline[(i + 1) % outline.length], offset + 3);
 					offset += 6;
 				}
 			}
-			cellGridOutlines.geometry.setAttribute('position', new BufferAttribute(positions, 3));
-		}
+			lines.geometry.setAttribute('position', new BufferAttribute(positions, 3));
+		};
+		fill(cellGridOutlines, false);
+		fill(cellGridSuppressed, true);
 		syncSelection();
 		render();
+	}
+
+	/** The previewed cell under the pointer, by its outline on screen. */
+	function pickCellGridCellAt(x: number, y: number): CellGridCellKey | undefined {
+		const pointer = pointerNdc(x, y);
+		if (!pointer || !cellGridCells.length) return;
+		const projected = new Vector3();
+		for (const { outline, key } of cellGridCells) {
+			let inside = false;
+			let previous = projected.set(...outline[outline.length - 1]).project(camera).clone();
+			for (const point of outline) {
+				const current = projected.set(...point).project(camera).clone();
+				if ((current.y > pointer.y) !== (previous.y > pointer.y)
+					&& pointer.x < (previous.x - current.x) * (pointer.y - current.y) / (previous.y - current.y) + current.x) inside = !inside;
+				previous = current;
+			}
+			if (inside) return key;
+		}
 	}
 
 	function setLoftSelection(profiles: readonly ProfilePick[], faces: readonly BodyPick[]): void {

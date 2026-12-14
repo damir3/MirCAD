@@ -21,8 +21,8 @@ pub enum CellGridDirection {
     Symmetric,
 }
 
-/// How cells meet the field's outline: whole cells only, or cut off at it. Snap is not built
-/// yet and is refused.
+/// How cells meet the field's outline: whole cells only, cut off at it, or cut off at its
+/// straight edges moved onto the grid (Snap).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CellGridClip {
@@ -47,9 +47,7 @@ fn clip_mode(clip: CellGridClip) -> Result<ClipMode, String> {
     match clip {
         CellGridClip::Whole => Ok(ClipMode::Whole),
         CellGridClip::Free => Ok(ClipMode::Free),
-        CellGridClip::Snap => {
-            Err("Snap clipping is not available yet: choose Whole or Free.".into())
-        }
+        CellGridClip::Snap => Ok(ClipMode::Snap),
     }
 }
 
@@ -115,6 +113,12 @@ pub struct CellGridStep {
     pub clip: CellGridClip,
     #[serde(default)]
     pub keep_out_clip: CellGridKeepOutClip,
+    /// Snap: rows of solid rim beyond the outermost row of whole cells.
+    #[serde(default)]
+    pub snap_inset: u32,
+    /// Cells left out, by lattice index and motif part: `[i, j, part]`.
+    #[serde(default)]
+    pub suppressed_cells: Vec<[i64; 3]>,
     #[serde(default = "yes")]
     pub through_all: bool,
     #[serde(default)]
@@ -134,9 +138,17 @@ pub const ROUNDED_CELL_COST: usize = 4;
 /// The planned cells of every field, in sketch coordinates.
 #[derive(Clone, Debug)]
 pub struct PlannedGrid {
+    /// The cells to build: every planned cell but the suppressed.
     pub cells: Vec<Region2>,
+    /// Each cell's `[i, j, part]`.
+    pub keys: Vec<[i64; 3]>,
+    /// The suppressed cells, for the preview.
+    pub suppressed: Vec<(Region2, [i64; 3])>,
+    /// The cells' area, the suppressed left out.
     pub open_area: f64,
     pub field_area: f64,
+    /// Node `(0, 0)` of the lattice.
+    pub anchor: Vec2,
 }
 
 impl CellGridStep {
@@ -183,6 +195,8 @@ impl CellGridStep {
             keep_out_clip,
             seed: self.seed,
             irregularity: self.irregularity,
+            snap_inset: self.snap_inset,
+            raised: self.mode == CellGridMode::Raised,
             cell_size: self.cell_size,
             web: self.web,
             margin: self.margin,
@@ -192,15 +206,27 @@ impl CellGridStep {
         };
         let mut grid = PlannedGrid {
             cells: Vec::new(),
+            keys: Vec::new(),
+            suppressed: Vec::new(),
             open_area: 0.0,
             field_area: 0.0,
+            anchor,
         };
+        let suppressed: std::collections::BTreeSet<[i64; 3]> =
+            self.suppressed_cells.iter().copied().collect();
         for field in &self.profiles {
             let plan = plan_cells(field, &params)?;
-            grid.open_area += plan.open_area;
             grid.field_area += plan.field_area;
-            grid.cells
-                .extend(plan.cells.into_iter().map(|cell| cell.region));
+            for cell in plan.cells {
+                let key = [cell.index.0, cell.index.1, cell.part as i64];
+                if suppressed.contains(&key) {
+                    grid.suppressed.push((cell.region, key));
+                } else {
+                    grid.open_area += cell.area;
+                    grid.cells.push(cell.region);
+                    grid.keys.push(key);
+                }
+            }
             if grid.cells.len() > MAX_CELLS {
                 return Err(format!(
                     "The grid has more than {MAX_CELLS} cells: enlarge Cell size or Web."
@@ -208,7 +234,12 @@ impl CellGridStep {
             }
         }
         if grid.cells.is_empty() {
-            return Err("No cells fit in the profile: reduce Cell size, Web or Margin.".into());
+            return Err(if grid.suppressed.is_empty() {
+                "No cells fit in the profile: reduce Cell size, Web or Margin."
+            } else {
+                "Every cell is suppressed: select a cell to bring it back."
+            }
+            .into());
         }
         Ok(grid)
     }
@@ -252,8 +283,15 @@ pub struct CellGridPreview {
     pub count: usize,
     pub open_area: f64,
     pub field_area: f64,
-    /// Closed polylines on the sketch plane, world coordinates, first point not repeated.
+    /// Closed polylines on the sketch plane, world coordinates, first point not repeated: the
+    /// cells' loops, then the suppressed cells'.
     pub outlines: Vec<Vec<[f64; 3]>>,
+    /// Each outline's cell, `[i, j, part]`.
+    pub outline_cells: Vec<[i64; 3]>,
+    /// Whether each outline's cell is suppressed.
+    pub outline_suppressed: Vec<bool>,
+    /// The lattice's node `(0, 0)`, world coordinates.
+    pub anchor: [f64; 3],
     pub large: bool,
     /// The bodies the grid cuts: those chosen, or every body under it.
     pub targets: Vec<BodyId>,
@@ -285,15 +323,31 @@ fn outline(lp: &solidcore_record::Loop2, plane: &Plane) -> Vec<[f64; 3]> {
 
 pub fn preview(grid: &PlannedGrid, plane: &Plane, rounded: bool) -> CellGridPreview {
     let cost = grid.cells.len() * if rounded { ROUNDED_CELL_COST } else { 1 };
+    let mut lines = Vec::new();
+    let mut cells = Vec::new();
+    let mut dimmed = Vec::new();
+    let live = grid
+        .cells
+        .iter()
+        .zip(&grid.keys)
+        .map(|(r, k)| (r, *k, false));
+    let off = grid.suppressed.iter().map(|(r, k)| (r, *k, true));
+    for (region, key, suppressed) in live.chain(off) {
+        for line in outlines(region, plane) {
+            lines.push(line);
+            cells.push(key);
+            dimmed.push(suppressed);
+        }
+    }
+    let anchor: Vec3 = plane.origin + plane.x * grid.anchor.x + plane.y * grid.anchor.y;
     CellGridPreview {
         count: grid.cells.len(),
         open_area: grid.open_area,
         field_area: grid.field_area,
-        outlines: grid
-            .cells
-            .iter()
-            .flat_map(|cell| outlines(cell, plane))
-            .collect(),
+        outlines: lines,
+        outline_cells: cells,
+        outline_suppressed: dimmed,
+        anchor: [anchor.x, anchor.y, anchor.z],
         large: cost > LARGE_GRID,
         targets: Vec::new(),
     }

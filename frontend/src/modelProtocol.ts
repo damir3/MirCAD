@@ -901,7 +901,10 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
 export type CellGridMode = 'cut' | 'raised';
-export type CellGridClip = 'whole' | 'free';
+export type CellGridClip = 'whole' | 'free' | 'snap';
+/** A cell of the grid: its lattice node `[i, j]` and its part of the node's motif. */
+export type CellGridCellKey = [number, number, number];
+export const cellGridMaxSnapInset = 1000;
 export type CellGridKeepOutClip = 'same' | CellGridClip;
 export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon', 'voronoi'];
 /** The largest Voronoi seed: seeds are unsigned 32-bit integers. */
@@ -955,6 +958,10 @@ export interface CellGridSettings {
 	clip: CellGridClip;
 	/** How cells meet the keep-outs (the profile's holes). */
 	keepOutClip: CellGridKeepOutClip;
+	/** Snap: rows of solid rim beyond the outermost row of whole cells. */
+	snapInset: number;
+	/** Cells left out of the grid. */
+	suppressedCells: CellGridCellKey[];
 	throughAll: boolean;
 	depth: number;
 	direction: CellGridDirection;
@@ -962,7 +969,7 @@ export interface CellGridSettings {
 
 export const defaultCellGridSettings: CellGridSettings = {
 	mode: 'cut', shape: 'hexagon', sides: 8, cornerRadius: 0, seed: 0, irregularity: 0.7, cellSize: 6, web: 1.5, margin: 2, angle: 0,
-	clip: 'whole', keepOutClip: 'same', throughAll: true, depth: 3, direction: 'along',
+	clip: 'whole', keepOutClip: 'same', snapInset: 0, suppressedCells: [], throughAll: true, depth: 3, direction: 'along',
 };
 
 export type CellGridStep = CellGridSettings & {
@@ -974,17 +981,32 @@ export type CellGridStep = CellGridSettings & {
 	/** Bodies to cut or raise cells on; when empty, every body under the grid (cut), or the
 	 * body the raised cells touch, else a new body of their own. */
 	targets: number[];
+	/** Where the lattice's node (0, 0) lies, in the plane's coordinates; the profiles' centroid
+	 * when absent. */
+	anchor?: [number, number];
 };
 
 export interface CellGridPreview {
 	count: number;
 	openArea: number;
 	fieldArea: number;
-	/** Closed outlines in world coordinates. */
+	/** Closed outlines in world coordinates: the cells', then the suppressed cells'. */
 	outlines: Point3[][];
+	/** Each outline's cell. */
+	outlineCells: CellGridCellKey[];
+	/** Whether each outline's cell is suppressed. */
+	outlineSuppressed: boolean[];
+	/** The lattice's node (0, 0), world coordinates. */
+	anchor: Point3;
 	large: boolean;
 	/** The bodies the grid cuts: those chosen, or every body under it. */
 	targets: number[];
+}
+
+/** A world point's coordinates in a plane's frame, as a Cell Grid anchor. */
+export function cellGridAnchor(plane: SketchPlane, point: Point3): [number, number] {
+	const coordinate = (direction: SketchPlane['x_dir']) => direction.reduce((sum, component, i) => sum + component * (point[i] - plane.origin[i]), 0);
+	return [coordinate(plane.x_dir), coordinate(plane.y_dir)];
 }
 
 export function cellGridSettingsError(settings: CellGridSettings): string | undefined {
@@ -1000,6 +1022,10 @@ export function cellGridSettingsError(settings: CellGridSettings): string | unde
 		if (!Number.isInteger(seed) || seed < 0 || seed > cellGridMaxSeed) return `Seed must be a whole number from 0 to ${cellGridMaxSeed}.`;
 		if (irregularity < 0 || irregularity > 1) return 'Irregularity must be between 0 and 1.';
 		if (cellSize <= web) return 'Cell size must be larger than the web for Voronoi cells.';
+		if (settings.clip === 'snap' || settings.keepOutClip === 'snap') return 'Snap clipping is not available for Voronoi cells: choose Whole or Free.';
+	}
+	if (!Number.isInteger(settings.snapInset) || settings.snapInset < 0 || settings.snapInset > cellGridMaxSnapInset) {
+		return `Snap inset must be a whole number from 0 to ${cellGridMaxSnapInset}.`;
 	}
 	if (cornerRadius < 0) return 'Corner radius must not be negative.';
 	if (cellGridHasCorners(shape) && cornerRadius > 0) {
