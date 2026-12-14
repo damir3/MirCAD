@@ -103,14 +103,11 @@ export class ProfileSelectionController {
 			return;
 		}
 
-		if (activeTool === 'cellGrid') {
-			this.workspace.show('Select a closed sketch profile for the Cell Grid.', true);
-			return;
-		}
 		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === target.pick.body);
 		const key = this.workspace.planarFaceKey(body, target.pick.face);
 		if (!body || !key) {
-			this.workspace.show('Select a sketch profile or a planar face.', true);
+			this.workspace.show(activeTool === 'cellGrid' ? 'The Cell Grid needs a sketch profile or a planar face: this face is curved.'
+				: 'Select a sketch profile or a planar face.', true);
 			return;
 		}
 		const existingIndex = this.profileSelection.findIndex(item =>
@@ -154,6 +151,7 @@ export class ProfileSelectionController {
 			else if (activeTool === 'loft' && wasWithoutFaces) this.workspace.setLoftProfileDefaults();
 			else if (activeTool === 'sweep' && wasWithoutFaces) this.workspace.setSweepProfileDefaults();
 			else if (activeTool === 'extrude' && wasEmpty) this.workspace.setDefaultsForFirstExtrudePick(body.id);
+			else if (activeTool === 'cellGrid' && wasEmpty) this.workspace.cellGridToolController.facePicked();
 			this.workspace.updateInspector();
 			this.showProfileHint();
 		} catch (error) {
@@ -197,8 +195,8 @@ export class ProfileSelectionController {
 
 	showProfileHint(): void {
 		if (this.workspace.tool === 'cellGrid') this.workspace.show(this.profileSelection.length
-			? 'Select more profiles on the same plane, or adjust the cells and select OK.'
-			: 'Select a closed sketch profile: its outline is the field, its holes are keep-out zones.');
+			? 'Select more profiles or faces on the same plane, or adjust the cells and select OK.'
+			: 'Select a closed sketch profile or a planar face: its outline is the field, its holes are keep-out zones.');
 		else if (this.workspace.tool === 'extrude') this.workspace.show(this.workspace.extrudeDragHint);
 		else if (this.workspace.tool === 'loft') {
 			if (!this.profileSelection.length) this.workspace.show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');

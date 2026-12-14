@@ -254,6 +254,7 @@ export function createViewport(
 	let revolvePreviewOperation: Operation = 'new';
 	let loftProfiles: readonly ProfilePick[] = [];
 	let cellGridProfiles: readonly ProfilePick[] = [];
+	let cellGridFaces: readonly BodyPick[] = [];
 	let loftFaces: readonly BodyPick[] = [];
 	let loftPreviewOperation: Operation = 'new';
 	let sweepProfiles: readonly ProfilePick[] = [];
@@ -2300,6 +2301,7 @@ export function createViewport(
 				: pickMode === 'extrude'
 					? (extrudeGizmo.getState()?.selectedFaces ?? [])
 					: pickMode === 'loft' ? loftFaces
+					: pickMode === 'cellGrid' ? cellGridFaces
 						: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepFaces
 							: faceTool ? faceToolFaces[faceTool]
 								: pickMode === 'construction' ? constructionSelection?.faces ?? []
@@ -2819,10 +2821,13 @@ export function createViewport(
 			} else if (pickMode === 'cellGrid' && onCellGridCell && cellGridCells.length) {
 				// Over the planned cells a click suppresses a cell or brings it back; the webs
 				// between them leave the chosen profiles as they are (× clears them).
-				const key = pickCellGridCellAt(event.clientX, event.clientY);
-				const target = key ? undefined : pickModelTargetAt(event.clientX, event.clientY, false);
+				const key = event.altKey ? undefined : pickCellGridCellAt(event.clientX, event.clientY);
+				const target = key ? undefined : pickModelTargetAt(event.clientX, event.clientY, event.altKey);
+				const chosen = target && (target.kind === 'profile'
+					? cellGridProfiles.some(profile => sameProfilePick(profile, target))
+					: cellGridFaces.some(face => samePick(face, target.pick)));
 				if (key) onCellGridCell(key);
-				else if (target && !(target.kind === 'profile' && cellGridProfiles.some(profile => sameProfilePick(profile, target)))) onProfilePick(target);
+				else if (target && !chosen) onProfilePick(target);
 			} else if (pickMode === 'edge') {
 				const edge = pickEdgeAt(event.clientX, event.clientY, event.pointerType === 'touch' ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
 				if (edge) {
@@ -2830,7 +2835,7 @@ export function createViewport(
 					onEdgePick(edge, mode === 'replace' ? 'toggle' : mode);
 				}
 			} else {
-				const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && event.altKey);
+				const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid') && event.altKey);
 				if (target) onProfilePick(target);
 			}
 		}
@@ -4668,8 +4673,13 @@ export function createViewport(
 		loftPreviewEdges.material.opacity = VIEWPORT_STYLES.previews.loft.edgeOpacity;
 	}
 
-	function setCellGridPreview(profiles: readonly ProfilePick[], preview: CellGridPreview | undefined, onCell?: (key: CellGridCellKey) => void): void {
+	function setCellGridPreview(
+		profiles: readonly ProfilePick[], faces: readonly BodyPick[], preview: CellGridPreview | undefined, onCell?: (key: CellGridCellKey) => void,
+	): void {
+		const facesChanged = faces.length !== cellGridFaces.length || faces.some((face, i) => !samePick(face, cellGridFaces[i]));
 		cellGridProfiles = profiles;
+		cellGridFaces = faces;
+		if (facesChanged) syncSelection();
 		onCellGridCell = onCell;
 		const outlines = preview?.outlines ?? [];
 		cellGridCells = outlines.map((outline, i) => ({ outline, key: preview!.outlineCells[i] }));

@@ -11,11 +11,11 @@ import { bodyIdsBefore, type CellGridFeature, type Feature } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
+	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
 	| 'constructionResolver' | 'roundCoord'
-	| 'selectedFeatureId' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
+	| 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
 	| 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
 >;
 
@@ -28,8 +28,10 @@ interface Preview {
 }
 
 type SketchProfile = Extract<ProfileSelectionItem, { kind: 'profile' }>;
+type ProfileFace = Extract<ProfileSelectionItem, { kind: 'face' }>;
 
-const prompt = 'Select a closed sketch profile: its outline is the field, its holes are keep-out zones.';
+export const cellGridPrompt = 'Select a closed sketch profile or a planar face: its outline is the field, its holes are keep-out zones.';
+const prompt = cellGridPrompt;
 export const largeGridWarning = 'Large grid: building may take several seconds.';
 
 /** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies, or
@@ -86,6 +88,8 @@ export class CellGridController {
 		this.form.onchange = event => {
 			// Raised cells need a height: leaving Cut turns Through all off.
 			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
+			// On a face, cut cells go into its body and raised ones stand out of it.
+			if (event.target === this.mode && this.onFace()) this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
 			this.workspace.updateInspector(false);
 		};
 		button('cell-grid-shuffle').onclick = () => {
@@ -118,6 +122,7 @@ export class CellGridController {
 		if (this.workspace.tool === 'cellGrid' && this.feature === feature) return;
 		const sketchId = feature ? undefined : this.workspace.selectedSketch();
 		const regions = this.workspace.selectedRegions;
+		const preselected = feature ? [] : this.workspace.selectedProfileFaces();
 		const seq = ++this.workspace.profileRequestSeq;
 		this.workspace.currentUnion = undefined;
 		this.workspace.sceneSelection = [];
@@ -140,6 +145,7 @@ export class CellGridController {
 		if (sketchId !== undefined && regions !== undefined) this.workspace.addSketchProfiles(sketchId, regions);
 		this.workspace.updateInspector();
 		this.workspace.show(this.workspace.profileSelection.length ? 'Adjust the cells, then select OK.' : prompt);
+		if (!this.workspace.profileSelection.length && preselected.length) void this.workspace.addSelectedProfileFaces(preselected);
 		if (!feature) return;
 		await modelBuild.whenPrepared;
 		if (seq !== this.workspace.profileRequestSeq || this.workspace.tool !== 'cellGrid' || this.feature !== feature) return;
@@ -223,14 +229,30 @@ export class CellGridController {
 		return this.workspace.profileSelection.filter((item): item is SketchProfile => item.kind === 'profile');
 	}
 
+	private faces(): ProfileFace[] {
+		return this.workspace.profileSelection.filter((item): item is ProfileFace => item.kind === 'face');
+	}
+
+	/** Whether the grid's plane is a body face's: the first source picked is a face. */
+	private onFace(): boolean {
+		return this.workspace.profileSelection[0]?.kind === 'face';
+	}
+
+	/** The first source picked is a face: cut cells go into its body, raised ones out of it. */
+	facePicked(): void {
+		if (this.workspace.tool !== 'cellGrid' || this.feature) return;
+		this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
+	}
+
 	private step(settings: CellGridSettings): CellGridStep | undefined {
-		const profiles = this.profiles();
-		const first = profiles[0];
+		const first = this.workspace.profileSelection[0];
 		if (!first) return;
+		const faces = this.faces();
 		const anchor = this.anchor();
 		return {
 			kind: 'cell_grid', id: this.feature?.id ?? this.workspace.newId(), support: null, plane: first.plane,
-			profiles: profiles.map(item => reprojectProfile(item.region.profile, item.plane, first.plane)),
+			profiles: this.profiles().map(item => reprojectProfile(item.region.profile, item.plane, first.plane)),
+			...(faces.length ? { faces: faces.map(item => item.face) } : {}),
 			targets: this.bodies.value ? [Number(this.bodies.value)] : [],
 			...settings,
 			...(anchor ? { anchor: cellGridAnchor(first.plane, anchor) } : {}),
@@ -282,7 +304,7 @@ export class CellGridController {
 			this.pickingAnchor = false;
 			this.shown = undefined;
 			this.syncPreview(undefined);
-			this.workspace.view?.setCellGridPreview([], undefined);
+			this.workspace.view?.setCellGridPreview([], [], undefined);
 			this.workspace.view?.setMovePointOverlay();
 			return;
 		}
@@ -310,17 +332,19 @@ export class CellGridController {
 		if (depthLabel) depthLabel.textContent = raised ? 'Height' : 'Depth';
 		const invalid = cellGridSettingsError(settings);
 		const profiles = this.profiles();
+		const sources = this.workspace.profileSelection.length;
 		const ready = this.baseReady();
 		this.syncPreview(invalid ? undefined : this.step(settings));
 		const result = this.preview?.result;
 		const failure = this.preview?.failure;
 		if (result) this.shown = result;
 		const drawn = invalid || failure !== undefined || !this.preview ? undefined : result ?? this.shown;
-		this.profilesStatus.textContent = profiles.length ? `${profiles.length} profile${profiles.length === 1 ? '' : 's'}` : 'Select';
-		this.profilesStatus.classList.toggle('empty', !profiles.length);
-		this.clearProfiles.hidden = !profiles.length;
+		this.profilesStatus.textContent = sources ? cellGridSourcesLabel(profiles.length, sources - profiles.length) : 'Select';
+		this.profilesStatus.classList.toggle('empty', !sources);
+		this.clearProfiles.hidden = !sources;
 		this.workspace.view?.setCellGridPreview(
 			profiles.map(({ sketchId, regionIndex }) => ({ kind: 'profile' as const, sketchId, regionIndex })),
+			this.faces().flatMap(item => item.pick ? [item.pick] : []),
 			drawn,
 			key => this.toggleCell(key),
 		);
@@ -335,7 +359,7 @@ export class CellGridController {
 			: targets.length ? 'Select OK to raise the cells on the body.'
 				: 'The cells touch no body: select OK to make them a body of their own.';
 		this.status.textContent = error ?? (this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
-			: !profiles.length ? prompt
+			: !sources ? prompt
 			: !ready ? 'Preparing model…'
 				: result ? (result.large ? largeGridWarning : done)
 					: 'Planning cells…');
@@ -402,6 +426,12 @@ export class CellGridController {
 		if (result.large) this.workspace.show(`${settings.mode === 'raised' ? 'Raising' : 'Cutting'} ${result.count} cells…`);
 		if (changed && !rolledBack) void this.workspace.modelBuild.rebuild(updated);
 	}
+}
+
+/** What the Profiles row says is chosen: "2 profiles", "1 face", "1 profile, 1 face". */
+export function cellGridSourcesLabel(profiles: number, faces: number): string {
+	const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+	return [profiles ? count(profiles, 'profile') : '', faces ? count(faces, 'face') : ''].filter(Boolean).join(', ');
 }
 
 /** Everything that changes the built grid, to tell whether an edit changed anything. */

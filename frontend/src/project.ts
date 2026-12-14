@@ -1890,6 +1890,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			if (!Array.isArray(feature.sources) || !feature.sources.length) throw new Error('Choose a profile for Cell Grid.');
 			const sources = feature.sources.map((entry): ProfileSourceRef => {
 				const src = object(entry);
+				if (src.kind === 'face') return { kind: 'face', face: readFace(src.face) };
 				if (src.kind !== 'sketch') throw new Error('Invalid Cell Grid profile.');
 				const sketch = id(src.sketch);
 				const owner = sketches.find(candidate => candidate.id === sketch);

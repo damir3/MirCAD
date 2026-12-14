@@ -2612,6 +2612,43 @@ impl Part {
         Ok(result)
     }
 
+    /// The cell grid step with its faces read into fields on its plane, and that plane. The
+    /// faces' bodies are the ones cut when the step chooses none.
+    fn cell_grid_fields(&self, step: &CellGridStep) -> Result<(CellGridStep, Plane), String> {
+        let curved = step.faces.iter().any(|key| {
+            self.bodies.iter().any(|body| {
+                body.face_axes
+                    .iter()
+                    .flatten()
+                    .any(|axis| &axis.key == key && !axis.planar)
+            })
+        });
+        if curved {
+            return Err("The cell grid needs planar faces: a chosen face is curved.".into());
+        }
+        let plane = self.profile_plane(step.support.as_ref(), step.plane, &step.faces)?;
+        let mut step = step.clone();
+        let mut bodies = Vec::new();
+        for key in std::mem::take(&mut step.faces) {
+            let (body, index, named) = self.support(&key)?;
+            if !coplanar_planes(plane, named.frame) {
+                return Err(
+                    "All the cell grid's profiles and faces must lie on the same plane.".into(),
+                );
+            }
+            let region = body.face_region(index, plane)?;
+            step.profiles.push(normalize_region(region));
+            if !bodies.contains(&body.id) {
+                bodies.push(body.id);
+            }
+        }
+        if step.targets.is_empty() {
+            step.targets = bodies;
+        }
+        step.check()?;
+        Ok((step, plane))
+    }
+
     /// The cell grid's outlines and counts, and the bodies it would cut, without building any
     /// solid.
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -2619,8 +2656,8 @@ impl Part {
         &self,
         step: &CellGridStep,
     ) -> Result<crate::cell_grid::step::CellGridPreview, String> {
-        step.check()?;
-        let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
+        let (step, plane) = self.cell_grid_fields(step)?;
+        let step = &step;
         let grid = step.plan()?;
         let rounded = step.corner_radius > 0.0 && step.shape != CellShape::Circle;
         let mut preview = crate::cell_grid::step::preview(&grid, &plane, rounded);
@@ -2718,8 +2755,8 @@ impl Part {
     /// Cut the planned cells out of each target body. Cells are extruded in batches whose
     /// prisms lie apart, so the kernel builds each batch without booleans between cells.
     pub(crate) fn cell_grid(&self, step: &CellGridStep) -> Result<Vec<ModelBody>, String> {
-        step.check()?;
-        let plane = self.profile_plane(step.support.as_ref(), step.plane, &[])?;
+        let (step, plane) = self.cell_grid_fields(step)?;
+        let step = &step;
         let grid = step.plan()?;
         let targets = self.cell_grid_targets(step, plane, &grid)?;
         let span = step.span();
@@ -14604,6 +14641,83 @@ mod tests {
         let whole = volume(cell_grid(serde_json::json!({})));
         let less = volume(cell_grid(serde_json::json!({ "suppressedCells": [first, second] })));
         assert!((less - whole - 2.0 * 3.0 * all.open_area / all.cells.len() as f64).abs() < 1e-3, "{whole} {less}");
+    }
+
+    #[test]
+    fn cell_grid_takes_a_body_face_as_its_field() {
+        let top = serde_json::json!([{ "feature": 1, "role": "end" }]);
+        let on_face = |extra: serde_json::Value| {
+            let mut step = serde_json::json!({ "profiles": [], "faces": top });
+            for (key, value) in extra.as_object().unwrap() {
+                step[key] = value.clone();
+            }
+            cell_grid(step)
+        };
+        let plate = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
+        let Step::CellGrid(step) = on_face(serde_json::json!({})) else { panic!() };
+        let preview = plate.cell_grid_preview(&step).unwrap();
+        // The top face is the field, the plate the body cut, and the grid on the face's plane.
+        assert!((preview.field_area - 6000.0).abs() < 1e-6, "{}", preview.field_area);
+        assert_eq!(preview.targets, vec![1]);
+        assert!(preview.outlines.iter().flatten().all(|p| (p[2] - 3.0).abs() < 1e-9));
+        let anchor = preview.anchor;
+        assert!((anchor[0] - 50.0).abs() < 1e-9 && (anchor[1] - 30.0).abs() < 1e-9 && (anchor[2] - 3.0).abs() < 1e-9, "{anchor:?}");
+        let volume = |grid: Step, steps: Vec<Step>| {
+            let mut steps = steps;
+            steps.push(grid);
+            let part = Part::build(steps).unwrap();
+            assert_eq!(part.bodies.len(), 1);
+            part.bodies[0].solid.volume().unwrap()
+        };
+        let plate_steps = || vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)];
+        let through = volume(on_face(serde_json::json!({})), plate_steps());
+        assert!((through - (18000.0 - 3.0 * preview.open_area)).abs() < 1e-2, "{through}");
+        // Not through all: against the face's normal goes into the plate, along it stands out.
+        let into = volume(on_face(serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 })), plate_steps());
+        assert!((into - (18000.0 - preview.open_area)).abs() < 1e-2, "{into}");
+        let raised = on_face(serde_json::json!({ "mode": "raised", "throughAll": false, "depth": 2.0 }));
+        let Step::CellGrid(raised_step) = &raised else { panic!() };
+        let raised_open = plate.cell_grid_preview(raised_step).unwrap().open_area;
+        let up = volume(raised, plate_steps());
+        assert!((up - (18000.0 + 2.0 * raised_open)).abs() < 1e-2, "{up}");
+
+        // A bore cut through the plate before the grid: the face keeps its name, and the bore is
+        // a keep-out.
+        let bore = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 3,
+                support: None,
+                plane: None,
+                profile: Some(Region2 { outer: Loop2::circle(Vec2::new(50.0, 30.0), 8.0), holes: vec![] }),
+                depth: 10.0,
+                profiles: vec![],
+                faces: vec![],
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::Cut,
+                target: Some(1),
+                reverse: true,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        let bored = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), bore()]).unwrap();
+        let Step::CellGrid(step) = on_face(serde_json::json!({ "id": 4, "clip": "free" })) else { panic!() };
+        let preview = bored.cell_grid_preview(&step).unwrap();
+        let hole = std::f64::consts::PI * 64.0;
+        assert!((preview.field_area - (6000.0 - hole)).abs() < 1e-3, "{}", preview.field_area);
+        let cut = volume(on_face(serde_json::json!({ "id": 4, "clip": "free" })), vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), bore()]);
+        assert!((cut - (18000.0 - 3.0 * hole - 3.0 * preview.open_area)).abs() < 1e-1, "{cut}");
+
+        // A missing face, and a curved one, are refused.
+        let missing = on_face(serde_json::json!({ "faces": [{ "feature": 9, "role": "end" }] }));
+        let error = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), missing]).err().unwrap();
+        assert!(error.contains("missing"), "{error}");
+        let disc = Part::build(vec![new_solid(1, Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 20.0), holes: vec![] }, 3.0)]).unwrap();
+        let side = disc.bodies[0].face_axes.iter().flatten().find(|axis| !axis.planar).unwrap().key.clone();
+        let Step::CellGrid(step) = on_face(serde_json::json!({ "faces": [side] })) else { panic!() };
+        let error = disc.cell_grid_preview(&step).err().unwrap();
+        assert!(error.contains("planar"), "{error}");
     }
 
     #[test]

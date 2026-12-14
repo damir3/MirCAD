@@ -743,8 +743,8 @@ export async function prepareModelSteps(
 			continue;
 		}
 		if (feature.kind === 'cell_grid') {
-			if (faces.length || !profiles.length) {
-				const message = `Operation ${feature.id}: Choose a sketch profile for the Cell Grid.`;
+			if (!faces.length && !profiles.length) {
+				const message = `Operation ${feature.id}: Choose a sketch profile or a planar face for the Cell Grid.`;
 				if (validateGeometry) {
 					block(feature, message);
 					continue features;
@@ -758,7 +758,8 @@ export async function prepareModelSteps(
 			} = feature;
 			const anchor = anchorPoint && anchorFrame ? cellGridAnchor(anchorFrame, anchorPoint) : undefined;
 			steps.push({
-				kind: 'cell_grid', id, support: anchorSupport, ...(anchorPlane ? { plane: anchorPlane } : {}), profiles, targets,
+				kind: 'cell_grid', id, support: anchorSupport, ...(anchorPlane ? { plane: anchorPlane } : {}), profiles,
+				...(faces.length ? { faces } : {}), targets,
 				mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
 				snapInset, suppressedCells, throughAll, depth, direction, ...(anchor ? { anchor } : {}),
 			});

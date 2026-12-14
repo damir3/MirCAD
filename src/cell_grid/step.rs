@@ -80,7 +80,12 @@ pub struct CellGridStep {
     #[serde(default)]
     pub plane: Option<ProfilePlane>,
     /// Fields in sketch coordinates: outer loop the field, holes keep-outs.
+    #[serde(default)]
     pub profiles: Vec<Region2>,
+    /// Planar body faces taken as fields: the face's outline the field, its inner loops
+    /// keep-outs. They lie on the step's plane, and their bodies are cut when none is chosen.
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
     /// Bodies to cut; every body the cells reach when empty.
     #[serde(default)]
     pub targets: Vec<BodyId>,
@@ -158,7 +163,9 @@ impl CellGridStep {
             return Err("Raised cells need a height: turn off Through all and set Depth.".into());
         }
         if self.profiles.is_empty() {
-            return Err("Choose a closed sketch profile for the cell grid.".into());
+            return Err(
+                "Choose a closed sketch profile or a planar face for the cell grid.".into(),
+            );
         }
         if self.support.is_some() && self.plane.is_some() {
             return Err("A face sketch cannot also use a separate plane.".into());

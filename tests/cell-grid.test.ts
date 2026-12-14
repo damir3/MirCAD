@@ -10,9 +10,9 @@ import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
-import { cellGridSummary } from '../frontend/src/cellGridController';
+import { cellGridSourcesLabel, cellGridSummary } from '../frontend/src/cellGridController';
 import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
-import { cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed, type CellGridPreview, type ModelStep } from '../frontend/src/modelProtocol';
+import { cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed, type CellGridPreview, type FaceKey, type FaceProjection, type ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { exportStl } from '../frontend/src/printExport';
 import { bodyIdsBefore, cellGridCreatesBody, emptyProject, planDeletion, readProject, type CellGridFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
@@ -58,6 +58,12 @@ function plateProject(feature: CellGridFeature): Project {
 	return project;
 }
 
+/** A face's projection from the wasm kernel, as the model worker gives it. */
+async function projectFace(face: FaceKey, steps: readonly ModelStep[]): Promise<FaceProjection> {
+	const part = rebuild_part(JSON.stringify(steps));
+	try { return JSON.parse(part.projection(JSON.stringify(face))) as FaceProjection; } finally { part.free(); }
+}
+
 async function plan(project: Project): Promise<{ steps: ModelStep[]; blocked: ReadonlyMap<number, string>; incomplete?: string }> {
 	const steps: ModelStep[] = [];
 	const states = new Map(project.sketches.map(sketch => {
@@ -71,7 +77,7 @@ async function plan(project: Project): Promise<{ steps: ModelStep[]; blocked: Re
 	}, {
 		parameters: () => new Map(), sketchStates: states, setSketchState: (id, value) => states.set(id, value),
 		isCurrent: () => true, preparing: () => {},
-		solveProjection: unexpected, projectFace: unexpected, pointSource: unexpected, bodyIds: unexpected,
+		solveProjection: unexpected, projectFace, pointSource: unexpected, bodyIds: unexpected,
 	});
 	return { steps, blocked: result?.blocked ?? new Map(), incomplete: result?.incomplete };
 }
@@ -390,4 +396,38 @@ test('Cell Grid snaps edges to the grid, anchors at a sketch point and suppresse
 	// A different web moves no node: the same cells stay suppressed.
 	const thinner = await built({ suppressedCells, web: 1.2 });
 	assert.equal(thinner.outlineSuppressed.filter(Boolean).length, keys.length);
+});
+
+test('Cell Grid takes a planar body face as its field, round-trips it and cuts into the body', async () => {
+	await ensureKernels();
+	const top: FaceKey = { feature: 1, role: 'end' };
+	const feature = gridFeature({ sources: [{ kind: 'face', face: top }], targets: [], clip: 'free' });
+	const project = plateProject(feature);
+	const { steps, blocked } = await plan(project);
+	assert.equal(blocked.size, 0);
+	const step = steps[1];
+	assert.ok(step.kind === 'cell_grid');
+	assert.deepEqual(step.faces, [top]);
+	assert.deepEqual(step.support, top);
+	assert.equal(step.profiles.length, 0);
+
+	// The face is saved as a reference, and reads back.
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(project)).features[1])), feature);
+	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, sources: [{ kind: 'face', face: { feature: 9, role: 'end' } }] }] })));
+	// Deleting the plate takes the grid on its face with it.
+	assert.ok(planDeletion(saved, { kind: 'feature', id: 1 }, new Map())!.features.has(3));
+
+	const { preview, volumes } = await buildVolumes(project);
+	assert.deepEqual(preview.targets, [1], 'the face\'s body is the one cut');
+	assert.ok(Math.abs(preview.fieldArea - 6000) < 1e-6, `${preview.fieldArea}`);
+	assert.ok(preview.outlines.every(outline => outline.every(point => Math.abs(point[2] - 3) < 1e-9)));
+	const expected = 100 * 60 * 3 - preview.openArea * 3;
+	assert.ok(Math.abs(volumes.get(1)! - expected) < 0.5, `${volumes.get(1)} vs ${expected}`);
+	// Not through all, against the face's normal: into the plate.
+	const into = await buildVolumes(plateProject(gridFeature({ sources: [{ kind: 'face', face: top }], targets: [], clip: 'free', throughAll: false, direction: 'reverse', depth: 1 })));
+	assert.ok(Math.abs(into.volumes.get(1)! - (100 * 60 * 3 - into.preview.openArea)) < 0.5);
+	assert.equal(cellGridSourcesLabel(0, 1), '1 face');
+	assert.equal(cellGridSourcesLabel(2, 1), '2 profiles, 1 face');
 });

@@ -978,6 +978,9 @@ export type CellGridStep = CellGridSettings & {
 	support: FaceKey | null;
 	plane?: ProfilePlane;
 	profiles: Profile[];
+	/** Planar body faces taken as fields: outline the field, inner loops keep-outs. Their bodies
+	 * are the ones cut or raised on when none is chosen. */
+	faces?: FaceKey[];
 	/** Bodies to cut or raise cells on; when empty, every body under the grid (cut), or the
 	 * body the raised cells touch, else a new body of their own. */
 	targets: number[];
