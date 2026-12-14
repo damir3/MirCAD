@@ -251,6 +251,7 @@ mod tests {
             irregularity: 0.7,
             snap_inset: 0,
             raised: false,
+            sketch: None,
         };
         plan_cells(&rect(w, h), &params)
             .unwrap()

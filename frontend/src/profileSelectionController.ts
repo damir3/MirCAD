@@ -5,6 +5,7 @@ import { coplanarPlanes, profileCentroid2D } from './extrudeGizmo';
 import { profileSources, resolvedRegion, type RegionRef } from './project';
 import type { CellGridFeature, ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
 import { type ModelPickTarget, type SketchRegionSelection } from './viewport';
+import { cellGridPicksCell } from './cellGridController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -92,6 +93,10 @@ export class ProfileSelectionController {
 	async pickProfileTarget(target: ModelPickTarget): Promise<void> {
 		if ((this.workspace.tool !== 'extrude' && this.workspace.tool !== 'revolve' && this.workspace.tool !== 'loft' && this.workspace.tool !== 'sweep' && this.workspace.tool !== 'cellGrid') || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
 		const activeTool = this.workspace.tool;
+		if (activeTool === 'cellGrid' && this.isCellProfile(target)) {
+			this.pickCellProfile(target);
+			return;
+		}
 		const seq = ++this.profileRequestSeq;
 		if (target.kind === 'profile') {
 			const index = this.profileSelection.findIndex(item =>
@@ -158,6 +163,45 @@ export class ProfileSelectionController {
 			if (seq !== this.profileRequestSeq) return;
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
+	}
+
+	/**
+	 * Sketch cells: a profile off the field's plane cannot add to the field, so with Sketch
+	 * cells it can only mean the cell. The cell's sketch may lie on any plane.
+	 */
+	private isCellProfile(target: ModelPickTarget): boolean {
+		const cells = this.workspace.cellGridToolController;
+		if (target.kind !== 'profile') return cells.pickingCell;
+		const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.sketchId);
+		const plane = sketch ? this.workspace.sketchPlaneFrame(sketch) : undefined;
+		return cellGridPicksCell(cells.pickingCell, cells.readSettings().shape, this.profileSelection[0]?.plane, plane);
+	}
+
+	/** Sketch cells: the clicked profile becomes the cell every grid node repeats. */
+	private pickCellProfile(target: ModelPickTarget): void {
+		if (target.kind !== 'profile') {
+			this.workspace.show('Select a closed sketch profile for the cell.', true);
+			return;
+		}
+		const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.sketchId);
+		const state = this.workspace.sketchSession.states.get(target.sketchId);
+		const region = state?.regions[target.regionIndex];
+		const plane = sketch ? this.workspace.sketchPlaneFrame(sketch) : undefined;
+		if (!sketch || !state || !region || !plane) return;
+		if (sketch.support && !this.canReferenceProfileFeature(sketch.support.feature)) {
+			this.workspace.show('Choose a sketch supported by an earlier operation.', true);
+			return;
+		}
+		if (region.profile.holes.length) {
+			this.workspace.show(`The cell profile in ${sketch.name} has holes: choose a profile without holes.`, true);
+			return;
+		}
+		if (region.profile.outer.segs.some(seg => seg.type !== 'line' && seg.type !== 'arc')) {
+			this.workspace.show(`The cell profile in ${sketch.name} has splines or ellipses: draw it with lines and arcs.`, true);
+			return;
+		}
+		const item = { kind: 'profile' as const, sketchId: sketch.id, regionIndex: target.regionIndex, plane, region };
+		this.workspace.cellGridToolController.pickCell({ kind: 'sketch', sketch: sketch.id, region: this.regionReference(item) }, region.profile);
 	}
 
 	regionReference({ region, regionIndex }: Extract<ProfileSelectionItem, { kind: 'profile' }>): RegionRef {

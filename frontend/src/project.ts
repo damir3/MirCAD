@@ -200,7 +200,11 @@ export type CellGridFeature = CellGridSettings & {
 	 * with the model); the profiles' centroid when absent. */
 	anchorPoint?: Point3;
 	anchorReference?: PointReference;
+	/** Sketch cells: the closed profile of a sketch that every cell repeats. */
+	cellSource?: CellGridCellSource;
 };
+/** The sketch profile a Cell Grid repeats as its cell. */
+export type CellGridCellSource = { kind: 'sketch'; sketch: number; region: RegionRef | null };
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type SplitBodyFeatureTool =
 	| { kind: 'datum'; axis: DatumAxis }
@@ -236,6 +240,7 @@ export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPat
 	const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
 	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
+	if (feature.kind === 'cell_grid' && feature.cellSource) ids.add(feature.cellSource.sketch);
 	if (feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern') {
 		for (const item of feature.path) {
 			if (item.kind === 'sketch') ids.add(item.sketch);
@@ -848,7 +853,8 @@ function point3(value: unknown, message: string): Point3 {
 function readCellGridSettings(feature: Record<string, unknown>): CellGridSettings {
 	// Projects saved before triangles, polygons, rounded corners, Free and Snap clipping,
 	// suppressed cells and raised cells lack those fields: they read as the defaults.
-	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll, snapInset = 0, suppressedCells = [] } = feature;
+	const { mode = 'cut', shape, clip, keepOutClip = 'same', direction, throughAll, snapInset = 0, suppressedCells = [], flip = false } = feature;
+	const { pitchX = defaultCellGridSettings.pitchX, pitchY = defaultCellGridSettings.pitchY, stagger = 0, cellAngle = 0 } = feature;
 	const numbers = ['cellSize', 'web', 'margin', 'angle', 'depth', 'sides', 'cornerRadius', 'seed', 'irregularity'] as const;
 	const [cellSize, web, margin, angle, depth, sides = defaultCellGridSettings.sides, cornerRadius = 0,
 		seed = defaultCellGridSettings.seed, irregularity = defaultCellGridSettings.irregularity] = numbers.map(key => feature[key]);
@@ -861,13 +867,16 @@ function readCellGridSettings(feature: Record<string, unknown>): CellGridSetting
 		|| !cellGridShapes.includes(shape as CellGridShape)
 		|| (direction !== 'along' && direction !== 'reverse' && direction !== 'symmetric')
 		|| typeof throughAll !== 'boolean'
+		|| typeof flip !== 'boolean'
+		|| ![pitchX, pitchY, stagger, cellAngle].every(value => typeof value === 'number' && Number.isFinite(value))
 		|| ![cellSize, web, margin, angle, depth, sides, cornerRadius, seed, irregularity].every(value => typeof value === 'number' && Number.isFinite(value))) {
 		throw new Error('Invalid Cell Grid settings.');
 	}
 	const settings: CellGridSettings = { mode, shape: shape as CellGridShape, clip, keepOutClip, direction, throughAll,
 		snapInset, suppressedCells: suppressedCells.map(key => [...key] as CellGridCellKey),
 		sides: sides as number, cornerRadius: cornerRadius as number, seed: seed as number, irregularity: irregularity as number,
-		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number };
+		cellSize: cellSize as number, web: web as number, margin: margin as number, angle: angle as number, depth: depth as number,
+		pitchX: pitchX as number, pitchY: pitchY as number, stagger: stagger as number, cellAngle: cellAngle as number, flip };
 	const error = cellGridSettingsError(settings);
 	if (error) throw new Error(error);
 	return settings;
@@ -1905,10 +1914,19 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			if (settings.mode === 'raised' && targets.length > 1) throw new Error('Raised cells stand on one body.');
 			const anchorReference = readFeaturePoint(feature.anchorReference);
 			const anchorPoint = feature.anchorPoint === undefined ? undefined : point3(feature.anchorPoint, 'Invalid Cell Grid anchor.');
+			let cellSource: CellGridCellSource | undefined;
+			if (feature.cellSource !== undefined) {
+				const src = object(feature.cellSource);
+				const sketch = id(src.sketch);
+				const owner = sketches.find(candidate => candidate.id === sketch);
+				if (src.kind !== 'sketch' || !owner || (owner.support && !priorFeatures.has(owner.support.feature))) throw new Error('Invalid Cell Grid cell profile.');
+				cellSource = { kind: 'sketch', sketch, region: region(src.region) };
+			}
 			priorFeatures.add(featureId);
 			if (settings.mode === 'raised' && !targets.length) priorBodies.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, targets, ...settings,
-				...(anchorPoint ? { anchorPoint } : {}), ...(anchorReference ? { anchorReference } : {}), suppressed };
+				...(anchorPoint ? { anchorPoint } : {}), ...(anchorReference ? { anchorReference } : {}),
+				...(cellSource ? { cellSource } : {}), suppressed };
 		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {

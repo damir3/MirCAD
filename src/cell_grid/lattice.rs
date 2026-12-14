@@ -21,6 +21,9 @@ pub enum CellShape {
     /// Voronoi cells round the nodes of a triangular lattice of pitch `cell_size`, each node's
     /// site shaken at random (see [`super::voronoi`]).
     Voronoi,
+    /// One closed profile of a sketch, on a lattice of its own two pitches (see
+    /// [`super::sketch_cell`]).
+    Sketch,
 }
 
 impl CellShape {

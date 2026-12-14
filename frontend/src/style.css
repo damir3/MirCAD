@@ -1251,6 +1251,7 @@
 }
 
 /* What a tool reports can be selected and copied. */
+.inspector-card .mircad-hint,
 #primitive-hint,
 #primitive-gear-info {
   user-select: text;
@@ -2063,6 +2064,15 @@
   background: transparent;
   pointer-events: none;
   z-index: 6;
+}
+
+/* What the viewport reports can be selected and copied: a drag on it does not orbit. */
+.mircad-viewport-status #status,
+.mircad-viewport-status .footer-status {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .mircad-viewport-status #status {

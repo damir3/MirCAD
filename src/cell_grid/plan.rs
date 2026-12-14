@@ -1,6 +1,7 @@
 //! Which cells of a lattice fit a field: the pure planning step, before any solid is built.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use solidcore_ops::prism::{LoopPlacement, loop_placement, region_area, segment_point};
 use solidcore_record::{Loop2, Region2, Seg2, Vec2};
@@ -8,6 +9,7 @@ use solidcore_record::{Loop2, Region2, Seg2, Vec2};
 use super::clip::{self, CLIP_TOLERANCE, clip, inset, worth_keeping};
 use super::lattice::{CellShape, Lattice};
 use super::shapes::CellSpec;
+use super::sketch_cell::SketchCell;
 use super::snap;
 use super::voronoi::{self, Voronoi};
 
@@ -38,7 +40,7 @@ pub enum ClipMode {
     Snap,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CellGridParams {
     pub shape: CellShape,
     /// Across flats (hexagon), side (square, triangle) or diameter (circle; the polygon's
@@ -68,6 +70,8 @@ pub struct CellGridParams {
     pub snap_inset: u32,
     /// The cells are raised as material rather than cut.
     pub raised: bool,
+    /// Sketch cells: the profile and its lattice.
+    pub sketch: Option<Arc<SketchCell>>,
 }
 
 /// Cut cells trimmed to a mean width under this are dropped, mm: slots too thin to print or
@@ -393,6 +397,14 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     check_params(params)?;
     let spec = params.spec();
     spec.check()?;
+    let sketch = match (params.shape, &params.sketch) {
+        (CellShape::Sketch, Some(sketch)) => {
+            sketch.check_web(params.web)?;
+            Some(sketch.as_ref())
+        }
+        (CellShape::Sketch, None) => return Err("Choose the sketch profile of a cell.".into()),
+        _ => None,
+    };
     if field.outer.segs.is_empty() {
         return Err("The cell grid field has no outline".into());
     }
@@ -402,7 +414,10 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
         .value
         .abs();
     let origin = params.anchor.unwrap_or_else(|| field_centroid(field));
-    let lattice = spec.lattice(params.web, params.angle, origin);
+    let lattice = match sketch {
+        Some(sketch) => sketch.lattice(params.angle, origin),
+        None => spec.lattice(params.web, params.angle, origin),
+    };
     let motif = spec.motif(&lattice);
     let voronoi = params.voronoi(lattice);
     if let Some(v) = &voronoi {
@@ -412,15 +427,22 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     // How far a cell reaches from its centre at least (in every direction: its inscribed
     // circle) and at most. A Voronoi cell may be tiny, and stray `REACH` pitches; twice that
     // when neighbours left the grid for it (see below).
-    let (r_least, r) = match &voronoi {
-        Some(_) => (0.0, 2.0 * voronoi::REACH * params.cell_size),
-        None => (spec.inradius(), spec.circumradius()),
+    // A sketch cell's centroid may lie outside it: no reach is certain.
+    let (r_least, r) = match (&voronoi, sketch) {
+        (Some(_), _) => (0.0, 2.0 * voronoi::REACH * params.cell_size),
+        (None, Some(sketch)) => (-sketch.reach, sketch.reach),
+        (None, None) => (spec.inradius(), spec.circumradius()),
     };
     let outer_snap = params.clip == ClipMode::Snap;
     let holes_snap = params.keep_out_clip == ClipMode::Snap && !field.holes.is_empty();
     if (outer_snap || holes_snap) && voronoi.is_some() {
         return Err(
             "Snap clipping is not available for Voronoi cells: choose Whole or Free.".into(),
+        );
+    }
+    if (outer_snap || holes_snap) && sketch.is_some() {
+        return Err(
+            "Snap clipping is not available for sketch cells: choose Whole or Free.".into(),
         );
     }
     // Snap cuts free, at edges moved onto the grid.
@@ -511,7 +533,7 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     if (outer_free || holes_free) && allowed.is_empty() {
         return Ok(empty);
     }
-    let whole_area = spec.area();
+    let whole_area = sketch.map_or_else(|| spec.area(), |sketch| sketch.area);
 
     // Near a node of `removed` (or any, `None`): within the rings of sites that shape its cell.
     let near = |index: (i64, i64), removed: &BTreeSet<(i64, i64)>| {
@@ -560,7 +582,12 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
                     (region, area, reach)
                 }
                 None => (
-                    spec.region(params.angle, centre, flipped),
+                    match sketch {
+                        Some(sketch) => {
+                            sketch.region(params.angle, centre, flipped ^ sketch.flipped(index))
+                        }
+                        None => spec.region(params.angle, centre, flipped),
+                    },
                     whole_area,
                     Bounds::around(centre, r),
                 ),
@@ -801,6 +828,7 @@ mod tests {
             irregularity: 0.7,
             snap_inset: 0,
             raised: false,
+            sketch: None,
         }
     }
 
@@ -1645,18 +1673,23 @@ mod tests {
         let holes: Vec<Vec<Vec2>> = field.holes.iter().map(polyline).collect();
         let b = Bounds::of(&field.outer);
         let motif = spec.motif(&plan.lattice);
+        let sketch = params.sketch.as_deref();
+        let grow = 2.0 * sketch.map_or(params.cell_size, |s| s.reach);
         let lattice: Vec<Vec<Vec2>> = plan
             .lattice
-            .nodes_in(
-                b.grow(2.0 * params.cell_size).min,
-                b.grow(2.0 * params.cell_size).max,
-            )
-            .flat_map(|(_, node)| {
+            .nodes_in(b.grow(grow).min, b.grow(grow).max)
+            .flat_map(|(index, node)| {
                 motif
                     .iter()
-                    .map(move |&(o, f)| (Vec2::new(node.x + o.x, node.y + o.y), f))
+                    .map(move |&(o, f)| (index, Vec2::new(node.x + o.x, node.y + o.y), f))
             })
-            .map(|(c, f)| polyline(&spec.region(params.angle, c, f).outer))
+            .map(|(index, c, f)| {
+                let region = match sketch {
+                    Some(s) => s.region(params.angle, c, f ^ s.flipped(index)),
+                    None => spec.region(params.angle, c, f),
+                };
+                polyline(&region.outer)
+            })
             .collect();
         let kept: Vec<Vec<Vec2>> = plan
             .cells
@@ -1696,6 +1729,179 @@ mod tests {
             }
         }
         bad
+    }
+
+    fn sketch_params(
+        profile: &Region2,
+        pitch: (f64, f64),
+        stagger: f64,
+        cell_angle: f64,
+        flip: bool,
+    ) -> CellGridParams {
+        let cell = SketchCell::new(profile, pitch.0, pitch.1, stagger, cell_angle, flip).unwrap();
+        CellGridParams {
+            web: 1.0,
+            margin: 2.0,
+            clip: ClipMode::Free,
+            keep_out_clip: ClipMode::Free,
+            sketch: Some(Arc::new(cell)),
+            ..params(CellShape::Sketch, 0.0)
+        }
+    }
+
+    fn polygon(points: &[(f64, f64)]) -> Region2 {
+        Region2 {
+            outer: Loop2::polygon(
+                &points
+                    .iter()
+                    .map(|&(x, y)| Vec2::new(x, y))
+                    .collect::<Vec<_>>(),
+            ),
+            holes: Vec::new(),
+        }
+    }
+
+    /// Every cell of the plan a whole cell where unclipped, its area right, none past the
+    /// margin, and the field covered as the lattice opens it.
+    fn check_sketch_plan(field: &Region2, p: &CellGridParams) -> CellPlan {
+        let plan = plan_cells(field, p).unwrap();
+        let sketch = p.sketch.as_deref().unwrap();
+        assert!(plan.count() > 10, "{}", plan.count());
+        let mut total = 0.0;
+        for c in &plan.cells {
+            let area = clip::area(&c.region).unwrap();
+            total += area;
+            if !c.clipped {
+                assert!(
+                    (area - sketch.area).abs() < 1e-6 * sketch.area,
+                    "{area} vs {}",
+                    sketch.area
+                );
+            }
+        }
+        assert!((total - plan.open_area).abs() < 1e-6);
+        let bad = uncovered(field, p, &plan, 2.0 * MIN_PIECE_WIDTH, 80);
+        assert!(
+            bad.is_empty(),
+            "{} solid samples, as at {:?}",
+            bad.len(),
+            bad[0]
+        );
+        plan
+    }
+
+    #[test]
+    fn sketch_cells_lay_bricks_interlock_flips_and_turn() {
+        let mut field = rect(100.0, 60.0);
+        field.holes.push(hole(Vec2::new(70.0, 30.0), 9.0));
+        // Bricks 6×2 drawn away from the origin, rows shifted half a brick.
+        let brick = polygon(&[(10.0, 4.0), (16.0, 4.0), (16.0, 6.0), (10.0, 6.0)]);
+        let bricks = sketch_params(&brick, (7.0, 3.0), 0.5, 0.0, false);
+        let plan = check_sketch_plan(&field, &bricks);
+        // Whole bricks sit a pitch apart along the rows, and half a pitch over from the row below.
+        let whole: Vec<Vec2> = plan
+            .cells
+            .iter()
+            .filter(|c| !c.clipped)
+            .map(|c| c.centre)
+            .collect();
+        assert!(whole.iter().any(|c| {
+            whole
+                .iter()
+                .any(|d| ((d.x - c.x - 3.5).abs() < 1e-9) && (d.y - c.y - 3.0).abs() < 1e-9)
+        }));
+        // Triangles alternating up and down along the rows, their slanted sides a web apart.
+        let triangle = polygon(&[(0.0, 0.0), (6.0, 0.0), (3.0, 5.0)]);
+        let tight = 4.0 + 34f64.sqrt() / 5.0;
+        let flips = sketch_params(&triangle, (tight + 1e-7, 8.2), 0.0, 0.0, true);
+        let plan = check_sketch_plan(&field, &flips);
+        let up = plan
+            .cells
+            .iter()
+            .filter(|c| !c.clipped && (c.index.0 + c.index.1) % 2 == 0)
+            .count();
+        let down = plan
+            .cells
+            .iter()
+            .filter(|c| !c.clipped && (c.index.0 + c.index.1) % 2 != 0)
+            .count();
+        assert!(up > 5 && down > 5, "{up} {down}");
+        let error = plan_cells(
+            &field,
+            &sketch_params(&triangle, (tight - 1e-4, 8.2), 0.0, 0.0, true),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("1, +0 rows") && error.contains("Pitch X"),
+            "{error}"
+        );
+        // Without the flip the same pitch overlaps.
+        assert!(
+            plan_cells(
+                &field,
+                &sketch_params(&triangle, (tight + 1e-7, 8.2), 0.0, 0.0, false)
+            )
+            .is_err()
+        );
+        // A slot with round ends, turned on its own and with the grid, clipped whole.
+        let slot = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Line {
+                        a: Vec2::new(0.0, -1.0),
+                        b: Vec2::new(5.0, -1.0),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(5.0, 0.0),
+                        radius: 1.0,
+                        start: -PI / 2.0,
+                        sweep: PI,
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(5.0, 1.0),
+                        b: Vec2::new(0.0, 1.0),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(0.0, 0.0),
+                        radius: 1.0,
+                        start: PI / 2.0,
+                        sweep: PI,
+                    },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let slots = CellGridParams {
+            angle: 0.2,
+            ..sketch_params(&slot, (8.0, 8.0), 0.3, PI / 4.0, false)
+        };
+        let plan = check_sketch_plan(&field, &slots);
+        assert!((plan.cells[0].area - (10.0 + PI)).abs() < 1e-6 || plan.cells[0].clipped);
+        let whole = CellGridParams {
+            clip: ClipMode::Whole,
+            keep_out_clip: ClipMode::Whole,
+            ..slots.clone()
+        };
+        let plan = plan_cells(&field, &whole).unwrap();
+        assert!(plan.cells.iter().all(|c| !c.clipped));
+        for q in outline_points(&plan) {
+            assert!(in_rect(q, 100.0, 60.0, 2.0 - 1e-6), "{q:?}");
+        }
+        // Snap is refused, and a sketch shape needs its profile.
+        let snap = CellGridParams {
+            clip: ClipMode::Snap,
+            ..slots.clone()
+        };
+        assert!(
+            plan_cells(&field, &snap)
+                .unwrap_err()
+                .contains("sketch cells")
+        );
+        let missing = CellGridParams {
+            sketch: None,
+            ..slots
+        };
+        assert!(plan_cells(&field, &missing).is_err());
     }
 
     #[test]

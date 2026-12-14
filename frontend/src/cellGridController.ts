@@ -1,13 +1,14 @@
 import { button, element, input, select } from './dom';
-import { reprojectProfile } from './extrudeGizmo';
+import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import type { PointReference } from './construction';
 import {
 	cellGridAnchor, cellGridHasCorners, cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed,
 	type CellGridCellKey, type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
-	type CellGridShape, type CellGridStep, type ModelResult, type Point3,
+	type CellGridShape, type CellGridStep, type ModelResult, type Point3, type SketchPlane,
 } from './modelProtocol';
 import type { ProfileSelectionItem } from './profileSelection';
-import { bodyIdsBefore, type CellGridFeature, type Feature } from './project';
+import { bodyIdsBefore, resolvedRegion, type CellGridCellSource, type CellGridFeature, type Feature } from './project';
+import type { Profile } from './sketchProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -32,6 +33,7 @@ type ProfileFace = Extract<ProfileSelectionItem, { kind: 'face' }>;
 
 export const cellGridPrompt = 'Select a closed sketch profile or a planar face: its outline is the field, its holes are keep-out zones.';
 const prompt = cellGridPrompt;
+const cellPrompt = 'Click a closed sketch profile, drawn with lines and arcs: every cell repeats it.';
 export const largeGridWarning = 'Large grid: building may take several seconds.';
 
 /** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies, or
@@ -64,6 +66,12 @@ export class CellGridController {
 	private readonly depth = input('cell-grid-depth');
 	private readonly margin = input('cell-grid-margin');
 	private readonly angle = input('cell-grid-angle');
+	private readonly cellButton = button('cell-grid-cell');
+	private readonly pitchX = input('cell-grid-pitch-x');
+	private readonly pitchY = input('cell-grid-pitch-y');
+	private readonly stagger = input('cell-grid-stagger');
+	private readonly cellAngle = input('cell-grid-cell-angle');
+	private readonly flip = input('cell-grid-flip');
 	private readonly summary = element('cell-grid-summary');
 	private readonly status = element('cell-grid-status');
 	private active = false;
@@ -77,6 +85,10 @@ export class CellGridController {
 	private anchorReference: PointReference | undefined;
 	/** The viewport picks the anchor point rather than profiles and cells. */
 	pickingAnchor = false;
+	/** Sketch cells: the profile every cell repeats. */
+	private cellSource: CellGridCellSource | undefined;
+	/** A click on a sketch profile picks the cell rather than a field. */
+	pickingCell = false;
 
 	constructor(private readonly workspace: Workspace) {
 		this.toolButton.onclick = () => void this.begin();
@@ -90,6 +102,12 @@ export class CellGridController {
 			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
 			// On a face, cut cells go into its body and raised ones stand out of it.
 			if (event.target === this.mode && this.onFace()) this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
+			// A sketch cell still to choose: the next profile clicked is the cell, not more field.
+			if (event.target === this.shape && this.shape.value === 'sketch' && !this.cellSource) {
+				this.pickingCell = true;
+				this.pickingAnchor = false;
+				this.workspace.show(cellPrompt);
+			}
 			this.workspace.updateInspector(false);
 		};
 		button('cell-grid-shuffle').onclick = () => {
@@ -99,6 +117,14 @@ export class CellGridController {
 		this.anchorButton.onclick = () => {
 			if (this.workspace.tool !== 'cellGrid') return;
 			this.pickingAnchor = !this.pickingAnchor;
+			this.pickingCell = false;
+			this.workspace.updateInspector(false);
+		};
+		this.cellButton.onclick = () => {
+			if (this.workspace.tool !== 'cellGrid') return;
+			this.pickingCell = !this.pickingCell;
+			this.pickingAnchor = false;
+			if (this.pickingCell) this.workspace.show(cellPrompt);
 			this.workspace.updateInspector(false);
 		};
 		this.clearAnchor.onclick = () => {
@@ -136,6 +162,8 @@ export class CellGridController {
 		this.anchorPoint = feature?.anchorPoint;
 		this.anchorReference = feature?.anchorReference;
 		this.pickingAnchor = false;
+		this.cellSource = feature?.cellSource ? { ...feature.cellSource } : undefined;
+		this.pickingCell = false;
 		this.workspace.tool = 'cellGrid';
 		this.writeSettings(feature ?? defaultCellGridSettings);
 		this.workspace.restoreFeatureExpressions(feature);
@@ -182,6 +210,11 @@ export class CellGridController {
 		this.depth.value = String(settings.depth);
 		this.margin.value = String(settings.margin);
 		this.angle.value = String(settings.angle);
+		this.pitchX.value = String(settings.pitchX);
+		this.pitchY.value = String(settings.pitchY);
+		this.stagger.value = String(settings.stagger);
+		this.cellAngle.value = String(settings.cellAngle);
+		this.flip.checked = settings.flip;
 	}
 
 	readSettings(): CellGridSettings {
@@ -203,7 +236,12 @@ export class CellGridController {
 			seed: shape === 'voronoi' ? number(this.seed) : hidden(this.seed, this.feature?.seed, defaultCellGridSettings.seed),
 			irregularity: shape === 'voronoi' ? number(this.irregularity)
 				: hidden(this.irregularity, this.feature?.irregularity, defaultCellGridSettings.irregularity),
-			cellSize: number(this.cellSize),
+			cellSize: shape === 'sketch' ? hidden(this.cellSize, this.feature?.cellSize, defaultCellGridSettings.cellSize) : number(this.cellSize),
+			pitchX: shape === 'sketch' ? number(this.pitchX) : hidden(this.pitchX, this.feature?.pitchX, defaultCellGridSettings.pitchX),
+			pitchY: shape === 'sketch' ? number(this.pitchY) : hidden(this.pitchY, this.feature?.pitchY, defaultCellGridSettings.pitchY),
+			stagger: shape === 'sketch' ? number(this.stagger) : hidden(this.stagger, this.feature?.stagger, 0),
+			cellAngle: shape === 'sketch' ? number(this.cellAngle) : hidden(this.cellAngle, this.feature?.cellAngle, 0),
+			flip: this.flip.checked,
 			web: number(this.web),
 			margin: number(this.margin),
 			angle: number(this.angle),
@@ -244,15 +282,40 @@ export class CellGridController {
 		this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
 	}
 
+	/** The cell's profile as its sketch has it now. */
+	private cellProfile(): Profile | undefined {
+		const source = this.cellSource;
+		if (!source) return;
+		return resolvedRegion(this.workspace.sketchSession.states.get(source.sketch), source.region)?.profile;
+	}
+
+	/** Pick the cell's profile. A new profile sets the pitches to its size plus the web. */
+	pickCell(source: CellGridCellSource, profile: Profile): void {
+		if (this.workspace.tool !== 'cellGrid') return;
+		const same = this.cellSource?.sketch === source.sketch && this.cellSource.region?.signature === source.region?.signature;
+		this.cellSource = source;
+		this.pickingCell = false;
+		if (!same) {
+			const [width, height] = cellGridProfileSize(profile);
+			const web = Number(this.web.value) || defaultCellGridSettings.web;
+			[this.pitchX.value, this.pitchY.value] = cellGridDefaultPitches(width, height, web).map(String);
+		}
+		this.workspace.show('Adjust the cells and select OK.');
+		this.workspace.updateInspector(false);
+	}
+
 	private step(settings: CellGridSettings): CellGridStep | undefined {
 		const first = this.workspace.profileSelection[0];
 		if (!first) return;
+		const cellProfile = settings.shape === 'sketch' ? this.cellProfile() : undefined;
+		if (settings.shape === 'sketch' && !cellProfile) return;
 		const faces = this.faces();
 		const anchor = this.anchor();
 		return {
 			kind: 'cell_grid', id: this.feature?.id ?? this.workspace.newId(), support: null, plane: first.plane,
 			profiles: this.profiles().map(item => reprojectProfile(item.region.profile, item.plane, first.plane)),
 			...(faces.length ? { faces: faces.map(item => item.face) } : {}),
+			...(cellProfile ? { cellProfile } : {}),
 			targets: this.bodies.value ? [Number(this.bodies.value)] : [],
 			...settings,
 			...(anchor ? { anchor: cellGridAnchor(first.plane, anchor) } : {}),
@@ -317,6 +380,16 @@ export class CellGridController {
 		element('cell-grid-through-all-row').hidden = raised;
 		element('cell-grid-sides-row').hidden = settings.shape !== 'polygon';
 		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
+		const sketchCells = settings.shape === 'sketch';
+		for (const row of ['cell', 'pitch-x', 'pitch-y', 'stagger', 'cell-angle', 'flip']) element(`cell-grid-${row}-row`).hidden = !sketchCells;
+		element('cell-grid-size-row').hidden = sketchCells;
+		if (!sketchCells) this.pickingCell = false;
+		const cellProfile = sketchCells ? this.cellProfile() : undefined;
+		const cellName = this.workspace.documents.project.sketches.find(sketch => sketch.id === this.cellSource?.sketch)?.name;
+		this.cellButton.textContent = this.pickingCell ? 'Select a profile'
+			: !this.cellSource ? 'Select' : cellProfile ? cellName ?? 'Sketch' : `${cellName ?? 'Sketch'}: unavailable`;
+		this.cellButton.classList.toggle('empty', !this.cellSource);
+		this.cellButton.setAttribute('aria-pressed', String(this.pickingCell));
 		element('cell-grid-seed-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-irregularity-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-snap-inset-row').hidden = settings.clip !== 'snap' && settings.keepOutClip !== 'snap';
@@ -346,19 +419,24 @@ export class CellGridController {
 			profiles.map(({ sketchId, regionIndex }) => ({ kind: 'profile' as const, sketchId, regionIndex })),
 			this.faces().flatMap(item => item.pick ? [item.pick] : []),
 			drawn,
-			key => this.toggleCell(key),
+			// While the cell profile is picked, clicks go to sketch profiles, not cells.
+			this.pickingCell ? undefined : key => this.toggleCell(key),
 		);
 		this.workspace.view?.setMovePointOverlay(drawn?.anchor);
 		const targets = this.targets();
 		this.summary.textContent = result && !invalid ? cellGridSummary(result, this.workspace.number) : '';
 		this.summary.hidden = !this.summary.textContent;
 		const anchorGone = explicitAnchor && !anchor ? 'The anchor point is unavailable. Select it again, or reset it to the centroid.' : undefined;
-		const error = invalid ?? anchorGone ?? failure ?? (result && !targets.length && !raised ? 'No body lies under the cell grid. Choose a body.'
+		const cellMissing = sketchCells && !this.pickingCell && !cellProfile
+			? (this.cellSource ? 'The cell profile is unavailable: select it again.' : undefined) : undefined;
+		const error = invalid ?? anchorGone ?? cellMissing ?? failure ?? (result && !targets.length && !raised ? 'No body lies under the cell grid. Choose a body.'
 			: result && raised && targets.length > 1 ? 'The raised cells touch several bodies: choose one under Bodies.' : undefined);
 		const done = !raised ? 'Select a cell to leave it uncut, or OK to cut the cells.'
 			: targets.length ? 'Select OK to raise the cells on the body.'
 				: 'The cells touch no body: select OK to make them a body of their own.';
-		this.status.textContent = error ?? (this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
+		this.status.textContent = error ?? (this.pickingCell ? cellPrompt
+			: sketchCells && !this.cellSource ? 'Select Cell Profile, then a closed sketch profile to repeat as the cell.'
+			: this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
 			: !sources ? prompt
 			: !ready ? 'Preparing model…'
 				: result ? (result.large ? largeGridWarning : done)
@@ -404,6 +482,7 @@ export class CellGridController {
 				result.outlineCells.some((cell, i) => result.outlineSuppressed[i] && sameCell(cell, key))),
 			...(this.anchorPoint ? { anchorPoint: this.anchorPoint } : {}),
 			...(this.anchorReference ? { anchorReference: this.anchorReference } : {}),
+			...(settings.shape === 'sketch' && this.cellSource ? { cellSource: this.cellSource } : {}),
 		};
 		this.workspace.saveFeatureExpressions(updated);
 		const changed = !previous || cellGridKey(previous) !== cellGridKey(updated);
@@ -428,6 +507,41 @@ export class CellGridController {
 	}
 }
 
+/** A profile's width and height in its sketch: lines by their ends, arcs sampled. */
+/**
+ * Whether a sketch profile clicked in Cell Grid is the cell rather than more field. With the
+ * Cell Profile picker on it always is. With Sketch cells, a profile off the field's plane
+ * cannot add to the field, so it is the cell too: the cell's sketch may lie on any plane.
+ */
+export function cellGridPicksCell(pickingCell: boolean, shape: CellGridShape, field: SketchPlane | undefined, profile: SketchPlane | undefined): boolean {
+	return pickingCell || (shape === 'sketch' && !!field && !!profile && !coplanarPlanes(profile, field));
+}
+
+/**
+ * The pitches a newly chosen cell starts with: its extent and the web, rounded up to the
+ * thousandth shown, so that neighbours are never closer than the web (rounding down would be).
+ */
+export function cellGridDefaultPitches(width: number, height: number, web: number): [number, number] {
+	const up = (value: number) => Math.ceil(value * 1000 - 1e-6) / 1000;
+	return [up(width + web), up(height + web)];
+}
+
+export function cellGridProfileSize(profile: Profile): [number, number] {
+	let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+	const add = (x: number, y: number) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+	for (const seg of profile.outer.segs) {
+		if (seg.type === 'line') { add(...seg.a); add(...seg.b); }
+		else if (seg.type === 'arc') {
+			for (let k = 0; k <= 64; k++) {
+				const t = seg.start + seg.sweep * k / 64;
+				add(seg.center[0] + seg.radius * Math.cos(t), seg.center[1] + seg.radius * Math.sin(t));
+			}
+		} else if (seg.type === 'cubic') { add(...seg.p0); add(...seg.p3); }
+		else { add(...seg.a); add(...seg.b); }
+	}
+	return x1 >= x0 ? [x1 - x0, y1 - y0] : [0, 0];
+}
+
 /** What the Profiles row says is chosen: "2 profiles", "1 face", "1 profile, 1 face". */
 export function cellGridSourcesLabel(profiles: number, faces: number): string {
 	const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -439,10 +553,12 @@ function cellGridKey(feature: Feature & { kind: 'cell_grid' }): string {
 	const {
 		sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
 		snapInset, suppressedCells, anchorPoint, anchorReference, throughAll, depth, direction, expressions,
+		pitchX, pitchY, stagger, cellAngle, flip, cellSource,
 	} = feature;
 	return JSON.stringify([
 		sources, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
 		snapInset, suppressedCells, anchorPoint, anchorReference, throughAll, depth, direction, expressions,
+		pitchX, pitchY, stagger, cellAngle, flip, cellSource,
 	]);
 }
 

@@ -97,7 +97,10 @@ function featureInputs(feature: Feature): NumericInput[] {
 			...(feature.shape === 'polygon' ? [scalar('cell-grid-sides', feature, 'sides', 3)] : []),
 			...(feature.shape === 'voronoi' ? [scalar('cell-grid-seed', feature, 'seed', 0), scalar('cell-grid-irregularity', feature, 'irregularity', 0, 1)] : []),
 			...(cellGridHasCorners(feature.shape) ? [scalar('cell-grid-corner', feature, 'cornerRadius', 0)] : []),
-			scalar('cell-grid-size', feature, 'cellSize'),
+			...(feature.shape === 'sketch' ? [
+				scalar('cell-grid-pitch-x', feature, 'pitchX'), scalar('cell-grid-pitch-y', feature, 'pitchY'),
+				scalar('cell-grid-stagger', feature, 'stagger', -1e6, 1e6), scalar('cell-grid-cell-angle', feature, 'cellAngle', -1e6, 1e6),
+			] : [scalar('cell-grid-size', feature, 'cellSize')]),
 			scalar('cell-grid-web', feature, 'web'),
 			scalar('cell-grid-margin', feature, 'margin', 0),
 			scalar('cell-grid-angle', feature, 'angle'),

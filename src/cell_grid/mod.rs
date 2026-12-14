@@ -11,6 +11,7 @@ pub mod clip;
 pub mod lattice;
 pub mod plan;
 pub mod shapes;
+pub mod sketch_cell;
 pub mod snap;
 pub mod step;
 pub mod voronoi;

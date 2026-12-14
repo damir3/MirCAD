@@ -98,6 +98,7 @@ pub fn run(scale: f64) -> Result<SpikeTimes, String> {
         irregularity: 0.7,
         snap_inset: 0,
         raised: false,
+        sketch: None,
     };
     let mut times = SpikeTimes::default();
 
@@ -210,6 +211,7 @@ pub fn variants(scale: f64, which: &[&str]) -> Result<Vec<(String, f64)>, String
         irregularity: 0.7,
         snap_inset: 0,
         raised: false,
+        sketch: None,
     };
     let plan = plan_cells(&field, &params)?;
     let n = plan.cells.len();
@@ -433,6 +435,7 @@ pub fn run_batched(
         irregularity: 0.7,
         snap_inset: 0,
         raised: false,
+        sketch: None,
     };
     let mut times = BatchTimes::default();
     let t = Instant::now();

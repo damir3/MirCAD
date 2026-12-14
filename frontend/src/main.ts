@@ -85,6 +85,10 @@ const exportFormats = {
 const fileInput = input('file');
 const documentNameLabel = element('document-name');
 const status = element('status');
+// Selecting the status text must not reach the viewport's orbit, pick and box-select handlers.
+for (const message of [status, status.nextElementSibling]) {
+	for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'] as const) message?.addEventListener(type, event => event.stopPropagation());
+}
 const buildTime = element<HTMLOutputElement>('build-time');
 const undo = button('undo');
 const redo = button('redo');

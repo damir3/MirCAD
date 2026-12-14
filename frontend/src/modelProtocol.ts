@@ -898,7 +898,7 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	circularSides?: NamedCircle[];
 };
 
-export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi';
+export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi' | 'sketch';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
 export type CellGridMode = 'cut' | 'raised';
 export type CellGridClip = 'whole' | 'free' | 'snap';
@@ -906,7 +906,7 @@ export type CellGridClip = 'whole' | 'free' | 'snap';
 export type CellGridCellKey = [number, number, number];
 export const cellGridMaxSnapInset = 1000;
 export type CellGridKeepOutClip = 'same' | CellGridClip;
-export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon', 'voronoi'];
+export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon', 'voronoi', 'sketch'];
 /** The largest Voronoi seed: seeds are unsigned 32-bit integers. */
 export const cellGridMaxSeed = 0xffffffff;
 
@@ -919,7 +919,7 @@ export const cellGridMaxSides = 24;
 
 /** Whether the cells of a shape have corners to round. */
 export function cellGridHasCorners(shape: CellGridShape): boolean {
-	return shape !== 'circle';
+	return shape !== 'circle' && shape !== 'sketch';
 }
 
 /** The largest circle inside one cell, before its corners are rounded: the most Corner radius.
@@ -933,6 +933,7 @@ export function cellGridInradius(settings: Pick<CellGridSettings, 'shape' | 'cel
 		case 'circle': return s / 2;
 		case 'triangle': return s / (2 * Math.sqrt(3));
 		case 'polygon': return s / 2 * Math.cos(Math.PI / sides);
+		case 'sketch': return 0;
 	}
 }
 
@@ -965,11 +966,22 @@ export interface CellGridSettings {
 	throughAll: boolean;
 	depth: number;
 	direction: CellGridDirection;
+	/** Sketch cells: distance between cells along a row, mm. */
+	pitchX: number;
+	/** Sketch cells: distance between rows, mm. */
+	pitchY: number;
+	/** Sketch cells: each row's shift along the row, in Pitch X. */
+	stagger: number;
+	/** Sketch cells: the cell's own turn about its centroid, degrees. */
+	cellAngle: number;
+	/** Sketch cells: every other cell turned half a turn. */
+	flip: boolean;
 }
 
 export const defaultCellGridSettings: CellGridSettings = {
 	mode: 'cut', shape: 'hexagon', sides: 8, cornerRadius: 0, seed: 0, irregularity: 0.7, cellSize: 6, web: 1.5, margin: 2, angle: 0,
 	clip: 'whole', keepOutClip: 'same', snapInset: 0, suppressedCells: [], throughAll: true, depth: 3, direction: 'along',
+	pitchX: 8, pitchY: 8, stagger: 0, cellAngle: 0, flip: false,
 };
 
 export type CellGridStep = CellGridSettings & {
@@ -978,6 +990,8 @@ export type CellGridStep = CellGridSettings & {
 	support: FaceKey | null;
 	plane?: ProfilePlane;
 	profiles: Profile[];
+	/** Sketch cells: the cell's profile, in its own sketch's coordinates. */
+	cellProfile?: Profile;
 	/** Planar body faces taken as fields: outline the field, inner loops keep-outs. Their bodies
 	 * are the ones cut or raised on when none is chosen. */
 	faces?: FaceKey[];
@@ -1015,6 +1029,12 @@ export function cellGridAnchor(plane: SketchPlane, point: Point3): [number, numb
 export function cellGridSettingsError(settings: CellGridSettings): string | undefined {
 	const { cellSize, web, margin, angle, depth, sides, cornerRadius, shape, seed, irregularity } = settings;
 	if (![cellSize, web, margin, angle, depth, sides, cornerRadius, seed, irregularity].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
+	if (shape === 'sketch') {
+		const { pitchX, pitchY, stagger, cellAngle } = settings;
+		if (![pitchX, pitchY, stagger, cellAngle].every(Number.isFinite)) return 'Enter numbers for every Cell Grid value.';
+		if (pitchX <= 0 || pitchY <= 0) return 'Pitch X and Pitch Y must be greater than zero.';
+		if (settings.clip === 'snap' || settings.keepOutClip === 'snap') return 'Snap clipping is not available for sketch cells: choose Whole or Free.';
+	}
 	if (cellSize <= 0) return 'Cell size must be greater than zero.';
 	if (web <= 0) return 'Web must be greater than zero.';
 	if (margin < 0) return 'Margin must not be negative.';

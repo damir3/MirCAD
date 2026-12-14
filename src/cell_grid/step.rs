@@ -6,6 +6,7 @@ use solidcore_record::{Plane, Region2, Seg2, Vec2, Vec3};
 
 use super::lattice::CellShape;
 use super::plan::{CellGridParams, ClipMode, MAX_CELLS, field_centroid, plan_cells};
+use super::sketch_cell::SketchCell;
 use crate::timeline::{BodyId, FaceKey, ProfilePlane};
 
 /// How far the cells go from the sketch plane when they do not go through all.
@@ -130,6 +131,24 @@ pub struct CellGridStep {
     pub depth: f64,
     #[serde(default)]
     pub direction: CellGridDirection,
+    /// Sketch cells: the cell's profile in its own sketch's coordinates.
+    #[serde(default)]
+    pub cell_profile: Option<Region2>,
+    /// Sketch cells: distance between cells along a row, mm.
+    #[serde(default)]
+    pub pitch_x: f64,
+    /// Sketch cells: distance between rows, mm.
+    #[serde(default)]
+    pub pitch_y: f64,
+    /// Sketch cells: each row's shift along the row, in Pitch X.
+    #[serde(default)]
+    pub stagger: f64,
+    /// Sketch cells: the cell's own turn about its centroid, degrees counter-clockwise.
+    #[serde(default)]
+    pub cell_angle: f64,
+    /// Sketch cells: every other cell turned half a turn.
+    #[serde(default)]
+    pub flip: bool,
 }
 
 /// Grids above this many cells take seconds to cut; the panel warns.
@@ -195,7 +214,19 @@ impl CellGridStep {
             None => fields_centroid(&self.profiles)?,
         };
         let (clip, keep_out_clip) = self.clip_modes()?;
+        let sketch = match (self.shape, &self.cell_profile) {
+            (CellShape::Sketch, Some(profile)) => Some(std::sync::Arc::new(SketchCell::new(
+                profile,
+                self.pitch_x,
+                self.pitch_y,
+                self.stagger,
+                self.cell_angle.to_radians(),
+                self.flip,
+            )?)),
+            _ => None,
+        };
         let params = CellGridParams {
+            sketch,
             shape: self.shape,
             sides: self.sides,
             corner_radius: self.corner_radius,

@@ -42,7 +42,7 @@ impl CellSpec {
             CellShape::Square => (4, s / 2f64.sqrt(), PI / 4.0),
             CellShape::Triangle => (3, s / 3f64.sqrt(), FRAC_PI_2),
             CellShape::Polygon => (self.sides, s / 2.0, PI / self.sides as f64),
-            CellShape::Circle | CellShape::Voronoi => return None,
+            CellShape::Circle | CellShape::Voronoi | CellShape::Sketch => return None,
         })
     }
 

@@ -2659,7 +2659,17 @@ impl Part {
         let (step, plane) = self.cell_grid_fields(step)?;
         let step = &step;
         let grid = step.plan()?;
-        let rounded = step.corner_radius > 0.0 && step.shape != CellShape::Circle;
+        let rounded = match step.shape {
+            CellShape::Circle => false,
+            CellShape::Sketch => step.cell_profile.as_ref().is_some_and(|profile| {
+                profile
+                    .outer
+                    .segs
+                    .iter()
+                    .any(|seg| matches!(seg, Seg2::Arc { .. }))
+            }),
+            _ => step.corner_radius > 0.0,
+        };
         let mut preview = crate::cell_grid::step::preview(&grid, &plane, rounded);
         let targets = self.cell_grid_targets(step, plane, &grid).unwrap_or_default();
         preview.targets = match (step.mode, step.span()) {
@@ -14641,6 +14651,48 @@ mod tests {
         let whole = volume(cell_grid(serde_json::json!({})));
         let less = volume(cell_grid(serde_json::json!({ "suppressedCells": [first, second] })));
         assert!((less - whole - 2.0 * 3.0 * all.open_area / all.cells.len() as f64).abs() < 1e-3, "{whole} {less}");
+    }
+
+    #[test]
+    fn cell_grid_cuts_and_raises_sketch_cells() {
+        let brick = rectangle(10.0, 4.0, 6.0, 2.0);
+        let bricks = serde_json::json!({
+            "shape": "sketch", "cellProfile": brick, "pitchX": 7.0, "pitchY": 3.0, "stagger": 0.5,
+            "web": 1.0, "clip": "free", "cellAngle": 15.0,
+        });
+        // Turned 15°, 7×3 pitches are too tight: widen them.
+        let error = plate_with(cell_grid(bricks.clone())).err().unwrap();
+        assert!(error.contains("closer than the web"), "{error}");
+        let mut bricks = bricks;
+        bricks["cellAngle"] = serde_json::json!(0.0);
+        let grid = cell_grid(bricks.clone());
+        let plan = cell_plan(&grid);
+        assert!(plan.cells.len() > 100, "{}", plan.cells.len());
+        let volume = plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
+        assert!((volume - (18000.0 - 3.0 * plan.open_area)).abs() < 1e-2, "{volume}");
+        let mut raised = bricks.clone();
+        raised["mode"] = serde_json::json!("raised");
+        raised["throughAll"] = serde_json::json!(false);
+        raised["depth"] = serde_json::json!(1.0);
+        raised["targets"] = serde_json::json!([1]);
+        let plane = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        raised["plane"] = plane;
+        let grid = cell_grid(raised);
+        let open = cell_plan(&grid).open_area;
+        let volume = plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
+        assert!((volume - (18000.0 + open)).abs() < 1e-2, "{volume}");
+        // A profile with a hole, none, and Snap are refused.
+        let mut holed = brick.clone();
+        holed.holes.push(Loop2::circle(Vec2::new(13.0, 5.0), 0.5));
+        for (extra, expected) in [
+            (serde_json::json!({ "shape": "sketch", "cellProfile": holed, "pitchX": 7.0, "pitchY": 3.0, "web": 1.0 }), "holes"),
+            (serde_json::json!({ "shape": "sketch", "pitchX": 7.0, "pitchY": 3.0 }), "sketch profile"),
+            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 7.0, "pitchY": 3.0, "web": 1.0, "clip": "snap" }), "Snap"),
+            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 0.0, "pitchY": 3.0 }), "Pitch X"),
+        ] {
+            let error = plate_with(cell_grid(extra.clone())).err().unwrap();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
-import { cellGridSourcesLabel, cellGridSummary } from '../frontend/src/cellGridController';
+import { cellGridDefaultPitches, cellGridPicksCell, cellGridProfileSize, cellGridSourcesLabel, cellGridSummary } from '../frontend/src/cellGridController';
 import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
 import { cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed, type CellGridPreview, type FaceKey, type FaceProjection, type ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
@@ -430,4 +430,110 @@ test('Cell Grid takes a planar body face as its field, round-trips it and cuts i
 	assert.ok(Math.abs(into.volumes.get(1)! - (100 * 60 * 3 - into.preview.openArea)) < 0.5);
 	assert.equal(cellGridSourcesLabel(0, 1), '1 face');
 	assert.equal(cellGridSourcesLabel(2, 1), '2 profiles, 1 face');
+});
+
+test('Cell Grid repeats a sketch profile as its cell, follows edits to it and round-trips', async () => {
+	await ensureKernels();
+	const cellSource = { kind: 'sketch' as const, sketch: 4, region: { signature: 'line,line,line,line', area: 12, center: [0, 0] as [number, number], index: 0 } };
+	const feature = gridFeature({
+		shape: 'sketch', cellSource, pitchX: 7, pitchY: 3, stagger: 0.5, web: 1, clip: 'free', targets: [1],
+	});
+	const project = plateProject(feature);
+	// The cell drawn in a sketch of its own, on another plane: only its own coordinates count.
+	project.sketches.push({ id: 4, name: 'Brick', support: null, plane: { axis: 'XZ', offset: 40 },
+		snapshot: rectangleSketch(6, 2).snapshot, links: [], constructionEdges: [] });
+	const { steps, blocked } = await plan(project);
+	assert.equal(blocked.size, 0);
+	const step = steps[1];
+	assert.ok(step.kind === 'cell_grid' && step.cellProfile);
+	assert.equal(step.cellProfile.outer.segs.length, 4);
+	assert.deepEqual([step.pitchX, step.pitchY, step.stagger, step.flip], [7, 3, 0.5, false]);
+
+	const { preview, volumes, elapsed } = await buildVolumes(project);
+	assert.ok(preview.count > 100, `${preview.count}`);
+	const expected = 100 * 60 * 3 - preview.openArea * 3;
+	assert.ok(Math.abs(volumes.get(1)! - expected) < 0.5, `${volumes.get(1)} vs ${expected}`);
+	console.log(`cell grid sketch bricks: ${preview.count} cells, wasm rebuild ${elapsed.toFixed(0)} ms`);
+
+	// Saved with its cell reference; deleting the cell's sketch takes the grid with it.
+	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(project)).features[1])), feature);
+	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
+	assert.ok(planDeletion(saved, { kind: 'sketch', id: 4 }, new Map())!.features.has(3));
+	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, cellSource: { ...cellSource, sketch: 9 } }] })));
+	// Projects saved before sketch cells read with the defaults.
+	const { pitchX: _x, pitchY: _y, stagger: _s, cellAngle: _a, flip: _f, cellSource: _c, ...older } = gridFeature();
+	const reopened = readProject(JSON.stringify({ ...project, features: [plate, older] })).features[1];
+	assert.ok(reopened.kind === 'cell_grid' && reopened.pitchX === defaultCellGridSettings.pitchX && reopened.flip === false && !reopened.cellSource);
+
+	// Editing the cell's sketch changes every cell.
+	const narrower = structuredClone(project);
+	narrower.sketches[1].snapshot = rectangleSketch(5, 2).snapshot;
+	const cell = narrower.features[1];
+	assert.ok(cell.kind === 'cell_grid' && cell.cellSource?.region);
+	cell.cellSource.region.area = 10;
+	const changed = await buildVolumes(narrower);
+	assert.ok(Math.abs(changed.preview.openArea / changed.preview.count - 10) < 1 && changed.preview.openArea < preview.openArea,
+		`${changed.preview.openArea} / ${changed.preview.count}`);
+
+	// Without its cell profile, or with too tight a pitch, the grid says why.
+	const missing = await plan(plateProject(gridFeature({ shape: 'sketch', web: 1 })));
+	assert.match(missing.blocked.get(3) ?? missing.incomplete ?? '', /sketch profile of a cell/);
+	const tight = structuredClone(project);
+	const tightFeature = tight.features[1];
+	assert.ok(tightFeature.kind === 'cell_grid');
+	tightFeature.pitchX = 6.5;
+	const tightSteps = (await plan(tight)).steps;
+	const base = rebuild_part(JSON.stringify(tightSteps.slice(0, 1)));
+	try { assert.throws(() => base.preview_cell_grid(JSON.stringify(tightSteps[1])), /closer than the web/); } finally { base.free(); }
+	assert.equal(cellGridSettingsError({ ...defaultCellGridSettings, shape: 'sketch', clip: 'snap' }), 'Snap clipping is not available for sketch cells: choose Whole or Free.');
+	assert.deepEqual(cellGridProfileSize(step.cellProfile), [6, 2]);
+});
+
+test('Cell Grid starts a sketch cell at pitches that keep the web, however its size rounds', async () => {
+	await ensureKernels();
+	// The regular pentagon of a user's project: its extent plus the web, rounded to the
+	// nearest thousandth, put neighbours just closer than the web and the grid refused it.
+	const doc = new SketchDocument();
+	doc.withDeferredSolve(() => {
+		const corners = [0, 1, 2, 3, 4].map(k => {
+			const t = Math.PI / 2 + k * 2 * Math.PI / 5;
+			return doc.addPoint({ x: Math.cos(t) * 1.2360679774997896, y: Math.sin(t) * 1.2360679774997896 });
+		});
+		corners.forEach((point, index) => doc.addLine(point.id, corners[(index + 1) % corners.length].id));
+	});
+	const cellSource = { kind: 'sketch' as const, sketch: 4, region: { signature: 'line,line,line,line,line', area: 3.63, center: [0, 0] as [number, number], index: 0 } };
+	const project = plateProject(gridFeature({ shape: 'sketch', cellSource, web: 0.5, clip: 'free', targets: [1] }));
+	project.sketches.push({ id: 4, name: 'Sketch 2', support: null, plane: { axis: 'XY', offset: 0 },
+		snapshot: sketchState(doc).snapshot, links: [], constructionEdges: [] });
+	const { steps } = await plan(project);
+	const step = steps[1];
+	assert.ok(step.kind === 'cell_grid' && step.cellProfile);
+	const [width, height] = cellGridProfileSize(step.cellProfile);
+	const [pitchX, pitchY] = cellGridDefaultPitches(width, height, 0.5);
+	assert.deepEqual([pitchX, pitchY], [2.852, 2.737]);
+	const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+	try {
+		const preview: CellGridPreview = JSON.parse(base.preview_cell_grid(JSON.stringify({ ...step, pitchX, pitchY })));
+		assert.ok(preview.count > 500, `${preview.count}`);
+		const rounded = (value: number) => Math.round(value * 1000) / 1000;
+		assert.throws(() => base.preview_cell_grid(JSON.stringify({ ...step, pitchX: rounded(width + 0.5), pitchY: rounded(height + 0.5) })),
+			/closer than the web/);
+	} finally { base.free(); }
+});
+
+test('Cell Grid takes a sketch profile off the field plane as the cell, wherever its sketch lies', () => {
+	// A user's project: the field is the top of a 10×10×2 box, the cell sketch lies on XY at 0.
+	const top = { origin: [0, 0, 2], x_dir: [1, 0, 0], y_dir: [0, 1, 0] } as const;
+	const xy = { origin: [0, 0, 0], x_dir: [1, 0, 0], y_dir: [0, 1, 0] } as const;
+	const front = { origin: [0, 0, 0], x_dir: [1, 0, 0], y_dir: [0, 0, 1] } as const;
+	// Clicked without the Cell Profile picker on, it was refused as off the field's plane.
+	assert.equal(cellGridPicksCell(false, 'sketch', top, xy), true);
+	assert.equal(cellGridPicksCell(false, 'sketch', top, front), true);
+	// On the field's plane, or before any field, it adds to the field.
+	assert.equal(cellGridPicksCell(false, 'sketch', top, top), false);
+	assert.equal(cellGridPicksCell(false, 'sketch', undefined, xy), false);
+	// Other shapes have no sketch cell; with the picker on, every profile is the cell.
+	assert.equal(cellGridPicksCell(false, 'hexagon', top, xy), false);
+	assert.equal(cellGridPicksCell(true, 'sketch', top, top), true);
 });

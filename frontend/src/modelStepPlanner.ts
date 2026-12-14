@@ -559,9 +559,13 @@ export async function prepareModelSteps(
 			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
 				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))
 			: [];
+		const cellSketches = feature.kind === 'cell_grid' && feature.shape === 'sketch' && feature.cellSource
+			? [{ kind: 'cellSketch' as const, sketch: feature.cellSource.sketch, region: feature.cellSource.region }]
+			: [];
+		let cellProfile: Profile | undefined;
 		const inputs = axisRef?.kind === 'line'
 			? [...sources, { kind: 'axisSketch' as const, sketch: axisRef.sketch, line: axisRef.line }]
-			: [...sources, ...sweepPathSketches];
+			: [...sources, ...sweepPathSketches, ...cellSketches];
 		const solvedSketches = new Map<number, { state: SketchState; frame: SketchPlane }>();
 		const seenRegions = new Set<Region>();
 		for (const [sourceIndex, src] of inputs.entries()) {
@@ -660,6 +664,20 @@ export async function prepareModelSteps(
 				axis = { kind: 'line', a: sketchPoint(sketchFrame, line[0]), b: sketchPoint(sketchFrame, line[1]) };
 				continue;
 			}
+			if (src.kind === 'cellSketch') {
+				const cell = resolvedRegion(state, src.region);
+				const problem = !cell ? `Choose the cell's closed profile in ${sketch.name}.`
+					: cell.profile.holes.length ? `The cell profile in ${sketch.name} has holes: choose a profile without holes.`
+						: cell.profile.outer.segs.some(seg => seg.type !== 'line' && seg.type !== 'arc')
+							? `The cell profile in ${sketch.name} has splines or ellipses: draw it with lines and arcs.` : undefined;
+				if (problem || !cell) {
+					incomplete = `Operation ${feature.id}: ${problem}`;
+					failed = true;
+					break;
+				}
+				cellProfile = cell.profile;
+				continue;
+			}
 			const region = resolvedRegion(state, src.region);
 			if (!region) {
 				incomplete = `Choose a closed profile for ${sketch.name}.`;
@@ -743,8 +761,10 @@ export async function prepareModelSteps(
 			continue;
 		}
 		if (feature.kind === 'cell_grid') {
-			if (!faces.length && !profiles.length) {
-				const message = `Operation ${feature.id}: Choose a sketch profile or a planar face for the Cell Grid.`;
+			if (!faces.length && !profiles.length || (feature.shape === 'sketch' && !cellProfile)) {
+				const message = !faces.length && !profiles.length
+					? `Operation ${feature.id}: Choose a sketch profile or a planar face for the Cell Grid.`
+					: `Operation ${feature.id}: Choose the sketch profile of a cell.`;
 				if (validateGeometry) {
 					block(feature, message);
 					continue features;
@@ -754,7 +774,7 @@ export async function prepareModelSteps(
 			}
 			const {
 				id, targets, mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
-				snapInset, suppressedCells, throughAll, depth, direction, anchorPoint,
+				snapInset, suppressedCells, throughAll, depth, direction, anchorPoint, pitchX, pitchY, stagger, cellAngle, flip,
 			} = feature;
 			const anchor = anchorPoint && anchorFrame ? cellGridAnchor(anchorFrame, anchorPoint) : undefined;
 			steps.push({
@@ -762,6 +782,7 @@ export async function prepareModelSteps(
 				...(faces.length ? { faces } : {}), targets,
 				mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
 				snapInset, suppressedCells, throughAll, depth, direction, ...(anchor ? { anchor } : {}),
+				pitchX, pitchY, stagger, cellAngle, flip, ...(shape === 'sketch' && cellProfile ? { cellProfile } : {}),
 			});
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
