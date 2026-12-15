@@ -1,0 +1,180 @@
+import { readParameters, type ProjectParameter } from './parameters';
+import { emptyProject, readProjectData, type Project, type ProjectFile, type ProjectScene } from './project';
+
+/**
+ * One part of a document. A record is never changed in place: renaming a part or storing the
+ * active part's edits makes a new record, so history entries can share the records they hold.
+ */
+export interface PartRecord {
+	readonly id: number;
+	readonly name: string;
+	/** The part's modeling data. Its `parameters` stay empty: the document owns the parameters. */
+	readonly project: Project;
+	/** The camera, visibility and timeline marker last used while the part was active. */
+	readonly scene?: ProjectScene;
+}
+
+export interface MircadDocument {
+	parameters: ProjectParameter[];
+	parts: readonly PartRecord[];
+	activePart: number;
+}
+
+export interface MircadDocumentFile extends MircadDocument {
+	/** Set when the file held a single part in a format before version 6, or was a STEP file. */
+	legacy?: true;
+}
+
+export const documentVersion = 6;
+export const partNameLimit = 120;
+
+export function partName(value: unknown): string {
+	if (typeof value !== 'string') throw new Error('Invalid part name.');
+	const name = value.trim().slice(0, partNameLimit);
+	if (!name) throw new Error('Invalid part name.');
+	return name;
+}
+
+export function nextPartId(parts: readonly PartRecord[]): number {
+	return parts.reduce((max, part) => Math.max(max, part.id), 0) + 1;
+}
+
+/** The first unused name of the form "Part N". */
+export function nextPartName(parts: readonly PartRecord[], base = 'Part'): string {
+	const names = new Set(parts.map(part => part.name));
+	for (let index = parts.length + 1; ; index++) {
+		const name = `${base} ${index}`;
+		if (!names.has(name)) return name;
+	}
+}
+
+/** A name for a copy of `name` that no other part uses: "Name (2)", "Name (3)"… */
+export function copyPartName(parts: readonly PartRecord[], name: string): string {
+	const names = new Set(parts.map(part => part.name));
+	const base = name.replace(/\s*\(\d+\)$/, '') || name;
+	for (let index = 2; ; index++) {
+		const suffix = ` (${index})`;
+		const candidate = base.slice(0, partNameLimit - suffix.length) + suffix;
+		if (!names.has(candidate)) return candidate;
+	}
+}
+
+/** Store a part's working project: copy it and leave the parameters to the document. */
+export function partRecord(id: number, name: string, project: Project, scene?: ProjectScene): PartRecord {
+	const { scene: _scene, ...data } = project as ProjectFile;
+	return {
+		id, name,
+		project: { ...structuredClone(data), parameters: [] },
+		...(scene ? { scene: structuredClone(scene) } : {}),
+	};
+}
+
+/** A working copy of a stored part that carries the document's parameters. */
+export function partProject(part: PartRecord, parameters: readonly ProjectParameter[]): Project {
+	return { ...structuredClone(part.project), parameters: structuredClone([...parameters]) };
+}
+
+export function emptyDocument(name = 'Part 1'): MircadDocument {
+	return { parameters: [], parts: [partRecord(1, name, emptyProject())], activePart: 1 };
+}
+
+/** Wrap a single-part project, as read from a version 1 to 5 file or a STEP file. */
+export function singlePartDocument(project: ProjectFile, name = 'Part 1'): MircadDocumentFile {
+	const { scene, parameters, ...data } = project;
+	return {
+		parameters,
+		parts: [partRecord(1, partName(name), { ...data, parameters: [] }, scene)],
+		activePart: 1,
+		legacy: true,
+	};
+}
+
+export function activePartRecord(document: MircadDocument): PartRecord {
+	const part = document.parts.find(entry => entry.id === document.activePart);
+	if (!part) throw new Error('The active part is missing.');
+	return part;
+}
+
+/** The active part as a single project with the document's parameters and the part's scene. */
+export function activeProjectFile(document: MircadDocument): ProjectFile {
+	const part = activePartRecord(document);
+	return { ...partProject(part, document.parameters), ...(part.scene ? { scene: structuredClone(part.scene) } : {}) };
+}
+
+function object(value: unknown): Record<string, unknown> {
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid MirCAD document.');
+	return value as Record<string, unknown>;
+}
+
+function partId(value: unknown): number {
+	if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 0xffffffff) {
+		throw new Error('Invalid part identifier.');
+	}
+	return value;
+}
+
+/**
+ * Validate version 6 document metadata. Each imported solid's record sits in its own file
+ * block, and its feature names that block in `recordBlock`.
+ */
+export function readDocumentData(value: unknown, records: ReadonlyMap<number, Uint8Array>): MircadDocument {
+	const data = object(value);
+	if (data.format !== 'mircad' || data.version !== documentVersion) throw new Error('Unsupported MirCAD file version.');
+	if (!Array.isArray(data.parts) || !data.parts.length) throw new Error('A MirCAD document needs at least one part.');
+	const parameters = readParameters(data.parameters);
+	const ids = new Set<number>();
+	const used = new Set<number>();
+	const parts = data.parts.map((value): PartRecord => {
+		const entry = object(value);
+		const id = partId(entry.id);
+		if (ids.has(id)) throw new Error('Duplicate part identifier.');
+		ids.add(id);
+		const project = object(entry.project);
+		if ('parameters' in project || 'scene' in project || 'format' in project || 'version' in project) {
+			throw new Error('Invalid MirCAD part.');
+		}
+		const features = Array.isArray(project.features) ? project.features.map(value => {
+			const feature = object(value);
+			if (feature.kind !== 'step_import') return feature;
+			const { recordBlock, ...rest } = feature;
+			if ('record' in rest || typeof recordBlock !== 'number') throw new Error('Missing or invalid imported STEP solid.');
+			const record = records.get(recordBlock);
+			if (!record || used.has(recordBlock)) throw new Error('Missing or invalid imported STEP solid.');
+			used.add(recordBlock);
+			return { ...rest, record };
+		}) : project.features;
+		const { scene, ...read } = readProjectData({ ...project, features, format: 'mircad', version: 5, parameters: [], scene: entry.scene }, []);
+		return { id, name: partName(entry.name), project: read, ...(scene ? { scene } : {}) };
+	});
+	if (used.size !== records.size) throw new Error('Unexpected imported STEP solid in the MirCAD document.');
+	const activePart = partId(data.activePart);
+	if (!ids.has(activePart)) throw new Error('The active part is missing.');
+	return { parameters, parts, activePart };
+}
+
+/**
+ * Metadata for a version 6 file. Imported solid records leave the metadata: `addRecord` stores
+ * each one and returns the block that holds it.
+ */
+export function documentMetadata(document: MircadDocument, addRecord: (record: string | Uint8Array) => number): Record<string, unknown> {
+	return {
+		format: 'mircad',
+		version: documentVersion,
+		parameters: document.parameters,
+		activePart: document.activePart,
+		parts: document.parts.map(({ id, name, project, scene }) => {
+			const { format: _format, version: _version, parameters: _parameters, ...data } = project;
+			return {
+				id, name, scene,
+				project: {
+					...data,
+					features: data.features.map(feature => {
+						if (feature.kind !== 'step_import') return feature;
+						const { record, ...rest } = feature;
+						return { ...rest, recordBlock: addRecord(record) };
+					}),
+				},
+			};
+		}),
+	};
+}

@@ -204,6 +204,7 @@ function documentWorkspace(setName: (name: string) => void): ConstructorParamete
 		beginSave: () => noop,
 		confirmReplace: async () => 'discard',
 		captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
+		selectedSketch: () => undefined,
 		changed: noop,
 		opened: noop,
 		created: noop,

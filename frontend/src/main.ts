@@ -163,15 +163,18 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		sketchVisibilityOverrides: [...sceneVisibility.sketchVisibilityOverrides],
 		timelineMarkerAfterId: timeline.timelineMarkerAfterId,
 	}),
+	selectedSketch: () => selection.currentId,
 	changed: (...args) => workspaceRefresh.updateInspector(...args),
-	opened: ({ restore, scene, imported }, sketches) => {
+	opened: ({ restore, scene, imported, partChanged }, sketches) => {
+		// A file or another part brings its own scene. Undo within the same part keeps the current one.
+		const newScene = !restore || partChanged === true;
 		fitImportedBodies = imported === true;
 		bodyMaterials.materialEditBefore = undefined;
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
-		if (!restore) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
+		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
 		timeline.normalizeTimelineMarker();
-		if (!restore) sceneVisibility.resetVisibility(scene);
+		if (newScene) sceneVisibility.resetVisibility(scene);
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
 		if (!documents.project.features.length) sceneVisibility.syncExtrudedSketchVisibility([]);
@@ -180,7 +183,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		const restoredSketch = documents.project.sketches.some(sketch => sketch.id === candidate) ? candidate : documents.project.sketches.at(-1)?.id;
 		selection.chooseSketch(restoredSketch);
 		sketchSession.setMode('model');
-		if (view && !restore && scene?.camera) {
+		if (view && newScene && scene?.camera) {
 			view.restoreCamera(scene.camera);
 			workspaceViewport.updateProjectionButton();
 		}
@@ -389,7 +392,7 @@ function featureName(feature: Feature, index = documents.project.features.indexO
 }
 
 function checkpoint(): HistoryEntry {
-	return history.checkpoint(documents.project, selection.currentId);
+	return documents.checkpoint(selection.currentId);
 }
 
 function updateHistoryButtons(): void {

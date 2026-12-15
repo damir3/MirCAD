@@ -1,11 +1,24 @@
+import type { PartRecord } from './mircadDocument';
 import type { Project } from './project';
 
 export type HistoryDirection = 'undo' | 'redo';
 
+/** Which parts the document held and which one was active. */
+export interface DocumentParts {
+	parts: readonly PartRecord[];
+	activePart: number;
+}
+
 export interface HistoryEntry {
+	/** A copy of the active part's working project, with the document's parameters. */
 	project: Project;
 	version: number;
 	sketch: number | undefined;
+	/**
+	 * The stored parts, shared with the document: records are never changed in place. The
+	 * active part's record is out of date; `project` holds its state.
+	 */
+	parts?: DocumentParts;
 }
 
 export class ProjectHistory {
@@ -22,8 +35,8 @@ export class ProjectHistory {
 		return this.version;
 	}
 
-	checkpoint(project: Project, sketch: number | undefined): HistoryEntry {
-		return { project: structuredClone(project), version: this.version, sketch };
+	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts): HistoryEntry {
+		return { project: structuredClone(project), version: this.version, sketch, ...(parts ? { parts: { ...parts } } : {}) };
 	}
 
 	record(before: HistoryEntry): void {

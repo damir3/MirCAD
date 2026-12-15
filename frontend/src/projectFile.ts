@@ -1,5 +1,6 @@
 import { compress, decompress, init } from '@bokuweb/zstd-wasm';
 import { decode, encode } from '@msgpack/msgpack';
+import { activeProjectFile, documentMetadata, readDocumentData, singlePartDocument, type MircadDocument, type MircadDocumentFile } from './mircadDocument';
 import type { ProjectParameter } from './parameters';
 import { readProject, readProjectData, type ProjectFile } from './project';
 
@@ -7,7 +8,10 @@ const encoder = new TextEncoder();
 const signature = encoder.encode('MIRCADB1');
 const bodySignature = encoder.encode('SCBREP05');
 // File header: magic and u16 block count. Each block has u8 type, u8 codec,
-// then u32 feature id, stored size and decoded size. Integers are little-endian.
+// then u32 block id, stored size and decoded size. Integers are little-endian.
+// Version 5 metadata names a body block by its imported feature's id. From version 6 a
+// document holds several parts whose feature ids may repeat, so body blocks are numbered
+// in order and each imported feature names its block in `recordBlock`.
 const headerSize = 10;
 const blockHeaderSize = 14;
 const projectBlock = 1;
@@ -58,20 +62,21 @@ interface Block {
 	compressed: boolean;
 }
 
-export async function writeProjectFile(project: ProjectFile): Promise<ArrayBuffer> {
+/** Write a single-part project as a version 6 document. */
+export function writeProjectFile(project: ProjectFile): Promise<ArrayBuffer> {
+	const { legacy: _legacy, ...document } = singlePartDocument(project);
+	return writeDocumentFile(document);
+}
+
+export async function writeDocumentFile(document: MircadDocument): Promise<ArrayBuffer> {
 	const records: { type: number; id: number; data: Uint8Array }[] = [];
-	const metadata = encode({
-		...project,
-		features: project.features.map(feature => {
-			if (feature.kind !== 'step_import') return feature;
-			const { record, ...metadata } = feature;
-			if (!(record instanceof Uint8Array) || !startsWith(record, bodySignature)) {
-				throw new Error('Invalid binary imported solid.');
-			}
-			records.push({ type: bodyBlock, id: feature.id, data: record });
-			return metadata;
-		}),
-	}, { forceIntegerToFloat: true, ignoreUndefined: true });
+	const metadata = encode(documentMetadata(document, record => {
+		if (!(record instanceof Uint8Array) || !startsWith(record, bodySignature)) {
+			throw new Error('Invalid binary imported solid.');
+		}
+		records.push({ type: bodyBlock, id: records.length + 1, data: record });
+		return records.length;
+	}), { forceIntegerToFloat: true, ignoreUndefined: true });
 
 	const rawBlocks = [{ type: projectBlock, id: 0, data: metadata }, ...records];
 	if (rawBlocks.length > 0xffff || rawBlocks.some(({ data }) => data.length > maxBlockSize)
@@ -104,11 +109,24 @@ export async function writeProjectFile(project: ProjectFile): Promise<ArrayBuffe
 	return bytes.buffer;
 }
 
+/** Read any MirCAD file and return its active part as a single project. */
 export async function readProjectFile(
 	contents: ArrayBuffer,
 	encodeLegacyRecords: (records: string[]) => Promise<Uint8Array[]>,
 	parameters: ProjectParameter[] = [],
 ): Promise<ProjectFile> {
+	return activeProjectFile(await readDocumentFile(contents, encodeLegacyRecords, parameters));
+}
+
+/**
+ * Read a MirCAD file. Files before version 6 hold one part and come back as a document with
+ * that part; `parameters` fill in for files from before parameters were saved.
+ */
+export async function readDocumentFile(
+	contents: ArrayBuffer,
+	encodeLegacyRecords: (records: string[]) => Promise<Uint8Array[]>,
+	parameters: ProjectParameter[] = [],
+): Promise<MircadDocumentFile> {
 	const bytes = new Uint8Array(contents);
 	if (!startsWith(bytes, signature.subarray(0, 7))) {
 		const project = readProject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), parameters);
@@ -121,7 +139,7 @@ export async function readProjectFile(
 			}
 			imports.forEach(({ feature }, index) => { feature.record = converted[index]; });
 		}
-		return project;
+		return singlePartDocument(project);
 	}
 	if (!startsWith(bytes, signature)) throw new Error('Unsupported binary MirCAD file version.');
 	if (bytes.length < headerSize || bytes.length > maxDocumentSize) throw new Error('Invalid binary MirCAD file size.');
@@ -162,6 +180,9 @@ export async function readProjectFile(
 		}
 	}
 	if (offset !== bytes.length) throw new Error('Unexpected bytes at the end of the MirCAD document.');
+	if (metadata && typeof metadata === 'object' && 'version' in metadata && metadata.version === 6) {
+		return readDocumentData(metadata, records);
+	}
 	if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || metadata.version !== 5
 		|| !('features' in metadata) || !Array.isArray(metadata.features)) {
 		throw new Error('Invalid binary MirCAD project metadata.');
@@ -177,5 +198,5 @@ export async function readProjectFile(
 	if (records.size) {
 		throw new Error('Unexpected imported STEP solid in the MirCAD document.');
 	}
-	return readProjectData(metadata, parameters);
+	return singlePartDocument(readProjectData(metadata, parameters));
 }

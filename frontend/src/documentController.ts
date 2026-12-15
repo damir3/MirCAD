@@ -1,13 +1,33 @@
 import { parameterGraph } from './parameters';
 import type { ImportedStepBody } from './modelProtocol';
+import {
+	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
+	singlePartDocument, type MircadDocument, type PartRecord,
+} from './mircadDocument';
 import { emptyProject, type Project, type ProjectFile, type ProjectScene } from './project';
-import { projectFileType, readProjectFile, writeProjectFile } from './projectFile';
-import { ProjectHistory, type HistoryDirection, type HistoryEntry } from './projectHistory';
+import { projectFileType, readDocumentFile, writeDocumentFile } from './projectFile';
+import { ProjectHistory, type DocumentParts, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import type { EditorRequest, SketchState } from './sketchProtocol';
 
 type OpenSource =
-	| { fileName: string; scene?: ProjectScene; imported?: true; restore?: never }
-	| { fileName?: never; scene?: never; imported?: never; restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry } };
+	| { fileName: string; scene?: ProjectScene; imported?: true; restore?: never; partChanged?: never }
+	| {
+		fileName?: never; imported?: never;
+		restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
+		/** Set when the restored state has another active part; `scene` is that part's. */
+		partChanged?: true; scene?: ProjectScene;
+	}
+	/** Another part of the same document became active. */
+	| { fileName?: never; scene?: ProjectScene; imported?: never; restore?: never; partChanged: true };
+
+interface PendingOpen {
+	source: OpenSource;
+	project: Project;
+	request: number;
+	parts: DocumentParts;
+	/** A history step to record once the open completes. */
+	record?: HistoryEntry;
+}
 
 interface DocumentFiles {
 	pickProjectFile(suggestedName: string): Promise<FileSystemFileHandle | null | undefined>;
@@ -25,6 +45,7 @@ interface DocumentWorkspace {
 	beginSave(): () => void;
 	confirmReplace(action: string, canSave: boolean): Promise<'save' | 'cancel' | 'discard' | undefined>;
 	captureScene(): ProjectScene;
+	selectedSketch(): number | undefined;
 	changed(): void;
 	opened(source: OpenSource, sketches: readonly { id: number; state: SketchState }[]): void;
 	created(): void;
@@ -33,12 +54,20 @@ interface DocumentWorkspace {
 
 const untitledName = 'Untitled';
 const stepExtension = /\.(step|stp)$/i;
+const documentExtension = /\.(mircad|json)$/i;
+
+function fileBaseName(fileName: string, extension: RegExp): string {
+	return fileName.replace(extension, '') || fileName;
+}
 
 export class DocumentController {
 	readonly history = new ProjectHistory();
 	private current = emptyProject();
+	/** Every part of the document. The active part's record is out of date: `current` holds its state. */
+	private storedParts: readonly PartRecord[] = emptyDocument().parts;
+	private activeId = 1;
 	private name = untitledName;
-	private pending: (OpenSource & { project: Project; request: number }) | undefined;
+	private pending: PendingOpen | undefined;
 	private saving = false;
 	private readingStep = false;
 	parameterValues = parameterGraph(this.current.parameters).values;
@@ -52,7 +81,12 @@ export class DocumentController {
 		private readonly encodeImportRecords: (records: string[]) => Promise<Uint8Array[]>,
 	) {}
 
+	/** The active part's working project. */
 	get project(): Project { return this.current; }
+	/** The document's parts, in order. Only their ids and names are current for the active part. */
+	get parts(): readonly PartRecord[] { return this.storedParts; }
+	get activePartId(): number { return this.activeId; }
+	get activePartName(): string { return this.storedParts.find(part => part.id === this.activeId)?.name ?? ''; }
 	get isOpening(): boolean { return this.pending !== undefined || this.readingStep; }
 	get isSaving(): boolean { return this.saving; }
 
@@ -61,10 +95,29 @@ export class DocumentController {
 		this.workspace.setName(name);
 	}
 
-	private beginOpen(project: Project, source: OpenSource): void {
+	private documentParts(): DocumentParts {
+		return { parts: this.storedParts, activePart: this.activeId };
+	}
+
+	/** The parts with the active part's working project stored, keeping its scene unless one is given. */
+	private storeActivePart(scene?: ProjectScene): PartRecord[] {
+		return this.storedParts.map(part => part.id === this.activeId
+			? partRecord(part.id, part.name, this.current, scene ?? part.scene) : part);
+	}
+
+	/** The whole document as it stands, with `scene` as the active part's scene. */
+	snapshot(scene?: ProjectScene): MircadDocument {
+		return { parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId };
+	}
+
+	checkpoint(sketch: number | undefined): HistoryEntry {
+		return this.history.checkpoint(this.current, sketch, this.documentParts());
+	}
+
+	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, record?: HistoryEntry): void {
 		this.workspace.closeInteractions();
 		const request = this.nextRequest();
-		this.pending = { ...source, request, project };
+		this.pending = { source, request, project, parts, record };
 		this.workspace.changed();
 		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
 		this.resolveSketches({ type: 'mircad:resolve', request, sketches: project.sketches, parameters: parameterGraph(project.parameters).values });
@@ -73,17 +126,21 @@ export class DocumentController {
 	completeOpen(request: number, sketches: readonly { id: number; state: SketchState }[]): void {
 		const pending = this.pending;
 		if (pending?.request !== request) return;
+		const { source } = pending;
 		this.current = pending.project;
+		this.storedParts = pending.parts.parts;
+		this.activeId = pending.parts.activePart;
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.pending = undefined;
-		if (pending.restore) {
-			this.history.restore(pending.restore.direction, pending.restore.current);
-		} else {
-			const extension = pending.imported ? stepExtension : /\.(mircad|json)$/i;
-			this.setName(pending.fileName.replace(extension, '') || pending.fileName);
-			this.history.reset(pending.imported);
+		if (source.restore) {
+			this.history.restore(source.restore.direction, source.restore.current);
+		} else if (source.fileName !== undefined) {
+			this.setName(fileBaseName(source.fileName, source.imported ? stepExtension : documentExtension));
+			this.history.reset(source.imported);
+		} else if (pending.record) {
+			this.history.record(pending.record);
 		}
-		this.workspace.opened(pending, sketches);
+		this.workspace.opened(source, sketches);
 	}
 
 	failOpen(request: number, message: string): void {
@@ -98,12 +155,20 @@ export class DocumentController {
 		const current = this.current;
 		try {
 			const imported = stepExtension.test(file.name);
-			const { scene, ...next } = imported
-				? await this.readStepProject(file)
-				: await readProjectFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
+			const document = imported
+				? singlePartDocument(await this.readStepProject(file))
+				: await readDocumentFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
 			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
 			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
-			this.beginOpen(next, { fileName: file.name, scene, imported: imported || undefined });
+			let parts = document.parts;
+			if (document.legacy) {
+				// A file with a single part names that part after itself.
+				const name = fileBaseName(file.name, imported ? stepExtension : documentExtension).trim().slice(0, partNameLimit);
+				if (name) parts = parts.map(part => ({ ...part, name }));
+			}
+			const part = activePartRecord({ ...document, parts });
+			this.beginOpen(partProject(part, document.parameters), { fileName: file.name, scene: part.scene, imported: imported || undefined },
+				{ parts, activePart: document.activePart });
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
@@ -133,7 +198,10 @@ export class DocumentController {
 		if (!(await this.confirmUnsavedChanges('creating a new document'))) return;
 		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
 		this.workspace.closeInteractions();
-		this.current = emptyProject();
+		const document = emptyDocument();
+		this.current = partProject(activePartRecord(document), document.parameters);
+		this.storedParts = document.parts;
+		this.activeId = document.activePart;
 		this.setName();
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.history.reset();
@@ -144,10 +212,82 @@ export class DocumentController {
 		this.workspace.commitMaterialHistory();
 		if (!this.workspace.inModelMode() || !this.workspace.canRestore(direction)) return;
 		const entry = this.history.peek(direction);
-		if (entry) {
-			const current = this.history.checkpoint(this.current, selectedSketch);
-			this.beginOpen(structuredClone(entry.project), { restore: { direction, entry, current } });
+		if (!entry) return;
+		const current = this.checkpoint(selectedSketch);
+		const parts = entry.parts ?? this.documentParts();
+		const restore = { direction, entry, current };
+		const source: OpenSource = parts.activePart === this.activeId ? { restore }
+			: { restore, partChanged: true, scene: parts.parts.find(part => part.id === parts.activePart)?.scene };
+		this.beginOpen(structuredClone(entry.project), source, parts);
+	}
+
+	private canEditParts(): boolean {
+		return this.workspace.editorReady() && this.workspace.inModelMode() && !this.isOpening && !this.saving;
+	}
+
+	private changeParts(parts: readonly PartRecord[]): void {
+		const before = this.checkpoint(this.workspace.selectedSketch());
+		this.storedParts = parts;
+		this.history.record(before);
+		this.workspace.changed();
+	}
+
+	/** Make another part active. Returns whether the switch began; it completes like opening a file. */
+	activatePart(id: number): boolean {
+		if (!this.canEditParts() || id === this.activeId) return false;
+		const target = this.storedParts.find(part => part.id === id);
+		if (!target) return false;
+		this.workspace.commitMaterialHistory();
+		const parts = this.storeActivePart(this.workspace.captureScene());
+		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene }, { parts, activePart: id });
+		return true;
+	}
+
+	/** Add an empty part after the others. It does not become active. */
+	createPart(name?: string): number | undefined {
+		if (!this.canEditParts()) return;
+		const id = nextPartId(this.storedParts);
+		this.changeParts([...this.storedParts, partRecord(id, name === undefined ? nextPartName(this.storedParts) : partName(name), emptyProject())]);
+		return id;
+	}
+
+	renamePart(id: number, name: string): boolean {
+		if (!this.canEditParts()) return false;
+		const next = partName(name);
+		const part = this.storedParts.find(entry => entry.id === id);
+		if (!part || part.name === next) return false;
+		this.changeParts(this.storedParts.map(entry => entry === part ? { ...entry, name: next } : entry));
+		return true;
+	}
+
+	/** Copy a part, placing the copy after it. It does not become active. */
+	duplicatePart(id: number): number | undefined {
+		if (!this.canEditParts()) return;
+		this.workspace.commitMaterialHistory();
+		const source = this.storeActivePart(this.workspace.captureScene()).find(part => part.id === id);
+		if (!source) return;
+		const copy = partRecord(nextPartId(this.storedParts), copyPartName(this.storedParts, source.name), source.project, source.scene);
+		const index = this.storedParts.findIndex(part => part.id === id);
+		this.changeParts([...this.storedParts.slice(0, index + 1), copy, ...this.storedParts.slice(index + 1)]);
+		return copy.id;
+	}
+
+	/** Delete a part. Deleting the active part activates its neighbor; a document keeps at least one part. */
+	deletePart(id: number): boolean {
+		if (!this.canEditParts() || this.storedParts.length < 2) return false;
+		const index = this.storedParts.findIndex(part => part.id === id);
+		if (index < 0) return false;
+		const parts = this.storedParts.filter(part => part.id !== id);
+		if (id !== this.activeId) {
+			this.changeParts(parts);
+			return true;
 		}
+		this.workspace.commitMaterialHistory();
+		const before = this.checkpoint(this.workspace.selectedSketch());
+		const target = parts[Math.min(index, parts.length - 1)];
+		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene },
+			{ parts, activePart: target.id }, before);
+		return true;
 	}
 
 	async save(): Promise<boolean> {
@@ -161,9 +301,9 @@ export class DocumentController {
 		try {
 			const handle = await this.files.pickProjectFile(suggestedName);
 			if (handle === null || this.current !== activeProject) return false;
-			const file: ProjectFile = { ...activeProject, scene: this.workspace.captureScene() };
+			const file = this.snapshot(this.workspace.captureScene());
 			const version = this.history.currentVersion;
-			const contents = await writeProjectFile(file);
+			const contents = await writeDocumentFile(file);
 			if (this.current !== activeProject) return false;
 			if (!handle) {
 				this.files.download(contents, suggestedName, projectFileType);
