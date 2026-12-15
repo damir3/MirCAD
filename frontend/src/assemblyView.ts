@@ -1,11 +1,13 @@
 import {
-	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Group, LineBasicMaterial, LineSegments, Mesh, MeshPhysicalMaterial,
-	Raycaster, type Scene, type Vector2,
+	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
+	Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, Raycaster, type Scene, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { poseMatrix, type Occurrence, type Pose } from './assembly';
+import { frameMatrix, poseMatrix, transformFrame, type Frame, type Occurrence, type Pose } from './assembly';
 import type { ViewportCamera } from './camera';
+import type { BodyPointReference } from './construction';
+import { faceSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
@@ -30,6 +32,26 @@ export interface AssemblyViewCallbacks {
 	/** Double-click on a component. */
 	open?(occurrence: number): void;
 	transform(next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean): void;
+	/** A click on a joint snap while snapping. */
+	snap?(pick: SnapPick): void;
+}
+
+/** A joint snap under the pointer. */
+export interface SnapPick {
+	occurrence: number;
+	reference: BodyPointReference;
+	/** In the part's coordinates. */
+	frame: Frame;
+	/** In assembly coordinates. */
+	world: Frame;
+}
+
+export type MarkerTone = 'hover' | 'picked' | 'joint';
+
+export interface FrameMarker {
+	/** In assembly coordinates. */
+	frame: Frame;
+	tone: MarkerTone;
 }
 
 export interface AssemblyPartView {
@@ -205,6 +227,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				const surfaces = geometry.bodies.map(body => {
 					const surface = new Mesh(body.surface, baseMaterial);
 					surface.userData.occurrence = occurrence.id;
+					surface.userData.body = body.id;
 					return surface;
 				});
 				const edges = geometry.bodies.map(body => new LineSegments(body.edges, edgeMaterials.none));
@@ -249,13 +272,117 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	}
 
 	const raycaster = new Raycaster();
-	function pickAt(x: number, y: number): number | undefined {
+	function hitAt(x: number, y: number, exclude?: number): Intersection | undefined {
 		const ndc = context.pointerNdc(x, y);
 		if (!ndc) return;
 		raycaster.setFromCamera(ndc, context.getCamera());
-		const targets = [...objects.values()].filter(object => object.group.visible).flatMap(object => object.surfaces);
-		const [hit] = raycaster.intersectObjects(targets, false);
-		return hit?.object.userData.occurrence as number | undefined;
+		const targets = [...objects].filter(([id, object]) => id !== exclude && object.group.visible).flatMap(([, object]) => object.surfaces);
+		return raycaster.intersectObjects(targets, false)[0];
+	}
+
+	function pickAt(x: number, y: number): number | undefined {
+		return hitAt(x, y)?.object.userData.occurrence as number | undefined;
+	}
+
+	// Joint snaps: the snap on the face under the pointer nearest to it on screen.
+	let snapping: { exclude?: number } | undefined;
+	let snapHover: SnapPick | undefined;
+	const projected = new Vector3();
+
+	function snapAt(x: number, y: number): SnapPick | undefined {
+		const hit = hitAt(x, y, snapping?.exclude);
+		if (!hit || hit.faceIndex === undefined || hit.faceIndex === null) return;
+		const occurrence = hit.object.userData.occurrence as number;
+		const body = hit.object.userData.body as number;
+		const object = objects.get(occurrence);
+		const build = object && state.parts.get(object.part)?.build;
+		const mesh = build?.bodies.find(entry => entry.id === body)?.mesh;
+		if (!object || !build || !mesh) return;
+		const candidates = faceSnaps(build, body, mesh.faces[hit.faceIndex]);
+		const camera = context.getCamera();
+		const pointer = context.pointerNdc(x, y)!;
+		const size = new Vector2(context.canvas.clientWidth, context.canvas.clientHeight);
+		let best: (typeof candidates)[number] | undefined;
+		let distance = Infinity;
+		for (const candidate of candidates) {
+			projected.set(...candidate.frame.origin).applyMatrix4(object.group.matrixWorld).project(camera);
+			const next = Math.hypot((projected.x - pointer.x) * size.x, (projected.y - pointer.y) * size.y);
+			if (next < distance) {
+				distance = next;
+				best = candidate;
+			}
+		}
+		if (!best) return;
+		return { occurrence, reference: best.reference, frame: best.frame, world: transformFrame(best.frame, object.group.matrixWorld) };
+	}
+
+	function setSnapping(next: { exclude?: number } | undefined): void {
+		snapping = next;
+		snapHover = undefined;
+		if (!next) setHovered(undefined);
+		syncMarkers();
+	}
+
+	// Joint frame markers: a ring in the frame's XY plane, a Z arrow and an X tick, a fixed size on screen.
+	const markerRoot = new Group();
+	markerRoot.name = 'joint-markers';
+	root.add(markerRoot);
+	const markerGeometry = (() => {
+		const points: number[] = [];
+		const segments = 40;
+		for (let index = 0; index < segments; index++) {
+			const a = (index / segments) * Math.PI * 2, b = ((index + 1) / segments) * Math.PI * 2;
+			points.push(Math.cos(a), Math.sin(a), 0, Math.cos(b), Math.sin(b), 0);
+		}
+		points.push(0, 0, 0, 0, 0, 2.2, 0, 0, 2.2, 0.35, 0, 1.7, 0, 0, 2.2, -0.35, 0, 1.7, 1, 0, 0, 1.6, 0, 0, -0.25, 0, 0, 0.25, 0, 0, 0, -0.25, 0, 0, 0.25, 0);
+		return new BufferGeometry().setAttribute('position', new Float32BufferAttribute(points, 3));
+	})();
+	const markerColors: Record<MarkerTone, string> = { hover: '#1e88e5', picked: '#f57c00', joint: '#f57c00' };
+	const markerMaterials = Object.fromEntries(Object.entries(markerColors).map(([tone, color]) => [
+		tone, new LineBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }),
+	])) as Record<MarkerTone, LineBasicMaterial>;
+	let markers: FrameMarker[] = [];
+	const markerPixels = 12;
+
+	function syncMarkers(): void {
+		const shown = snapHover ? [...markers, { frame: snapHover.world, tone: 'hover' as const }] : markers;
+		while (markerRoot.children.length > shown.length) markerRoot.remove(markerRoot.children.at(-1)!);
+		shown.forEach((marker, index) => {
+			let line = markerRoot.children[index] as LineSegments<BufferGeometry, LineBasicMaterial> | undefined;
+			if (!line) {
+				line = new LineSegments(markerGeometry, markerMaterials.hover);
+				line.matrixAutoUpdate = false;
+				line.renderOrder = 1000;
+				markerRoot.add(line);
+			}
+			line.material = markerMaterials[marker.tone];
+			line.userData.frame = frameMatrix(marker.frame);
+		});
+		scaleMarkers();
+		context.render();
+	}
+
+	function scaleMarkers(): void {
+		if (!markerRoot.children.length) return;
+		const camera = context.getCamera();
+		const height = Math.max(1, context.canvas.clientHeight);
+		const position = new Vector3();
+		for (const line of markerRoot.children) {
+			const frame = line.userData.frame as Matrix4;
+			position.setFromMatrixPosition(frame);
+			const perPixel = camera instanceof PerspectiveCamera
+				? 2 * position.distanceTo(camera.position) * Math.tan((camera.fov * Math.PI) / 360) / height
+				: (camera.top - camera.bottom) / camera.zoom / height;
+			const scale = perPixel * markerPixels;
+			line.matrix.copy(frame).multiply(new Matrix4().makeScale(scale, scale, scale));
+			line.matrixWorldNeedsUpdate = true;
+		}
+		markerRoot.updateMatrixWorld(true);
+	}
+
+	function setMarkers(next: FrameMarker[]): void {
+		markers = next;
+		syncMarkers();
 	}
 
 	// Moving components.
@@ -298,6 +425,12 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
 			if (!active || !hoverPoint || gizmo.isDragging()) return;
+			if (snapping) {
+				snapHover = snapAt(hoverPoint.x, hoverPoint.y);
+				setHovered(snapHover?.occurrence);
+				syncMarkers();
+				return;
+			}
 			const ndc = context.pointerNdc(hoverPoint.x, hoverPoint.y);
 			const target = gizmoState && ndc ? gizmo.hitTarget(ndc) : undefined;
 			const changed = gizmo.setHoveredTarget(target);
@@ -344,6 +477,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (!active || gizmo.isDragging()) return;
 		hoverPoint = undefined;
 		setHovered(undefined);
+		if (snapHover) {
+			snapHover = undefined;
+			syncMarkers();
+		}
 		if (gizmo.setHoveredTarget(undefined)) context.render();
 	});
 
@@ -366,13 +503,18 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const start = pointerStart;
 		pointerStart = undefined;
 		if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+		if (snapping) {
+			const pick = snapAt(event.clientX, event.clientY);
+			if (pick) callbacks.snap?.(pick);
+			return;
+		}
 		const mode: AssemblyPickMode = event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
 		const id = pickAt(event.clientX, event.clientY);
 		if (id !== undefined || mode === 'replace') callbacks.pick(id, mode);
 	});
 
 	context.canvas.addEventListener('dblclick', event => {
-		if (!active) return;
+		if (!active || snapping) return;
 		const id = pickAt(event.clientX, event.clientY);
 		if (id !== undefined) callbacks.open?.(id);
 	});
@@ -381,7 +523,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		root,
 		bounds: () => bounds(),
 		fitBounds: () => bounds(state.selected),
-		beforeRender: () => gizmo.sync(),
+		beforeRender: () => {
+			gizmo.sync();
+			scaleMarkers();
+		},
 		setTheme: next => {
 			theme = next;
 			syncThemeColors();
@@ -394,6 +539,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		overlay,
 		update,
 		setGizmo,
+		setSnapping,
+		setMarkers,
 		occurrenceBounds,
 		bounds,
 		/** Whether the view handles pointer input: only while the assembly shows. */
@@ -403,6 +550,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				pointerStart = undefined;
 				hoverPoint = undefined;
 				hovered = undefined;
+				snapping = undefined;
+				snapHover = undefined;
+				markers = [];
+				syncMarkers();
 				setGizmo(undefined);
 				context.canvas.style.cursor = '';
 			}

@@ -2627,3 +2627,16 @@
 #model-shell[data-workspace="assembly"] #build-time {
   display: none;
 }
+
+#assembly-joint-hint {
+  margin: 0 0 8px;
+}
+
+#assembly-joint-status[data-error] {
+  color: var(--cad-red);
+}
+
+#model-shell .mircad-tree-row[data-suppressed] .tree-name {
+  text-decoration: line-through;
+  opacity: 0.6;
+}

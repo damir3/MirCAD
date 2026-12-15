@@ -1,4 +1,4 @@
-import { emptyAssembly, type Assembly, type WorkspaceMode } from './assembly';
+import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
 import { parameterGraph } from './parameters';
 import type { ImportedStepBody } from './modelProtocol';
@@ -356,10 +356,11 @@ export class DocumentController {
 		const index = this.storedParts.findIndex(part => part.id === id);
 		if (index < 0) return false;
 		const parts = this.storedParts.filter(part => part.id !== id);
-		const assembly = this.assemblyState && {
-			...structuredClone(this.assemblyState),
-			occurrences: structuredClone(this.assemblyState.occurrences.filter(occurrence => occurrence.part !== id)),
-		};
+		let assembly = this.assemblyState;
+		if (assembly) {
+			assembly = structuredClone(assembly);
+			removeOccurrences(assembly, assembly.occurrences.filter(occurrence => occurrence.part === id).map(occurrence => occurrence.id));
+		}
 		if (id !== this.activeId) {
 			this.changeParts(parts, assembly);
 			return true;

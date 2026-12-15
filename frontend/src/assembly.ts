@@ -1,4 +1,5 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
+import type { BodyPointReference } from './construction';
 import type { PartRecord } from './mircadDocument';
 
 export type Vec3 = [number, number, number];
@@ -23,8 +24,67 @@ export interface Occurrence {
 	hidden?: boolean;
 }
 
+/** A joint coordinate system in part coordinates: an origin and two unit axes at right angles. */
+export interface Frame {
+	origin: Vec3;
+	x: Vec3;
+	z: Vec3;
+}
+
+/** Where a joint origin comes from in its part. */
+export type JointSnap =
+	| { kind: 'origin' }
+	| { kind: 'point'; reference: BodyPointReference }
+	/** Set where the component stood when the joint was made, as in an as-built joint. */
+	| { kind: 'fixed' };
+
+export interface JointOrigin {
+	occurrence: number;
+	snap: JointSnap;
+	/** The frame the snap last resolved to; used when the part no longer has the picked geometry. */
+	frame: Frame;
+}
+
+export type JointType = 'rigid' | 'revolute' | 'slider' | 'cylindrical' | 'pinSlot' | 'planar' | 'ball';
+export type JointAxis = 'x' | 'y' | 'z';
+/** A degree of freedom in the joint frame: translations in mm, rotations in degrees. */
+export type Dof = 'tx' | 'ty' | 'tz' | 'rx' | 'ry' | 'rz';
+
+/** Places `child` on `parent` so that their joint frames meet, leaving the type's degrees of freedom. */
+export interface Joint {
+	id: number;
+	/** The number in its default name, "Revolute 2". */
+	index: number;
+	name?: string;
+	type: JointType;
+	child: JointOrigin;
+	parent: JointOrigin;
+	/** Moves the child's frame from the parent's, along the parent's frame axes. */
+	offset: Vec3;
+	/** Turns the child about the joint's Z axis, in degrees. */
+	angle: number;
+	/** Turns the child over, so the frames' Z axes point the same way instead of towards each other. */
+	flip?: boolean;
+	/** Keeps the components where they were: the frames' Z axes point the same way. */
+	asBuilt?: boolean;
+	/** The axis a revolute, slider, cylindrical or pin-slot joint moves about, or a planar joint's normal. */
+	axis: JointAxis;
+	values: Partial<Record<Dof, number>>;
+	suppressed?: boolean;
+}
+
+/** Components that move as one. Each member's pose is kept relative to the first member. */
+export interface RigidGroup {
+	id: number;
+	index: number;
+	name?: string;
+	members: { occurrence: number; pose: Pose }[];
+}
+
 export interface Assembly {
 	occurrences: Occurrence[];
+	joints: Joint[];
+	rigidGroups: RigidGroup[];
 	nextId: number;
 }
 
@@ -32,7 +92,79 @@ export type WorkspaceMode = 'model' | 'assembly';
 
 export const occurrenceNameLimit = 120;
 export const identityPose = (): Pose => ({ position: [0, 0, 0], rotation: [0, 0, 0, 1] });
-export const emptyAssembly = (): Assembly => ({ occurrences: [], nextId: 1 });
+export const emptyAssembly = (): Assembly => ({ occurrences: [], joints: [], rigidGroups: [], nextId: 1 });
+export const identityFrame = (): Frame => ({ origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] });
+
+export const jointTypes: readonly JointType[] = ['rigid', 'revolute', 'slider', 'cylindrical', 'pinSlot', 'planar', 'ball'];
+export const jointTypeLabels: Record<JointType, string> = {
+	rigid: 'Rigid', revolute: 'Revolute', slider: 'Slider', cylindrical: 'Cylindrical', pinSlot: 'Pin-Slot', planar: 'Planar', ball: 'Ball',
+};
+
+const axes: readonly JointAxis[] = ['x', 'y', 'z'];
+
+/** The degrees of freedom a joint leaves, in the joint frame. */
+export function jointDofs(type: JointType, axis: JointAxis): Dof[] {
+	const along = axes.indexOf(axis);
+	const next = axes[(along + 1) % 3], last = axes[(along + 2) % 3];
+	switch (type) {
+		case 'rigid': return [];
+		case 'revolute': return [`r${axis}`];
+		case 'slider': return [`t${axis}`];
+		case 'cylindrical': return [`r${axis}`, `t${axis}`];
+		case 'pinSlot': return [`r${axis}`, `t${next}`];
+		case 'planar': return [`t${next}`, `t${last}`, `r${axis}`];
+		case 'ball': return ['rx', 'ry', 'rz'];
+	}
+}
+
+/** Whether a joint type's motion depends on its axis. */
+export function jointUsesAxis(type: JointType): boolean {
+	return type !== 'rigid' && type !== 'ball';
+}
+
+export function jointName(joint: Pick<Joint, 'name' | 'type' | 'index'>): string {
+	return joint.name ?? `${jointTypeLabels[joint.type]} ${joint.index}`;
+}
+
+export function rigidGroupName(group: Pick<RigidGroup, 'name' | 'index'>): string {
+	return group.name ?? `Rigid Group ${group.index}`;
+}
+
+export function nextJointIndex(assembly: Pick<Assembly, 'joints'>): number {
+	return assembly.joints.reduce((max, joint) => Math.max(max, joint.index), 0) + 1;
+}
+
+/** Join components so they keep their current places relative to the first one. */
+export function addRigidGroup(assembly: Assembly, ids: readonly number[]): RigidGroup | undefined {
+	const occurrences = ids.flatMap(id => assembly.occurrences.find(entry => entry.id === id) ?? []);
+	if (occurrences.length < 2) return;
+	const base = poseMatrix(occurrences[0].pose).invert();
+	const group: RigidGroup = {
+		id: assembly.nextId++,
+		index: assembly.rigidGroups.reduce((max, entry) => Math.max(max, entry.index), 0) + 1,
+		members: occurrences.map(occurrence => ({
+			occurrence: occurrence.id,
+			pose: matrixPose(base.clone().multiply(poseMatrix(occurrence.pose))),
+		})),
+	};
+	assembly.rigidGroups.push(group);
+	return group;
+}
+
+/** Remove components with the joints that use them; rigid groups lose them as members. */
+export function removeOccurrences(assembly: Assembly, ids: Iterable<number>): void {
+	const removed = new Set(ids);
+	assembly.occurrences = assembly.occurrences.filter(entry => !removed.has(entry.id));
+	assembly.joints = assembly.joints.filter(joint => !removed.has(joint.child.occurrence) && !removed.has(joint.parent.occurrence));
+	assembly.rigidGroups = assembly.rigidGroups.flatMap(group => {
+		const kept = group.members.filter(member => !removed.has(member.occurrence));
+		if (kept.length < 2) return [];
+		if (kept[0] === group.members[0]) return [{ ...group, members: kept }];
+		// The first member went: keep the others' poses relative to the new first one.
+		const base = poseMatrix(kept[0].pose).invert();
+		return [{ ...group, members: kept.map(member => ({ ...member, pose: matrixPose(base.clone().multiply(poseMatrix(member.pose))) })) }];
+	});
+}
 
 export function occurrenceName(occurrence: Occurrence, parts: readonly Pick<PartRecord, 'id' | 'name'>[]): string {
 	if (occurrence.name) return occurrence.name;
@@ -59,6 +191,22 @@ export function matrixPose(matrix: Matrix4): Pose {
 	matrix.decompose(position, rotation, new Vector3());
 	rotation.normalize();
 	return { position: clean(position.toArray()), rotation: clean(rotation.toArray()) as Quat };
+}
+
+/** The matrix that takes joint frame coordinates to part coordinates. */
+export function frameMatrix(frame: Frame, target = new Matrix4()): Matrix4 {
+	const x = new Vector3(...frame.x).normalize();
+	const z = new Vector3(...frame.z).normalize();
+	const y = new Vector3().crossVectors(z, x).normalize();
+	x.crossVectors(y, z).normalize();
+	return target.makeBasis(x, y, z).setPosition(...frame.origin);
+}
+
+export function transformFrame(frame: Frame, matrix: Matrix4): Frame {
+	const origin = new Vector3(...frame.origin).applyMatrix4(matrix);
+	const x = new Vector3(...frame.x).transformDirection(matrix);
+	const z = new Vector3(...frame.z).transformDirection(matrix);
+	return { origin: clean(origin.toArray()), x: clean(x.toArray()), z: clean(z.toArray()) };
 }
 
 /** Rotation in degrees about X, Y and Z, applied Z first, as the Move tool shows it. */
@@ -133,7 +281,133 @@ export function readAssembly(value: unknown, parts: ReadonlySet<number>): Assemb
 		if (entry.hidden === true) occurrence.hidden = true;
 		return occurrence;
 	});
+	const joints = data.joints === undefined ? [] : list(data.joints).map(value => readJoint(value, ids));
+	const groups = data.rigidGroups === undefined ? [] : list(data.rigidGroups).map(value => readRigidGroup(value, ids));
+	for (const entry of [...joints, ...groups]) {
+		if (ids.has(entry.id)) throw new Error('Duplicate assembly identifier.');
+		ids.add(entry.id);
+	}
 	const nextId = identifier(data.nextId);
-	if (occurrences.some(occurrence => occurrence.id >= nextId)) throw new Error('Invalid assembly.');
-	return { occurrences, nextId };
+	if ([...ids].some(id => id >= nextId)) throw new Error('Invalid assembly.');
+	return { occurrences, joints, rigidGroups: groups, nextId };
+}
+
+function list(value: unknown): unknown[] {
+	if (!Array.isArray(value)) throw new Error('Invalid assembly.');
+	return value;
+}
+
+function readName(value: unknown): string | undefined {
+	if (value === undefined) return;
+	if (typeof value !== 'string') throw new Error('Invalid assembly name.');
+	return value.trim().slice(0, occurrenceNameLimit) || undefined;
+}
+
+function unit(value: unknown): Vec3 {
+	const vector = finiteTuple(value, 3) as Vec3;
+	const length = Math.hypot(...vector);
+	if (length < 1e-9) throw new Error('Invalid joint frame.');
+	return vector.map(entry => entry / length) as Vec3;
+}
+
+function readFrame(value: unknown): Frame {
+	const data = object(value);
+	const frame = { origin: [...finiteTuple(data.origin, 3)] as Vec3, x: unit(data.x), z: unit(data.z) };
+	if (Math.abs(new Vector3(...frame.x).dot(new Vector3(...frame.z))) > 1e-6) throw new Error('Invalid joint frame.');
+	return frame;
+}
+
+function readFaceKey(value: unknown): { feature: number; role: string } {
+	const data = object(value);
+	if (typeof data.role !== 'string') throw new Error('Invalid joint reference.');
+	return { feature: identifier(data.feature), role: data.role };
+}
+
+function readReference(value: unknown): BodyPointReference {
+	const data = object(value);
+	const base = { body: identifier(data.body), face: readFaceKey(data.face) };
+	switch (data.kind) {
+		case 'faceCenter':
+		case 'faceAxisCenter':
+			return { kind: data.kind, ...base };
+		case 'edgePoint': {
+			if (data.at !== 'start' && data.at !== 'end' && data.at !== 'midpoint' && data.at !== 'center') throw new Error('Invalid joint reference.');
+			const edge = object(data.edge);
+			if (Array.isArray(edge.faces) && edge.faces.length === 2) {
+				return { kind: 'edgePoint', ...base, at: data.at, edge: { faces: [readFaceKey(edge.faces[0]), readFaceKey(edge.faces[1])] } };
+			}
+			if (typeof edge.signature !== 'string' || typeof edge.index !== 'number' || !Number.isSafeInteger(edge.index) || edge.index < 0) {
+				throw new Error('Invalid joint reference.');
+			}
+			return { kind: 'edgePoint', ...base, at: data.at, edge: { feature: identifier(edge.feature), signature: edge.signature, index: edge.index } };
+		}
+		case 'facePoint': {
+			const triangle = data.triangle, count = data.triangleCount;
+			if (typeof triangle !== 'number' || typeof count !== 'number' || !Number.isSafeInteger(triangle) || !Number.isSafeInteger(count)
+				|| triangle < 0 || triangle >= count) throw new Error('Invalid joint reference.');
+			return { kind: 'facePoint', ...base, triangle, triangleCount: count, weights: [...finiteTuple(data.weights, 3)] as Vec3 };
+		}
+	}
+	throw new Error('Invalid joint reference.');
+}
+
+function readJointOrigin(value: unknown, occurrences: ReadonlySet<number>): JointOrigin {
+	const data = object(value);
+	const occurrence = identifier(data.occurrence);
+	if (!occurrences.has(occurrence)) throw new Error('A joint refers to a missing component.');
+	const snap = object(data.snap);
+	let parsed: JointSnap;
+	if (snap.kind === 'origin' || snap.kind === 'fixed') parsed = { kind: snap.kind };
+	else if (snap.kind === 'point') parsed = { kind: 'point', reference: readReference(snap.reference) };
+	else throw new Error('Invalid joint reference.');
+	return { occurrence, snap: parsed, frame: readFrame(data.frame) };
+}
+
+function readJoint(value: unknown, occurrences: ReadonlySet<number>): Joint {
+	const data = object(value);
+	if (!jointTypes.includes(data.type as JointType)) throw new Error('Invalid joint type.');
+	if (!axes.includes(data.axis as JointAxis)) throw new Error('Invalid joint axis.');
+	if (typeof data.angle !== 'number' || !Number.isFinite(data.angle)) throw new Error('Invalid joint angle.');
+	const joint: Joint = {
+		id: identifier(data.id),
+		index: identifier(data.index),
+		type: data.type as JointType,
+		child: readJointOrigin(data.child, occurrences),
+		parent: readJointOrigin(data.parent, occurrences),
+		offset: [...finiteTuple(data.offset, 3)] as Vec3,
+		angle: data.angle,
+		axis: data.axis as JointAxis,
+		values: {},
+	};
+	if (joint.child.occurrence === joint.parent.occurrence) throw new Error('A joint must join two components.');
+	const name = readName(data.name);
+	if (name) joint.name = name;
+	if (data.flip === true) joint.flip = true;
+	if (data.asBuilt === true) joint.asBuilt = true;
+	if (data.suppressed === true) joint.suppressed = true;
+	const values = object(data.values ?? {});
+	for (const dof of ['tx', 'ty', 'tz', 'rx', 'ry', 'rz'] as const) {
+		const entry = values[dof];
+		if (entry === undefined) continue;
+		if (typeof entry !== 'number' || !Number.isFinite(entry)) throw new Error('Invalid joint value.');
+		joint.values[dof] = entry;
+	}
+	return joint;
+}
+
+function readRigidGroup(value: unknown, occurrences: ReadonlySet<number>): RigidGroup {
+	const data = object(value);
+	const seen = new Set<number>();
+	const members = list(data.members).map(value => {
+		const member = object(value);
+		const occurrence = identifier(member.occurrence);
+		if (!occurrences.has(occurrence) || seen.has(occurrence)) throw new Error('Invalid rigid group.');
+		seen.add(occurrence);
+		return { occurrence, pose: readPose(member.pose) };
+	});
+	if (members.length < 2) throw new Error('Invalid rigid group.');
+	const group: RigidGroup = { id: identifier(data.id), index: identifier(data.index), members };
+	const name = readName(data.name);
+	if (name) group.name = name;
+	return group;
 }

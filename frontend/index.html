@@ -84,6 +84,18 @@
                 title="Ground (G)" aria-label="Ground" aria-keyshortcuts="G" aria-pressed="false" disabled></button>
             </div>
           </section>
+          <div class="toolbar-divider assembly-only"></div>
+          <section class="toolbar-section assembly-only">
+            <h2 class="toolbar-title">Joint</h2>
+            <div class="toolbar-grid">
+              <button id="assembly-joint" class="tool-btn" type="button" data-icon="joint"
+                title="Joint (J)" aria-label="Joint" aria-keyshortcuts="J" aria-pressed="false" disabled></button>
+              <button id="assembly-as-built" class="tool-btn" type="button" data-icon="asBuiltJoint"
+                title="As-built Joint (Shift+J)" aria-label="As-built Joint" aria-keyshortcuts="Shift+J" aria-pressed="false" disabled></button>
+              <button id="assembly-rigid-group" class="tool-btn" type="button" data-icon="rigidGroup"
+                title="Rigid Group" aria-label="Rigid Group" disabled></button>
+            </div>
+          </section>
           <section class="toolbar-section">
             <h2 class="toolbar-title">Create</h2>
             <div class="toolbar-grid">
@@ -198,6 +210,12 @@
               <div id="assembly-components" class="tree-list"></div>
               <p id="assembly-components-empty" class="mircad-hint assembly-tree-hint">Insert a part to start the assembly.</p>
             </section>
+            <section id="assembly-joints-section" class="tree-group assembly-only" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Joints</h2>
+              </div>
+              <div id="assembly-joints" class="tree-list"></div>
+            </section>
             <section id="assembly-parts-section" class="tree-group assembly-only">
               <div class="tree-header">
                 <h2 class="tree-title">Parts</h2>
@@ -300,6 +318,78 @@
               </div>
             </form>
             <p id="assembly-settings-hint" class="mircad-hint assembly-only">Select a component to see where it sits.</p>
+            <form id="assembly-joint-settings" class="inspector-card assembly-only" hidden>
+              <h2 class="inspector-card-title">
+                <span id="assembly-joint-icon" class="mircad-icon" data-icon="joint"></span>
+                <span id="assembly-joint-title">Joint</span>
+              </h2>
+              <p id="assembly-joint-hint" class="mircad-hint" role="status"></p>
+              <div id="assembly-joint-options" hidden>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Components</span>
+                  <span id="assembly-joint-components" class="assembly-part-name"></span>
+                </div>
+                <label class="inspector-param-row" for="assembly-joint-type">
+                  <span class="inspector-param-label">Type</span>
+                  <select id="assembly-joint-type" class="mircad-field">
+                    <option value="rigid">Rigid</option>
+                    <option value="revolute">Revolute</option>
+                    <option value="slider">Slider</option>
+                    <option value="cylindrical">Cylindrical</option>
+                    <option value="pinSlot">Pin-Slot</option>
+                    <option value="planar">Planar</option>
+                    <option value="ball">Ball</option>
+                  </select>
+                </label>
+                <label id="assembly-joint-axis-row" class="inspector-param-row" for="assembly-joint-axis">
+                  <span class="inspector-param-label">Axis</span>
+                  <select id="assembly-joint-axis" class="mircad-field">
+                    <option value="z">Z (Normal)</option>
+                    <option value="x">X</option>
+                    <option value="y">Y</option>
+                  </select>
+                </label>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="assembly-joint-ox">Offset X</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="assembly-joint-ox" class="mircad-field assembly-pose-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="assembly-joint-oy">Offset Y</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="assembly-joint-oy" class="mircad-field assembly-pose-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="assembly-joint-oz">Offset Z</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="assembly-joint-oz" class="mircad-field assembly-pose-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="assembly-joint-angle">Angle</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="assembly-joint-angle" class="mircad-field assembly-pose-field" type="number" step="any" value="0" required>
+                    <span>°</span>
+                  </span>
+                </div>
+                <label class="inspector-param-row" for="assembly-joint-flip">
+                  <span class="inspector-param-label">Flip</span>
+                  <input id="assembly-joint-flip" type="checkbox">
+                </label>
+              </div>
+              <p id="assembly-joint-status" class="mircad-hint" role="status" hidden></p>
+              <div class="mircad-inspector-actions">
+                <button id="assembly-joint-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="assembly-joint-cancel" class="btn-header" type="button">Cancel</button>
+                <button id="assembly-joint-repick" class="btn-header" type="button" hidden>Pick Again</button>
+                <button id="assembly-joint-delete" class="btn-header" type="button" hidden>Delete</button>
+              </div>
+            </form>
             <section id="new-sketch-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="sketch"></span><span id="sketch-plane-title">New Sketch</span></h2>
               <p class="mircad-hint">Select an origin plane, construction plane or planar face.</p>

@@ -831,6 +831,7 @@ try {
 			if (part !== undefined) editPart(part);
 		},
 		transform: (next, commit) => assembly?.transform(next, commit),
+		snap: pick => assembly?.snap(pick),
 	});
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';

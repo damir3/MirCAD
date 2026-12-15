@@ -15,6 +15,9 @@ import chevronDown from './assets/icons/chevron-down.svg?raw';
 import duplicate from './assets/icons/duplicate.svg?raw';
 import ground from './assets/icons/ground.svg?raw';
 import insertPart from './assets/icons/insert-part.svg?raw';
+import joint from './assets/icons/joint.svg?raw';
+import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
+import rigidGroup from './assets/icons/rigid-group.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -86,6 +89,9 @@ export const mircadIcons = {
 	duplicate,
 	ground,
 	insertPart,
+	joint,
+	asBuiltJoint,
+	rigidGroup,
 	box,
 	cylinder,
 	cone,
