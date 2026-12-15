@@ -1,12 +1,14 @@
 import { Box3, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, identityPose, isRotation, jointDofs, jointName,
+	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, explodedPoses, explodeStepName, identityPose,
+	isRotation, jointDofs, jointName, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
 	removeJoints, removeOccurrences, rigidGroupName, transformFrame,
-	type Assembly, type Dof, type DofLimit, type DofRef, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
+	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
+import { autoExplode } from './assemblyExplode';
 import {
 	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
 } from './assemblyInterference';
@@ -168,6 +170,12 @@ export class AssemblyController {
 	private animation: Animation | undefined;
 	private linkTool: LinkTool | undefined;
 	private interference: InterferenceState | undefined;
+	/** The explode slider while it moves, or plays after Auto Explode; the saved factor otherwise. */
+	private liveFactor: number | undefined;
+	private factorFrame = 0;
+	/** A gizmo drag in the exploded view: a step being made. */
+	private explodeDraft: { ids: number[]; pivot: Vec3; translation: Vec3; rotation: Vec3 } | undefined;
+	private selectedStep: number | undefined;
 
 	private readonly components = element('assembly-components');
 	private readonly componentsEmpty = element('assembly-components-empty');
@@ -248,6 +256,14 @@ export class AssemblyController {
 	private readonly interferenceResults = element('assembly-interference-results');
 	private readonly interferenceRun = button('assembly-interference-run');
 	private readonly interferenceClose = button('assembly-interference-close');
+	private readonly explodeButton = button('assembly-explode');
+	private readonly autoExplodeButton = button('assembly-auto-explode');
+	private readonly explodeSection = element('assembly-explode-section');
+	private readonly explodeList = element('assembly-explode-steps');
+	private readonly explodeBar = element('assembly-explode-bar');
+	private readonly explodeFactor = input('assembly-explode-factor');
+	private readonly explodeValue = element('assembly-explode-value');
+	private readonly explodeHint = element('assembly-explode-hint');
 
 	constructor(private readonly workspace: AssemblyWorkspace) {
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
@@ -320,6 +336,28 @@ export class AssemblyController {
 		this.interferenceClose.onclick = () => this.closeInterference();
 		this.interferenceTouching.onchange = () => this.filterInterference();
 		this.interferenceScope.onchange = () => this.updateInterference();
+		this.explodeButton.onclick = () => this.setExploded(!this.exploded);
+		this.autoExplodeButton.onclick = () => this.autoExplode();
+		this.explodeFactor.addEventListener('input', () => {
+			cancelAnimationFrame(this.factorFrame);
+			this.liveFactor = Number(this.explodeFactor.value);
+			this.updateView();
+			this.updateExplodeBar();
+		});
+		this.explodeFactor.addEventListener('change', () => {
+			const factor = Number(this.explodeFactor.value);
+			this.liveFactor = undefined;
+			this.workspace.documents.refreshAssembly(assembly => {
+				if (assembly.explode) assembly.explode.factor = factor;
+			});
+			this.refresh();
+		});
+		this.explodeList.addEventListener('contextmenu', event => {
+			const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-step]') : null;
+			if (!row) return;
+			event.preventDefault();
+			this.openStepMenu(Number(row.dataset.step), event.clientX, event.clientY, row);
+		});
 		this.animateSpeed.onchange = () => this.retimeAnimation();
 		this.editPartButton.onclick = () => {
 			const occurrence = this.single();
@@ -365,6 +403,9 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		cancelAnimationFrame(this.factorFrame);
+		this.liveFactor = undefined;
+		this.explodeDraft = undefined;
 		this.motion = undefined;
 		this.closeTool(false);
 		this.setMoving(false);
@@ -438,6 +479,7 @@ export class AssemblyController {
 		if (this.linkTool && (![this.linkTool.draft.driver, this.linkTool.draft.driven].every(ref => joints.has(ref.joint))
 			|| (this.linkTool.editing !== undefined && !this.assembly?.motionLinks.some(link => link.id === this.linkTool!.editing)))) this.closeLinkTool(false);
 		if (this.animation && !joints.has(this.animation.joint)) this.stopAnimation(false, false);
+		if (this.selectedStep !== undefined && !this.assembly?.explode?.steps.some(step => step.id === this.selectedStep)) this.selectedStep = undefined;
 		const used = new Set(this.occurrences.map(entry => entry.part));
 		for (const part of [...this.partStates.keys()]) if (!used.has(part)) this.partStates.delete(part);
 		for (const part of used) {
@@ -593,7 +635,23 @@ export class AssemblyController {
 				});
 			}
 		}
-		view.update({ parts: this.viewParts(), occurrences: this.occurrences, selected: this.shownSelection(), isolated: this.isolated, poses });
+		let trails: Map<number, Pose> | undefined;
+		const explode = this.shownExplode();
+		if (poses && explode) {
+			const assembled = poses;
+			poses = explodedPoses(assembled, explode);
+			const draft = this.explodeDraft;
+			if (draft) {
+				const moved = new Map(poses);
+				for (const id of draft.ids) {
+					const pose = moved.get(id);
+					if (pose) moved.set(id, movePose(pose, draft.pivot, draft.translation, draft.rotation));
+				}
+				poses = moved;
+			}
+			trails = new Map([...assembled].filter(([id]) => explode.steps.some(step => step.moves.some(move => move.occurrence === id)) || draft?.ids.includes(id)));
+		}
+		view.update({ parts: this.viewParts(), occurrences: this.occurrences, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
 		view.setMarkers(this.markers());
 		if (solution) this.saveSolved(solution);
 		if (this.fitPending && !this.pending()) {
@@ -655,7 +713,9 @@ export class AssemblyController {
 		const draft = this.tool?.draft;
 		if (draft) return new Set([draft.child.occurrence, draft.parent.occurrence]);
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
-		return group ? new Set(group.members.map(member => member.occurrence)) : this.selected;
+		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
+		return group ? new Set(group.members.map(member => member.occurrence))
+			: step ? new Set(step.moves.map(move => move.occurrence)) : this.selected;
 	}
 
 	private markers(): FrameMarker[] {
@@ -681,8 +741,8 @@ export class AssemblyController {
 
 	private updateGizmo(): void {
 		const view = this.workspace.view();
-		if (!view || this.drag) return;
-		const movable = this.moving && this.available && !this.tool ? this.movable() : [];
+		if (!view || this.drag || this.explodeDraft) return;
+		const movable = this.moving && this.available && !this.tool ? this.exploded ? this.explodable() : this.movable() : [];
 		const bounds = view.bounds(movable.length ? this.selected : []);
 		if (!movable.length || bounds.isEmpty()) {
 			view.setGizmo(undefined);
@@ -702,6 +762,10 @@ export class AssemblyController {
 	transform({ translation, rotation }: { translation: Vec3; rotation: Vec3 }, commit: boolean): void {
 		const view = this.workspace.view();
 		if (!view || !this.active) return;
+		if (this.exploded) {
+			this.explodeTransform(translation, rotation, commit);
+			return;
+		}
 		if (!this.drag) {
 			const movable = this.movable();
 			if (!movable.length) return;
@@ -734,7 +798,7 @@ export class AssemblyController {
 	dragStart(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean {
 		const assembly = this.working();
 		const solution = this.solution;
-		if (!this.available || this.tool || this.linkTool || this.animation || this.drag || !assembly || !solution || this.pending()) return false;
+		if (!this.available || this.tool || this.linkTool || this.animation || this.drag || this.exploded || !assembly || !solution || this.pending()) return false;
 		const drag = beginComponentDrag({ assembly, solution, frame: origin => this.frameOf(origin), ...input });
 		if (!drag) return false;
 		this.motion = { drag };
@@ -911,6 +975,7 @@ export class AssemblyController {
 		if (!this.active) return;
 		this.closeTool(false);
 		this.selectedGroup = undefined;
+		this.selectedStep = undefined;
 		if (id === undefined) {
 			if (mode === 'replace') this.selected.clear();
 		} else if (mode === 'replace') {
@@ -948,6 +1013,10 @@ export class AssemblyController {
 		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
 		if (this.linkTool && !editable) this.closeLinkTool(false);
 		this.interferenceButton.disabled = this.occurrences.length < 2;
+		this.explodeButton.disabled = !this.occurrences.length;
+		this.explodeButton.setAttribute('aria-pressed', String(this.exploded));
+		this.autoExplodeButton.disabled = !editable || this.occurrences.length < 2;
+		this.updateExplodeBar();
 		this.interferenceButton.setAttribute('aria-pressed', String(Boolean(this.interference)));
 		this.updateMotionBar();
 		this.moveButton.setAttribute('aria-pressed', String(this.moving));
@@ -1017,6 +1086,7 @@ export class AssemblyController {
 			return row;
 		}));
 		this.updateJointTree();
+		this.updateExplodeTree();
 		this.partList.replaceChildren(...parts.map(part => {
 			const count = documents.usage(part.id);
 			const { row, main } = this.treeRow(part.name, mircadIcons.body, false, count ? `×${count}` : 'Not used');
@@ -1091,7 +1161,9 @@ export class AssemblyController {
 		const occurrence = this.single();
 		this.settings.hidden = !occurrence;
 		this.settingsHint.hidden = Boolean(occurrence);
-		this.settingsHint.textContent = group ? `${rigidGroupName(group)}: ${group.members.length} components move as one.`
+		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
+		this.settingsHint.textContent = step ? `${explodeStepName(step)} moves ${step.moves.length === 1 ? '1 component' : `${step.moves.length} components`}.`
+			: group ? `${rigidGroupName(group)}: ${group.members.length} components move as one.`
 			: this.selected.size > 1 ? `${this.selected.size} components selected.` : 'Select a component to see where it sits.';
 		if (!occurrence) return;
 		const parts = this.workspace.documents.parts;
@@ -1367,6 +1439,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1420,6 +1493,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1689,6 +1763,188 @@ export class AssemblyController {
 		});
 	}
 
+	// Exploded view.
+
+	private get exploded(): boolean {
+		return Boolean(this.assembly?.explode?.active);
+	}
+
+	/** The exploded view as it shows now, if it moves anything. */
+	private shownExplode(): Explode | undefined {
+		const explode = this.assembly?.explode;
+		if (!explode?.active) return;
+		const factor = this.liveFactor ?? explode.factor;
+		return factor > 0 || this.explodeDraft ? { ...explode, factor } : undefined;
+	}
+
+	/** Show or collapse the exploded view. It is view state: no undo step. */
+	private setExploded(active: boolean, refresh = true): void {
+		if (active === this.exploded || (active && !this.occurrences.length)) return;
+		cancelAnimationFrame(this.factorFrame);
+		this.liveFactor = undefined;
+		this.explodeDraft = undefined;
+		this.workspace.documents.refreshAssembly(assembly => {
+			assembly.explode ??= { steps: [], active: false, factor: 1 };
+			assembly.explode.active = active;
+		});
+		if (!active) this.selectedStep = undefined;
+		if (refresh) this.refresh();
+		else this.scheduleRefresh();
+	}
+
+	/** Components a gizmo drag moves in the exploded view: the selected ones, grounded or held by joints too, once every step shows. */
+	private explodable(): Occurrence[] {
+		if ((this.liveFactor ?? this.assembly?.explode?.factor ?? 1) < 1) return [];
+		return [...this.selected].flatMap(id => this.occurrence(id) ?? []);
+	}
+
+	/** A gizmo drag in the exploded view previews a step and adds it when it ends. */
+	private explodeTransform(translation: Vec3, rotation: Vec3, commit: boolean): void {
+		const view = this.workspace.view();
+		if (!view) return;
+		if (!this.explodeDraft) {
+			const ids = this.explodable().map(entry => entry.id);
+			if (!ids.length) return;
+			this.explodeDraft = { ids, pivot: view.bounds(ids).getCenter(new Vector3()).toArray() as Vec3, translation, rotation };
+		}
+		const draft = this.explodeDraft;
+		draft.translation = translation;
+		draft.rotation = rotation;
+		if (!commit) {
+			this.updateView();
+			this.showPose(translation, rotation);
+			return;
+		}
+		this.explodeDraft = undefined;
+		if (translation.some(value => value !== 0) || rotation.some(value => value !== 0)) {
+			this.edit(assembly => {
+				const explode = assembly.explode ??= { steps: [], active: true, factor: 1 };
+				explode.steps.push({
+					id: assembly.nextId++, index: nextExplodeIndex(assembly),
+					moves: draft.ids.map(occurrence => ({ occurrence, translation: [...translation] as Vec3 })),
+					...rotation.some(value => value !== 0) ? { rotation: { pivot: draft.pivot, angles: [...rotation] as Vec3 } } : {},
+				});
+				explode.active = true;
+				explode.factor = 1;
+			});
+		}
+		this.refresh();
+	}
+
+	/** Explode the selected components, when there are several, or else all shown ones that are not grounded, away from the assembly's centre. */
+	private autoExplode(): void {
+		const solution = this.solution;
+		if (!this.available || !solution || this.pending()) return;
+		this.closeTool(false);
+		this.closeInterference(false);
+		const shown = this.occurrences.filter(entry => !entry.hidden && (!this.isolated || this.isolated.has(entry.id)));
+		const selected = shown.filter(entry => this.selected.has(entry.id));
+		const ids = (selected.length > 1 ? selected : shown.filter(entry => !entry.grounded)).map(entry => entry.id);
+		const bounds = new Map<number, Box3>();
+		const whole = new Box3();
+		for (const occurrence of shown) {
+			const build = this.partStates.get(occurrence.part)?.build;
+			if (!build) continue;
+			const box = boundsOf(build).applyMatrix4(poseMatrix(solution.poses.get(occurrence.id) ?? occurrence.pose));
+			if (box.isEmpty()) continue;
+			bounds.set(occurrence.id, box);
+			whole.union(box);
+		}
+		const depth = new Map(ids.map(id => {
+			let count = 0;
+			for (let current = id; solution.via.has(current) && count <= this.occurrences.length; count++) current = solution.via.get(current)!.from;
+			return [id, count];
+		}));
+		const base = new Box3();
+		for (const [id, box] of bounds) if (!ids.includes(id)) base.union(box);
+		const levels = autoExplode({ ids, bounds, depth, whole, base });
+		if (!levels.length) {
+			this.workspace.show('Nothing to explode: unground a component or select several.');
+			return;
+		}
+		this.edit(assembly => {
+			const explode = assembly.explode ??= { steps: [], active: true, factor: 1 };
+			for (const moves of levels) explode.steps.push({ id: assembly.nextId++, index: nextExplodeIndex(assembly), moves });
+			explode.active = true;
+			explode.factor = 1;
+		});
+		this.playFactor(0, 1);
+	}
+
+	/** Glide the view between two factors without saving them. */
+	private playFactor(from: number, to: number): void {
+		cancelAnimationFrame(this.factorFrame);
+		const start = performance.now();
+		const tick = () => {
+			const t = Math.min(1, (performance.now() - start) / 800);
+			if (!this.active) return;
+			this.liveFactor = t >= 1 ? undefined : from + (to - from) * (1 - (1 - t) ** 3);
+			if (t < 1) this.factorFrame = requestAnimationFrame(tick);
+			this.updateView();
+			this.updateExplodeBar();
+			if (t >= 1) this.updateGizmo();
+		};
+		tick();
+	}
+
+	private updateExplodeBar(): void {
+		const explode = this.assembly?.explode;
+		this.explodeBar.hidden = !this.active || !explode?.active || Boolean(this.animation);
+		if (this.explodeBar.hidden || !explode) return;
+		const factor = this.liveFactor ?? explode.factor;
+		if (document.activeElement !== this.explodeFactor) this.explodeFactor.value = String(factor);
+		this.explodeValue.textContent = `${Math.round(factor * 100)}%`;
+		this.explodeFactor.disabled = !explode.steps.length;
+		this.explodeHint.textContent = !explode.steps.length ? 'Select components, press M and drag the arrows to add a step, or use Auto Explode.'
+			: factor < 1 ? 'Slide to 100% to add steps.' : 'Select components, press M and drag the arrows to add a step.';
+	}
+
+	private updateExplodeTree(): void {
+		const steps = this.assembly?.explode?.steps ?? [];
+		this.explodeSection.hidden = !steps.length;
+		const parts = this.workspace.documents.parts;
+		this.explodeList.replaceChildren(...steps.map(step => {
+			const count = step.moves.length;
+			const { row, main } = this.treeRow(explodeStepName(step), mircadIcons.explode, this.selectedStep === step.id, `${count} ${count === 1 ? 'component' : 'components'}`);
+			row.dataset.step = String(step.id);
+			main.title = step.moves.map(move => {
+				const occurrence = this.occurrence(move.occurrence);
+				return occurrence ? occurrenceName(occurrence, parts) : 'Missing component';
+			}).join(', ');
+			main.onclick = () => this.selectStep(step.id);
+			return row;
+		}));
+	}
+
+	private selectStep(id: number): void {
+		if (!this.active) return;
+		this.closeTool(false);
+		this.selected.clear();
+		this.selectedGroup = undefined;
+		this.selectedStep = id;
+		this.setExploded(true, false);
+		this.refresh();
+	}
+
+	private deleteSteps(ids: readonly number[]): void {
+		if (!this.available || !ids.length) return;
+		this.edit(assembly => {
+			if (assembly.explode) assembly.explode.steps = assembly.explode.steps.filter(step => !ids.includes(step.id));
+		});
+	}
+
+	private openStepMenu(id: number, x: number, y: number, row: HTMLElement): void {
+		const editable = this.available;
+		const all = this.assembly?.explode?.steps.map(step => step.id) ?? [];
+		this.workspace.menu.open({
+			x, y, label: 'Explode Step', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
+			items: [
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => this.deleteSteps([id]) },
+				{ kind: 'action', id: 'delete-all', label: 'Delete All Steps', icon: mircadIcons.remove, tone: 'danger', disabled: !editable || all.length < 2, onSelect: () => this.deleteSteps(all) },
+			],
+		});
+	}
+
 	// Interference.
 
 	private openInterference(): void {
@@ -1698,6 +1954,7 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.stopAnimation(false, false);
 		this.setMoving(false);
+		this.setExploded(false, false);
 		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
 		this.interference = {};
 		this.refresh();
@@ -1812,7 +2069,7 @@ export class AssemblyController {
 		const state = this.interference;
 		const view = this.workspace.view();
 		if (!view) return;
-		if (!state?.found || this.interferenceStale()) {
+		if (!state?.found || this.interferenceStale() || this.shownExplode()) {
 			view.setOverlaps([]);
 			return;
 		}
@@ -2117,6 +2374,7 @@ export class AssemblyController {
 					this.deleteJoint(editing);
 				} else if (this.tool) return;
 				else if (this.selectedGroup !== undefined) this.deleteGroup(this.selectedGroup);
+				else if (this.selectedStep !== undefined) this.deleteSteps([this.selectedStep]);
 				else this.remove(ids);
 				break;
 			}
@@ -2133,6 +2391,7 @@ export class AssemblyController {
 				if (event.shiftKey) return;
 				if (event.code === 'KeyM') this.setMoving(!this.moving);
 				else if (event.code === 'KeyI') this.interference ? this.closeInterference() : this.openInterference();
+				else if (event.code === 'KeyE') this.setExploded(!this.exploded);
 				else if (event.code === 'KeyG') this.toggleGround(ids);
 				else if (event.code === 'KeyZ') this.workspace.fit();
 				else return;

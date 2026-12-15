@@ -112,11 +112,31 @@ export interface RigidGroup {
 	members: { occurrence: number; pose: Pose }[];
 }
 
+/**
+ * One step of an exploded view: its components move, each by its own translation, after an
+ * optional turn of all of them about `pivot`.
+ */
+export interface ExplodeStep {
+	id: number;
+	index: number;
+	moves: { occurrence: number; translation: Vec3 }[];
+	rotation?: { pivot: Vec3; angles: Vec3 };
+}
+
+export interface Explode {
+	steps: ExplodeStep[];
+	/** Whether the view shows the components exploded. */
+	active: boolean;
+	/** How far along: 0 is assembled, 1 has every step done; the steps play one after another. */
+	factor: number;
+}
+
 export interface Assembly {
 	occurrences: Occurrence[];
 	joints: Joint[];
 	rigidGroups: RigidGroup[];
 	motionLinks: MotionLink[];
+	explode?: Explode;
 	nextId: number;
 }
 
@@ -222,6 +242,37 @@ export function linkedValues(
 	return values;
 }
 
+/** How far a step has gone at `factor`: the steps play one after another as it goes from 0 to 1. */
+export function stepProgress(factor: number, index: number, count: number): number {
+	return Math.min(1, Math.max(0, factor * count - index));
+}
+
+/** Where components show with the exploded view applied over their assembled poses. */
+export function explodedPoses(poses: ReadonlyMap<number, Pose>, explode: Explode | undefined): Map<number, Pose> {
+	const shown = new Map(poses);
+	if (!explode?.active || explode.factor <= 0) return shown;
+	explode.steps.forEach((step, index) => {
+		const progress = stepProgress(explode.factor, index, explode.steps.length);
+		if (progress <= 0) return;
+		const pivot = step.rotation?.pivot ?? [0, 0, 0];
+		const angles = (step.rotation?.angles ?? [0, 0, 0]).map(value => value * progress) as Vec3;
+		for (const move of step.moves) {
+			const pose = shown.get(move.occurrence);
+			if (!pose) continue;
+			shown.set(move.occurrence, movePose(pose, pivot, move.translation.map(value => value * progress) as Vec3, angles));
+		}
+	});
+	return shown;
+}
+
+export function explodeStepName(step: Pick<ExplodeStep, 'index'>): string {
+	return `Step ${step.index}`;
+}
+
+export function nextExplodeIndex(assembly: Pick<Assembly, 'explode'>): number {
+	return Math.max(0, ...assembly.explode?.steps.map(step => step.index) ?? []) + 1;
+}
+
 /** Remove joints with the motion links that use them. */
 export function removeJoints(assembly: Assembly, ids: Iterable<number>): void {
 	const removed = new Set(ids);
@@ -276,6 +327,12 @@ export function removeOccurrences(assembly: Assembly, ids: Iterable<number>): vo
 		const base = poseMatrix(kept[0].pose).invert();
 		return [{ ...group, members: kept.map(member => ({ ...member, pose: matrixPose(base.clone().multiply(poseMatrix(member.pose))) })) }];
 	});
+	if (assembly.explode) {
+		assembly.explode.steps = assembly.explode.steps.flatMap(step => {
+			const moves = step.moves.filter(move => !removed.has(move.occurrence));
+			return moves.length ? [{ ...step, moves }] : [];
+		});
+	}
 }
 
 export function occurrenceName(occurrence: Occurrence, parts: readonly Pick<PartRecord, 'id' | 'name'>[]): string {
@@ -402,13 +459,14 @@ export function readAssembly(value: unknown, parts: ReadonlySet<number>): Assemb
 		if (!canLink(links, link.driver, link.driven)) throw new Error('Invalid motion link.');
 		links.push(link);
 	}
-	for (const entry of [...joints, ...groups, ...links]) {
+	const explode = data.explode === undefined ? undefined : readExplode(data.explode, ids);
+	for (const entry of [...joints, ...groups, ...links, ...explode?.steps ?? []]) {
 		if (ids.has(entry.id)) throw new Error('Duplicate assembly identifier.');
 		ids.add(entry.id);
 	}
 	const nextId = identifier(data.nextId);
 	if ([...ids].some(id => id >= nextId)) throw new Error('Invalid assembly.');
-	return { occurrences, joints, rigidGroups: groups, motionLinks: links, nextId };
+	return { occurrences, joints, rigidGroups: groups, motionLinks: links, ...explode ? { explode } : {}, nextId };
 }
 
 function list(value: unknown): unknown[] {
@@ -561,6 +619,31 @@ function readMotionLink(value: unknown, joints: ReadonlySet<number>): MotionLink
 	const name = readName(data.name);
 	if (name) link.name = name;
 	return link;
+}
+
+function readExplode(value: unknown, occurrences: ReadonlySet<number>): Explode {
+	const data = object(value);
+	const factor = data.factor;
+	if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0 || factor > 1) throw new Error('Invalid exploded view.');
+	const steps = list(data.steps).map((entry): ExplodeStep => {
+		const step = object(entry);
+		const seen = new Set<number>();
+		const moves = list(step.moves).map(item => {
+			const move = object(item);
+			const occurrence = identifier(move.occurrence);
+			if (!occurrences.has(occurrence) || seen.has(occurrence)) throw new Error('Invalid exploded view.');
+			seen.add(occurrence);
+			return { occurrence, translation: [...finiteTuple(move.translation, 3)] as Vec3 };
+		});
+		if (!moves.length) throw new Error('Invalid exploded view.');
+		const result: ExplodeStep = { id: identifier(step.id), index: identifier(step.index), moves };
+		if (step.rotation !== undefined) {
+			const rotation = object(step.rotation);
+			result.rotation = { pivot: [...finiteTuple(rotation.pivot, 3)] as Vec3, angles: [...finiteTuple(rotation.angles, 3)] as Vec3 };
+		}
+		return result;
+	});
+	return { steps, active: data.active === true, factor };
 }
 
 function readRigidGroup(value: unknown, occurrences: ReadonlySet<number>): RigidGroup {

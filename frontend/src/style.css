@@ -2701,3 +2701,34 @@
 #assembly-interference-status[data-stale] {
   color: var(--cad-orange, #f57c00);
 }
+
+.assembly-explode-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#assembly-explode-factor {
+  flex: 0 1 260px;
+}
+
+.assembly-explode-bar-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.assembly-explode-hint {
+  margin-left: auto;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-secondary, inherit);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Toggles that only say they are on, like the Assembly toolbar's, look like an active tool. */
+.tool-btn[aria-pressed="true"] {
+  background-color: var(--cad-blue-soft);
+  color: var(--cad-blue);
+  border-color: var(--cad-blue-border);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--cad-blue) 15%, transparent);
+}

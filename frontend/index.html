@@ -100,6 +100,16 @@
           </section>
           <div class="toolbar-divider assembly-only"></div>
           <section class="toolbar-section assembly-only">
+            <h2 class="toolbar-title">Explode</h2>
+            <div class="toolbar-grid">
+              <button id="assembly-explode" class="tool-btn" type="button" data-icon="explode"
+                title="Exploded (E)" aria-label="Exploded" aria-keyshortcuts="E" aria-pressed="false" disabled></button>
+              <button id="assembly-auto-explode" class="tool-btn" type="button" data-icon="autoExplode"
+                title="Auto Explode" aria-label="Auto Explode" disabled></button>
+            </div>
+          </section>
+          <div class="toolbar-divider assembly-only"></div>
+          <section class="toolbar-section assembly-only">
             <h2 class="toolbar-title">Inspect</h2>
             <div class="toolbar-grid">
               <button id="assembly-interference" class="tool-btn" type="button" data-icon="interference"
@@ -225,6 +235,12 @@
                 <h2 class="tree-title">Joints</h2>
               </div>
               <div id="assembly-joints" class="tree-list"></div>
+            </section>
+            <section id="assembly-explode-section" class="tree-group assembly-only" hidden>
+              <div class="tree-header">
+                <h2 class="tree-title">Explode Steps</h2>
+              </div>
+              <div id="assembly-explode-steps" class="tree-list"></div>
             </section>
             <section id="assembly-parts-section" class="tree-group assembly-only">
               <div class="tree-header">
@@ -2621,6 +2637,13 @@
           <div id="timeline-track" class="timeline-track" tabindex="-1" aria-label="Construction history"></div>
         </div>
         <button id="timeline-counter" class="timeline-counter-btn" type="button" hidden></button>
+      </section>
+      <section id="assembly-explode-bar" class="cad-timeline assembly-motion-bar assembly-only" aria-label="Exploded view" hidden>
+        <span class="mircad-icon assembly-explode-bar-icon" data-icon="explode"></span>
+        <label class="assembly-explode-label" for="assembly-explode-factor">Explode</label>
+        <input id="assembly-explode-factor" class="mircad-range" type="range" min="0" max="1" step="0.01" value="1">
+        <output id="assembly-explode-value" class="mircad-range-value" for="assembly-explode-factor">100%</output>
+        <span id="assembly-explode-hint" class="assembly-explode-hint">Move selected components (M) to add a step.</span>
       </section>
       <section id="assembly-motion-bar" class="cad-timeline assembly-motion-bar assembly-only" aria-label="Animate a joint" hidden>
         <button id="assembly-animate-play" class="timeline-transport-btn" type="button" data-icon="resume"

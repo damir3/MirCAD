@@ -20,6 +20,8 @@ import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
 import rigidGroup from './assets/icons/rigid-group.svg?raw';
 import motionLink from './assets/icons/motion-link.svg?raw';
 import interference from './assets/icons/interference.svg?raw';
+import explode from './assets/icons/explode.svg?raw';
+import autoExplode from './assets/icons/auto-explode.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -96,6 +98,8 @@ export const mircadIcons = {
 	rigidGroup,
 	motionLink,
 	interference,
+	explode,
+	autoExplode,
 	box,
 	cylinder,
 	cone,

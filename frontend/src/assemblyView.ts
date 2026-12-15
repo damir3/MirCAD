@@ -1,5 +1,5 @@
 import {
-	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
+	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineDashedMaterial, LineSegments,
 	Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, type Ray, Raycaster, type Scene, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -75,6 +75,8 @@ export interface AssemblyViewState {
 	isolated?: ReadonlySet<number>;
 	/** Poses that differ from the saved ones while a component is dragged. */
 	poses?: ReadonlyMap<number, Pose>;
+	/** In an exploded view: where moved components are assembled, for lines from there to where they show. */
+	trails?: ReadonlyMap<number, Pose>;
 }
 
 interface BodyGeometry {
@@ -136,6 +138,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	};
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
+	const trailMaterial = new LineDashedMaterial({ dashSize: 1.5, gapSize: 1, toneMapped: false });
 
 	function syncThemeColors(): void {
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
@@ -144,6 +147,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		edgeMaterials.hover.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
 		edgeMaterials.selected.color.set(resolveColor(VIEWPORT_STYLES.body.selected.edgeColor, theme));
+		trailMaterial.color.set(resolveColor({ light: '#4d6b8a', dark: '#9db3c8' }, theme));
 		for (const material of customMaterials.values()) material.dispose();
 		customMaterials.clear();
 	}
@@ -260,7 +264,35 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		}
 		if (hovered !== undefined && !objects.get(hovered)?.group.visible) hovered = undefined;
 		root.updateMatrixWorld(true);
+		syncTrails();
 		context.render();
+	}
+
+	// Trails: dashed lines from where exploded components are assembled to where they show.
+	const trails = new LineSegments(new BufferGeometry(), trailMaterial);
+	trails.name = 'explode-trails';
+	trails.renderOrder = 10;
+	root.add(trails);
+
+	function syncTrails(): void {
+		const points: number[] = [];
+		const from = new Vector3(), to = new Vector3();
+		for (const [id, assembled] of state.trails ?? []) {
+			const object = objects.get(id);
+			if (!object?.group.visible || object.geometry.bounds.isEmpty()) continue;
+			const centre = object.geometry.bounds.getCenter(new Vector3());
+			from.copy(centre).applyMatrix4(poseMatrix(assembled));
+			to.copy(centre).applyMatrix4(object.group.matrix);
+			if (from.distanceToSquared(to) < 1e-8) continue;
+			points.push(...from.toArray(), ...to.toArray());
+		}
+		const size = bounds().getSize(new Vector3()).length();
+		trailMaterial.dashSize = Math.max(0.2, size / 60);
+		trailMaterial.gapSize = trailMaterial.dashSize * 0.6;
+		trails.geometry.dispose();
+		trails.geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(points, 3));
+		trails.computeLineDistances();
+		trails.visible = points.length > 0;
 	}
 
 	function occurrenceBounds(id: number): Box3 {
