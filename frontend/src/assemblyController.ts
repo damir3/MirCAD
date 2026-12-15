@@ -1,4 +1,4 @@
-import { Box3, Quaternion, type Ray, Vector3 } from 'three';
+import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, explodedPoses, explodeStepName, identityPose,
 	isRotation, jointDofs, jointName, nextExplodeIndex,
@@ -8,6 +8,7 @@ import {
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
+import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
 import {
 	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
@@ -22,7 +23,7 @@ import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
-import type { InterferencePair, InterferenceResult } from './modelProtocol';
+import type { AssemblyExportFormat, AssemblyExportSpec, InterferencePair, InterferenceResult } from './modelProtocol';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
 import type { PartRecord } from './mircadDocument';
@@ -48,6 +49,13 @@ export interface AssemblyWorkspace {
 	refreshFields(): void;
 	/** Where pairs of placed bodies share material, checked by the modeling kernel. */
 	checkInterference(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void }): Promise<InterferenceResult[]>;
+	/** Each body's volume in mm³, null where it could not be measured. */
+	measureBodies(records: Uint8Array[]): Promise<(number | null)[]>;
+	exportAssembly(format: AssemblyExportFormat, spec: AssemblyExportSpec): Promise<string | ArrayBuffer>;
+	/** Whether the assembly can be exported changed. */
+	exportChanged(): void;
+	download(contents: BlobPart, name: string, type: string): void;
+	documentName(): string;
 	show(message: string, error?: boolean): void;
 }
 
@@ -176,6 +184,10 @@ export class AssemblyController {
 	/** A gizmo drag in the exploded view: a step being made. */
 	private explodeDraft: { ids: number[]; pivot: Vec3; translation: Vec3; rotation: Vec3 } | undefined;
 	private selectedStep: number | undefined;
+	private bomOpen = false;
+	/** Body volumes by record: undefined while being measured, null where it failed. */
+	private readonly volumes = new WeakMap<Uint8Array, number | null | undefined>();
+	private exporting = false;
 
 	private readonly components = element('assembly-components');
 	private readonly componentsEmpty = element('assembly-components-empty');
@@ -256,6 +268,12 @@ export class AssemblyController {
 	private readonly interferenceResults = element('assembly-interference-results');
 	private readonly interferenceRun = button('assembly-interference-run');
 	private readonly interferenceClose = button('assembly-interference-close');
+	private readonly bomButton = button('assembly-bom');
+	private readonly bomPanel = element('assembly-bom-panel') as HTMLFormElement;
+	private readonly bomStatus = element('assembly-bom-status');
+	private readonly bomTable = element('assembly-bom-table') as HTMLTableElement;
+	private readonly bomCsvButton = button('assembly-bom-csv');
+	private readonly bomClose = button('assembly-bom-close');
 	private readonly explodeButton = button('assembly-explode');
 	private readonly autoExplodeButton = button('assembly-auto-explode');
 	private readonly explodeSection = element('assembly-explode-section');
@@ -336,6 +354,12 @@ export class AssemblyController {
 		this.interferenceClose.onclick = () => this.closeInterference();
 		this.interferenceTouching.onchange = () => this.filterInterference();
 		this.interferenceScope.onchange = () => this.updateInterference();
+		this.bomButton.onclick = () => this.bomOpen ? this.closeBom() : this.openBom();
+		this.bomClose.onclick = () => this.closeBom();
+		this.bomPanel.onsubmit = event => {
+			event.preventDefault();
+			this.downloadBom();
+		};
 		this.explodeButton.onclick = () => this.setExploded(!this.exploded);
 		this.autoExplodeButton.onclick = () => this.autoExplode();
 		this.explodeFactor.addEventListener('input', () => {
@@ -403,6 +427,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		this.closeBom(false);
 		cancelAnimationFrame(this.factorFrame);
 		this.liveFactor = undefined;
 		this.explodeDraft = undefined;
@@ -497,6 +522,11 @@ export class AssemblyController {
 				this.updateView();
 				this.updateStatus();
 				this.updateTree();
+				this.updateToolbar();
+				if (this.bomOpen) {
+					this.updateBom();
+					void this.measureBom();
+				}
 			});
 		}
 		this.updateView();
@@ -505,6 +535,7 @@ export class AssemblyController {
 		this.updateToolbar();
 		this.updateStatus();
 		if (this.interference) this.showOverlaps();
+		if (this.bomOpen) void this.measureBom();
 	}
 
 	private get assembly(): Assembly | undefined {
@@ -1013,6 +1044,9 @@ export class AssemblyController {
 		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
 		if (this.linkTool && !editable) this.closeLinkTool(false);
 		this.interferenceButton.disabled = this.occurrences.length < 2;
+		this.bomButton.disabled = !this.occurrences.length;
+		this.workspace.exportChanged();
+		this.bomButton.setAttribute('aria-pressed', String(this.bomOpen));
 		this.explodeButton.disabled = !this.occurrences.length;
 		this.explodeButton.setAttribute('aria-pressed', String(this.exploded));
 		this.autoExplodeButton.disabled = !editable || this.occurrences.length < 2;
@@ -1149,12 +1183,14 @@ export class AssemblyController {
 		this.jointForm.hidden = !tool;
 		this.linkForm.hidden = !this.linkTool;
 		this.interferencePanel.hidden = Boolean(tool || this.linkTool) || !this.interference;
-		if (tool || this.linkTool || this.interference) {
+		this.bomPanel.hidden = Boolean(tool || this.linkTool || this.interference) || !this.bomOpen;
+		if (tool || this.linkTool || this.interference || this.bomOpen) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
 			if (tool) this.updateJointForm(tool);
 			else if (this.linkTool) this.updateLinkForm(this.linkTool);
-			else this.updateInterference();
+			else if (this.interference) this.updateInterference();
+			else this.updateBom();
 			return;
 		}
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
@@ -1439,6 +1475,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		this.closeBom(false);
 		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
@@ -1493,6 +1530,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
+		this.closeBom(false);
 		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
@@ -1763,6 +1801,190 @@ export class AssemblyController {
 		});
 	}
 
+	// Bill of materials and export.
+
+	private partProject(id: number): Project | undefined {
+		const { documents } = this.workspace;
+		return id === documents.activePartId ? documents.project : documents.parts.find(part => part.id === id)?.project;
+	}
+
+	private bodyName(part: number, body: number): string {
+		return this.partProject(part)?.bodyNames?.[body] ?? `Body ${body}`;
+	}
+
+	/** Parts the components use, with the bodies that have records, once every part is built. */
+	private usedParts(): { id: number; name: string; build: PartBuild; bodies: number[] }[] | undefined {
+		if (this.pending()) return;
+		const parts = this.workspace.documents.parts;
+		return [...new Set(this.occurrences.map(entry => entry.part))].flatMap(id => {
+			const build = this.partStates.get(id)?.build;
+			if (!build) return [];
+			return [{ id, name: parts.find(part => part.id === id)?.name ?? 'Part', build, bodies: build.bodies.map(body => body.id) }];
+		});
+	}
+
+	private openBom(): void {
+		if (!this.active || !this.occurrences.length) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.closeLinkTool(false);
+		this.closeInterference(false);
+		this.bomOpen = true;
+		this.refresh();
+		void this.measureBom();
+	}
+
+	private closeBom(refresh = true): void {
+		if (!this.bomOpen) return;
+		this.bomOpen = false;
+		if (refresh) this.refresh();
+	}
+
+	/** Measure the bodies the BOM lists that have not been measured. */
+	private async measureBom(): Promise<void> {
+		const parts = this.usedParts();
+		if (!parts) return;
+		const records = parts.flatMap(part => part.bodies.flatMap(body => {
+			const record = part.build.records?.get(body);
+			return record && !this.volumes.has(record) ? [record] : [];
+		}));
+		if (!records.length) return;
+		for (const record of records) this.volumes.set(record, undefined);
+		this.updateBom();
+		const volumes = await this.workspace.measureBodies(records);
+		records.forEach((record, index) => this.volumes.set(record, volumes[index] ?? null));
+		if (this.bomOpen) this.updateBom();
+	}
+
+	private bomRows(): BomRow[] {
+		const parts = (this.usedParts() ?? []).map((part): BomPart => ({
+			id: part.id, name: part.name, bodies: part.bodies, materials: this.partMaterials(part.id),
+			volumes: new Map(part.bodies.map(body => {
+				const record = part.build.records?.get(body);
+				const volume = record ? this.volumes.get(record) : null;
+				return [body, volume === undefined ? null : volume];
+			})),
+		}));
+		return bom(this.occurrences, parts);
+	}
+
+	private updateBom(): void {
+		if (!this.bomOpen || this.bomPanel.hidden) return;
+		const pending = this.pending();
+		const rows = pending ? [] : this.bomRows();
+		const measuring = this.usedParts()?.some(part => part.bodies.some(body => {
+			const record = part.build.records?.get(body);
+			return record && this.volumes.get(record) === undefined && this.volumes.has(record);
+		}));
+		const total = rows.reduce((sum, row) => sum + row.quantity, 0);
+		this.bomStatus.textContent = pending ? `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`
+			: `${rows.length} ${rows.length === 1 ? 'part' : 'parts'}, ${total} ${total === 1 ? 'component' : 'components'}${measuring ? '. Measuring…' : '.'}`;
+		const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+		const body = this.bomTable.tBodies[0];
+		body.replaceChildren(...rows.map(row => {
+			const tr = document.createElement('tr');
+			const cells = [row.name, String(row.quantity), row.volume === undefined ? '—' : `${number.format(row.volume)} mm³`];
+			for (const text of cells) {
+				const td = document.createElement('td');
+				td.textContent = text;
+				tr.append(td);
+			}
+			tr.children[0].setAttribute('title', `${row.name}: ${row.bodies} ${row.bodies === 1 ? 'body' : 'bodies'}`);
+			const appearance = document.createElement('td');
+			const materials = this.partMaterials(row.part);
+			const colors = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]?.color));
+			const swatch = document.createElement('span');
+			swatch.className = 'assembly-bom-swatch';
+			if (colors.size === 1 && [...colors][0]) swatch.style.background = [...colors][0]!;
+			else swatch.dataset.appearance = row.appearance === 'Mixed' ? 'mixed' : 'default';
+			swatch.setAttribute('role', 'img');
+			swatch.setAttribute('aria-label', row.appearance);
+			appearance.append(swatch);
+			appearance.title = row.appearance;
+			tr.append(appearance);
+			return tr;
+		}));
+		this.bomCsvButton.disabled = Boolean(pending) || !rows.length;
+	}
+
+	private downloadBom(): void {
+		const rows = this.bomRows();
+		if (!rows.length) return;
+		this.workspace.download(bomCsv(rows), `${this.workspace.documentName()} BOM.csv`, 'text/csv');
+		this.workspace.show('BOM download started.');
+		this.lastStatus = '';
+	}
+
+	/** Whether the assembly can be exported now. */
+	get canExport(): boolean {
+		return this.active && this.occurrences.some(entry => !entry.hidden) && !this.pending() && !this.exporting;
+	}
+
+	exportItems(): ContextMenuEntry[] {
+		const formats: [AssemblyExportFormat, string][] = [['step', 'STEP'], ['stl', 'STL'], ['3mf', '3MF (Assembled)'], ['3mf-print', '3MF (Print Plate)']];
+		return formats.map(([format, label]) => ({ kind: 'action', id: format, label, onSelect: () => void this.exportAs(format) }));
+	}
+
+	/** The shown components where they are assembled, as the kernel exports them. */
+	private exportSpec(): AssemblyExportSpec | undefined {
+		const parts = this.usedParts();
+		const solution = this.solution;
+		if (!parts || !solution) return;
+		const records: Uint8Array[] = [];
+		const recordIndex = new Map<Uint8Array, number>();
+		const partIndex = new Map<number, number>();
+		const specParts: AssemblyExportSpec['parts'] = [];
+		const materials = (id: number) => this.partMaterials(id);
+		for (const part of parts) {
+			const bodies = part.bodies.flatMap(body => {
+				const record = part.build.records?.get(body);
+				if (!record) return [];
+				if (!recordIndex.has(record)) {
+					recordIndex.set(record, records.length);
+					records.push(record);
+				}
+				const material = materials(part.id)?.[body];
+				const color = material ? new Color(material.color) : undefined;
+				return [{ record: recordIndex.get(record)!, name: this.bodyName(part.id, body), ...color ? { color: [color.r, color.g, color.b, material!.opacity] as [number, number, number, number] } : {} }];
+			});
+			if (!bodies.length) continue;
+			partIndex.set(part.id, specParts.length);
+			specParts.push({ name: part.name, bodies });
+		}
+		const names = this.workspace.documents.parts;
+		const components = this.occurrences.flatMap(occurrence => {
+			const part = partIndex.get(occurrence.part);
+			if (part === undefined || occurrence.hidden) return [];
+			const pose = solution.poses.get(occurrence.id) ?? occurrence.pose;
+			return [{ part, name: occurrenceName(occurrence, names), pose: poseMatrix(pose).elements.slice() }];
+		});
+		return components.length ? { name: this.workspace.documentName(), records, parts: specParts, components } : undefined;
+	}
+
+	private async exportAs(format: AssemblyExportFormat): Promise<void> {
+		if (!this.canExport) return;
+		const spec = this.exportSpec();
+		if (!spec) {
+			this.workspace.show('Nothing to export: no shown component has a body.', true);
+			return;
+		}
+		this.exporting = true;
+		this.workspace.exportChanged();
+		try {
+			const contents = await this.workspace.exportAssembly(format, spec);
+			const extension = format === 'step' ? 'step' : format === 'stl' ? 'stl' : '3mf';
+			const type = format === 'step' ? 'model/step' : format === 'stl' ? 'model/stl' : 'model/3mf';
+			this.workspace.download(contents, `${spec.name}${format === '3mf-print' ? ' plate' : ''}.${extension}`, type);
+			this.workspace.show(`${extension.toUpperCase()} download started.`);
+		} catch (error) {
+			this.workspace.show(error instanceof Error ? error.message : String(error), true);
+		} finally {
+			this.exporting = false;
+			this.lastStatus = '';
+			this.workspace.exportChanged();
+		}
+	}
+
 	// Exploded view.
 
 	private get exploded(): boolean {
@@ -1955,6 +2177,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.setMoving(false);
 		this.setExploded(false, false);
+		this.closeBom(false);
 		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
 		this.interference = {};
 		this.refresh();
@@ -2352,6 +2575,7 @@ export class AssemblyController {
 				if (this.animation) this.stopAnimation(false);
 				else if (this.linkTool) this.closeLinkTool();
 				else if (this.interference && !this.tool) this.closeInterference();
+				else if (this.bomOpen && !this.tool && !this.linkTool) this.closeBom();
 				else if (this.tool) this.closeTool();
 				else if (this.moving) this.setMoving(false);
 				else this.select(undefined, 'replace');
@@ -2392,6 +2616,7 @@ export class AssemblyController {
 				if (event.code === 'KeyM') this.setMoving(!this.moving);
 				else if (event.code === 'KeyI') this.interference ? this.closeInterference() : this.openInterference();
 				else if (event.code === 'KeyE') this.setExploded(!this.exploded);
+				else if (event.code === 'KeyB') this.bomOpen ? this.closeBom() : this.openBom();
 				else if (event.code === 'KeyG') this.toggleGround(ids);
 				else if (event.code === 'KeyZ') this.workspace.fit();
 				else return;

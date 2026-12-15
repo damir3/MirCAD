@@ -2732,3 +2732,71 @@
   border-color: var(--cad-blue-border);
   box-shadow: 0 1px 4px color-mix(in srgb, var(--cad-blue) 15%, transparent);
 }
+
+.assembly-bom-scroll {
+  margin: 4px 0 8px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.assembly-bom-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.assembly-bom-table th:nth-child(2) { width: 30px; }
+.assembly-bom-table th:nth-child(3) { width: 78px; }
+.assembly-bom-table th:nth-child(4) { width: 20px; }
+
+.assembly-bom-table th,
+.assembly-bom-table td {
+  padding: 4px 3px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--cad-border, rgb(127 127 127 / 20%));
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assembly-bom-table th {
+  position: sticky;
+  top: 0;
+  background: var(--cad-panel, var(--surface, #fff));
+  font-weight: 600;
+}
+
+.assembly-bom-table td:nth-child(2),
+.assembly-bom-table td:nth-child(3),
+.assembly-bom-table th:nth-child(2),
+.assembly-bom-table th:nth-child(3) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.assembly-bom-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid rgb(0 0 0 / 25%);
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.assembly-bom-swatch[data-appearance="default"] {
+  background: #c5ccd4;
+}
+
+.assembly-bom-swatch[data-appearance="mixed"] {
+  background: linear-gradient(135deg, #e57373 0 50%, #64b5f6 50% 100%);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

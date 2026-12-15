@@ -123,6 +123,7 @@ let assemblyView: AssemblyView | undefined;
 let assembly: AssemblyController | undefined;
 /** The workspace on screen; `documents.mode` is the one the document asks for. */
 let shownMode: WorkspaceMode = 'model';
+let modelExportEnabled = false;
 /** The camera of the workspace that is not on screen. */
 let modelCamera: ModelCameraState | undefined;
 let assemblyCamera: ModelCameraState | undefined;
@@ -276,8 +277,8 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	},
 	{
 		setExportEnabled: enabled => {
-			exportButton.disabled = !enabled;
-			if (!enabled && exportButton.getAttribute('aria-expanded') === 'true') treeContextMenu.close(false);
+			modelExportEnabled = enabled;
+			syncExportButton();
 		},
 		buildTime: value => {
 			buildTime.value = value ?? '';
@@ -1023,6 +1024,11 @@ assembly = new AssemblyController({
 	number: field => featureValueControls.number(field),
 	refreshFields: () => featureValueControls.refresh(),
 	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
+	measureBodies: records => modelWorker.assemblyVolumes(records),
+	exportAssembly: (format, spec) => modelWorker.exportAssembly(format, spec),
+	exportChanged: () => syncExportButton(),
+	download,
+	documentName: () => documentNameLabel.textContent?.trim() || 'assembly',
 	show,
 });
 
@@ -1110,6 +1116,7 @@ function syncWorkspace(): void {
 		workspaceViewport.updateProjectionButton();
 		workspaceRefresh.updateInspector();
 	}
+	syncExportButton();
 	updateHistoryButtons();
 }
 
@@ -1224,8 +1231,23 @@ fileInput.onchange = () => {
 	if (file) void documents.open(file);
 };
 save.onclick = () => void documents.save();
+/** The header's Export exports the part in Model and the assembly in Assembly. */
+function syncExportButton(): void {
+	const inAssembly = shownMode === 'assembly';
+	const enabled = inAssembly ? Boolean(assembly?.canExport) : modelExportEnabled;
+	const label = inAssembly ? 'Export assembly' : 'Export model';
+	exportButton.title = label;
+	exportButton.setAttribute('aria-label', label);
+	exportButton.disabled = !enabled;
+	if (!enabled && exportButton.getAttribute('aria-expanded') === 'true') treeContextMenu.close(false);
+}
+
 exportButton.onclick = () => {
 	const bounds = exportButton.getBoundingClientRect();
+	if (shownMode === 'assembly' && assembly) {
+		treeContextMenu.open({ x: bounds.left, y: bounds.bottom + 4, anchorEl: exportButton, label: 'Export format', focusFirst: true, items: assembly.exportItems() });
+		return;
+	}
 	treeContextMenu.open({
 		x: bounds.left,
 		y: bounds.bottom + 4,

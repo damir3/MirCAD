@@ -8,7 +8,6 @@ use crate::model::at;
 pub type Pose = [[f64; 4]; 4];
 
 /// Read a pose from 16 numbers in that order.
-#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 pub fn pose(values: &[f64]) -> Result<Pose, String> {
     if values.len() != 16 || values.iter().any(|value| !value.is_finite()) {
         return Err("A component's placement must be 16 finite numbers.".into());

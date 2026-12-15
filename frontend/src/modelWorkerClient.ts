@@ -1,9 +1,9 @@
 import type {
-	DisplayBody, FaceKey, FaceProjection, ImportedStepBody, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
+	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceKey, FaceProjection, ImportedStepBody, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
 } from './modelProtocol';
 import type { MeasurePick, MeasureReport } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
@@ -27,6 +27,8 @@ export class ModelWorkerClient {
 	private readonly bodyRecordQueries = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 	private readonly partBuilds = new Map<number, { resolve(value: PartBodies): void; reject(error: Error): void }>();
 	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
+	private readonly volumeQueries = new Map<number, (volumes: (number | null)[]) => void>();
+	private readonly assemblyExports = new Map<number, { resolve(value: string | ArrayBuffer): void; reject(error: Error): void }>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStepBody[]): void; reject(error: Error): void }>();
 	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
@@ -76,6 +78,17 @@ export class ModelWorkerClient {
 					this.interferenceQueries.delete(data.request);
 					if (data.type === 'interference') pending?.resolve(data.results);
 					else pending?.reject(new Error(data.message));
+					break;
+				}
+				case 'assembly-volumes':
+					this.volumeQueries.get(data.request)?.(data.volumes);
+					this.volumeQueries.delete(data.request);
+					break;
+				case 'assembly-exported': {
+					const pending = this.assemblyExports.get(data.request);
+					this.assemblyExports.delete(data.request);
+					if (data.contents !== undefined) pending?.resolve(data.contents);
+					else pending?.reject(new Error(data.failure ?? 'Export failed.'));
 					break;
 				}
 				case 'measure':
@@ -128,6 +141,10 @@ export class ModelWorkerClient {
 			this.bodyRecordQueries.clear();
 			for (const pending of this.partBuilds.values()) pending.reject(error);
 			this.partBuilds.clear();
+			for (const pending of this.assemblyExports.values()) pending.reject(error);
+			this.assemblyExports.clear();
+			for (const resolve of this.volumeQueries.values()) resolve([]);
+			this.volumeQueries.clear();
 			for (const pending of this.interferenceQueries.values()) pending.reject(error);
 			this.interferenceQueries.clear();
 			for (const pending of this.imports.values()) pending.reject(error);
@@ -206,6 +223,23 @@ export class ModelWorkerClient {
 				progress,
 			});
 			this.worker.postMessage({ type: 'interference', request, records, pairs } satisfies ModelRequest);
+		});
+	}
+
+	/** Each body's volume in mm³, null where it could not be measured. */
+	assemblyVolumes(records: Uint8Array[]): Promise<(number | null)[]> {
+		return new Promise(resolve => {
+			const request = this.nextRequest();
+			this.volumeQueries.set(request, resolve);
+			this.worker.postMessage({ type: 'assembly-volumes', request, records } satisfies ModelRequest);
+		});
+	}
+
+	exportAssembly(format: AssemblyExportFormat, spec: AssemblyExportSpec): Promise<string | ArrayBuffer> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.assemblyExports.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'assembly-export', request, format, spec } satisfies ModelRequest);
 		});
 	}
 

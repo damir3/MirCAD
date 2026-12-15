@@ -1398,6 +1398,19 @@ export interface InterferencePair {
 /** No shared material (null), the shared volume in mm³ and its mesh in assembly coordinates, or why the check failed. */
 export type InterferenceResult = { volume: number; mesh?: ModelMesh } | { failure: string } | null;
 
+export type AssemblyExportFormat = 'step' | 'stl' | '3mf' | '3mf-print';
+
+/**
+ * An assembly to export: each body record once, the parts that use them, and the components
+ * that place the parts, each by a column-major 4×4 matrix.
+ */
+export interface AssemblyExportSpec {
+	name: string;
+	records: Uint8Array[];
+	parts: { name: string; bodies: { record: number; name: string; color?: [number, number, number, number] }[] }[];
+	components: { part: number; name: string; pose: number[] }[];
+}
+
 export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
 	| { type: 'encode-import-records'; request: number; records: string[] }
@@ -1406,6 +1419,8 @@ export type ModelRequest =
 	| { type: 'build-part'; request: number; steps: ModelStep[] }
 	| { type: 'interference'; request: number; records: Uint8Array[]; pairs: InterferencePair[] }
 	| { type: 'cancel-interference'; request: number }
+	| { type: 'assembly-volumes'; request: number; records: Uint8Array[] }
+	| { type: 'assembly-export'; request: number; format: AssemblyExportFormat; spec: AssemblyExportSpec }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
@@ -1457,6 +1472,8 @@ export type ModelResult =
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
 	| { type: 'interference-error'; request: number; message: string }
+	| { type: 'assembly-volumes'; request: number; volumes: (number | null)[] }
+	| { type: 'assembly-exported'; request: number; contents?: string | ArrayBuffer; failure?: string }
 	| { type: 'build-part-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }

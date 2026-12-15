@@ -54,29 +54,136 @@ function xmlAttribute(value: string): string {
 		.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 }
 
+/** A 4×4 matrix, column-major as three.js keeps it. */
+export type Matrix = readonly number[];
+
+/** A part to place: its bodies' meshes in its own frame. */
+export interface PrintablePart {
+	name: string;
+	bodies: readonly PrintableBody[];
+}
+
+/** One placement of a part. */
+export interface PrintItem {
+	part: number;
+	transform: Matrix;
+}
+
+function transformAttribute(matrix: Matrix): string {
+	// 3MF's 3×4 matrix multiplies row vectors: its rows are the images of X, Y, Z, then the origin.
+	return [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14].map(index => matrix[index]).join(' ');
+}
+
+/** Positions moved by a matrix. */
+export function transformed(positions: Float64Array, matrix: Matrix): Float64Array {
+	const out = new Float64Array(positions.length);
+	for (let i = 0; i < positions.length; i += 3) {
+		const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+		out[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+		out[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+		out[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+	}
+	return out;
+}
+
+/** Every part's bodies placed by each item, as one list of meshes, for STL. */
+export function placedBodies(parts: readonly PrintablePart[], items: readonly PrintItem[]): PrintableBody[] {
+	return items.flatMap(item => parts[item.part].bodies.map(body => ({ ...body, positions: transformed(body.positions, item.transform) })));
+}
+
+/**
+ * Items for printing: each part as many times as it is used, in its own orientation, resting on
+ * the bed and laid out in rows by its footprint.
+ */
+export function printLayout(parts: readonly PrintablePart[], counts: readonly number[], gap = 5): PrintItem[] {
+	const placed: { part: number; min: number[]; size: number[] }[] = [];
+	parts.forEach((part, index) => {
+		const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+		for (const { positions } of part.bodies) {
+			for (let i = 0; i < positions.length; i += 3) {
+				for (let axis = 0; axis < 3; axis++) {
+					min[axis] = Math.min(min[axis], positions[i + axis]);
+					max[axis] = Math.max(max[axis], positions[i + axis]);
+				}
+			}
+		}
+		if (!Number.isFinite(min[0])) return;
+		for (let copy = 0; copy < counts[index]; copy++) placed.push({ part: index, min, size: max.map((value, axis) => value - min[axis]) });
+	});
+	if (!placed.length) return [];
+	// Rows about as wide as the whole layout is deep.
+	const area = placed.reduce((sum, entry) => sum + (entry.size[0] + gap) * (entry.size[1] + gap), 0);
+	const width = Math.max(Math.sqrt(area), ...placed.map(entry => entry.size[0]));
+	const items: PrintItem[] = [];
+	let x = 0, y = 0, row = 0;
+	for (const entry of placed) {
+		if (x > 0 && x + entry.size[0] > width) {
+			x = 0;
+			y += row + gap;
+			row = 0;
+		}
+		items.push({ part: entry.part, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x - entry.min[0], y - entry.min[1], -entry.min[2], 1] });
+		x += entry.size[0] + gap;
+		row = Math.max(row, entry.size[1]);
+	}
+	return items;
+}
+
+/** A 3MF of parts, each written once, placed by items. */
+export function export3mfParts(parts: readonly PrintablePart[], items: readonly PrintItem[]): ArrayBuffer {
+	const xml = [
+		'<?xml version="1.0" encoding="UTF-8"?>',
+		'<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+		'<resources>',
+	];
+	let next = 1;
+	const objects = parts.map(part => {
+		const bodies = part.bodies.map(body => {
+			const id = next++;
+			writeObject(xml, id, body);
+			return id;
+		});
+		const id = next++;
+		xml.push(`<object id="${id}" type="model" name="${xmlAttribute(part.name)}"><components>`);
+		for (const body of bodies) xml.push(`<component objectid="${body}"/>`);
+		xml.push('</components></object>');
+		return id;
+	});
+	xml.push('</resources><build>');
+	for (const item of items) xml.push(`<item objectid="${objects[item.part]}" transform="${transformAttribute(item.transform)}"/>`);
+	xml.push('</build></model>');
+	return package3mf(xml);
+}
+
+function writeObject(xml: string[], id: number, { name, positions, indices }: PrintableBody): void {
+	xml.push(`<object id="${id}" type="model" name="${xmlAttribute(name)}"><mesh><vertices>`);
+	for (let i = 0; i < positions.length; i += 3) {
+		xml.push(`<vertex x="${positions[i]}" y="${positions[i + 1]}" z="${positions[i + 2]}"/>`);
+	}
+	xml.push('</vertices><triangles>');
+	for (let i = 0; i < indices.length; i += 3) {
+		xml.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
+	}
+	xml.push('</triangles></mesh></object>');
+}
+
+function package3mf(xml: string[]): ArrayBuffer {
+	return zipSync({
+		'[Content_Types].xml': strToU8(contentTypes),
+		'_rels/.rels': strToU8(relationships),
+		'3D/3dmodel.model': strToU8(xml.join('')),
+	}).buffer as ArrayBuffer;
+}
+
 export function export3mf(bodies: readonly PrintableBody[]): ArrayBuffer {
 	const xml = [
 		'<?xml version="1.0" encoding="UTF-8"?>',
 		'<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
 		'<resources>',
 	];
-	for (const [index, { name, positions, indices }] of bodies.entries()) {
-		xml.push(`<object id="${index + 1}" type="model" name="${xmlAttribute(name)}"><mesh><vertices>`);
-		for (let i = 0; i < positions.length; i += 3) {
-			xml.push(`<vertex x="${positions[i]}" y="${positions[i + 1]}" z="${positions[i + 2]}"/>`);
-		}
-		xml.push('</vertices><triangles>');
-		for (let i = 0; i < indices.length; i += 3) {
-			xml.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
-		}
-		xml.push('</triangles></mesh></object>');
-	}
+	for (const [index, body] of bodies.entries()) writeObject(xml, index + 1, body);
 	xml.push('</resources><build>');
 	for (const [index] of bodies.entries()) xml.push(`<item objectid="${index + 1}"/>`);
 	xml.push('</build></model>');
-	return zipSync({
-		'[Content_Types].xml': strToU8(contentTypes),
-		'_rels/.rels': strToU8(relationships),
-		'3D/3dmodel.model': strToU8(xml.join('')),
-	}).buffer as ArrayBuffer;
+	return package3mf(xml);
 }

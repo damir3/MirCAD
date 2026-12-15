@@ -2,9 +2,9 @@ import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
-import { export3mf, exportStl } from './printExport';
+import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { encode_import_record, import_step_native, InterferenceBodies, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { AssemblyBodies, encode_import_record, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
@@ -239,10 +239,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	}
 	if (data.type === 'interference') {
 		const { request } = data;
-		let checker: InterferenceBodies | undefined;
+		let checker: AssemblyBodies | undefined;
 		try {
 			await (initialization ??= init());
-			checker = new InterferenceBodies();
+			checker = new AssemblyBodies();
 			const bodies = new Map<number, number>();
 			const failures = new Map<number, string>();
 			const body = (index: number): number => {
@@ -288,6 +288,66 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		} finally {
 			checker?.free();
 			cancelledChecks.delete(request);
+		}
+		return;
+	}
+	if (data.type === 'assembly-volumes') {
+		const { request } = data;
+		let bodies: AssemblyBodies | undefined;
+		try {
+			await (initialization ??= init());
+			bodies = new AssemblyBodies();
+			const volumes = data.records.map(record => {
+				try {
+					return bodies!.volume(bodies!.add(record));
+				} catch {
+					return null;
+				}
+			});
+			send({ type: 'assembly-volumes', request, volumes });
+		} catch {
+			send({ type: 'assembly-volumes', request, volumes: data.records.map(() => null) });
+		} finally {
+			bodies?.free();
+		}
+		return;
+	}
+	if (data.type === 'assembly-export') {
+		const { request, format, spec } = data;
+		let bodies: AssemblyBodies | undefined;
+		try {
+			await (initialization ??= init());
+			bodies = new AssemblyBodies();
+			const indices = spec.records.map(record => bodies!.add(record));
+			if (format === 'step') {
+				const parts = spec.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ body: indices[body.record], name: body.name, color: body.color })) }));
+				send({ type: 'assembly-exported', request, contents: bodies.step(JSON.stringify({ name: spec.name, parts, components: spec.components })) });
+				return;
+			}
+			const meshes = new Map<number, { positions: Float64Array; indices: Uint32Array }>();
+			const mesh = (record: number) => {
+				let found = meshes.get(record);
+				if (!found) {
+					const printed = bodies!.print_mesh(indices[record]);
+					try {
+						found = { positions: printed.positions(), indices: printed.indices() };
+					} finally {
+						printed.free();
+					}
+					meshes.set(record, found);
+				}
+				return found;
+			};
+			const parts: PrintablePart[] = spec.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ name: body.name, ...mesh(body.record) })) }));
+			const items = format === '3mf-print'
+				? printLayout(parts, parts.map((_, index) => spec.components.filter(component => component.part === index).length))
+				: spec.components.map(component => ({ part: component.part, transform: component.pose }));
+			const contents = format === 'stl' ? exportStl(placedBodies(parts, items)) : export3mfParts(parts, items);
+			send({ type: 'assembly-exported', request, contents }, [contents]);
+		} catch (error) {
+			send({ type: 'assembly-exported', request, failure: error instanceof Error ? error.message : String(error) });
+		} finally {
+			bodies?.free();
 		}
 		return;
 	}

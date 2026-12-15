@@ -1,3 +1,4 @@
+mod assembly_export;
 mod cell_grid;
 mod chamfer;
 mod draft;
@@ -32,12 +33,13 @@ pub use timeline::{
     ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
+pub use assembly_export::{AssemblySpec, assembly_step};
 pub use cell_grid::step::CellGridStep;
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use hole::{HolePosition, HoleReference, HoleSeat, HoleSite, HoleStep};
-pub use interference::{Contact, Pose as InterferencePose, interference};
+pub use interference::{Contact, Pose as InterferencePose, interference, pose};
 pub use mirror::{MirrorOperation, MirrorPlane, MirrorStep};
 pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
@@ -913,7 +915,9 @@ mod browser {
 
     /// Bodies placed in an assembly, read once from their native records, checked pair by pair.
     #[wasm_bindgen]
-    pub struct InterferenceBodies {
+    /// Bodies of an assembly's parts, each read once from its native record, for checks and
+    /// exports that place them by their components.
+    pub struct AssemblyBodies {
         bodies: Vec<solidcore_ops::Body>,
     }
 
@@ -936,21 +940,21 @@ mod browser {
         }
     }
 
-    impl Default for InterferenceBodies {
+    impl Default for AssemblyBodies {
         fn default() -> Self {
             Self::new()
         }
     }
 
     #[wasm_bindgen]
-    impl InterferenceBodies {
+    impl AssemblyBodies {
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {
             model::enable_kernel_fixes();
             Self { bodies: Vec::new() }
         }
 
-        /// Read a body's native record; its index for `overlap`.
+        /// Read a body's native record; its index for the other methods.
         pub fn add(&mut self, record: Vec<u8>) -> Result<u32, JsError> {
             let saved = solidcore_record::native::decode(&record)
                 .map_err(model::at("Read body"))
@@ -976,8 +980,8 @@ mod browser {
                     .get(index as usize)
                     .ok_or_else(|| JsError::new("Unknown body"))
             };
-            let pose_a = crate::interference::pose(&pose_a).map_err(js_error)?;
-            let pose_b = crate::interference::pose(&pose_b).map_err(js_error)?;
+            let pose_a = crate::pose(&pose_a).map_err(js_error)?;
+            let pose_b = crate::pose(&pose_b).map_err(js_error)?;
             let found =
                 crate::interference(body(a)?, &pose_a, body(b)?, &pose_b).map_err(js_error)?;
             Ok(match found {
@@ -991,6 +995,37 @@ mod browser {
                     mesh: model::mesh_body(&shared).ok().map(DisplayMesh),
                 }),
             })
+        }
+
+        fn body(&self, index: u32) -> Result<&solidcore_ops::Body, JsError> {
+            self.bodies
+                .get(index as usize)
+                .ok_or_else(|| JsError::new("Unknown body"))
+        }
+
+        /// A body's volume in mm³.
+        pub fn volume(&self, index: u32) -> Result<f64, JsError> {
+            let volume = self
+                .body(index)?
+                .volume(1e-8)
+                .map_err(model::at("Measure body"))
+                .map_err(js_error)?;
+            Ok(volume.abs())
+        }
+
+        /// A body's mesh for printing, in its part's frame.
+        pub fn print_mesh(&self, index: u32) -> Result<PrintMesh, JsError> {
+            crate::print_mesh::print_mesh(self.body(index)?)
+                .map(PrintMesh)
+                .map_err(js_error)
+        }
+
+        /// STEP text for the assembly a JSON `AssemblySpec` describes.
+        pub fn step(&self, spec: &str) -> Result<String, JsError> {
+            let spec: crate::AssemblySpec = serde_json::from_str(spec)
+                .map_err(model::at("Read assembly"))
+                .map_err(js_error)?;
+            crate::assembly_step(&spec, &self.bodies).map_err(js_error)
         }
     }
 
