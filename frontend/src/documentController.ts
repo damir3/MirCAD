@@ -1,3 +1,5 @@
+import { emptyAssembly, type Assembly, type WorkspaceMode } from './assembly';
+import { contentKey } from './contentKey';
 import { parameterGraph } from './parameters';
 import type { ImportedStepBody } from './modelProtocol';
 import {
@@ -25,6 +27,9 @@ interface PendingOpen {
 	project: Project;
 	request: number;
 	parts: DocumentParts;
+	assembly: Assembly | undefined;
+	/** The workspace a file was saved in. */
+	mode?: WorkspaceMode;
 	/** A history step to record once the open completes. */
 	record?: HistoryEntry;
 }
@@ -66,6 +71,9 @@ export class DocumentController {
 	/** Every part of the document. The active part's record is out of date: `current` holds its state. */
 	private storedParts: readonly PartRecord[] = emptyDocument().parts;
 	private activeId = 1;
+	private assemblyState: Assembly | undefined;
+	/** The workspace in use; it is saved with the document but not part of its history. */
+	mode: WorkspaceMode = 'model';
 	private name = untitledName;
 	private pending: PendingOpen | undefined;
 	private saving = false;
@@ -89,6 +97,8 @@ export class DocumentController {
 	get activePartName(): string { return this.storedParts.find(part => part.id === this.activeId)?.name ?? ''; }
 	get isOpening(): boolean { return this.pending !== undefined || this.readingStep; }
 	get isSaving(): boolean { return this.saving; }
+	/** Where the parts are placed, or undefined before Assembly mode is first used. Change it with `editAssembly`. */
+	get assembly(): Readonly<Assembly> | undefined { return this.assemblyState; }
 
 	private setName(name = untitledName): void {
 		this.name = name;
@@ -107,17 +117,22 @@ export class DocumentController {
 
 	/** The whole document as it stands, with `scene` as the active part's scene. */
 	snapshot(scene?: ProjectScene): MircadDocument {
-		return { parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId };
+		return {
+			parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId,
+			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
+			mode: this.mode,
+		};
 	}
 
 	checkpoint(sketch: number | undefined): HistoryEntry {
-		return this.history.checkpoint(this.current, sketch, this.documentParts());
+		return this.history.checkpoint(this.current, sketch, this.documentParts(), this.assemblyState);
 	}
 
-	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, record?: HistoryEntry): void {
+	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, record?: HistoryEntry,
+		assembly = this.assemblyState, mode?: WorkspaceMode): void {
 		this.workspace.closeInteractions();
 		const request = this.nextRequest();
-		this.pending = { source, request, project, parts, record };
+		this.pending = { source, request, project, parts, assembly, mode, record };
 		this.workspace.changed();
 		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
 		this.resolveSketches({ type: 'mircad:resolve', request, sketches: project.sketches, parameters: parameterGraph(project.parameters).values });
@@ -130,8 +145,10 @@ export class DocumentController {
 		this.current = pending.project;
 		this.storedParts = pending.parts.parts;
 		this.activeId = pending.parts.activePart;
+		this.assemblyState = pending.assembly;
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.pending = undefined;
+		if (source.fileName !== undefined) this.mode = pending.mode ?? 'model';
 		if (source.restore) {
 			this.history.restore(source.restore.direction, source.restore.current);
 		} else if (source.fileName !== undefined) {
@@ -168,7 +185,7 @@ export class DocumentController {
 			}
 			const part = activePartRecord({ ...document, parts });
 			this.beginOpen(partProject(part, document.parameters), { fileName: file.name, scene: part.scene, imported: imported || undefined },
-				{ parts, activePart: document.activePart });
+				{ parts, activePart: document.activePart }, undefined, document.assembly, document.mode);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
@@ -202,6 +219,8 @@ export class DocumentController {
 		this.current = partProject(activePartRecord(document), document.parameters);
 		this.storedParts = document.parts;
 		this.activeId = document.activePart;
+		this.assemblyState = undefined;
+		this.mode = 'model';
 		this.setName();
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.history.reset();
@@ -215,19 +234,53 @@ export class DocumentController {
 		if (!entry) return;
 		const current = this.checkpoint(selectedSketch);
 		const parts = entry.parts ?? this.documentParts();
+		const assembly = entry.assembly && structuredClone(entry.assembly);
+		if (parts.activePart === this.activeId && contentKey(entry.project) === contentKey(this.current)) {
+			// The active part is as it was: only the other parts or the assembly change, with no reopening.
+			this.workspace.closeInteractions();
+			this.storedParts = parts.parts;
+			this.assemblyState = assembly;
+			this.history.restore(direction, current);
+			this.workspace.changed();
+			this.workspace.show(direction === 'undo' ? 'Undid change.' : 'Redid change.');
+			return;
+		}
 		const restore = { direction, entry, current };
 		const source: OpenSource = parts.activePart === this.activeId ? { restore }
 			: { restore, partChanged: true, scene: parts.parts.find(part => part.id === parts.activePart)?.scene };
-		this.beginOpen(structuredClone(entry.project), source, parts);
+		this.beginOpen(structuredClone(entry.project), source, parts, undefined, assembly);
+	}
+
+	/** Whether parts and the assembly can change now. */
+	get canEdit(): boolean {
+		return this.canEditParts();
+	}
+
+	/** Change the assembly as one undoable step, creating it if the document has none. */
+	editAssembly(change: (assembly: Assembly) => void): boolean {
+		if (!this.canEditParts()) return false;
+		const before = this.checkpoint(this.workspace.selectedSketch());
+		const next = structuredClone(this.assemblyState ?? emptyAssembly());
+		change(next);
+		this.assemblyState = next;
+		this.history.record(before);
+		this.workspace.changed();
+		return true;
+	}
+
+	/** How many components of the assembly place a part. */
+	usage(part: number): number {
+		return this.assemblyState?.occurrences.filter(occurrence => occurrence.part === part).length ?? 0;
 	}
 
 	private canEditParts(): boolean {
 		return this.workspace.editorReady() && this.workspace.inModelMode() && !this.isOpening && !this.saving;
 	}
 
-	private changeParts(parts: readonly PartRecord[]): void {
+	private changeParts(parts: readonly PartRecord[], assembly = this.assemblyState): void {
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		this.storedParts = parts;
+		this.assemblyState = assembly;
 		this.history.record(before);
 		this.workspace.changed();
 	}
@@ -294,21 +347,28 @@ export class DocumentController {
 		return copy.id;
 	}
 
-	/** Delete a part. Deleting the active part activates its neighbor; a document keeps at least one part. */
+	/**
+	 * Delete a part and its components in the assembly. Deleting the active part activates its
+	 * neighbor; a document keeps at least one part.
+	 */
 	deletePart(id: number): boolean {
 		if (!this.canEditParts() || this.storedParts.length < 2) return false;
 		const index = this.storedParts.findIndex(part => part.id === id);
 		if (index < 0) return false;
 		const parts = this.storedParts.filter(part => part.id !== id);
+		const assembly = this.assemblyState && {
+			...structuredClone(this.assemblyState),
+			occurrences: structuredClone(this.assemblyState.occurrences.filter(occurrence => occurrence.part !== id)),
+		};
 		if (id !== this.activeId) {
-			this.changeParts(parts);
+			this.changeParts(parts, assembly);
 			return true;
 		}
 		this.workspace.commitMaterialHistory();
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		const target = parts[Math.min(index, parts.length - 1)];
 		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene },
-			{ parts, activePart: target.id }, before);
+			{ parts, activePart: target.id }, before, assembly);
 		return true;
 	}
 

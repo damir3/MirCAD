@@ -32,9 +32,12 @@ export class BodyPartCommands {
 			&& ids.every(id => modelBuild.bodies.some(body => body.id === id));
 	}
 
-	/** Copy each body into a part of its own. `move` also removes the bodies from the active part. */
-	async copyToNewParts(ids: readonly number[], move: boolean): Promise<void> {
-		if (!this.canCopy(ids)) return;
+	/**
+	 * Copy each body into a part of its own. `move` also removes the bodies from the active part.
+	 * Returns the new parts.
+	 */
+	async copyToNewParts(ids: readonly number[], move: boolean): Promise<number[]> {
+		if (!this.canCopy(ids)) return [];
 		const { documents, modelBuild, modelWorker } = this.workspace;
 		const revision = modelBuild.revision;
 		const project = documents.project;
@@ -44,13 +47,13 @@ export class BodyPartCommands {
 			records = await modelWorker.bodyRecords(revision, [...ids]);
 		} catch (error) {
 			this.workspace.show(`Could not copy the body. ${error instanceof Error ? error.message : String(error)}`, true);
-			return;
+			return [];
 		} finally {
 			this.busy = false;
 		}
 		if (modelBuild.solidRevision !== revision || documents.project !== project || !this.workspace.available()) {
 			this.workspace.show('The part changed before the bodies were copied. Try again.', true);
-			return;
+			return [];
 		}
 		const entries = ids.map((id, index) => {
 			const name = this.workspace.bodyName(id);
@@ -64,9 +67,10 @@ export class BodyPartCommands {
 		const added = documents.addParts(entries, move ? () => this.workspace.insertFeature({
 			kind: 'remove', id: this.workspace.newId(), selection: ids.map(body => ({ kind: 'body', body })),
 		}) : undefined);
-		if (!added.length) return;
+		if (!added.length) return [];
 		if (move) void modelBuild.rebuild();
 		const count = added.length === 1 ? 'a new part' : `${added.length} new parts`;
 		this.workspace.show(`${move ? 'Moved' : 'Copied'} ${ids.length === 1 ? 'the body' : `${ids.length} bodies`} to ${count}.`);
+		return added;
 	}
 }

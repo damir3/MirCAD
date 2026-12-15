@@ -1,0 +1,109 @@
+import { contentKey } from './contentKey';
+import type { DisplayBody, ModelStep } from './modelProtocol';
+import { prepareModelSteps } from './modelStepPlanner';
+import type { ModelWorkerClient } from './modelWorkerClient';
+import { parameterGraph } from './parameters';
+import type { Project } from './project';
+import type { ResolvedSketch } from './sketchResolver';
+import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
+import { countActiveFeatures, resolveTimelineEntries } from './timelineModel';
+
+export interface PartBuild {
+	bodies: DisplayBody[];
+	failure?: string;
+}
+
+export interface PartBuildContext {
+	resolveSketches(sketches: Project['sketches'], parameters: Map<string, number>): Promise<ResolvedSketch[]>;
+	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
+	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds'>;
+}
+
+/** A timeline marker as the scene stores it: undefined is the end, null is before the first item. */
+export type TimelineMarker = number | null | undefined;
+
+const cacheLimit = 24;
+
+/** How many features are active before the timeline marker, as the Model workspace counts them. */
+export function activeFeatureCount(project: Project, marker: TimelineMarker): number {
+	const entries = resolveTimelineEntries(project);
+	let slot = entries.length;
+	if (marker === null) slot = 0;
+	else if (marker !== undefined) {
+		const index = entries.findIndex(entry => entry.id === marker);
+		if (index >= 0 && index < entries.length - 1) slot = index + 1;
+	}
+	return countActiveFeatures(entries, slot);
+}
+
+/**
+ * Builds parts for the assembly, one at a time, apart from the active part's model. Results are
+ * kept by content, so an unchanged part is not built again.
+ */
+export class PartBuildService {
+	private readonly cache = new Map<string, Promise<PartBuild>>();
+	private queue: Promise<unknown> = Promise.resolve();
+
+	constructor(private readonly context: PartBuildContext) {}
+
+	/** What a build depends on: names and appearance do not change the solids. */
+	key(project: Project, marker: TimelineMarker): string {
+		const { bodyNames: _names, bodyMaterials: _materials, ...data } = project;
+		return contentKey([data, marker ?? (marker === null ? null : 'end')]);
+	}
+
+	cached(key: string): Promise<PartBuild> | undefined {
+		return this.cache.get(key);
+	}
+
+	/** The part's bodies at its timeline marker. `project` carries the document's parameters. */
+	build(project: Project, marker: TimelineMarker, key = this.key(project, marker)): Promise<PartBuild> {
+		const cached = this.cache.get(key);
+		if (cached) {
+			this.cache.delete(key);
+			this.cache.set(key, cached);
+			return cached;
+		}
+		const copy = structuredClone(project);
+		const result = this.queue.then(() => this.run(copy, marker)).catch((error: unknown) => {
+			this.cache.delete(key);
+			return { bodies: [], failure: error instanceof Error ? error.message : String(error) };
+		});
+		this.queue = result;
+		this.cache.set(key, result);
+		while (this.cache.size > cacheLimit) this.cache.delete(this.cache.keys().next().value!);
+		return result;
+	}
+
+	clear(): void {
+		this.cache.clear();
+	}
+
+	private async run(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+		const count = activeFeatureCount(project, marker);
+		if (!count) return { bodies: [] };
+		const parameters = parameterGraph(project.parameters).values;
+		const resolved = await this.context.resolveSketches(project.sketches, parameters);
+		const states = new Map(resolved.map(({ id, state }) => [id, state]));
+		const steps: ModelStep[] = [];
+		const { worker } = this.context;
+		const plan = await prepareModelSteps({
+			project, targetFeatures: project.features.slice(0, count), steps, splitBodies: new Map(), applied: new Map(), reusableSteps: [],
+		}, {
+			parameters: () => parameters,
+			sketchStates: states,
+			setSketchState: (id, state) => { states.set(id, state); },
+			solveProjection: (...args) => this.context.solveProjection(...args),
+			pointSource: (source, built) => worker.pointSource(source, built),
+			projectFace: (support, built) => worker.projectFace(support, built),
+			bodyIds: (built, validate) => worker.bodyIds(built, validate),
+			isCurrent: () => true,
+			preparing: () => {},
+		});
+		const blocked = plan?.blocked.size ? `Operation ${plan.blocked.keys().next().value} is blocked: ${plan.blocked.values().next().value}` : undefined;
+		const incomplete = plan?.incomplete ?? blocked;
+		if (!steps.length) return { bodies: [], failure: incomplete };
+		const built = await worker.buildPart(steps);
+		return { bodies: built.bodies, failure: built.failure ?? incomplete };
+	}
+}

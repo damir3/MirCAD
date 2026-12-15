@@ -1,7 +1,7 @@
-import type { FaceKey, FaceProjection, ImportedStepBody, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult } from './modelProtocol';
+import type { DisplayBody, FaceKey, FaceProjection, ImportedStepBody, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult } from './modelProtocol';
 import type { MeasurePick, MeasureReport } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' }>;
 export type ModelWorkerEvent = Exclude<ModelResult, QueryResult>;
 
 export class ModelWorkerClient {
@@ -10,6 +10,7 @@ export class ModelWorkerClient {
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 	private readonly measurements = new Map<number, { resolve(value: MeasureReport): void; reject(error: Error): void }>();
 	private readonly bodyRecordQueries = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
+	private readonly partBuilds = new Map<number, { resolve(value: { bodies: DisplayBody[]; failure?: string }): void; reject(error: Error): void }>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStepBody[]): void; reject(error: Error): void }>();
 	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
@@ -39,6 +40,14 @@ export class ModelWorkerClient {
 					const pending = this.bodyRecordQueries.get(data.request);
 					this.bodyRecordQueries.delete(data.request);
 					if (data.type === 'body-records') pending?.resolve(data.records);
+					else pending?.reject(new Error(data.message));
+					break;
+				}
+				case 'part-built':
+				case 'build-part-error': {
+					const pending = this.partBuilds.get(data.request);
+					this.partBuilds.delete(data.request);
+					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, failure: data.failure });
 					else pending?.reject(new Error(data.message));
 					break;
 				}
@@ -90,6 +99,8 @@ export class ModelWorkerClient {
 			this.measurements.clear();
 			for (const pending of this.bodyRecordQueries.values()) pending.reject(error);
 			this.bodyRecordQueries.clear();
+			for (const pending of this.partBuilds.values()) pending.reject(error);
+			this.partBuilds.clear();
 			for (const pending of this.imports.values()) pending.reject(error);
 			this.imports.clear();
 			for (const pending of this.encodings.values()) pending.reject(error);
@@ -98,7 +109,7 @@ export class ModelWorkerClient {
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' | 'body-records' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' | 'body-records' | 'build-part' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -124,6 +135,15 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.bodyRecordQueries.set(request, { resolve, reject });
 			this.worker.postMessage({ type: 'body-records', request, revision, bodies } satisfies ModelRequest);
+		});
+	}
+
+	/** Build a part from its steps, apart from the active part's model. */
+	buildPart(steps: ModelStep[]): Promise<{ bodies: DisplayBody[]; failure?: string }> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.partBuilds.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'build-part', request, steps } satisfies ModelRequest);
 		});
 	}
 

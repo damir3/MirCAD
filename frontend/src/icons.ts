@@ -13,6 +13,8 @@ import assembly from './assets/icons/assembly.svg?raw';
 import check from './assets/icons/check.svg?raw';
 import chevronDown from './assets/icons/chevron-down.svg?raw';
 import duplicate from './assets/icons/duplicate.svg?raw';
+import ground from './assets/icons/ground.svg?raw';
+import insertPart from './assets/icons/insert-part.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -82,6 +84,8 @@ export const mircadIcons = {
 	check,
 	chevronDown,
 	duplicate,
+	ground,
+	insertPart,
 	box,
 	cylinder,
 	cone,

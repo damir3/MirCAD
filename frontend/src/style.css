@@ -2593,3 +2593,37 @@
   stroke-linejoin: round;
   paint-order: stroke;
 }
+
+/* Workspaces: Model shows the part's tools; Assembly shows its own and hides the part's. */
+#model-shell:not([data-workspace="assembly"]) .assembly-only {
+  display: none !important;
+}
+
+#model-shell[data-workspace="assembly"] .cad-toolbar > :not(.assembly-only),
+#model-shell[data-workspace="assembly"] #sidebar-tree-pane > :not(.assembly-only),
+#model-shell[data-workspace="assembly"] #sidebar-settings-pane > :not(.assembly-only),
+#model-shell[data-workspace="assembly"] #timeline-bar,
+#model-shell[data-workspace="assembly"] #part-picker,
+#model-shell[data-workspace="assembly"] #export {
+  display: none !important;
+}
+
+.assembly-tree-hint {
+  margin: 4px 12px 8px;
+}
+
+.assembly-part-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+#assembly-settings-hint {
+  margin: 12px;
+}
+
+#model-shell[data-workspace="assembly"] #build-time {
+  display: none;
+}

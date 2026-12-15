@@ -1,3 +1,4 @@
+import type { Assembly } from './assembly';
 import type { PartRecord } from './mircadDocument';
 import type { Project } from './project';
 
@@ -19,6 +20,8 @@ export interface HistoryEntry {
 	 * active part's record is out of date; `project` holds its state.
 	 */
 	parts?: DocumentParts;
+	/** A copy of the assembly; absent while the document has none. */
+	assembly?: Assembly;
 }
 
 export class ProjectHistory {
@@ -35,8 +38,12 @@ export class ProjectHistory {
 		return this.version;
 	}
 
-	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts): HistoryEntry {
-		return { project: structuredClone(project), version: this.version, sketch, ...(parts ? { parts: { ...parts } } : {}) };
+	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts, assembly?: Assembly): HistoryEntry {
+		return {
+			project: structuredClone(project), version: this.version, sketch,
+			...(parts ? { parts: { ...parts } } : {}),
+			...(assembly ? { assembly: structuredClone(assembly) } : {}),
+		};
 	}
 
 	record(before: HistoryEntry): void {

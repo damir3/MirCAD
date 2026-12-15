@@ -66,6 +66,12 @@ import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu } from './contextMenu';
 import { PartsHeaderController } from './partsHeaderController';
 import { BodyPartCommands } from './bodyPartCommands';
+import { addOccurrence, type WorkspaceMode } from './assembly';
+import { AssemblyController } from './assemblyController';
+import { createAssemblyView, type AssemblyView } from './assemblyView';
+import type { ModelCameraState } from './camera';
+import { PartBuildService } from './partBuildService';
+import { SketchResolver } from './sketchResolver';
 import { applyUiCssStyles } from './styles';
 import { createViewport } from './viewport';
 
@@ -113,6 +119,13 @@ initTheme();
 applyUiCssStyles(document.documentElement);
 
 let view: ReturnType<typeof createViewport> | undefined;
+let assemblyView: AssemblyView | undefined;
+let assembly: AssemblyController | undefined;
+/** The workspace on screen; `documents.mode` is the one the document asks for. */
+let shownMode: WorkspaceMode = 'model';
+/** The camera of the workspace that is not on screen. */
+let modelCamera: ModelCameraState | undefined;
+let assemblyCamera: ModelCameraState | undefined;
 let fitImportedBodies = false;
 let requestId = 0;
 const nextRequest = () => ++requestId;
@@ -158,7 +171,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		cancelValue: 'cancel',
 	}),
 	captureScene: () => ({
-		camera: view?.captureCamera(),
+		camera: shownMode === 'assembly' ? modelCamera : view?.captureCamera(),
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: [...sceneVisibility.visibility.bodies.hidden] },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
 		sections: { group: sceneVisibility.visibility.sections.group, hidden: [...sceneVisibility.visibility.sections.hidden] },
@@ -166,8 +179,11 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		timelineMarkerAfterId: timeline.timelineMarkerAfterId,
 	}),
 	selectedSketch: () => selection.currentId,
-	changed: (...args) => workspaceRefresh.updateInspector(...args),
-	opened: ({ restore, scene, imported, partChanged }, sketches) => {
+	changed: (...args) => {
+		workspaceRefresh.updateInspector(...args);
+		assembly?.scheduleRefresh();
+	},
+	opened: ({ restore, scene, imported, partChanged, fileName }, sketches) => {
 		// A file or another part brings its own scene. Undo within the same part keeps the current one.
 		const newScene = !restore || partChanged === true;
 		fitImportedBodies = imported === true;
@@ -186,13 +202,24 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		selection.chooseSketch(restoredSketch);
 		sketchSession.setMode('model');
 		if (view && newScene && scene?.camera) {
-			view.restoreCamera(scene.camera);
-			workspaceViewport.updateProjectionButton();
+			// The assembly keeps its own camera: the part's waits until the Model workspace returns.
+			if (shownMode === 'assembly') modelCamera = scene.camera;
+			else {
+				view.restoreCamera(scene.camera);
+				workspaceViewport.updateProjectionButton();
+			}
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
-		else show('Part opened.');
+		else if (shownMode === 'model') show('Part opened.');
+		if (fileName !== undefined) {
+			assemblyCamera = undefined;
+			syncWorkspace();
+		}
+		assembly?.scheduleRefresh();
 	},
 	created: () => {
+		modelCamera = assemblyCamera = undefined;
+		syncWorkspace();
 		fitImportedBodies = false;
 		timeline.timelineMarkerAfterId = undefined;
 		sketchSession.discardEdit();
@@ -220,7 +247,15 @@ const partsHeader = new PartsHeaderController({
 	menu: treeContextMenu,
 	confirmDialog,
 	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
+	mode: () => shownMode,
+	setMode: mode => void setWorkspaceMode(mode),
 	show,
+});
+const sketchResolver = new SketchResolver(request => sketchEditor.send(request), nextRequest);
+const partBuilds = new PartBuildService({
+	resolveSketches: (sketches, parameters) => sketchResolver.resolve(sketches.map(({ id, snapshot }) => ({ id, snapshot })), parameters),
+	solveProjection: (...args) => sketchSession.solveProjectedState(...args),
+	worker: modelWorker,
 });
 const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	modelWorker,
@@ -248,7 +283,8 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 			buildTime.value = value ?? '';
 			buildTime.hidden = value === undefined;
 		},
-		show,
+		// The active part still rebuilds under the assembly, which reports its own progress.
+		show: (message, error) => { if (shownMode === 'model') show(message, error); },
 		status: () => ({ message: status.textContent ?? '', error: status.hasAttribute('data-error') }),
 		clearSelection: () => { selection.sceneSelection = []; },
 		clearEdgeSelection: () => { selection.selectedEdges = []; },
@@ -411,6 +447,7 @@ function checkpoint(): HistoryEntry {
 
 function updateHistoryButtons(): void {
 	partsHeader.refresh();
+	assembly?.scheduleRefresh();
 	const locked = Boolean(documents.isOpening || sketchSession.hasEdit) || documents.project.sketches.some(sketch => sketch.snapshot === undefined);
 	undo.disabled = locked || !history.peek('undo');
 	redo.disabled = locked || !history.peek('redo');
@@ -787,6 +824,14 @@ try {
 		(pick, point, addOnly) => threadToolController.pick(pick, point, addOnly),
 		target => measurements.pick(target),
 	);
+	assemblyView = createAssemblyView(view.overlayContext(), {
+		pick: (id, mode) => assembly?.select(id, mode),
+		open: id => {
+			const part = documents.assembly?.occurrences.find(entry => entry.id === id)?.part;
+			if (part !== undefined) editPart(part);
+		},
+		transform: (next, commit) => assembly?.transform(next, commit),
+	});
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
 	notice.hidden = false;
@@ -824,11 +869,13 @@ sketchEditor.connect(data => {
 			sketchSession.receiveState(data);
 			break;
 		case 'sketcher:resolved': {
+			if (sketchResolver.receive(data.request, data.sketches)) break;
 			if (projectParameters.receiveSolved(data.request, data.sketches)) break;
 			documents.completeOpen(data.request, data.sketches);
 			break;
 		}
 		case 'sketcher:resolve-error':
+			if (sketchResolver.fail(data.request, data.message)) break;
 			if (projectParameters.receiveError(data.request, data.message)) break;
 			documents.failOpen(data.request, data.message);
 			break;
@@ -959,15 +1006,155 @@ modelWorker.connect(data => {
 	modelBuild.workerFailed(error);
 });
 
+assembly = new AssemblyController({
+	documents,
+	builds: partBuilds,
+	activeMarker: () => timeline.timelineMarkerAfterId,
+	view: () => assemblyView,
+	menu: treeContextMenu,
+	confirmDialog,
+	editPart,
+	restoreHistory,
+	fit: () => workspaceViewport.fit(),
+	number: field => featureValueControls.number(field),
+	refreshFields: () => featureValueControls.refresh(),
+	show,
+});
+
+function canSwitchWorkspace(): boolean {
+	return sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving
+		&& !assemblyView?.isDragging();
+}
+
+/** Leave the Model workspace's current tool, as Escape would. Returns whether nothing is left open. */
+function closeModelTool(): boolean {
+	timelineBar.closeInteractions();
+	treeContextMenu.close(false);
+	projectTree.finishInlineRename(true, false);
+	const tool = selection.tool;
+	if (tool !== 'select') (escapeBeforeEditing[tool] ?? escapeTool[tool] ?? resetSelection)();
+	return selection.tool === 'select' && featureEditingController.editingFeatureId() === undefined;
+}
+
+async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
+	if (mode === shownMode || !canSwitchWorkspace()) return;
+	if (mode === 'model') {
+		documents.mode = 'model';
+		syncWorkspace();
+		return;
+	}
+	if (!view || !assemblyView) {
+		show('The assembly needs WebGL 2.', true);
+		return;
+	}
+	if (!closeModelTool()) {
+		show('Finish or cancel the current tool before opening the assembly.', true);
+		return;
+	}
+	if (!documents.assembly) {
+		// The first visit places the active part, or a part for each of its bodies.
+		let parts = [documents.activePartId];
+		const bodies = modelBuild.bodies.map(body => body.id);
+		if (bodies.length > 1 && bodyPartCommands.canCopy(bodies)) {
+			const name = documents.activePartName;
+			const answer = await confirmDialog.ask({
+				title: 'Start the Assembly',
+				message: `${name} has ${bodies.length} bodies. Make a part from each body so that each one can move on its own? ${name} keeps its bodies.`,
+				buttons: [
+					{ id: 'cancel', label: 'Cancel', align: 'start' },
+					{ id: 'whole', label: 'Keep One Part' },
+					{ id: 'split', label: 'Part per Body', tone: 'primary', autofocus: true },
+				],
+				cancelValue: 'cancel',
+			});
+			if (answer !== 'whole' && answer !== 'split') return;
+			if (!canSwitchWorkspace() || shownMode !== 'model') return;
+			if (answer === 'split') {
+				const added = await bodyPartCommands.copyToNewParts(bodies, false);
+				if (!added.length) return;
+				parts = added;
+			}
+		}
+		if (!documents.editAssembly(assembly => { for (const part of parts) addOccurrence(assembly, part); })) return;
+	}
+	documents.mode = 'assembly';
+	syncWorkspace();
+}
+
+/** Show the workspace the document asks for. */
+function syncWorkspace(): void {
+	const mode = view && assemblyView && assembly ? documents.mode : 'model';
+	if (mode !== shownMode && view && assemblyView && assembly) {
+		shownMode = mode;
+		modelShell.dataset.workspace = mode;
+		if (mode === 'assembly') {
+			modelCamera = view.captureCamera();
+			view.setOverlay(assemblyView.overlay);
+			assemblyView.setActive(true);
+			if (assemblyCamera) view.restoreCamera(assemblyCamera);
+			assembly.enter(!assemblyCamera);
+		} else {
+			assembly.leave();
+			assemblyView.setActive(false);
+			assemblyCamera = view.captureCamera();
+			view.setOverlay(undefined);
+			if (modelCamera) view.restoreCamera(modelCamera);
+			modelCamera = undefined;
+			show(modelBuild.bodies.length ? 'Part built.' : 'Ready.');
+		}
+		workspaceViewport.updateProjectionButton();
+		workspaceRefresh.updateInspector();
+	}
+	updateHistoryButtons();
+}
+
+/** Open a part in the Model workspace. */
+function editPart(id: number): void {
+	if (!canSwitchWorkspace()) return;
+	documents.mode = 'model';
+	syncWorkspace();
+	if (id !== documents.activePartId) documents.activatePart(id);
+}
+
 new SidebarSplitter(modelSidebar, sidebarTreePane, sidebarSplitter);
 undo.onclick = () => restoreHistory('undo');
 redo.onclick = () => restoreHistory('redo');
 
 workspaceViewport.connect();
 
+type WorkspaceTool = typeof selection.tool;
+function resetSelection(): void {
+	selection.chooseSketch(selection.currentId);
+}
+const escapeBeforeEditing: Partial<Record<WorkspaceTool, () => void>> = {
+	construct: () => construction.cancelConstruction(),
+	section: () => sections.cancelSection(),
+	measure: () => measurements.close(),
+	primitive: () => primitives.cancelPrimitive(),
+	combine: () => combine.cancel(),
+};
+const escapeTool: Partial<Record<WorkspaceTool, () => void>> = {
+	fillet: () => button('cancel-fillet').click(),
+	chamfer: () => button('cancel-chamfer').click(),
+	pull: () => button('cancel-pull').click(),
+	shell: () => button('cancel-shell').click(),
+	draft: () => button('cancel-draft').click(),
+	mirror: () => mirrorToolController.cancelMirror(),
+	splitBody: () => splitBodyToolController.cancelSplitBody(),
+	hole: () => holeToolController.cancel(),
+	cellGrid: () => cellGridToolController.cancel(),
+	thread: () => threadToolController.cancel(),
+	pattern: () => patternToolController.cancelPattern(),
+	circularPattern: () => circularPatternToolController.cancelCircularPattern(),
+	pathPattern: () => pathPatternToolController.cancelPathPattern(),
+	remove: () => removeToolController.removeCancel.click(),
+	move: () => moveToolController.cancelPickOrMove(),
+	scale: () => scaleToolController.cancelPickOrScale(),
+};
+
 bindWorkspaceKeyboard({
 	tool: () => selection.tool,
-	blocked: () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
+	blocked: () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model' || shownMode === 'assembly'
 		|| confirmDialog.open || projectParameters.isOpen || treeContextMenu.isOpen,
 	opening: () => documents.isOpening,
 	showParameters: () => projectParameters.showParameters(),
@@ -987,37 +1174,14 @@ bindWorkspaceKeyboard({
 	rename: () => workspace.startInlineRename(),
 	treeKeydown: event => timelineBar.handleKeydown(event) || projectTree.handleTreeKeydown(event),
 	fit: () => workspaceViewport.fit(),
-	resetSelection: () => selection.chooseSketch(selection.currentId),
+	resetSelection,
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool],
 		['KeyH', holeToolController.toolButton], ['KeyI', measurements.toolButton],
 	]),
-	escapeBeforeEditing: {
-		construct: () => construction.cancelConstruction(),
-		section: () => sections.cancelSection(),
-		measure: () => measurements.close(),
-		primitive: () => primitives.cancelPrimitive(),
-		combine: () => combine.cancel(),
-	},
-	escape: {
-		fillet: () => button('cancel-fillet').click(),
-		chamfer: () => button('cancel-chamfer').click(),
-		pull: () => button('cancel-pull').click(),
-		shell: () => button('cancel-shell').click(),
-		draft: () => button('cancel-draft').click(),
-		mirror: () => mirrorToolController.cancelMirror(),
-		splitBody: () => splitBodyToolController.cancelSplitBody(),
-		hole: () => holeToolController.cancel(),
-		cellGrid: () => cellGridToolController.cancel(),
-		thread: () => threadToolController.cancel(),
-		pattern: () => patternToolController.cancelPattern(),
-		circularPattern: () => circularPatternToolController.cancelCircularPattern(),
-		pathPattern: () => pathPatternToolController.cancelPathPattern(),
-		remove: () => removeToolController.removeCancel.click(),
-		move: () => moveToolController.cancelPickOrMove(),
-		scale: () => scaleToolController.cancelPickOrScale(),
-	},
+	escapeBeforeEditing,
+	escape: escapeTool,
 	apply: {
 		construct: { available: () => !construction.constructionApply.disabled, run: () => construction.applyConstruction() },
 		section: { available: () => !sections.sectionApply.disabled, run: () => sections.applySection() },

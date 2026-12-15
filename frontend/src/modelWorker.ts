@@ -200,6 +200,27 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'build-part') {
+		// Another part of the document, built on its own so the active part's model stays.
+		const { request } = data;
+		try {
+			await (initialization ??= init());
+			const part = rebuildPart(data.steps.map(encodeModelStep));
+			try {
+				const failure = part.failure() ?? undefined;
+				const transfer: Transferable[] = [];
+				const bodies = part.has_part()
+					? (JSON.parse(part.bodies(undefined)) as BodySummary[]).map((body): DisplayBody => ({ ...body, mesh: readMesh(part, body.id, transfer) }))
+					: [];
+				send({ type: 'part-built', request, bodies, ...(failure ? { failure } : {}) }, transfer);
+			} finally {
+				part.free();
+			}
+		} catch (error) {
+			send({ type: 'build-part-error', request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'measure') {
 		let empty: Model | undefined;
 		try {

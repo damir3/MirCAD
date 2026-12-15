@@ -1,6 +1,7 @@
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
+import type { WorkspaceMode } from './assembly';
 import { mircadIcons } from './icons';
 
 export interface PartsHeaderElements {
@@ -11,11 +12,13 @@ export interface PartsHeaderElements {
 }
 
 export interface PartsHeaderWorkspace {
-	documents: Pick<DocumentController, 'parts' | 'activePartId' | 'activePartName' | 'activatePart' | 'createPart' | 'renamePart' | 'duplicatePart' | 'deletePart'>;
+	documents: Pick<DocumentController, 'parts' | 'activePartId' | 'activePartName' | 'activatePart' | 'createPart' | 'renamePart' | 'duplicatePart' | 'deletePart' | 'usage'>;
 	menu: Pick<ContextMenu, 'open' | 'close'>;
 	confirmDialog: Pick<ConfirmDialog, 'ask'>;
 	/** Whether parts can change now: the editor is ready, no document is opening and the model shows. */
 	available(): boolean;
+	mode(): WorkspaceMode;
+	setMode(mode: WorkspaceMode): void;
 	show(message: string, error?: boolean): void;
 }
 
@@ -45,6 +48,10 @@ export class PartsHeaderController {
 		const name = this.workspace.documents.activePartName;
 		this.elements.mode.disabled = !available;
 		this.elements.picker.disabled = !available;
+		const mode = this.workspace.mode();
+		const label = mode === 'assembly' ? 'Assembly' : 'Model';
+		this.elements.mode.querySelector('.mircad-header-select-label')!.textContent = label;
+		this.elements.mode.setAttribute('aria-label', `Workspace: ${label}`);
 		this.elements.name.textContent = name;
 		this.elements.picker.title = `Part: ${name}`;
 		this.elements.picker.setAttribute('aria-label', `Part: ${name}`);
@@ -63,14 +70,13 @@ export class PartsHeaderController {
 			anchorEl: this.elements.mode,
 			label: 'Workspace',
 			focusFirst: true,
-			items: [
-				{ kind: 'action', id: 'model', label: 'Model', icon: mircadIcons.check, onSelect: () => {} },
-				{
-					kind: 'action', id: 'assembly', label: 'Assembly', icon: mircadIcons.assembly, disabled: true,
-					title: 'Assembly mode is not available yet',
-					onSelect: () => {},
-				},
-			],
+			items: (['model', 'assembly'] as const).map(mode => ({
+				kind: 'action' as const,
+				id: mode,
+				label: mode === 'model' ? 'Model' : 'Assembly',
+				icon: this.workspace.mode() === mode ? mircadIcons.check : '',
+				onSelect: () => { if (this.workspace.mode() !== mode) this.workspace.setMode(mode); },
+			})),
 		});
 	}
 
@@ -125,7 +131,9 @@ export class PartsHeaderController {
 		const name = documents.activePartName;
 		const answer = await this.workspace.confirmDialog.ask({
 			title: 'Delete Part',
-			message: `Delete ${name} and everything in it? You can undo this.`,
+			message: documents.usage(id)
+				? `Delete ${name}, everything in it and its ${documents.usage(id) === 1 ? 'component' : `${documents.usage(id)} components`} in the assembly? You can undo this.`
+				: `Delete ${name} and everything in it? You can undo this.`,
 			buttons: [
 				{ id: 'cancel', label: 'Cancel', autofocus: true },
 				{ id: 'delete', label: 'Delete', tone: 'danger' },

@@ -1,3 +1,4 @@
+import { readAssembly, type Assembly, type WorkspaceMode } from './assembly';
 import { readParameters, type ProjectParameter } from './parameters';
 import { emptyProject, readProjectData, type Project, type ProjectFile, type ProjectScene } from './project';
 
@@ -18,6 +19,10 @@ export interface MircadDocument {
 	parameters: ProjectParameter[];
 	parts: readonly PartRecord[];
 	activePart: number;
+	/** Where the parts are placed. A document has no assembly until Assembly mode is first used. */
+	assembly?: Assembly;
+	/** The workspace the document was saved in. */
+	mode?: WorkspaceMode;
 }
 
 export interface MircadDocumentFile extends MircadDocument {
@@ -149,7 +154,12 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 	if (used.size !== records.size) throw new Error('Unexpected imported STEP solid in the MirCAD document.');
 	const activePart = partId(data.activePart);
 	if (!ids.has(activePart)) throw new Error('The active part is missing.');
-	return { parameters, parts, activePart };
+	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly') throw new Error('Invalid workspace mode.');
+	return {
+		parameters, parts, activePart,
+		...(data.assembly === undefined ? {} : { assembly: readAssembly(data.assembly, ids) }),
+		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
+	};
 }
 
 /**
@@ -162,6 +172,8 @@ export function documentMetadata(document: MircadDocument, addRecord: (record: s
 		version: documentVersion,
 		parameters: document.parameters,
 		activePart: document.activePart,
+		...(document.assembly ? { assembly: document.assembly } : {}),
+		...(document.mode === 'assembly' ? { mode: 'assembly' } : {}),
 		parts: document.parts.map(({ id, name, project, scene }) => {
 			const { format: _format, version: _version, parameters: _parameters, ...data } = project;
 			return {

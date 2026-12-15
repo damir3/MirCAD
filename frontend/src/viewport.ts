@@ -5,7 +5,7 @@ import { bodyPointReference, bodySnapPoints, profileMeshCenter, resolveBodyPoint
 import { createMeasureOverlay } from './measureOverlay';
 import type { MeasureAnnotation, MeasureFilter, MeasureTarget } from './measureProtocol';
 import {
-	AgXToneMapping, Box3, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
+	AgXToneMapping, Box3, type Object3D, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
 	EqualStencilFunc, HemisphereLight, IncrementStencilOp, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -56,6 +56,20 @@ export type { RevolveGizmoState } from './revolveGizmo';
 export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
 type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
+
+/**
+ * Content shown instead of the part, such as the assembly. While an overlay is set the part's
+ * bodies, sketches and tool previews stay loaded but are not drawn or picked.
+ */
+export interface ViewportOverlay {
+	readonly root: Object3D;
+	/** World bounds of everything the overlay draws. */
+	bounds(): Box3;
+	/** What Fit frames when something is selected; empty to frame everything. */
+	fitBounds?(): Box3;
+	beforeRender?(): void;
+	setTheme?(theme: Theme): void;
+}
 
 export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
@@ -280,6 +294,7 @@ export function createViewport(
 	let measureFaces: BodyPick[] = [];
 	let measureEdges: EdgePick[] = [];
 	let theme = initialTheme;
+	let overlay: ViewportOverlay | undefined;
 	let selection: readonly BodyPick[] = [];
 	let combineTools = new Set<number>();
 	let combineOperation: CombineOperation = 'join';
@@ -2371,7 +2386,7 @@ export function createViewport(
 	}
 
 	function scheduleHover(): void {
-		if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
+		if (overlay || pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
 			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition) return;
@@ -2578,7 +2593,7 @@ export function createViewport(
 			return;
 		}
 		cancelCameraAnimation();
-		if (!event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
+		if (overlay || !event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
 		if (!ndc) return;
 		const started = (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
@@ -2613,7 +2628,7 @@ export function createViewport(
 	let firstClickSelection: readonly BodyPick[] = [];
 
 	renderer.domElement.addEventListener('click', event => {
-		if (!completedSceneClick || pickMode !== 'select') return;
+		if (overlay || !completedSceneClick || pickMode !== 'select') return;
 		completedSceneClick = false;
 		const mode = selectionMode(event);
 		// A double-click uses the selection before its first face click.
@@ -2752,7 +2767,7 @@ export function createViewport(
 			hoverPosition = { x: event.clientX, y: event.clientY };
 			scheduleHover();
 		}
-		if (pickMode === 'none' || !start || start.id !== event.pointerId) return;
+		if (overlay || pickMode === 'none' || !start || start.id !== event.pointerId) return;
 		if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4) {
 			if (pickMode === 'construction') {
 				if (start.construction) onConstructionPick?.(start.construction);
@@ -3073,6 +3088,15 @@ export function createViewport(
 				if (visible && !moveBodyPreview.createCopy) hideOriginal(model);
 			}
 		}
+		const overlaid: Object3D[] = [];
+		if (overlay) {
+			overlay.beforeRender?.();
+			for (const child of scene.children) {
+				if (child === overlay.root || child === fallbackLights || !child.visible) continue;
+				child.visible = false;
+				overlaid.push(child);
+			}
+		}
 		const hideOriginPlanes = Boolean(sketchTransition && originPlanes.visible);
 		const hideOriginAxes = Boolean(sketchTransition && originAxes.visible);
 		if (hideOriginPlanes) originPlanes.visible = false;
@@ -3080,7 +3104,7 @@ export function createViewport(
 		try {
 			gtao.prepareFrame(renderer, scene, renderCamera, sceneExtent(), width);
 			renderer.render(scene, renderCamera);
-			renderActiveSections(renderCamera);
+			if (!overlay) renderActiveSections(renderCamera);
 			const prevAutoClear = renderer.autoClear;
 			renderer.autoClear = false;
 			try {
@@ -3092,6 +3116,7 @@ export function createViewport(
 			if (hideOriginPlanes) originPlanes.visible = true;
 			if (hideOriginAxes) originAxes.visible = true;
 			for (const model of originals) model.surface.visible = model.edges.visible = true;
+			for (const child of overlaid) child.visible = true;
 		}
 		const sketch = selectedSketch === undefined ? undefined : sketches.get(selectedSketch);
 		const sketchAxis = sketch?.group.visible && selectedSketchLine
@@ -3233,6 +3258,7 @@ export function createViewport(
 	}
 
 	function contentBounds(excludedSketch?: number): Box3 {
+		if (overlay) return overlay.bounds().clone();
 		const bounds = new Box3();
 		for (const { surface } of models.values()) {
 			if (surface.visible && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
@@ -3491,7 +3517,16 @@ export function createViewport(
 		return true;
 	}
 
+	function boxPositions(bounds: Box3): FitPositions[] {
+		if (bounds.isEmpty()) return [];
+		const { min, max } = bounds;
+		const corners: number[] = [];
+		for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) corners.push(x, y, z);
+		return [new BufferAttribute(new Float32Array(corners), 3)];
+	}
+
 	function fitScene(direction?: Vector3): boolean {
+		if (overlay) return framePositions(boxPositions(overlay.bounds()), direction);
 		const positions: FitPositions[] = [];
 		for (const { surface } of models.values()) appendFitPositions(positions, surface);
 		for (const sketch of sketches.values()) {
@@ -3504,6 +3539,11 @@ export function createViewport(
 
 	function fit(featureBodies: readonly number[] = [], direction?: Vector3): void {
 		if (sketchTransition) return;
+		if (overlay) {
+			const selected = overlay.fitBounds?.();
+			if (!(selected && framePositions(boxPositions(selected), direction)) && !fitScene(direction) && direction) orientCamera(direction);
+			return;
+		}
 		const positions: FitPositions[] = [];
 		appendFitPositions(positions, selectedOverlay.surface);
 		appendFitPositions(positions, selectedEdgeLine);
@@ -4842,8 +4882,29 @@ export function createViewport(
 		render();
 	}
 
+	function setOverlay(next: ViewportOverlay | undefined): void {
+		if (overlay === next) return;
+		if (overlay) scene.remove(overlay.root);
+		overlay = next;
+		if (overlay) {
+			clearHover();
+			pointerStart = undefined;
+			scene.add(overlay.root);
+			overlay.setTheme?.(theme);
+		}
+		syncCursor();
+		ensureCameraClipRange();
+		render();
+	}
+
+	/** What an overlay needs to draw, pick and place gizmos in this viewport. */
+	function overlayContext() {
+		return { host, canvas: renderer.domElement, gizmoScene, controls, getCamera, render, pointerNdc, theme: () => theme };
+	}
+
 	function setTheme(value: Theme): void {
 		theme = value;
+		overlay?.setTheme?.(value);
 		applyViewportCssStyles(host, theme);
 		material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
@@ -5087,5 +5148,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }
