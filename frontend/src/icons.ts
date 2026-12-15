@@ -18,6 +18,7 @@ import insertPart from './assets/icons/insert-part.svg?raw';
 import joint from './assets/icons/joint.svg?raw';
 import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
 import rigidGroup from './assets/icons/rigid-group.svg?raw';
+import motionLink from './assets/icons/motion-link.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -92,6 +93,7 @@ export const mircadIcons = {
 	joint,
 	asBuiltJoint,
 	rigidGroup,
+	motionLink,
 	box,
 	cylinder,
 	cone,

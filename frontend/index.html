@@ -94,6 +94,8 @@
                 title="As-built Joint (Shift+J)" aria-label="As-built Joint" aria-keyshortcuts="Shift+J" aria-pressed="false" disabled></button>
               <button id="assembly-rigid-group" class="tool-btn" type="button" data-icon="rigidGroup"
                 title="Rigid Group" aria-label="Rigid Group" disabled></button>
+              <button id="assembly-motion-link" class="tool-btn" type="button" data-icon="motionLink"
+                title="Motion Link" aria-label="Motion Link" aria-pressed="false" disabled></button>
             </div>
           </section>
           <section class="toolbar-section">
@@ -381,6 +383,255 @@
                   <span class="inspector-param-label">Flip</span>
                   <input id="assembly-joint-flip" type="checkbox">
                 </label>
+                <div id="assembly-joint-motion">
+                  <h3 class="assembly-subtitle">Motion</h3>
+                <div id="assembly-dof-rx" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rx-value">Rotation X</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rx-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-rx-range" class="mircad-range assembly-dof-range" type="range" step="1" aria-label="Rotation X">
+                  <label class="inspector-param-row" for="assembly-dof-rx-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-rx-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-rx-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rx-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rx-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rx-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rx-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-rx-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-rx-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-rx-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-rx-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rx-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                <div id="assembly-dof-ry" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ry-value">Rotation Y</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ry-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-ry-range" class="mircad-range assembly-dof-range" type="range" step="1" aria-label="Rotation Y">
+                  <label class="inspector-param-row" for="assembly-dof-ry-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-ry-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-ry-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ry-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ry-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ry-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ry-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-ry-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-ry-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-ry-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-ry-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ry-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                <div id="assembly-dof-rz" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rz-value">Rotation Z</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rz-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-rz-range" class="mircad-range assembly-dof-range" type="range" step="1" aria-label="Rotation Z">
+                  <label class="inspector-param-row" for="assembly-dof-rz-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-rz-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-rz-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rz-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rz-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-rz-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rz-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-rz-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-rz-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-rz-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-rz-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-rz-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>°</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                <div id="assembly-dof-tx" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tx-value">Slide X</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tx-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-tx-range" class="mircad-range assembly-dof-range" type="range" step="0.1" aria-label="Slide X">
+                  <label class="inspector-param-row" for="assembly-dof-tx-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-tx-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-tx-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tx-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tx-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tx-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tx-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-tx-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-tx-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-tx-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-tx-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tx-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                <div id="assembly-dof-ty" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ty-value">Slide Y</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ty-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-ty-range" class="mircad-range assembly-dof-range" type="range" step="0.1" aria-label="Slide Y">
+                  <label class="inspector-param-row" for="assembly-dof-ty-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-ty-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-ty-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ty-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ty-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-ty-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ty-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-ty-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-ty-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-ty-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-ty-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-ty-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                <div id="assembly-dof-tz" class="assembly-dof" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tz-value">Slide Z</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tz-value" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <input id="assembly-dof-tz-range" class="mircad-range assembly-dof-range" type="range" step="0.1" aria-label="Slide Z">
+                  <label class="inspector-param-row" for="assembly-dof-tz-limited">
+                    <span class="inspector-param-label">Limits</span>
+                    <input id="assembly-dof-tz-limited" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-tz-limits" hidden>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tz-min">Minimum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tz-min" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <div class="inspector-param-row">
+                    <label class="inspector-param-label" for="assembly-dof-tz-max">Maximum</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tz-max" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  <label class="inspector-param-row" for="assembly-dof-tz-rested">
+                    <span class="inspector-param-label">Return to rest</span>
+                    <input id="assembly-dof-tz-rested" type="checkbox">
+                  </label>
+                  <div id="assembly-dof-tz-rest-row" class="inspector-param-row" hidden>
+                    <label class="inspector-param-label" for="assembly-dof-tz-rest">Rest</label>
+                    <span class="inspector-value-group mircad-unit-input">
+                      <input id="assembly-dof-tz-rest" class="mircad-field" type="number" step="any" value="0" required>
+                      <span>mm</span>
+                    </span>
+                  </div>
+                  </div>
+                </div>
+                </div>
               </div>
               <p id="assembly-joint-status" class="mircad-hint" role="status" hidden></p>
               <div class="mircad-inspector-actions">
@@ -388,6 +639,38 @@
                 <button id="assembly-joint-cancel" class="btn-header" type="button">Cancel</button>
                 <button id="assembly-joint-repick" class="btn-header" type="button" hidden>Pick Again</button>
                 <button id="assembly-joint-delete" class="btn-header" type="button" hidden>Delete</button>
+              </div>
+            </form>
+            <form id="assembly-link-settings" class="inspector-card assembly-only" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="motionLink"></span>
+                <span id="assembly-link-title">Motion Link</span>
+              </h2>
+              <p class="mircad-hint">The second motion follows the first: it moves by the ratio for each degree or millimetre of the first.</p>
+              <label class="inspector-param-row" for="assembly-link-driver">
+                <span class="inspector-param-label">Motion</span>
+                <select id="assembly-link-driver" class="mircad-field"></select>
+              </label>
+              <label class="inspector-param-row" for="assembly-link-driven">
+                <span class="inspector-param-label">Follows</span>
+                <select id="assembly-link-driven" class="mircad-field"></select>
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-link-ratio">Ratio</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-link-ratio" class="mircad-field" type="number" step="any" value="1" required>
+                  <span>×</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="assembly-link-reverse">
+                <span class="inspector-param-label">Reverse</span>
+                <input id="assembly-link-reverse" type="checkbox">
+              </label>
+              <p id="assembly-link-status" class="mircad-hint" role="status"></p>
+              <div class="mircad-inspector-actions">
+                <button id="assembly-link-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="assembly-link-cancel" class="btn-header" type="button">Cancel</button>
+                <button id="assembly-link-delete" class="btn-header" type="button" hidden>Delete</button>
               </div>
             </form>
             <section id="new-sketch-settings" class="inspector-card" hidden>
@@ -2306,6 +2589,26 @@
           <div id="timeline-track" class="timeline-track" tabindex="-1" aria-label="Construction history"></div>
         </div>
         <button id="timeline-counter" class="timeline-counter-btn" type="button" hidden></button>
+      </section>
+      <section id="assembly-motion-bar" class="cad-timeline assembly-motion-bar assembly-only" aria-label="Animate a joint" hidden>
+        <button id="assembly-animate-play" class="timeline-transport-btn" type="button" data-icon="resume"
+          title="Animate" aria-label="Animate" aria-pressed="false"></button>
+        <select id="assembly-animate-joint" class="mircad-field" aria-label="Joint to animate"></select>
+        <select id="assembly-animate-mode" class="mircad-field" aria-label="Repeat">
+          <option value="pingPong">Ping-pong</option>
+          <option value="loop">Loop</option>
+        </select>
+        <select id="assembly-animate-speed" class="mircad-field" aria-label="Speed">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+        <label class="assembly-animate-keep" for="assembly-animate-keep">
+          <input id="assembly-animate-keep" type="checkbox">
+          <span>Keep position</span>
+        </label>
       </section>
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>

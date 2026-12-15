@@ -832,6 +832,9 @@ try {
 		},
 		transform: (next, commit) => assembly?.transform(next, commit),
 		snap: pick => assembly?.snap(pick),
+		dragStart: input => assembly?.dragStart(input) ?? false,
+		dragMove: (ray, view) => assembly?.dragMove(ray, view),
+		dragEnd: commit => assembly?.dragEnd(commit),
 	});
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';

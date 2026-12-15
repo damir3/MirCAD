@@ -1,10 +1,11 @@
 import {
 	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
-	Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, Raycaster, type Scene, Vector2, Vector3,
+	Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, type Ray, Raycaster, type Scene, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { frameMatrix, poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose } from './assembly';
+import { frameMatrix, poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
+import type { DragView } from './assemblyDrag';
 import type { ViewportCamera } from './camera';
 import { faceSnaps, partSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
@@ -33,6 +34,11 @@ export interface AssemblyViewCallbacks {
 	transform(next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean): void;
 	/** A click on a joint snap while snapping. */
 	snap?(pick: SnapPick): void;
+	/** A press on a component: whether dragging it moves it, along its joint or freely. */
+	dragStart?(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean;
+	dragMove?(ray: Ray, view: DragView): void;
+	/** The drag ended: `commit` is false when the pointer did not move, or the drag was cancelled. */
+	dragEnd?(commit: boolean): void;
 }
 
 /** A joint snap under the pointer. */
@@ -438,7 +444,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 
 	function syncCursor(): void {
 		if (!active) return;
-		context.canvas.style.cursor = gizmo.isDragging() ? 'grabbing' : gizmo.isActive() ? 'grab' : hovered !== undefined ? 'pointer' : '';
+		context.canvas.style.cursor = gizmo.isDragging() || componentDrag?.moved ? 'grabbing' : gizmo.isActive() ? 'grab' : hovered !== undefined ? 'pointer' : '';
 	}
 
 	function setHovered(id: number | undefined): void {
@@ -455,7 +461,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (!active || !hoverPoint || gizmo.isDragging()) return;
+			if (!active || !hoverPoint || gizmo.isDragging() || componentDrag) return;
 			if (snapping) {
 				snapHover = snapAt(hoverPoint.x, hoverPoint.y);
 				context.canvas.title = snapHover?.label ?? '';
@@ -484,6 +490,52 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		syncCursor();
 	}, { capture: true });
 
+	// Dragging a component along its joint, or freely in the screen plane.
+	let componentDrag: { id: number; x: number; y: number; moved: boolean; mode: AssemblyPickMode; occurrence: number } | undefined;
+	const pickMode = (event: MouseEvent): AssemblyPickMode => event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
+
+	context.host.addEventListener('pointerdown', event => {
+		if (!active || snapping || componentDrag || !event.isPrimary || event.button !== 0 || event.target !== context.canvas) return;
+		if (event.shiftKey || event.metaKey || event.ctrlKey || gizmo.isDragging() || !callbacks.dragStart) return;
+		const hit = hitAt(event.clientX, event.clientY);
+		if (!hit) return;
+		const occurrence = hit.object.userData.occurrence as number;
+		const camera = context.getCamera();
+		const viewDirection = camera.getWorldDirection(new Vector3()).toArray() as Vec3;
+		if (!callbacks.dragStart({ occurrence, grab: hit.point.toArray() as Vec3, alt: event.altKey, viewDirection })) return;
+		event.stopPropagation();
+		event.preventDefault();
+		context.canvas.setPointerCapture(event.pointerId);
+		componentDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, mode: pickMode(event), occurrence };
+		pointerStart = undefined;
+		syncCursor();
+	}, { capture: true });
+
+	function moveComponent(event: PointerEvent): void {
+		const drag = componentDrag!;
+		if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 4) return;
+		drag.moved = true;
+		const ndc = context.pointerNdc(event.clientX, event.clientY);
+		if (!ndc) return;
+		const camera = context.getCamera();
+		raycaster.setFromCamera(ndc, camera);
+		const right = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize().toArray() as Vec3;
+		const up = new Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize().toArray() as Vec3;
+		callbacks.dragMove?.(raycaster.ray, { right, up, pixels: [event.clientX - drag.x, event.clientY - drag.y] });
+		syncCursor();
+	}
+
+	function endComponentDrag(event: PointerEvent, cancelled: boolean): boolean {
+		const drag = componentDrag;
+		if (!drag || drag.id !== event.pointerId) return false;
+		componentDrag = undefined;
+		if (context.canvas.hasPointerCapture(event.pointerId)) context.canvas.releasePointerCapture(event.pointerId);
+		callbacks.dragEnd?.(drag.moved && !cancelled);
+		if (!drag.moved && !cancelled) callbacks.pick(drag.occurrence, drag.mode);
+		syncCursor();
+		return true;
+	}
+
 	context.canvas.addEventListener('pointerdown', event => {
 		if (!active || !event.isPrimary) return;
 		pointerStart = event.button === 0 ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
@@ -491,6 +543,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 
 	context.canvas.addEventListener('pointermove', event => {
 		if (!active || !event.isPrimary) return;
+		if (componentDrag) {
+			moveComponent(event);
+			return;
+		}
 		if (gizmo.isDragging()) {
 			const ndc = context.pointerNdc(event.clientX, event.clientY);
 			if (ndc) gizmo.moveDrag(event, ndc);
@@ -506,7 +562,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	});
 
 	context.canvas.addEventListener('pointerleave', () => {
-		if (!active || gizmo.isDragging()) return;
+		if (!active || gizmo.isDragging() || componentDrag) return;
 		hoverPoint = undefined;
 		setHovered(undefined);
 		if (snapHover) {
@@ -525,13 +581,14 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 
 	context.canvas.addEventListener('pointercancel', event => {
 		if (!active) return;
+		endComponentDrag(event, true);
 		endDrag(event);
 		pointerStart = undefined;
 	});
 
 	context.canvas.addEventListener('pointerup', event => {
 		if (!active) return;
-		if (endDrag(event)) return;
+		if (endComponentDrag(event, false) || endDrag(event)) return;
 		const start = pointerStart;
 		pointerStart = undefined;
 		if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
@@ -540,7 +597,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			if (pick) callbacks.snap?.(pick);
 			return;
 		}
-		const mode: AssemblyPickMode = event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
+		const mode = pickMode(event);
 		const id = pickAt(event.clientX, event.clientY);
 		if (id !== undefined || mode === 'replace') callbacks.pick(id, mode);
 	});
@@ -579,6 +636,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		setActive(next: boolean): void {
 			active = next;
 			if (!next) {
+				if (componentDrag) callbacks.dragEnd?.(false);
+				componentDrag = undefined;
 				pointerStart = undefined;
 				hoverPoint = undefined;
 				hovered = undefined;
@@ -590,7 +649,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				context.canvas.style.cursor = '';
 			}
 		},
-		isDragging: () => gizmo.isDragging(),
+		isDragging: () => gizmo.isDragging() || Boolean(componentDrag?.moved),
 	};
 }
 

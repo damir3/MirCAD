@@ -72,7 +72,36 @@ export interface Joint {
 	/** The axis a revolute, slider, cylindrical or pin-slot joint moves about, or a planar joint's normal. */
 	axis: JointAxis;
 	values: Partial<Record<Dof, number>>;
+	/** Where each degree of freedom may go, and where it rests. */
+	limits?: Partial<Record<Dof, DofLimit>>;
+	/** Values written as expressions of the document's parameters. */
+	expressions?: Partial<Record<JointExpressionKey, string>>;
 	suppressed?: boolean;
+}
+
+export interface DofLimit {
+	min?: number;
+	max?: number;
+	rest?: number;
+}
+
+export type JointExpressionKey = Dof | 'ox' | 'oy' | 'oz' | 'angle';
+
+/** One degree of freedom of a joint. */
+export interface DofRef {
+	joint: number;
+	dof: Dof;
+}
+
+/** Moves one degree of freedom with another: driven = ratio · driver + offset. */
+export interface MotionLink {
+	id: number;
+	index: number;
+	name?: string;
+	driver: DofRef;
+	driven: DofRef;
+	ratio: number;
+	offset: number;
 }
 
 /** Components that move as one. Each member's pose is kept relative to the first member. */
@@ -87,6 +116,7 @@ export interface Assembly {
 	occurrences: Occurrence[];
 	joints: Joint[];
 	rigidGroups: RigidGroup[];
+	motionLinks: MotionLink[];
 	nextId: number;
 }
 
@@ -94,7 +124,7 @@ export type WorkspaceMode = 'model' | 'assembly';
 
 export const occurrenceNameLimit = 120;
 export const identityPose = (): Pose => ({ position: [0, 0, 0], rotation: [0, 0, 0, 1] });
-export const emptyAssembly = (): Assembly => ({ occurrences: [], joints: [], rigidGroups: [], nextId: 1 });
+export const emptyAssembly = (): Assembly => ({ occurrences: [], joints: [], rigidGroups: [], motionLinks: [], nextId: 1 });
 export const identityFrame = (): Frame => ({ origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] });
 
 export const jointTypes: readonly JointType[] = ['rigid', 'revolute', 'slider', 'cylindrical', 'pinSlot', 'planar', 'ball'];
@@ -117,6 +147,86 @@ export function jointDofs(type: JointType, axis: JointAxis): Dof[] {
 		case 'planar': return [`t${next}`, `t${last}`, `r${axis}`];
 		case 'ball': return ['rx', 'ry', 'rz'];
 	}
+}
+
+export const dofs: readonly Dof[] = ['tx', 'ty', 'tz', 'rx', 'ry', 'rz'];
+
+export function isRotation(dof: Dof): boolean {
+	return dof[0] === 'r';
+}
+
+export function dofLabel(dof: Dof): string {
+	return `${isRotation(dof) ? 'Rotation' : 'Slide'} ${dof[1].toUpperCase()}`;
+}
+
+export function dofUnit(dof: Dof): string {
+	return isRotation(dof) ? '°' : 'mm';
+}
+
+/** A value kept within the degree of freedom's limits. */
+export function clampDof(joint: Pick<Joint, 'limits'>, dof: Dof, value: number): number {
+	const limit = joint.limits?.[dof];
+	if (limit?.min !== undefined) value = Math.max(limit.min, value);
+	if (limit?.max !== undefined) value = Math.min(limit.max, value);
+	return value;
+}
+
+export function linkName(link: Pick<MotionLink, 'name' | 'index'>): string {
+	return link.name ?? `Motion Link ${link.index}`;
+}
+
+const sameDof = (a: DofRef, b: DofRef) => a.joint === b.joint && a.dof === b.dof;
+
+/**
+ * Whether driving `driven` from `driver` is possible: a degree of freedom has one driver, and
+ * links may not drive in a circle.
+ */
+export function canLink(links: readonly MotionLink[], driver: DofRef, driven: DofRef, ignore?: number): boolean {
+	if (sameDof(driver, driven)) return false;
+	const others = links.filter(link => link.id !== ignore);
+	if (others.some(link => sameDof(link.driven, driven))) return false;
+	// Follow the driver's own drivers: none may be the driven one.
+	let current: DofRef | undefined = driver;
+	for (let steps = 0; current && steps <= others.length; steps++) {
+		if (sameDof(current, driven)) return false;
+		current = others.find(link => sameDof(link.driven, current!))?.driver;
+	}
+	return true;
+}
+
+/**
+ * Joint values with motion links applied, and with `overrides` in place of the saved values while
+ * a component is dragged or a joint animates. A driven value stays within its joint's limits.
+ * Links that drive in a circle are skipped.
+ */
+export function linkedValues(
+	joints: readonly (Pick<Joint, 'id' | 'values'> & Partial<Pick<Joint, 'limits'>>)[], links: readonly MotionLink[], overrides?: ReadonlyMap<number, Joint['values']>,
+): Map<number, Joint['values']> {
+	const values = new Map(joints.map(joint => [joint.id, { ...overrides?.get(joint.id) ?? joint.values }]));
+	const limits = new Map(joints.map(joint => [joint.id, joint]));
+	const done = new Set<MotionLink>();
+	const visiting = new Set<MotionLink>();
+	const apply = (link: MotionLink): void => {
+		if (done.has(link) || visiting.has(link)) return;
+		visiting.add(link);
+		const upstream = links.find(entry => sameDof(entry.driven, link.driver));
+		if (upstream) apply(upstream);
+		const driver = values.get(link.driver.joint), driven = values.get(link.driven.joint);
+		if (driver && driven) {
+			driven[link.driven.dof] = clampDof(limits.get(link.driven.joint)!, link.driven.dof, link.ratio * (driver[link.driver.dof] ?? 0) + link.offset);
+		}
+		visiting.delete(link);
+		done.add(link);
+	};
+	for (const link of links) apply(link);
+	return values;
+}
+
+/** Remove joints with the motion links that use them. */
+export function removeJoints(assembly: Assembly, ids: Iterable<number>): void {
+	const removed = new Set(ids);
+	assembly.joints = assembly.joints.filter(joint => !removed.has(joint.id));
+	assembly.motionLinks = assembly.motionLinks.filter(link => !removed.has(link.driver.joint) && !removed.has(link.driven.joint));
 }
 
 /** Whether a joint type's motion depends on its axis. */
@@ -157,7 +267,7 @@ export function addRigidGroup(assembly: Assembly, ids: readonly number[]): Rigid
 export function removeOccurrences(assembly: Assembly, ids: Iterable<number>): void {
 	const removed = new Set(ids);
 	assembly.occurrences = assembly.occurrences.filter(entry => !removed.has(entry.id));
-	assembly.joints = assembly.joints.filter(joint => !removed.has(joint.child.occurrence) && !removed.has(joint.parent.occurrence));
+	removeJoints(assembly, assembly.joints.filter(joint => removed.has(joint.child.occurrence) || removed.has(joint.parent.occurrence)).map(joint => joint.id));
 	assembly.rigidGroups = assembly.rigidGroups.flatMap(group => {
 		const kept = group.members.filter(member => !removed.has(member.occurrence));
 		if (kept.length < 2) return [];
@@ -285,13 +395,20 @@ export function readAssembly(value: unknown, parts: ReadonlySet<number>): Assemb
 	});
 	const joints = data.joints === undefined ? [] : list(data.joints).map(value => readJoint(value, ids));
 	const groups = data.rigidGroups === undefined ? [] : list(data.rigidGroups).map(value => readRigidGroup(value, ids));
-	for (const entry of [...joints, ...groups]) {
+	const jointIds = new Set(joints.map(joint => joint.id));
+	const links: MotionLink[] = [];
+	for (const value of data.motionLinks === undefined ? [] : list(data.motionLinks)) {
+		const link = readMotionLink(value, jointIds);
+		if (!canLink(links, link.driver, link.driven)) throw new Error('Invalid motion link.');
+		links.push(link);
+	}
+	for (const entry of [...joints, ...groups, ...links]) {
 		if (ids.has(entry.id)) throw new Error('Duplicate assembly identifier.');
 		ids.add(entry.id);
 	}
 	const nextId = identifier(data.nextId);
 	if ([...ids].some(id => id >= nextId)) throw new Error('Invalid assembly.');
-	return { occurrences, joints, rigidGroups: groups, nextId };
+	return { occurrences, joints, rigidGroups: groups, motionLinks: links, nextId };
 }
 
 function list(value: unknown): unknown[] {
@@ -389,13 +506,61 @@ function readJoint(value: unknown, occurrences: ReadonlySet<number>): Joint {
 	if (data.asBuilt === true) joint.asBuilt = true;
 	if (data.suppressed === true) joint.suppressed = true;
 	const values = object(data.values ?? {});
-	for (const dof of ['tx', 'ty', 'tz', 'rx', 'ry', 'rz'] as const) {
+	for (const dof of dofs) {
 		const entry = values[dof];
 		if (entry === undefined) continue;
 		if (typeof entry !== 'number' || !Number.isFinite(entry)) throw new Error('Invalid joint value.');
 		joint.values[dof] = entry;
 	}
+	if (data.limits !== undefined) {
+		const limits = object(data.limits);
+		for (const dof of dofs) {
+			if (limits[dof] === undefined) continue;
+			const entry = object(limits[dof]);
+			const limit: DofLimit = {};
+			for (const key of ['min', 'max', 'rest'] as const) {
+				const bound = entry[key];
+				if (bound === undefined) continue;
+				if (typeof bound !== 'number' || !Number.isFinite(bound)) throw new Error('Invalid joint limit.');
+				limit[key] = bound;
+			}
+			if (limit.min !== undefined && limit.max !== undefined && limit.min > limit.max) throw new Error('Invalid joint limit.');
+			if (Object.keys(limit).length) (joint.limits ??= {})[dof] = limit;
+		}
+	}
+	if (data.expressions !== undefined) {
+		const expressions = object(data.expressions);
+		for (const key of [...dofs, 'ox', 'oy', 'oz', 'angle'] as const) {
+			const text = expressions[key];
+			if (text === undefined) continue;
+			if (typeof text !== 'string' || !text.trim() || text.length > 1000) throw new Error('Invalid joint expression.');
+			(joint.expressions ??= {})[key] = text;
+		}
+	}
 	return joint;
+}
+
+function readDofRef(value: unknown, joints: ReadonlySet<number>): DofRef {
+	const data = object(value);
+	const joint = identifier(data.joint);
+	if (!joints.has(joint)) throw new Error('A motion link refers to a missing joint.');
+	if (!dofs.includes(data.dof as Dof)) throw new Error('Invalid motion link.');
+	return { joint, dof: data.dof as Dof };
+}
+
+function readMotionLink(value: unknown, joints: ReadonlySet<number>): MotionLink {
+	const data = object(value);
+	const ratio = data.ratio, offset = data.offset ?? 0;
+	if (typeof ratio !== 'number' || !Number.isFinite(ratio) || typeof offset !== 'number' || !Number.isFinite(offset)) {
+		throw new Error('Invalid motion link.');
+	}
+	const link: MotionLink = {
+		id: identifier(data.id), index: identifier(data.index),
+		driver: readDofRef(data.driver, joints), driven: readDofRef(data.driven, joints), ratio, offset,
+	};
+	const name = readName(data.name);
+	if (name) link.name = name;
+	return link;
 }
 
 function readRigidGroup(value: unknown, occurrences: ReadonlySet<number>): RigidGroup {

@@ -1,6 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import {
-	frameMatrix, jointDofs, matrixPose, poseMatrix,
+	frameMatrix, jointDofs, linkedValues, matrixPose, poseMatrix,
 	type Assembly, type Dof, type Frame, type Joint, type JointOrigin, type Pose,
 } from './assembly';
 
@@ -21,6 +21,18 @@ export interface AssemblySolution {
 	roots: Map<number, number>;
 	/** Components held by a grounded component, directly or through joints and rigid groups. */
 	fixed: Set<number>;
+	/** How each placed component was reached: from which component, through which joint (none for a rigid group), and whether it is that joint's child. */
+	via: Map<number, { from: number; joint?: number; forward: boolean }>;
+	/** The values the joints were solved with: saved or overridden, with motion links applied. */
+	values: Map<number, Joint['values']>;
+}
+
+export interface SolveOptions {
+	frame?: FrameResolver;
+	/** Poses in place of the saved ones, for roots while they are moved. */
+	poses?: ReadonlyMap<number, Pose>;
+	/** Joint values in place of the saved ones, while a joint is dragged or animated. */
+	values?: ReadonlyMap<number, Joint['values']>;
 }
 
 const positionTolerance = 1e-3;
@@ -48,7 +60,7 @@ export function jointAlignment(joint: Pick<Joint, 'offset' | 'angle' | 'flip' | 
 }
 
 /** The child's pose relative to the parent's: child = parent · result. */
-export function jointTransform(joint: Joint, parent: Frame, child: Frame): Matrix4 {
+export function jointTransform(joint: Pick<Joint, 'type' | 'axis' | 'values' | 'offset' | 'angle' | 'flip' | 'asBuilt'>, parent: Frame, child: Frame): Matrix4 {
 	return frameMatrix(parent)
 		.multiply(jointMotion(joint))
 		.multiply(jointAlignment(joint))
@@ -60,6 +72,8 @@ interface Link {
 	/** to = from · matrix */
 	matrix: Matrix4;
 	joint?: number;
+	/** Whether `to` is the joint's child. */
+	forward: boolean;
 }
 
 function sameMatrix(a: Matrix4, b: Matrix4): boolean {
@@ -75,8 +89,8 @@ function sameMatrix(a: Matrix4, b: Matrix4): boolean {
  * that closes a loop and does not fit is a conflict.
  */
 export function solveAssembly(
-	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'>,
-	options: { frame?: FrameResolver; poses?: ReadonlyMap<number, Pose> } = {},
+	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'> & Partial<Pick<Assembly, 'motionLinks'>>,
+	options: SolveOptions = {},
 ): AssemblySolution {
 	const resolve = options.frame ?? savedFrame;
 	const occurrences = new Map(assembly.occurrences.map(occurrence => [occurrence.id, occurrence]));
@@ -84,9 +98,10 @@ export function solveAssembly(
 	const joints = new Map<number, JointStatus>();
 	const children = new Set<number>();
 	const link = (from: number, to: number, matrix: Matrix4, joint?: number) => {
-		links.get(from)!.push({ to, matrix, joint });
-		links.get(to)!.push({ to: from, matrix: matrix.clone().invert(), joint });
+		links.get(from)!.push({ to, matrix, joint, forward: true });
+		links.get(to)!.push({ to: from, matrix: matrix.clone().invert(), joint, forward: false });
 	};
+	const values = linkedValues(assembly.joints, assembly.motionLinks ?? [], options.values);
 
 	for (const joint of assembly.joints) {
 		const { child, parent } = joint;
@@ -100,7 +115,7 @@ export function solveAssembly(
 		}
 		const a = resolve(parent), b = resolve(child);
 		joints.set(joint.id, a.lost || b.lost ? 'lost' : 'ok');
-		link(parent.occurrence, child.occurrence, jointTransform(joint, a.frame, b.frame), joint.id);
+		link(parent.occurrence, child.occurrence, jointTransform({ ...joint, values: values.get(joint.id) ?? joint.values }, a.frame, b.frame), joint.id);
 		children.add(child.occurrence);
 	}
 	for (const group of assembly.rigidGroups) {
@@ -130,6 +145,7 @@ export function solveAssembly(
 	const poses = new Map<number, Matrix4>();
 	const roots = new Map<number, number>();
 	const fixed = new Set<number>();
+	const via = new Map<number, { from: number; joint?: number; forward: boolean }>();
 	const queue: number[] = [];
 	const own = (id: number) => poseMatrix(options.poses?.get(id) ?? occurrences.get(id)!.pose);
 	for (const ids of members.values()) {
@@ -146,7 +162,7 @@ export function solveAssembly(
 	for (let index = 0; index < queue.length; index++) {
 		const from = queue[index];
 		const pose = poses.get(from)!;
-		for (const { to, matrix, joint } of links.get(from)!) {
+		for (const { to, matrix, joint, forward } of links.get(from)!) {
 			const placed = pose.clone().multiply(matrix);
 			const existing = poses.get(to);
 			if (existing) {
@@ -154,11 +170,12 @@ export function solveAssembly(
 				continue;
 			}
 			poses.set(to, placed);
+			via.set(to, { from, joint, forward });
 			roots.set(to, roots.get(from)!);
 			queue.push(to);
 		}
 	}
-	return { poses: new Map([...poses].map(([id, matrix]) => [id, matrixPose(matrix)])), joints, roots, fixed };
+	return { poses: new Map([...poses].map(([id, matrix]) => [id, matrixPose(matrix)])), joints, roots, fixed, via, values };
 }
 
 /** Save solved poses on the components the joints place, so the file shows where they were. */

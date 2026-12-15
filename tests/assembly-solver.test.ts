@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, emptyAssembly, identityFrame, poseAngles, readAssembly, removeOccurrences,
-	type Assembly, type Frame, type Joint, type JointType, type Pose,
+	addOccurrence, addRigidGroup, canLink, clampDof, emptyAssembly, identityFrame, linkedValues, poseAngles, readAssembly, removeJoints,
+	removeOccurrences, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
 } from '../frontend/src/assembly';
+import { beginComponentDrag } from '../frontend/src/assemblyDrag';
+import { animationRange, animationValue, gearRatio } from '../frontend/src/assemblyMotion';
 import { settleAssembly, solveAssembly } from '../frontend/src/assemblySolver';
+import type { GearShape } from '../frontend/src/primitives';
 
 const near = (actual: readonly number[], expected: readonly number[], tolerance = 1e-6) =>
 	assert.ok(actual.every((value, index) => Math.abs(value - expected[index]) < tolerance), `${actual} ≉ ${expected}`);
@@ -206,4 +210,115 @@ test('a part\'s origin and construction items before its marker are joint snaps'
 
 	const early = await builds.build(project, 1);
 	assert.deepEqual(partSnaps(early).map(snap => snap.label), ['Origin', 'Shelf'], 'Items after the marker are rolled back');
+});
+
+const link = (assembly: Assembly, driver: Joint, driven: Joint, ratio: number, dofs: ['rz' | 'tz', 'rz' | 'tz'] = ['rz', 'rz']): MotionLink => {
+	const entry: MotionLink = {
+		id: assembly.nextId++, index: assembly.motionLinks.length + 1,
+		driver: { joint: driver.id, dof: dofs[0] }, driven: { joint: driven.id, dof: dofs[1] }, ratio, offset: 0,
+	};
+	assembly.motionLinks.push(entry);
+	return entry;
+};
+
+test('limits hold a value, and motion links drive one motion from another without circles', () => {
+	assert.equal(clampDof({ limits: { rz: { min: -30, max: 45 } } }, 'rz', 90), 45);
+	assert.equal(clampDof({ limits: { rz: { min: -30 } } }, 'rz', -90), -30);
+	assert.equal(clampDof({}, 'tz', 1000), 1000);
+
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	const a = addOccurrence(assembly, 2), b = addOccurrence(assembly, 3), c = addOccurrence(assembly, 4);
+	const first = joint(assembly, a.id, base.id, 'revolute', { values: { rz: 30 } });
+	const second = joint(assembly, b.id, base.id, 'revolute');
+	const third = joint(assembly, c.id, base.id, 'slider');
+	const parts = new Set([1, 2, 3, 4]);
+	const gears = link(assembly, first, second, -2);
+	link(assembly, second, third, 0.5, ['rz', 'tz']);
+	const values = linkedValues(assembly.joints, assembly.motionLinks);
+	assert.equal(values.get(second.id)!.rz, -60);
+	assert.equal(values.get(third.id)!.tz, -30);
+	assert.equal(linkedValues(assembly.joints, assembly.motionLinks, new Map([[first.id, { rz: 10 }]])).get(third.id)!.tz, -10);
+	third.limits = { tz: { min: -20 } };
+	assert.equal(linkedValues(assembly.joints, assembly.motionLinks).get(third.id)!.tz, -20, 'within the driven joint\'s limits');
+	delete third.limits;
+	near(poseAngles(solveAssembly(assembly).poses.get(b.id)!), [0, 0, -60]);
+
+	assert.equal(canLink(assembly.motionLinks, { joint: third.id, dof: 'tz' }, { joint: first.id, dof: 'rz' }), false, 'a circle');
+	assert.equal(canLink(assembly.motionLinks, { joint: first.id, dof: 'rz' }, { joint: second.id, dof: 'rz' }), false, 'driven twice');
+	assert.equal(canLink(assembly.motionLinks, { joint: first.id, dof: 'rz' }, { joint: second.id, dof: 'rz' }, gears.id), true, 'itself, edited');
+	assert.equal(canLink(assembly.motionLinks, { joint: first.id, dof: 'rz' }, { joint: first.id, dof: 'rz' }), false);
+
+	const saved = readAssembly(JSON.parse(JSON.stringify({ ...assembly, joints: assembly.joints.map(entry => entry.id === first.id
+		? { ...entry, limits: { rz: { min: -90, max: 90, rest: 0 } }, expressions: { rz: 'turn * 2' } } : entry) })), parts);
+	assert.deepEqual(saved.motionLinks, assembly.motionLinks);
+	assert.deepEqual(saved.joints[0].limits, { rz: { min: -90, max: 90, rest: 0 } });
+	assert.deepEqual(saved.joints[0].expressions, { rz: 'turn * 2' });
+	assert.throws(() => readAssembly({ ...JSON.parse(JSON.stringify(assembly)), motionLinks: [...assembly.motionLinks, {
+		id: 99, index: 3, driver: { joint: third.id, dof: 'tz' }, driven: { joint: first.id, dof: 'rz' }, ratio: 1, offset: 0,
+	}] }, parts), /motion link/);
+	assert.throws(() => readAssembly({ ...JSON.parse(JSON.stringify(assembly)), motionLinks: [],
+		joints: [{ ...first, limits: { rz: { min: 5, max: 1 } } }] }, parts), /limit/);
+
+	removeJoints(assembly, [second.id]);
+	assert.equal(assembly.motionLinks.length, 0);
+	link(assembly, first, third, 1, ['rz', 'tz']);
+	removeOccurrences(assembly, [a.id]);
+	assert.equal(assembly.motionLinks.length, 0);
+});
+
+const view = { right: [1, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number], pixels: [0, 0] as [number, number] };
+const ray = (origin: [number, number, number], direction: [number, number, number]) => new Ray(new Vector3(...origin), new Vector3(...direction).normalize());
+
+test('dragging a component turns or slides its joint, within limits, or moves a free one in the screen plane', () => {
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	const arm = addOccurrence(assembly, 2);
+	const loose = addOccurrence(assembly, 3, at(50));
+	const hinge = joint(assembly, arm.id, base.id, 'revolute');
+	const frame = (origin: Joint['child']) => ({ frame: origin.frame });
+	let solution = solveAssembly(assembly);
+	const begin = (occurrence: number, grab: [number, number, number], alt = false) =>
+		beginComponentDrag({ assembly, solution, frame, occurrence, grab, alt, viewDirection: [0, 0, -1] });
+
+	assert.equal(begin(base.id, [0, 0, 0]), undefined, 'grounded');
+	let drag = begin(arm.id, [5, 0, 10])!;
+	assert.equal(drag.mode, 'rotate');
+	near([drag.update(ray([0, 5, 100], [0, 0, -1]), view).joint!.values.rz!], [90]);
+	near([drag.update(ray([-5, 0, 100], [0, 0, -1]), view).joint!.values.rz!], [180]);
+
+	hinge.type = 'cylindrical';
+	hinge.limits = { tz: { max: 4 } };
+	solution = solveAssembly(assembly);
+	drag = begin(arm.id, [3, 0, 12], true)!;
+	assert.equal(drag.mode, 'slide');
+	near([drag.update(ray([100, 0, 13], [-1, 0, 0]), view).joint!.values.tz!], [1]);
+	near([drag.update(ray([100, 0, 17], [-1, 0, 0]), view).joint!.values.tz!], [4]);
+
+	drag = begin(loose.id, [50, 0, 5])!;
+	assert.equal(drag.mode, 'free');
+	near(drag.update(ray([53, 2, 100], [0, 0, -1]), view).pose!.pose.position, [53, 2, 0]);
+
+	link(assembly, hinge, hinge, 1, ['rz', 'tz']);
+	hinge.type = 'revolute';
+	solution = solveAssembly(assembly);
+	assert.equal(begin(arm.id, [5, 0, 10])!.mode, 'rotate', 'its turn is not driven');
+});
+
+const gear = (teeth: number, gearType: GearShape['gearType'] = 'spur') => ({ type: 'gear', gearType, module: 1, teeth } as GearShape);
+
+test('gears give motion link ratios, and animation sweeps limits back and forth or round', () => {
+	assert.equal(gearRatio({ gear: gear(20), dof: 'rz' }, { gear: gear(40), dof: 'rz' }), -0.5);
+	assert.equal(gearRatio({ gear: gear(20), dof: 'rz' }, { gear: gear(60, 'internal'), dof: 'rz' }), 1 / 3);
+	near([gearRatio({ gear: gear(18), dof: 'rz' }, { gear: gear(40, 'rack'), dof: 'tx' })!], [Math.PI * 18 / 360]);
+	assert.equal(gearRatio({ gear: gear(20), dof: 'rz' }, { gear: { ...gear(40), module: 2 }, dof: 'rz' }), undefined);
+
+	assert.deepEqual(animationRange({ limits: { rz: { min: -30, max: 60 } } }, 'rz', 0), { from: -30, to: 60 });
+	assert.deepEqual(animationRange({}, 'rz', 15), { from: 15, to: 375 });
+	assert.deepEqual(animationRange({}, 'tz', 2), { from: 2, to: 22 });
+	const range = { from: 0, to: 90 };
+	assert.equal(animationValue(range, 'pingPong', 90, 0.5), 45);
+	assert.equal(animationValue(range, 'pingPong', 90, 1.5), 45);
+	assert.equal(animationValue(range, 'pingPong', 90, 2), 0);
+	assert.equal(animationValue(range, 'loop', 90, 1.5), 45);
 });

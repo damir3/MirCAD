@@ -1,15 +1,21 @@
-import { Box3, Quaternion, Vector3 } from 'three';
+import { Box3, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, identityPose, jointName, jointTypeLabels, jointUsesAxis, movePose,
-	nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix, removeOccurrences, rigidGroupName, transformFrame,
-	type Assembly, type Frame, type Joint, type JointAxis, type JointOrigin, type JointType, type Occurrence, type Pose, type Vec3,
+	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, identityPose, isRotation, jointDofs, jointName,
+	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
+	removeJoints, removeOccurrences, rigidGroupName, transformFrame,
+	type Assembly, type Dof, type DofLimit, type DofRef, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
+	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
+import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
+import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
 import { settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
 import { button, element, input } from './dom';
+import { controlExpression } from './featureParameters';
+import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
@@ -19,7 +25,8 @@ import type { Project } from './project';
 
 export interface AssemblyWorkspace {
 	documents: Pick<DocumentController,
-		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'>;
+		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'
+		| 'parameterValues'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
 	activeMarker(): TimelineMarker;
@@ -44,6 +51,7 @@ interface PartState {
 }
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
 /** The Joint and As-built Joint tools: pick a point on the moving component, then on the other, then adjust. */
 interface JointTool {
@@ -57,6 +65,50 @@ interface JointTool {
 	/** The joint as the form sets it, shown in place of the saved one. */
 	draft?: Joint;
 }
+
+/** A component dragged along its joint, or freely. */
+interface Motion {
+	drag: ComponentDrag;
+	values?: Map<number, Joint['values']>;
+	pose?: { id: number; pose: Pose };
+}
+
+/** A joint moving through its range; the document does not change until it stops with Keep position. */
+interface Animation {
+	joint: number;
+	dof: Dof;
+	range: { from: number; to: number };
+	mode: AnimateMode;
+	speed: number;
+	/** When the sweep would have begun at the range's start, in ms. */
+	origin: number;
+	value: number;
+	frame: number;
+}
+
+/** The Motion Link tool: the link as the form sets it. */
+interface LinkTool {
+	editing?: number;
+	draft: MotionLink;
+	/** Whether the ratio came from the gears' teeth. */
+	geared?: boolean;
+}
+
+interface DofSlot {
+	root: HTMLElement;
+	value: HTMLInputElement;
+	range: HTMLInputElement;
+	limited: HTMLInputElement;
+	limits: HTMLElement;
+	min: HTMLInputElement;
+	max: HTMLInputElement;
+	rested: HTMLInputElement;
+	restRow: HTMLElement;
+	rest: HTMLInputElement;
+}
+
+const dofRefKey = (ref: DofRef) => `${ref.joint}:${ref.dof}`;
+const offsetKeys = ['ox', 'oy', 'oz'] as const;
 
 const statusText: Partial<Record<JointStatus, string>> = {
 	lost: 'A picked point is gone from its part. The joint uses where it was. Pick the points again.',
@@ -95,6 +147,9 @@ export class AssemblyController {
 	private selectedGroup: number | undefined;
 	/** Components gliding into place after a joint is made. */
 	private tween: { from: Map<number, Pose>; start: number; frame: number } | undefined;
+	private motion: Motion | undefined;
+	private animation: Animation | undefined;
+	private linkTool: LinkTool | undefined;
 
 	private readonly components = element('assembly-components');
 	private readonly componentsEmpty = element('assembly-components-empty');
@@ -137,6 +192,36 @@ export class AssemblyController {
 	private readonly jointCancel = button('assembly-joint-cancel');
 	private readonly jointRepick = button('assembly-joint-repick');
 	private readonly jointDelete = button('assembly-joint-delete');
+	private readonly jointMotion = element('assembly-joint-motion');
+	private readonly dofSlots = Object.fromEntries(dofs.map(dof => [dof, {
+		root: element(`assembly-dof-${dof}`),
+		value: input(`assembly-dof-${dof}-value`),
+		range: input(`assembly-dof-${dof}-range`),
+		limited: input(`assembly-dof-${dof}-limited`),
+		limits: element(`assembly-dof-${dof}-limits`),
+		min: input(`assembly-dof-${dof}-min`),
+		max: input(`assembly-dof-${dof}-max`),
+		rested: input(`assembly-dof-${dof}-rested`),
+		restRow: element(`assembly-dof-${dof}-rest-row`),
+		rest: input(`assembly-dof-${dof}-rest`),
+	}])) as Record<Dof, DofSlot>;
+	private readonly linkButton = button('assembly-motion-link');
+	private readonly linkForm = element('assembly-link-settings') as HTMLFormElement;
+	private readonly linkTitle = element('assembly-link-title');
+	private readonly linkDriver = element('assembly-link-driver') as HTMLSelectElement;
+	private readonly linkDriven = element('assembly-link-driven') as HTMLSelectElement;
+	private readonly linkRatio = input('assembly-link-ratio');
+	private readonly linkReverse = input('assembly-link-reverse');
+	private readonly linkStatus = element('assembly-link-status');
+	private readonly linkOk = button('assembly-link-ok');
+	private readonly linkCancel = button('assembly-link-cancel');
+	private readonly linkDelete = button('assembly-link-delete');
+	private readonly motionBar = element('assembly-motion-bar');
+	private readonly animatePlay = button('assembly-animate-play');
+	private readonly animateJoint = element('assembly-animate-joint') as HTMLSelectElement;
+	private readonly animateMode = element('assembly-animate-mode') as HTMLSelectElement;
+	private readonly animateSpeed = element('assembly-animate-speed') as HTMLSelectElement;
+	private readonly animateKeep = input('assembly-animate-keep');
 
 	constructor(private readonly workspace: AssemblyWorkspace) {
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
@@ -162,12 +247,45 @@ export class AssemblyController {
 		this.jointFlip.onchange = () => this.applyJointFields();
 		for (const field of Object.values(this.jointFields)) field.addEventListener('change', () => this.applyJointFields());
 		this.jointList.addEventListener('contextmenu', event => {
-			const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-joint], [data-group]') : null;
+			const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-joint], [data-group], [data-link]') : null;
 			if (!row) return;
 			event.preventDefault();
 			if (row.dataset.joint) this.openJointMenu(Number(row.dataset.joint), event.clientX, event.clientY, row);
+			else if (row.dataset.link) this.openLinkMenu(Number(row.dataset.link), event.clientX, event.clientY, row);
 			else this.openGroupMenu(Number(row.dataset.group), event.clientX, event.clientY, row);
 		});
+		for (const dof of dofs) {
+			const slot = this.dofSlots[dof];
+			slot.value.addEventListener('change', () => this.applyDofValue(dof));
+			slot.range.addEventListener('input', () => this.applyDofRange(dof));
+			slot.limited.onchange = () => this.applyDofLimited(dof);
+			for (const field of [slot.min, slot.max, slot.rest]) field.addEventListener('change', () => this.applyDofLimits(dof));
+			slot.rested.onchange = () => this.applyDofLimits(dof);
+		}
+		this.linkButton.onclick = () => this.linkTool && this.linkTool.editing === undefined ? this.closeLinkTool() : this.startLink();
+		this.linkForm.onsubmit = event => {
+			event.preventDefault();
+			this.commitLink();
+		};
+		this.linkCancel.onclick = () => this.closeLinkTool();
+		this.linkDelete.onclick = () => {
+			const id = this.linkTool?.editing;
+			this.closeLinkTool(false);
+			if (id !== undefined) this.deleteLink(id);
+		};
+		this.linkDriver.onchange = () => this.applyLinkFields(true);
+		this.linkDriven.onchange = () => this.applyLinkFields(true);
+		this.linkRatio.addEventListener('change', () => this.applyLinkFields(false));
+		this.linkReverse.onchange = () => this.applyLinkFields(false);
+		this.animatePlay.onclick = () => this.animation ? this.stopAnimation() : this.startAnimation();
+		this.animateJoint.onchange = () => {
+			if (this.animation) {
+				this.stopAnimation(false);
+				this.startAnimation();
+			}
+		};
+		this.animateMode.onchange = () => this.retimeAnimation();
+		this.animateSpeed.onchange = () => this.retimeAnimation();
 		this.editPartButton.onclick = () => {
 			const occurrence = this.single();
 			if (occurrence) this.workspace.editPart(occurrence.part);
@@ -209,6 +327,9 @@ export class AssemblyController {
 
 	leave(): void {
 		this.finishRename(false);
+		this.stopAnimation(false, false);
+		this.closeLinkTool(false);
+		this.motion = undefined;
 		this.closeTool(false);
 		this.setMoving(false);
 		this.active = false;
@@ -277,6 +398,10 @@ export class AssemblyController {
 		if (this.isolated?.size === 0) this.isolated = undefined;
 		if (this.selectedGroup !== undefined && !this.assembly?.rigidGroups.some(group => group.id === this.selectedGroup)) this.selectedGroup = undefined;
 		if (this.tool && !this.toolValid(ids)) this.closeTool(false);
+		const joints = new Set(this.assembly?.joints.map(joint => joint.id));
+		if (this.linkTool && (![this.linkTool.draft.driver, this.linkTool.draft.driven].every(ref => joints.has(ref.joint))
+			|| (this.linkTool.editing !== undefined && !this.assembly?.motionLinks.some(link => link.id === this.linkTool!.editing)))) this.closeLinkTool(false);
+		if (this.animation && !joints.has(this.animation.joint)) this.stopAnimation(false, false);
 		const used = new Set(this.occurrences.map(entry => entry.part));
 		for (const part of [...this.partStates.keys()]) if (!used.has(part)) this.partStates.delete(part);
 		for (const part of used) {
@@ -311,6 +436,7 @@ export class AssemblyController {
 	private edit(change: (assembly: Assembly) => void): boolean {
 		return this.workspace.documents.editAssembly(assembly => {
 			change(assembly);
+			assembly.joints = assembly.joints.map(joint => this.evaluated(joint));
 			const solution = solveAssembly(assembly, { frame: origin => this.frameOf(origin, assembly) });
 			settleAssembly(assembly, solution);
 			for (const joint of assembly.joints) {
@@ -331,17 +457,47 @@ export class AssemblyController {
 		return frame ? { frame } : { frame: origin.frame, lost: Boolean(state.done) && !state.build.failure };
 	}
 
-	/** The assembly with the joint being made or changed in place of the saved one. */
+	/**
+	 * A joint with the values its expressions give with the document's parameters, kept within its
+	 * limits. Expressions that do not evaluate keep the saved values.
+	 */
+	private evaluated(joint: Joint): Joint {
+		const expressions = joint.expressions;
+		if (!expressions) return joint;
+		const parameters = this.workspace.documents.parameterValues;
+		const next: Joint = { ...joint, values: { ...joint.values }, offset: [...joint.offset] };
+		for (const [key, text] of Object.entries(expressions) as [JointExpressionKey, string][]) {
+			let value: number;
+			try {
+				value = numericValue(text, parameters);
+			} catch {
+				continue;
+			}
+			const offset = offsetKeys.indexOf(key as typeof offsetKeys[number]);
+			if (offset >= 0) next.offset[offset] = value;
+			else if (key === 'angle') next.angle = value;
+			else next.values[key as Dof] = clampDof(joint, key as Dof, value);
+		}
+		return next;
+	}
+
+	/** The assembly as it shows: joints evaluated, with the joint or motion link being made or changed in place of the saved one. */
 	private working(): Assembly | undefined {
 		const assembly = this.assembly;
+		if (!assembly) return;
 		const draft = this.tool?.draft;
-		if (!assembly || !draft) return assembly;
-		return { ...assembly, joints: [...assembly.joints.filter(joint => joint.id !== draft.id), draft] };
+		const joints = assembly.joints.filter(joint => joint.id !== draft?.id).map(joint => this.evaluated(joint));
+		if (draft) joints.push(this.evaluated(draft));
+		const link = this.linkTool?.draft;
+		const motionLinks = link ? [...assembly.motionLinks.filter(entry => entry.id !== link.id), link] : assembly.motionLinks;
+		return { ...assembly, joints, motionLinks };
 	}
 
 	private solve(): AssemblySolution | undefined {
 		const assembly = this.working();
-		this.solution = assembly && solveAssembly(assembly, { frame: origin => this.frameOf(origin), poses: this.drag?.poses });
+		const motionPose = this.motion?.pose;
+		const poses = this.drag?.poses ?? (motionPose ? new Map([[motionPose.id, motionPose.pose]]) : undefined);
+		this.solution = assembly && solveAssembly(assembly, { frame: origin => this.frameOf(origin), poses, values: this.motion?.values ?? this.animationValues(assembly) });
 		return this.solution;
 	}
 
@@ -416,7 +572,7 @@ export class AssemblyController {
 	 */
 	private saveSolved(solution: AssemblySolution): void {
 		const assembly = this.assembly;
-		if (!assembly || this.tool || this.drag || this.tween || this.pending()) return;
+		if (!assembly || this.tool || this.linkTool || this.drag || this.tween || this.motion || this.animation || this.pending()) return;
 		const poses = new Map<number, Pose>();
 		for (const occurrence of assembly.occurrences) {
 			const pose = solution.poses.get(occurrence.id);
@@ -431,8 +587,21 @@ export class AssemblyController {
 				if (!resolved.lost && JSON.stringify(resolved.frame) !== JSON.stringify(joint[side].frame)) frames.push({ joint: joint.id, side, frame: resolved.frame });
 			}
 		}
-		if (!poses.size && !frames.length) return;
+		// Joints whose expressions give new values now that the parameters changed.
+		const evaluated = new Map<number, Joint>();
+		for (const joint of assembly.joints) {
+			const next = this.evaluated(joint);
+			if (next !== joint && JSON.stringify(next) !== JSON.stringify(joint)) evaluated.set(joint.id, next);
+		}
+		if (!poses.size && !frames.length && !evaluated.size) return;
 		this.workspace.documents.refreshAssembly(target => {
+			for (const joint of target.joints) {
+				const next = evaluated.get(joint.id);
+				if (!next) continue;
+				joint.values = next.values;
+				joint.offset = next.offset;
+				joint.angle = next.angle;
+			}
 			for (const occurrence of target.occurrences) {
 				const pose = poses.get(occurrence.id);
 				if (pose) occurrence.pose = pose;
@@ -522,6 +691,164 @@ export class AssemblyController {
 		this.refresh();
 	}
 
+	// Dragging components along their joints.
+
+	/** A press on a component: whether a drag would move it, along the joint nearest it or freely. */
+	dragStart(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean {
+		const assembly = this.working();
+		const solution = this.solution;
+		if (!this.available || this.tool || this.linkTool || this.animation || this.drag || !assembly || !solution || this.pending()) return false;
+		const drag = beginComponentDrag({ assembly, solution, frame: origin => this.frameOf(origin), ...input });
+		if (!drag) return false;
+		this.motion = { drag };
+		return true;
+	}
+
+	dragMove(ray: Ray, view: DragView): void {
+		const motion = this.motion;
+		if (!motion) return;
+		const result = motion.drag.update(ray, view);
+		if (result.joint) motion.values = new Map([[result.joint.id, result.joint.values]]);
+		if (result.pose) motion.pose = result.pose;
+		this.updateView();
+		this.updateInspector();
+		const joint = result.joint && this.assembly?.joints.find(entry => entry.id === result.joint!.id);
+		if (joint) {
+			const values = result.joint!.values;
+			this.workspace.show(`${jointName(joint)}: ${motion.drag.dofs.map(dof => `${dofLabel(dof)} ${number.format(values[dof] ?? 0)}${dofUnit(dof) === '°' ? '°' : ' mm'}`).join(', ')}`);
+			this.lastStatus = '';
+		} else if (result.pose) {
+			const start = this.occurrence(result.pose.id)?.pose.position ?? [0, 0, 0];
+			this.showPose(result.pose.pose.position.map((value, index) => value - start[index]) as Vec3, [0, 0, 0]);
+		}
+	}
+
+	/** One undo step for the drag; a degree of freedom with a rest value springs back to it. */
+	dragEnd(commit: boolean): void {
+		const motion = this.motion;
+		this.motion = undefined;
+		if (!motion) return;
+		if (!commit || (!motion.values && !motion.pose)) {
+			this.refresh();
+			return;
+		}
+		const shown = new Map(this.solution?.poses ?? []);
+		let rested = false;
+		this.edit(assembly => {
+			if (motion.pose) {
+				const occurrence = assembly.occurrences.find(entry => entry.id === motion.pose!.id);
+				if (occurrence) occurrence.pose = motion.pose.pose;
+			}
+			for (const [id, values] of motion.values ?? []) {
+				const joint = assembly.joints.find(entry => entry.id === id);
+				if (!joint) continue;
+				for (const dof of motion.drag.dofs) {
+					const rest = joint.limits?.[dof]?.rest;
+					if (rest !== undefined) rested = true;
+					joint.values[dof] = rest ?? values[dof] ?? 0;
+					if (joint.expressions) delete joint.expressions[dof];
+				}
+				if (joint.expressions && !Object.keys(joint.expressions).length) delete joint.expressions;
+			}
+		});
+		if (rested) this.tween = { from: shown, start: performance.now(), frame: 0 };
+		this.refresh();
+	}
+
+	// Animate.
+
+	/** The joints' values with the animated one in its place. */
+	private animationValues(assembly: Assembly): Map<number, Joint['values']> | undefined {
+		const animation = this.animation;
+		const joint = animation && assembly.joints.find(entry => entry.id === animation.joint);
+		if (!animation || !joint) return;
+		return new Map([[joint.id, { ...joint.values, [animation.dof]: animation.value }]]);
+	}
+
+	/** The degrees of freedom Animate can move: free ones of joints that are not suppressed. */
+	private animatable(): { ref: DofRef; label: string }[] {
+		const assembly = this.assembly;
+		if (!assembly) return [];
+		return assembly.joints.flatMap(joint => {
+			const free = freeDofs(joint, assembly.motionLinks);
+			return free.map(dof => ({ ref: { joint: joint.id, dof }, label: free.length > 1 ? `${jointName(joint)} · ${dofLabel(dof)}` : jointName(joint) }));
+		});
+	}
+
+	private startAnimation(): void {
+		const [joint, dof] = this.animateJoint.value.split(':');
+		const saved = this.working()?.joints.find(entry => entry.id === Number(joint));
+		if (!this.available || !saved || !dofs.includes(dof as Dof) || this.pending()) return;
+		this.closeTool(false);
+		this.closeLinkTool(false);
+		this.setMoving(false);
+		const start = saved.values[dof as Dof] ?? 0;
+		const range = animationRange(saved, dof as Dof, start);
+		const mode = this.animateMode.value as AnimateMode;
+		const speed = animationSpeed(dof as Dof, range) * Number(this.animateSpeed.value);
+		// Begin where the joint stands when that is inside the range.
+		const along = start >= range.from && start <= range.to ? start - range.from : 0;
+		this.animation = { joint: saved.id, dof: dof as Dof, range, mode, speed, origin: performance.now() - (along / speed) * 1000, value: start, frame: 0 };
+		this.tick();
+		this.updateToolbar();
+	}
+
+	private tick(): void {
+		const animation = this.animation;
+		if (!animation) return;
+		animation.value = animationValue(animation.range, animation.mode, animation.speed, (performance.now() - animation.origin) / 1000);
+		this.updateView();
+		this.updateInspector();
+		animation.frame = requestAnimationFrame(() => this.tick());
+	}
+
+	/** New speed or repeat mode: carry on from where the joint is. */
+	private retimeAnimation(): void {
+		const animation = this.animation;
+		if (!animation) return;
+		const travelled = ((performance.now() - animation.origin) / 1000) * animation.speed;
+		animation.mode = this.animateMode.value as AnimateMode;
+		animation.speed = animationSpeed(animation.dof, animation.range) * Number(this.animateSpeed.value);
+		animation.origin = performance.now() - (travelled / animation.speed) * 1000;
+	}
+
+	/** Stop: the joint goes back where it was, or with Keep position stays, as one undo step. */
+	private stopAnimation(keep = this.animateKeep.checked, refresh = true): void {
+		const animation = this.animation;
+		if (!animation) return;
+		cancelAnimationFrame(animation.frame);
+		this.animation = undefined;
+		if (keep && this.available) {
+			this.edit(assembly => {
+				const joint = assembly.joints.find(entry => entry.id === animation.joint);
+				if (!joint) return;
+				joint.values[animation.dof] = animation.value;
+				if (joint.expressions) {
+					delete joint.expressions[animation.dof];
+					if (!Object.keys(joint.expressions).length) delete joint.expressions;
+				}
+			});
+		}
+		if (refresh) this.refresh();
+	}
+
+	private updateMotionBar(): void {
+		const options = this.animatable();
+		this.motionBar.hidden = !options.length;
+		const current = this.animation ? dofRefKey(this.animation) : this.animateJoint.value;
+		const keys = options.map(option => dofRefKey(option.ref));
+		if (this.animateJoint.options.length !== options.length || Array.from(this.animateJoint.options).some((option, index) => option.value !== keys[index] || option.textContent !== options[index].label)) {
+			this.animateJoint.replaceChildren(...options.map((option, index) => new Option(option.label, keys[index])));
+		}
+		this.animateJoint.value = keys.includes(current) ? current : keys[0] ?? '';
+		const playing = Boolean(this.animation);
+		this.animatePlay.disabled = !options.length || (!playing && !this.workspace.documents.canEdit);
+		this.animatePlay.setAttribute('aria-pressed', String(playing));
+		this.animatePlay.title = playing ? 'Stop' : 'Animate';
+		this.animatePlay.setAttribute('aria-label', playing ? 'Stop' : 'Animate');
+		this.animatePlay.innerHTML = playing ? mircadIcons.pause : mircadIcons.resume;
+	}
+
 	private viewParts(): Map<number, AssemblyPartView | undefined> {
 		return new Map([...this.partStates].map(([part, state]) => [part, state.build && { build: state.build, materials: this.partMaterials(part) }]));
 	}
@@ -580,6 +907,10 @@ export class AssemblyController {
 		this.jointButton.setAttribute('aria-pressed', String(this.tool?.kind === 'joint' && this.tool.editing === undefined));
 		this.asBuiltButton.setAttribute('aria-pressed', String(this.tool?.kind === 'asBuilt' && this.tool.editing === undefined));
 		this.rigidGroupButton.disabled = !editable || this.selected.size < 2;
+		this.linkButton.disabled = !editable || this.linkOptions().length < 2;
+		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
+		if (this.linkTool && !editable) this.closeLinkTool(false);
+		this.updateMotionBar();
 		this.moveButton.setAttribute('aria-pressed', String(this.moving));
 		if (this.moving && !editable) this.setMoving(false);
 		if (this.tool && !editable) this.closeTool(false);
@@ -662,7 +993,8 @@ export class AssemblyController {
 		const assembly = this.assembly;
 		const joints = assembly?.joints ?? [];
 		const groups = assembly?.rigidGroups ?? [];
-		this.jointsSection.hidden = !joints.length && !groups.length;
+		const links = assembly?.motionLinks ?? [];
+		this.jointsSection.hidden = !joints.length && !groups.length && !links.length;
 		const parts = this.workspace.documents.parts;
 		const name = (id: number) => {
 			const occurrence = this.occurrence(id);
@@ -689,16 +1021,29 @@ export class AssemblyController {
 				main.onclick = () => this.selectGroup(group.id);
 				return row;
 			}),
+			...links.map(link => {
+				const { row, main } = this.treeRow(linkName(link), mircadIcons.motionLink, this.linkTool?.editing === link.id, `×${number.format(link.ratio)}`);
+				row.dataset.link = String(link.id);
+				const label = (ref: DofRef) => {
+					const joint = joints.find(entry => entry.id === ref.joint);
+					return joint ? `${jointName(joint)} ${dofLabel(ref.dof)}` : 'Missing joint';
+				};
+				main.title = `${label(link.driven)} follows ${label(link.driver)}`;
+				main.onclick = () => this.editLink(link.id);
+				return row;
+			}),
 		);
 	}
 
 	private updateInspector(): void {
 		const tool = this.tool;
 		this.jointForm.hidden = !tool;
-		if (tool) {
+		this.linkForm.hidden = !this.linkTool;
+		if (tool || this.linkTool) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
-			this.updateJointForm(tool);
+			if (tool) this.updateJointForm(tool);
+			else this.updateLinkForm(this.linkTool!);
 			return;
 		}
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
@@ -978,6 +1323,8 @@ export class AssemblyController {
 	private startJoint(kind: JointTool['kind']): void {
 		if (!this.available || this.occurrences.length < 2) return;
 		this.finishRename(true);
+		this.stopAnimation(false, false);
+		this.closeLinkTool(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1028,6 +1375,8 @@ export class AssemblyController {
 		const joint = this.assembly?.joints.find(entry => entry.id === id);
 		if (!joint || !this.available) return;
 		this.finishRename(true);
+		this.stopAnimation(false, false);
+		this.closeLinkTool(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1102,9 +1451,10 @@ export class AssemblyController {
 			this.jointAxisRow.hidden = !jointUsesAxis(draft.type);
 			const values = { ox: draft.offset[0], oy: draft.offset[1], oz: draft.offset[2], angle: draft.angle };
 			for (const [key, field] of Object.entries(this.jointFields)) {
-				if (document.activeElement !== field) field.value = String(Math.round(values[key as keyof typeof values] * 1e6) / 1e6);
+				if (document.activeElement !== field) field.value = draft.expressions?.[key as JointExpressionKey] ?? String(round(values[key as keyof typeof values]));
 			}
 			this.jointFlip.checked = Boolean(draft.flip);
+			this.updateDofSlots(draft);
 		}
 		const state = draft && this.solution?.joints.get(draft.id);
 		const warning = state && statusText[state];
@@ -1117,6 +1467,16 @@ export class AssemblyController {
 		this.workspace.refreshFields();
 	}
 
+	/** Keep a field's expression with the joint, or drop it when the field holds a number. */
+	private setExpression(joint: Joint, key: JointExpressionKey, field: HTMLInputElement): void {
+		const text = controlExpression(field);
+		if (text) (joint.expressions ??= {})[key] = text;
+		else if (joint.expressions) {
+			delete joint.expressions[key];
+			if (!Object.keys(joint.expressions).length) delete joint.expressions;
+		}
+	}
+
 	private applyJointFields(): void {
 		const draft = this.tool?.draft;
 		if (!draft) return;
@@ -1125,21 +1485,128 @@ export class AssemblyController {
 		if (numbers.every(entry => Number.isFinite(entry))) {
 			draft.offset = [numbers[0], numbers[1], numbers[2]];
 			draft.angle = numbers[3];
+			for (const [key, field] of Object.entries(this.jointFields)) this.setExpression(draft, key as JointExpressionKey, field);
 		}
 		draft.type = this.jointType.value as JointType;
 		draft.axis = this.jointAxis.value as JointAxis;
 		if (this.jointFlip.checked) draft.flip = true;
 		else delete draft.flip;
+		// Values, limits and expressions of motions the new type does not have go.
+		const kept = new Set<string>([...jointDofs(draft.type, draft.axis), 'ox', 'oy', 'oz', 'angle']);
+		for (const dof of dofs) {
+			if (kept.has(dof)) continue;
+			delete draft.values[dof];
+			if (draft.limits) delete draft.limits[dof];
+			if (draft.expressions) delete draft.expressions[dof];
+		}
+		if (draft.limits && !Object.keys(draft.limits).length) delete draft.limits;
+		if (draft.expressions && !Object.keys(draft.expressions).length) delete draft.expressions;
+		this.updateJointPreview();
+	}
+
+	private updateJointPreview(): void {
 		this.updateView();
 		this.updateTree();
 		this.updateInspector();
 	}
 
+	/** Whether a motion link drives this degree of freedom. */
+	private driven(joint: number, dof: Dof): boolean {
+		return Boolean(this.working()?.motionLinks.some(link => link.driven.joint === joint && link.driven.dof === dof));
+	}
+
+	private updateDofSlots(draft: Joint): void {
+		const shown = this.evaluated(draft);
+		const motions = jointDofs(draft.type, draft.axis);
+		this.jointMotion.hidden = !motions.length;
+		for (const dof of dofs) {
+			const slot = this.dofSlots[dof];
+			slot.root.hidden = !motions.includes(dof);
+			if (slot.root.hidden) continue;
+			const value = this.solution?.values.get(draft.id)?.[dof] ?? shown.values[dof] ?? 0;
+			const limit = draft.limits?.[dof];
+			const driven = this.driven(draft.id, dof);
+			if (document.activeElement !== slot.value) slot.value.value = draft.expressions?.[dof] ?? String(round(value));
+			slot.value.disabled = driven;
+			slot.value.title = driven ? 'A motion link drives this.' : '';
+			const span = isRotation(dof) ? 180 : 50;
+			const min = limit?.min ?? Math.min(-span, Math.floor(value));
+			const max = limit?.max ?? Math.max(span, Math.ceil(value));
+			slot.range.min = String(min);
+			slot.range.max = String(max);
+			slot.range.value = String(value);
+			slot.range.disabled = driven;
+			const limited = limit?.min !== undefined || limit?.max !== undefined;
+			slot.limited.checked = limited;
+			slot.limits.hidden = !limited;
+			if (document.activeElement !== slot.min) slot.min.value = String(round(limit?.min ?? min));
+			if (document.activeElement !== slot.max) slot.max.value = String(round(limit?.max ?? max));
+			slot.rested.checked = limit?.rest !== undefined;
+			slot.restRow.hidden = limit?.rest === undefined;
+			if (document.activeElement !== slot.rest) slot.rest.value = String(round(limit?.rest ?? value));
+		}
+	}
+
+	private applyDofValue(dof: Dof): void {
+		const draft = this.tool?.draft;
+		if (!draft) return;
+		const value = this.workspace.number(this.dofSlots[dof].value);
+		if (!Number.isFinite(value)) return;
+		draft.values[dof] = clampDof(draft, dof, value);
+		this.setExpression(draft, dof, this.dofSlots[dof].value);
+		this.updateJointPreview();
+	}
+
+	private applyDofRange(dof: Dof): void {
+		const draft = this.tool?.draft;
+		if (!draft) return;
+		const slot = this.dofSlots[dof];
+		draft.values[dof] = clampDof(draft, dof, Number(slot.range.value));
+		slot.value.value = String(round(draft.values[dof]!));
+		if (draft.expressions) {
+			delete draft.expressions[dof];
+			if (!Object.keys(draft.expressions).length) delete draft.expressions;
+		}
+		this.updateJointPreview();
+	}
+
+	private applyDofLimited(dof: Dof): void {
+		const draft = this.tool?.draft;
+		if (!draft) return;
+		if (this.dofSlots[dof].limited.checked) {
+			const value = draft.values[dof] ?? 0;
+			const span = isRotation(dof) ? 90 : 10;
+			(draft.limits ??= {})[dof] = { min: Math.min(0, Math.floor(value)), max: Math.max(span, Math.ceil(value)) };
+		} else if (draft.limits) {
+			delete draft.limits[dof];
+			if (!Object.keys(draft.limits).length) delete draft.limits;
+		}
+		this.updateJointPreview();
+	}
+
+	private applyDofLimits(dof: Dof): void {
+		const draft = this.tool?.draft;
+		if (!draft) return;
+		const slot = this.dofSlots[dof];
+		const [min, max] = [slot.min, slot.max].map(field => this.workspace.number(field));
+		if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) {
+			this.workspace.show('The minimum must not be above the maximum.', true);
+			this.lastStatus = '';
+			return;
+		}
+		const limit: DofLimit = { min, max };
+		if (slot.rested.checked) {
+			const rest = this.workspace.number(slot.rest);
+			limit.rest = Math.min(max, Math.max(min, Number.isFinite(rest) ? rest : draft.values[dof] ?? 0));
+		}
+		(draft.limits ??= {})[dof] = limit;
+		draft.values[dof] = clampDof(draft, dof, draft.values[dof] ?? 0);
+		this.updateJointPreview();
+	}
+
 	private deleteJoint(id: number): void {
 		if (!this.available) return;
-		this.edit(assembly => {
-			assembly.joints = assembly.joints.filter(joint => joint.id !== id);
-		});
+		this.edit(assembly => removeJoints(assembly, [id]));
 	}
 
 	private setSuppressed(id: number, suppressed: boolean): void {
@@ -1179,6 +1646,181 @@ export class AssemblyController {
 		});
 	}
 
+	// Motion links.
+
+	/** Every degree of freedom a link can use: those of joints that are not suppressed. */
+	private linkOptions(): { ref: DofRef; label: string }[] {
+		return (this.assembly?.joints ?? []).flatMap(joint => {
+			if (joint.suppressed) return [];
+			const motions = jointDofs(joint.type, joint.axis);
+			return motions.map(dof => ({ ref: { joint: joint.id, dof }, label: `${jointName(joint)} · ${dofLabel(dof)}` }));
+		});
+	}
+
+	/** The gear the joint's moving component is made of, if any. */
+	private jointGear(id: number) {
+		const joint = this.assembly?.joints.find(entry => entry.id === id);
+		const part = joint && this.occurrence(joint.child.occurrence)?.part;
+		if (part === undefined) return;
+		const { documents } = this.workspace;
+		const project = part === documents.activePartId ? documents.project : documents.parts.find(entry => entry.id === part)?.project;
+		return project && partGear(project);
+	}
+
+	private startLink(): void {
+		const options = this.linkOptions();
+		if (!this.available || options.length < 2) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.stopAnimation(false, false);
+		this.setMoving(false);
+		const assembly = this.assembly!;
+		const taken = new Set(assembly.motionLinks.map(link => dofRefKey(link.driven)));
+		const driver = options[0].ref;
+		const driven = options.find(option => option.ref.joint !== driver.joint && !taken.has(dofRefKey(option.ref)))?.ref
+			?? options.find(option => dofRefKey(option.ref) !== dofRefKey(driver))!.ref;
+		const index = Math.max(0, ...assembly.motionLinks.map(link => link.index)) + 1;
+		this.linkTool = { draft: { id: assembly.nextId, index, driver, driven, ratio: 1, offset: 0 } };
+		this.suggestRatio();
+		this.keepPlace();
+		this.lastStatus = '';
+		this.refresh();
+	}
+
+	private editLink(id: number): void {
+		const link = this.assembly?.motionLinks.find(entry => entry.id === id);
+		if (!link || !this.available) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.stopAnimation(false, false);
+		this.setMoving(false);
+		this.linkTool = { editing: id, draft: structuredClone(link) };
+		this.lastStatus = '';
+		this.refresh();
+	}
+
+	private closeLinkTool(refresh = true): void {
+		if (!this.linkTool) return;
+		this.linkTool = undefined;
+		this.lastStatus = '';
+		if (refresh) this.refresh();
+		else this.scheduleRefresh();
+	}
+
+	/** Set the ratio from the gears' teeth when both joints move gears that mesh. */
+	private suggestRatio(): void {
+		const tool = this.linkTool;
+		if (!tool) return;
+		const { driver, driven } = tool.draft;
+		const a = this.jointGear(driver.joint), b = this.jointGear(driven.joint);
+		const ratio = a && b ? gearRatio({ gear: a, dof: driver.dof }, { gear: b, dof: driven.dof }) : undefined;
+		tool.geared = ratio !== undefined;
+		if (ratio !== undefined) tool.draft.ratio = ratio;
+	}
+
+	/** Choose the offset so that nothing moves when the link is made: it starts from where both motions stand. */
+	private keepPlace(): void {
+		const draft = this.linkTool?.draft;
+		const assembly = this.assembly;
+		if (!draft || !assembly) return;
+		const others = { ...assembly, motionLinks: assembly.motionLinks.filter(link => link.id !== draft.id) };
+		const values = solveAssembly({ ...others, joints: others.joints.map(joint => this.evaluated(joint)) }, { frame: origin => this.frameOf(origin) }).values;
+		const value = (ref: DofRef) => values.get(ref.joint)?.[ref.dof] ?? 0;
+		draft.offset = value(draft.driven) - draft.ratio * value(draft.driver);
+	}
+
+	private applyLinkFields(picked: boolean): void {
+		const tool = this.linkTool;
+		if (!tool) return;
+		const parse = (value: string): DofRef => {
+			const [joint, dof] = value.split(':');
+			return { joint: Number(joint), dof: dof as Dof };
+		};
+		tool.draft.driver = parse(this.linkDriver.value);
+		tool.draft.driven = parse(this.linkDriven.value);
+		if (picked) this.suggestRatio();
+		else {
+			const ratio = this.workspace.number(this.linkRatio);
+			if (Number.isFinite(ratio) && ratio !== 0) tool.draft.ratio = Math.abs(ratio) * (this.linkReverse.checked ? -1 : 1);
+			tool.geared = false;
+		}
+		this.keepPlace();
+		this.updateView();
+		this.updateInspector();
+	}
+
+	private linkProblem(tool: LinkTool): string | undefined {
+		const links = this.assembly?.motionLinks ?? [];
+		const { driver, driven } = tool.draft;
+		if (dofRefKey(driver) === dofRefKey(driven)) return 'Choose two different motions.';
+		if (!canLink(links, driver, driven, tool.editing)) {
+			return links.some(link => link.id !== tool.editing && dofRefKey(link.driven) === dofRefKey(driven))
+				? 'Another motion link already drives this motion.'
+				: 'The links would drive each other in a circle.';
+		}
+	}
+
+	private updateLinkForm(tool: LinkTool): void {
+		const options = this.linkOptions();
+		const keys = options.map(option => dofRefKey(option.ref));
+		for (const select of [this.linkDriver, this.linkDriven]) {
+			select.replaceChildren(...options.map((option, index) => new Option(option.label, keys[index])));
+		}
+		this.linkDriver.value = dofRefKey(tool.draft.driver);
+		this.linkDriven.value = dofRefKey(tool.draft.driven);
+		this.linkTitle.textContent = tool.editing !== undefined ? `Edit ${linkName(tool.draft)}` : 'Motion Link';
+		if (document.activeElement !== this.linkRatio) this.linkRatio.value = String(round(Math.abs(tool.draft.ratio)));
+		this.linkReverse.checked = tool.draft.ratio < 0;
+		const problem = this.linkProblem(tool);
+		const unit = (dof: Dof) => isRotation(dof) ? '°' : ' mm';
+		this.linkStatus.textContent = problem ?? `${tool.geared ? 'From the gears\' teeth: ' : ''}${number.format(tool.draft.ratio)}${unit(tool.draft.driven.dof)} for each ${isRotation(tool.draft.driver.dof) ? 'degree' : 'millimetre'}.`;
+		this.linkStatus.toggleAttribute('data-error', Boolean(problem));
+		this.linkOk.disabled = Boolean(problem) || !this.workspace.documents.canEdit;
+		this.linkDelete.hidden = tool.editing === undefined;
+		this.workspace.refreshFields();
+	}
+
+	private commitLink(): void {
+		const tool = this.linkTool;
+		if (!tool || !this.available || this.linkProblem(tool)) return;
+		const draft = tool.draft;
+		this.linkTool = undefined;
+		this.edit(assembly => {
+			const index = assembly.motionLinks.findIndex(link => link.id === draft.id);
+			if (index >= 0) {
+				assembly.motionLinks[index] = draft;
+				return;
+			}
+			draft.id = assembly.nextId++;
+			assembly.motionLinks.push(draft);
+		});
+		this.lastStatus = '';
+		this.refresh();
+		if (tool.editing === undefined) this.workspace.show(`${linkName(draft)}: drag or animate the first motion to move the second.`);
+	}
+
+	private deleteLink(id: number): void {
+		if (!this.available) return;
+		this.edit(assembly => {
+			assembly.motionLinks = assembly.motionLinks.filter(link => link.id !== id);
+		});
+	}
+
+	private openLinkMenu(id: number, x: number, y: number, row: HTMLElement): void {
+		const editable = this.available;
+		this.workspace.menu.open({
+			x, y, label: 'Motion Link', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
+			items: [
+				{ kind: 'action', id: 'edit-link', label: 'Edit Motion Link', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.editLink(id) },
+				{ kind: 'separator' },
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => {
+					if (this.linkTool?.editing === id) this.closeLinkTool(false);
+					this.deleteLink(id);
+				} },
+			],
+		});
+	}
+
 	private openJointMenu(id: number, x: number, y: number, row: HTMLElement): void {
 		const joint = this.assembly?.joints.find(entry => entry.id === id);
 		if (!joint) return;
@@ -1213,6 +1855,8 @@ export class AssemblyController {
 		if (event.ctrlKey || event.metaKey) {
 			if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
 				event.preventDefault();
+				this.stopAnimation(false, false);
+				this.closeLinkTool(false);
 				this.closeTool(false);
 				this.workspace.restoreHistory(event.shiftKey || event.code === 'KeyY' ? 'redo' : 'undo');
 			}
@@ -1222,18 +1866,26 @@ export class AssemblyController {
 		const ids = [...this.selected];
 		switch (event.key) {
 			case 'Escape':
-				if (this.tool) this.closeTool();
+				if (this.animation) this.stopAnimation(false);
+				else if (this.linkTool) this.closeLinkTool();
+				else if (this.tool) this.closeTool();
 				else if (this.moving) this.setMoving(false);
 				else this.select(undefined, 'replace');
 				break;
 			case 'Enter':
-				if (!this.tool?.draft) return;
-				this.commitJoint();
+				if (this.linkTool) this.commitLink();
+				else if (this.tool?.draft) this.commitJoint();
+				else return;
 				break;
 			case 'Delete':
 			case 'Backspace': {
 				const editing = this.tool?.editing;
-				if (editing !== undefined) {
+				const link = this.linkTool?.editing;
+				if (link !== undefined) {
+					this.closeLinkTool(false);
+					this.deleteLink(link);
+				} else if (this.linkTool) return;
+				else if (editing !== undefined) {
 					this.closeTool(false);
 					this.deleteJoint(editing);
 				} else if (this.tool) return;

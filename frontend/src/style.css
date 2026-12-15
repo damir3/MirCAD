@@ -2640,3 +2640,50 @@
   text-decoration: line-through;
   opacity: 0.6;
 }
+
+.assembly-motion-bar[hidden] {
+  display: none !important;
+}
+
+.assembly-motion-bar .mircad-field {
+  width: auto;
+  min-width: 0;
+  height: 26px;
+  font-size: 12px;
+}
+
+#assembly-animate-joint {
+  flex: 0 1 220px;
+}
+
+.assembly-animate-keep {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.assembly-subtitle {
+  margin: 12px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary, inherit);
+}
+
+.assembly-dof {
+  padding: 4px 0 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.assembly-dof-range {
+  display: block;
+  width: 100%;
+  margin: 2px 0 4px;
+}
+
+#assembly-link-status[data-error] {
+  color: var(--cad-red);
+}
