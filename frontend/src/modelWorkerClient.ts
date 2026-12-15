@@ -1,7 +1,22 @@
-import type { DisplayBody, FaceKey, FaceProjection, ImportedStepBody, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult } from './modelProtocol';
+import type {
+	DisplayBody, FaceKey, FaceProjection, ImportedStepBody, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
+} from './modelProtocol';
 import type { MeasurePick, MeasureReport } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' }>;
+
+export interface PartBodies {
+	bodies: DisplayBody[];
+	/** Each body's native record, for checks that need its exact shape; null where it could not be read. */
+	records: (Uint8Array | null)[];
+	failure?: string;
+}
+
+interface InterferenceQuery {
+	resolve(value: InterferenceResult[]): void;
+	reject(error: Error): void;
+	progress?(done: number): void;
+}
 export type ModelWorkerEvent = Exclude<ModelResult, QueryResult>;
 
 export class ModelWorkerClient {
@@ -10,7 +25,8 @@ export class ModelWorkerClient {
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 	private readonly measurements = new Map<number, { resolve(value: MeasureReport): void; reject(error: Error): void }>();
 	private readonly bodyRecordQueries = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
-	private readonly partBuilds = new Map<number, { resolve(value: { bodies: DisplayBody[]; failure?: string }): void; reject(error: Error): void }>();
+	private readonly partBuilds = new Map<number, { resolve(value: PartBodies): void; reject(error: Error): void }>();
+	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStepBody[]): void; reject(error: Error): void }>();
 	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
@@ -47,7 +63,18 @@ export class ModelWorkerClient {
 				case 'build-part-error': {
 					const pending = this.partBuilds.get(data.request);
 					this.partBuilds.delete(data.request);
-					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, failure: data.failure });
+					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, records: data.records, failure: data.failure });
+					else pending?.reject(new Error(data.message));
+					break;
+				}
+				case 'interference-progress':
+					this.interferenceQueries.get(data.request)?.progress?.(data.done);
+					break;
+				case 'interference':
+				case 'interference-error': {
+					const pending = this.interferenceQueries.get(data.request);
+					this.interferenceQueries.delete(data.request);
+					if (data.type === 'interference') pending?.resolve(data.results);
 					else pending?.reject(new Error(data.message));
 					break;
 				}
@@ -101,6 +128,8 @@ export class ModelWorkerClient {
 			this.bodyRecordQueries.clear();
 			for (const pending of this.partBuilds.values()) pending.reject(error);
 			this.partBuilds.clear();
+			for (const pending of this.interferenceQueries.values()) pending.reject(error);
+			this.interferenceQueries.clear();
 			for (const pending of this.imports.values()) pending.reject(error);
 			this.imports.clear();
 			for (const pending of this.encodings.values()) pending.reject(error);
@@ -109,7 +138,7 @@ export class ModelWorkerClient {
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' | 'body-records' | 'build-part' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -139,11 +168,44 @@ export class ModelWorkerClient {
 	}
 
 	/** Build a part from its steps, apart from the active part's model. */
-	buildPart(steps: ModelStep[]): Promise<{ bodies: DisplayBody[]; failure?: string }> {
+	buildPart(steps: ModelStep[]): Promise<PartBodies> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
 			this.partBuilds.set(request, { resolve, reject });
 			this.worker.postMessage({ type: 'build-part', request, steps } satisfies ModelRequest);
+		});
+	}
+
+	/**
+	 * Where pairs of placed bodies overlap. `signal` cancels the check between pairs; `progress`
+	 * hears how many pairs are done.
+	 */
+	interference(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void } = {}): Promise<InterferenceResult[]> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			const { signal, progress } = options;
+			if (signal?.aborted) {
+				reject(new DOMException('Cancelled', 'AbortError'));
+				return;
+			}
+			const abort = () => {
+				if (!this.interferenceQueries.delete(request)) return;
+				this.worker.postMessage({ type: 'cancel-interference', request } satisfies ModelRequest);
+				reject(new DOMException('Cancelled', 'AbortError'));
+			};
+			signal?.addEventListener('abort', abort, { once: true });
+			this.interferenceQueries.set(request, {
+				resolve: value => {
+					signal?.removeEventListener('abort', abort);
+					resolve(value);
+				},
+				reject: error => {
+					signal?.removeEventListener('abort', abort);
+					reject(error);
+				},
+				progress,
+			});
+			this.worker.postMessage({ type: 'interference', request, records, pairs } satisfies ModelRequest);
 		});
 	}
 

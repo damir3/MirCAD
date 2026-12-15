@@ -4,6 +4,7 @@ mod draft;
 mod fillet;
 mod gear;
 mod hole;
+mod interference;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod measure;
 mod mirror;
@@ -36,6 +37,7 @@ pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use hole::{HolePosition, HoleReference, HoleSeat, HoleSite, HoleStep};
+pub use interference::{Contact, Pose as InterferencePose, interference};
 pub use mirror::{MirrorOperation, MirrorPlane, MirrorStep};
 pub use model::Solid;
 pub use move_copy::{MoveObject, MoveStep};
@@ -907,6 +909,89 @@ mod browser {
             fillet_chain: Vec::new(),
             pull_meta: Vec::new(),
         })
+    }
+
+    /// Bodies placed in an assembly, read once from their native records, checked pair by pair.
+    #[wasm_bindgen]
+    pub struct InterferenceBodies {
+        bodies: Vec<solidcore_ops::Body>,
+    }
+
+    #[wasm_bindgen]
+    pub struct Overlap {
+        volume: f64,
+        mesh: Option<DisplayMesh>,
+    }
+
+    #[wasm_bindgen]
+    impl Overlap {
+        /// In mm³; 0 for bodies that only touch.
+        pub fn volume(&self) -> f64 {
+            self.volume
+        }
+
+        /// The shared solid in assembly coordinates, when it could be meshed.
+        pub fn take_mesh(&mut self) -> Option<DisplayMesh> {
+            self.mesh.take()
+        }
+    }
+
+    impl Default for InterferenceBodies {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    #[wasm_bindgen]
+    impl InterferenceBodies {
+        #[wasm_bindgen(constructor)]
+        pub fn new() -> Self {
+            model::enable_kernel_fixes();
+            Self { bodies: Vec::new() }
+        }
+
+        /// Read a body's native record; its index for `overlap`.
+        pub fn add(&mut self, record: Vec<u8>) -> Result<u32, JsError> {
+            let saved = solidcore_record::native::decode(&record)
+                .map_err(model::at("Read body"))
+                .map_err(js_error)?;
+            let (body, _) = solidcore_ops::Body::from_record(&saved.solid, true)
+                .map_err(model::at("Build body"))
+                .map_err(js_error)?;
+            self.bodies.push(body);
+            Ok((self.bodies.len() - 1) as u32)
+        }
+
+        /// How bodies `a` and `b` meet, each placed by 16 numbers of a column-major matrix: none
+        /// when apart, a volume of 0 when they touch.
+        pub fn overlap(
+            &self,
+            a: u32,
+            pose_a: Vec<f64>,
+            b: u32,
+            pose_b: Vec<f64>,
+        ) -> Result<Option<Overlap>, JsError> {
+            let body = |index: u32| {
+                self.bodies
+                    .get(index as usize)
+                    .ok_or_else(|| JsError::new("Unknown body"))
+            };
+            let pose_a = crate::interference::pose(&pose_a).map_err(js_error)?;
+            let pose_b = crate::interference::pose(&pose_b).map_err(js_error)?;
+            let found =
+                crate::interference(body(a)?, &pose_a, body(b)?, &pose_b).map_err(js_error)?;
+            Ok(match found {
+                crate::interference::Contact::Apart => None,
+                crate::interference::Contact::Touching => Some(Overlap {
+                    volume: 0.0,
+                    mesh: None,
+                }),
+                crate::interference::Contact::Overlap(shared, volume) => Some(Overlap {
+                    volume,
+                    mesh: model::mesh_body(&shared).ok().map(DisplayMesh),
+                }),
+            })
+        }
     }
 
     #[wasm_bindgen]

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <rect x="3" y="3" width="12" height="12" rx="1.5" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.3"/>
+  <rect x="9" y="9" width="12" height="12" rx="1.5" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.3"/>
+  <rect x="9" y="9" width="6" height="6" fill="#e53935" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.3"/>
+</svg>

@@ -4,11 +4,12 @@ import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import { export3mf, exportStl } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { encode_import_record, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { encode_import_record, import_step_native, InterferenceBodies, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
+import type { InterferenceResult } from './modelProtocol';
 import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -17,6 +18,8 @@ let generation = 0;
 type BuiltTimeline = { part: Model; steps: EncodedModelStep[] };
 let current: (BuiltTimeline & { revision: number; bodies: BodySummary[] }) | undefined;
 let projectionBase: BuiltTimeline | undefined;
+/** Interference checks asked to stop; each check looks between pairs. */
+const cancelledChecks = new Set<number>();
 
 async function init(): ReturnType<typeof initKernel> {
 	const response = await fetch(kernelUrl);
@@ -212,12 +215,79 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				const bodies = part.has_part()
 					? (JSON.parse(part.bodies(undefined)) as BodySummary[]).map((body): DisplayBody => ({ ...body, mesh: readMesh(part, body.id, transfer) }))
 					: [];
-				send({ type: 'part-built', request, bodies, ...(failure ? { failure } : {}) }, transfer);
+				const records = bodies.map(body => {
+					try {
+						const record = part.body_record(BigInt(body.id));
+						transfer.push(record.buffer);
+						return record;
+					} catch {
+						return null;
+					}
+				});
+				send({ type: 'part-built', request, bodies, records, ...(failure ? { failure } : {}) }, transfer);
 			} finally {
 				part.free();
 			}
 		} catch (error) {
 			send({ type: 'build-part-error', request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'cancel-interference') {
+		cancelledChecks.add(data.request);
+		return;
+	}
+	if (data.type === 'interference') {
+		const { request } = data;
+		let checker: InterferenceBodies | undefined;
+		try {
+			await (initialization ??= init());
+			checker = new InterferenceBodies();
+			const bodies = new Map<number, number>();
+			const failures = new Map<number, string>();
+			const body = (index: number): number => {
+				const known = bodies.get(index);
+				if (known !== undefined) return known;
+				const failure = failures.get(index);
+				if (failure !== undefined) throw new Error(failure);
+				try {
+					const added = checker!.add(data.records[index]);
+					bodies.set(index, added);
+					return added;
+				} catch (error) {
+					failures.set(index, error instanceof Error ? error.message : String(error));
+					throw error;
+				}
+			};
+			const results: InterferenceResult[] = [];
+			const transfer: Transferable[] = [];
+			for (const [index, pair] of data.pairs.entries()) {
+				// Let a cancel message in between pairs.
+				await new Promise(resolve => setTimeout(resolve, 0));
+				if (cancelledChecks.delete(request)) return;
+				try {
+					const overlap = checker.overlap(body(pair.a), new Float64Array(pair.poseA), body(pair.b), new Float64Array(pair.poseB));
+					if (!overlap) results.push(null);
+					else {
+						try {
+							const volume = overlap.volume();
+							const mesh = overlap.take_mesh();
+							results.push({ volume, ...(mesh ? { mesh: readDisplayMesh(mesh, transfer) } : {}) });
+						} finally {
+							overlap.free();
+						}
+					}
+				} catch (error) {
+					results.push({ failure: error instanceof Error ? error.message : String(error) });
+				}
+				send({ type: 'interference-progress', request, done: index + 1 });
+			}
+			send({ type: 'interference', request, results }, transfer);
+		} catch (error) {
+			send({ type: 'interference-error', request, message: error instanceof Error ? error.message : String(error) });
+		} finally {
+			checker?.free();
+			cancelledChecks.delete(request);
 		}
 		return;
 	}

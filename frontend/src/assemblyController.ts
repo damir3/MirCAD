@@ -7,6 +7,9 @@ import {
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
+import {
+	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
+} from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
 import { settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
@@ -17,6 +20,7 @@ import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
+import type { InterferencePair, InterferenceResult } from './modelProtocol';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
 import type { PartRecord } from './mircadDocument';
@@ -40,6 +44,8 @@ export interface AssemblyWorkspace {
 	number(field: HTMLInputElement): number;
 	/** Show number fields' new values. */
 	refreshFields(): void;
+	/** Where pairs of placed bodies share material, checked by the modeling kernel. */
+	checkInterference(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void }): Promise<InterferenceResult[]>;
 	show(message: string, error?: boolean): void;
 }
 
@@ -92,6 +98,17 @@ interface LinkTool {
 	draft: MotionLink;
 	/** Whether the ratio came from the gears' teeth. */
 	geared?: boolean;
+}
+
+/** The Interference panel: the last check, and one that runs. */
+interface InterferenceState {
+	running?: AbortController;
+	progress?: { done: number; total: number };
+	/** What the check saw, for filtering again when Include touching changes. */
+	checked?: { bodies: PlacedBody[]; pairs: [number, number][]; results: InterferenceResult[]; key: string; skipped: number };
+	found?: Interference[];
+	focused?: number;
+	error?: string;
 }
 
 interface DofSlot {
@@ -150,6 +167,7 @@ export class AssemblyController {
 	private motion: Motion | undefined;
 	private animation: Animation | undefined;
 	private linkTool: LinkTool | undefined;
+	private interference: InterferenceState | undefined;
 
 	private readonly components = element('assembly-components');
 	private readonly componentsEmpty = element('assembly-components-empty');
@@ -222,6 +240,14 @@ export class AssemblyController {
 	private readonly animateMode = element('assembly-animate-mode') as HTMLSelectElement;
 	private readonly animateSpeed = element('assembly-animate-speed') as HTMLSelectElement;
 	private readonly animateKeep = input('assembly-animate-keep');
+	private readonly interferenceButton = button('assembly-interference');
+	private readonly interferencePanel = element('assembly-interference-panel') as HTMLFormElement;
+	private readonly interferenceScope = element('assembly-interference-scope') as HTMLSelectElement;
+	private readonly interferenceTouching = input('assembly-interference-touching');
+	private readonly interferenceStatus = element('assembly-interference-status');
+	private readonly interferenceResults = element('assembly-interference-results');
+	private readonly interferenceRun = button('assembly-interference-run');
+	private readonly interferenceClose = button('assembly-interference-close');
 
 	constructor(private readonly workspace: AssemblyWorkspace) {
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
@@ -285,6 +311,15 @@ export class AssemblyController {
 			}
 		};
 		this.animateMode.onchange = () => this.retimeAnimation();
+		this.interferenceButton.onclick = () => this.interference ? this.closeInterference() : this.openInterference();
+		this.interferencePanel.onsubmit = event => {
+			event.preventDefault();
+			if (this.interference?.running) this.interference.running.abort();
+			else void this.checkInterference();
+		};
+		this.interferenceClose.onclick = () => this.closeInterference();
+		this.interferenceTouching.onchange = () => this.filterInterference();
+		this.interferenceScope.onchange = () => this.updateInterference();
 		this.animateSpeed.onchange = () => this.retimeAnimation();
 		this.editPartButton.onclick = () => {
 			const occurrence = this.single();
@@ -329,6 +364,7 @@ export class AssemblyController {
 		this.finishRename(false);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
+		this.closeInterference(false);
 		this.motion = undefined;
 		this.closeTool(false);
 		this.setMoving(false);
@@ -426,6 +462,7 @@ export class AssemblyController {
 		this.updateInspector();
 		this.updateToolbar();
 		this.updateStatus();
+		if (this.interference) this.showOverlaps();
 	}
 
 	private get assembly(): Assembly | undefined {
@@ -910,6 +947,8 @@ export class AssemblyController {
 		this.linkButton.disabled = !editable || this.linkOptions().length < 2;
 		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
 		if (this.linkTool && !editable) this.closeLinkTool(false);
+		this.interferenceButton.disabled = this.occurrences.length < 2;
+		this.interferenceButton.setAttribute('aria-pressed', String(Boolean(this.interference)));
 		this.updateMotionBar();
 		this.moveButton.setAttribute('aria-pressed', String(this.moving));
 		if (this.moving && !editable) this.setMoving(false);
@@ -1039,11 +1078,13 @@ export class AssemblyController {
 		const tool = this.tool;
 		this.jointForm.hidden = !tool;
 		this.linkForm.hidden = !this.linkTool;
-		if (tool || this.linkTool) {
+		this.interferencePanel.hidden = Boolean(tool || this.linkTool) || !this.interference;
+		if (tool || this.linkTool || this.interference) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
 			if (tool) this.updateJointForm(tool);
-			else this.updateLinkForm(this.linkTool!);
+			else if (this.linkTool) this.updateLinkForm(this.linkTool);
+			else this.updateInterference();
 			return;
 		}
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
@@ -1325,6 +1366,7 @@ export class AssemblyController {
 		this.finishRename(true);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
+		this.closeInterference(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1377,6 +1419,7 @@ export class AssemblyController {
 		this.finishRename(true);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
+		this.closeInterference(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1646,6 +1689,189 @@ export class AssemblyController {
 		});
 	}
 
+	// Interference.
+
+	private openInterference(): void {
+		if (!this.active || this.occurrences.length < 2) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.closeLinkTool(false);
+		this.stopAnimation(false, false);
+		this.setMoving(false);
+		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
+		this.interference = {};
+		this.refresh();
+	}
+
+	private closeInterference(refresh = true): void {
+		const state = this.interference;
+		if (!state) return;
+		state.running?.abort();
+		this.interference = undefined;
+		this.workspace.view()?.setOverlaps([]);
+		this.lastStatus = '';
+		if (refresh) this.refresh();
+	}
+
+	/** The components a check covers: the shown ones, or the selected ones among them. */
+	private interferenceScopeIds(): number[] {
+		const shown = this.occurrences.filter(entry => !entry.hidden && (!this.isolated || this.isolated.has(entry.id)));
+		const ids = shown.map(entry => entry.id);
+		return this.interferenceScope.value === 'selected' ? ids.filter(id => this.selected.has(id)) : ids;
+	}
+
+	/** What the results depend on now: the parts as built and where the components stand. */
+	private currentInterferenceKey(ids: readonly number[]): string {
+		const occurrences = ids.flatMap(id => this.occurrence(id) ?? []);
+		const keys = new Map([...this.partStates].map(([part, state]) => [part, state.key]));
+		const poses = new Map(occurrences.map(entry => [entry.id, this.shownPose(entry.id) ?? entry.pose]));
+		return interferenceKey(occurrences, poses, keys);
+	}
+
+	private async checkInterference(): Promise<void> {
+		const state = this.interference;
+		if (!state || state.running || !this.active) return;
+		if (this.pending()) {
+			state.error = 'Wait for the parts to build.';
+			this.updateInterference();
+			return;
+		}
+		const ids = this.interferenceScopeIds();
+		if (ids.length < 2) {
+			state.error = this.interferenceScope.value === 'selected' ? 'Select two or more components to check.' : 'Show two or more components to check.';
+			this.updateInterference();
+			return;
+		}
+		const bodies: PlacedBody[] = [];
+		let skipped = 0;
+		for (const id of ids) {
+			const occurrence = this.occurrence(id)!;
+			const build = this.partStates.get(occurrence.part)?.build;
+			const pose = this.shownPose(id) ?? occurrence.pose;
+			for (const body of build?.bodies ?? []) {
+				const record = build?.records?.get(body.id);
+				if (!record || !body.mesh) {
+					skipped++;
+					continue;
+				}
+				bodies.push({ occurrence: id, body: body.id, record, positions: body.mesh.positions, pose });
+			}
+		}
+		const key = this.currentInterferenceKey(ids);
+		const pairs = candidatePairs(bodies);
+		const controller = new AbortController();
+		Object.assign(state, { running: controller, progress: { done: 0, total: pairs.length }, error: undefined, focused: undefined });
+		this.updateInterference();
+		try {
+			const request = interferenceRequest(bodies, pairs);
+			const results = pairs.length ? await this.workspace.checkInterference(request.records, request.pairs, {
+				signal: controller.signal,
+				progress: done => {
+					if (this.interference !== state) return;
+					state.progress = { done, total: pairs.length };
+					this.updateInterference();
+				},
+			}) : [];
+			if (this.interference !== state) return;
+			state.checked = { bodies, pairs, results, key, skipped };
+			this.filterInterference();
+		} catch (error) {
+			if (this.interference !== state) return;
+			if (!(error instanceof DOMException && error.name === 'AbortError')) state.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			if (this.interference === state) {
+				state.running = undefined;
+				state.progress = undefined;
+				this.updateInterference();
+			}
+		}
+	}
+
+	/** Apply Include touching to the last check. */
+	private filterInterference(): void {
+		const state = this.interference;
+		if (!state?.checked) {
+			this.updateInterference();
+			return;
+		}
+		const { bodies, pairs, results } = state.checked;
+		state.found = interferences(bodies, pairs, results, this.interferenceTouching.checked);
+		state.focused = state.found.length && state.found[0].mesh ? 0 : undefined;
+		this.updateInterference();
+		this.showOverlaps();
+	}
+
+	private interferenceStale(): boolean {
+		const checked = this.interference?.checked;
+		if (!checked) return false;
+		const ids = [...new Set(checked.bodies.map(entry => entry.occurrence))];
+		return ids.some(id => !this.occurrence(id)) || this.currentInterferenceKey(ids) !== checked.key;
+	}
+
+	private showOverlaps(): void {
+		const state = this.interference;
+		const view = this.workspace.view();
+		if (!view) return;
+		if (!state?.found || this.interferenceStale()) {
+			view.setOverlaps([]);
+			return;
+		}
+		view.setOverlaps(state.found.flatMap((entry, index) => entry.mesh ? [{ mesh: entry.mesh, focused: index === state.focused }] : []));
+	}
+
+	private focusInterference(index: number): void {
+		const state = this.interference;
+		const entry = state?.found?.[index];
+		if (!state || !entry) return;
+		state.focused = index;
+		this.selectedGroup = undefined;
+		this.selected.clear();
+		this.selected.add(entry.a.occurrence);
+		this.selected.add(entry.b.occurrence);
+		this.refresh();
+		this.showOverlaps();
+		if (entry.mesh && !this.interferenceStale()) this.workspace.fit();
+	}
+
+	private updateInterference(): void {
+		const state = this.interference;
+		if (!state || this.interferencePanel.hidden) return;
+		const stale = this.interferenceStale();
+		let status: string;
+		if (state.running) {
+			const { done, total } = state.progress ?? { done: 0, total: 0 };
+			status = total ? `Checking ${done} of ${total} pairs that come close…` : 'Checking…';
+		} else if (state.error) status = state.error;
+		else if (!state.checked) status = 'Press Compute to check.';
+		else {
+			const found = state.found ?? [];
+			const failed = found.filter(entry => entry.failure).length;
+			const overlapping = found.filter(entry => !entry.failure && entry.volume >= touchVolume).length;
+			const touching = found.length - failed - overlapping;
+			const parts = [
+				...overlapping ? [`${overlapping} ${overlapping === 1 ? 'pair shares' : 'pairs share'} material.`] : [],
+				...touching ? [`${touching} ${touching === 1 ? 'pair touches' : 'pairs touch'}.`] : [],
+			];
+			status = parts.length ? parts.join(' ') : 'No interference.';
+			if (failed) status += ` ${failed} ${failed === 1 ? 'pair' : 'pairs'} could not be checked.`;
+			if (state.checked.skipped) status += ` ${state.checked.skipped} ${state.checked.skipped === 1 ? 'body was' : 'bodies were'} left out.`;
+			if (stale) status = `Out of date: the assembly changed. ${status}`;
+		}
+		this.interferenceStatus.textContent = status;
+		this.interferenceStatus.toggleAttribute('data-stale', stale && !state.running);
+		this.interferenceRun.textContent = state.running ? 'Cancel' : stale || state.checked ? 'Compute Again' : 'Compute';
+		this.interferenceScope.disabled = Boolean(state.running);
+		const label = (id: number) => this.componentLabel(id);
+		this.interferenceResults.replaceChildren(...(state.running ? [] : state.found ?? []).map((entry, index) => {
+			const meta = entry.failure ? 'Not checked' : entry.volume < touchVolume ? 'Touching' : `${number.format(entry.volume)} mm³`;
+			const { row, main } = this.treeRow(`${label(entry.a.occurrence)} ↔ ${label(entry.b.occurrence)}`, mircadIcons.interference, index === state.focused, meta);
+			row.setAttribute('role', 'listitem');
+			main.title = entry.failure ?? (entry.mesh ? 'Show where they overlap' : 'Select the two components');
+			main.onclick = () => this.focusInterference(index);
+			return row;
+		}));
+	}
+
 	// Motion links.
 
 	/** Every degree of freedom a link can use: those of joints that are not suppressed. */
@@ -1868,6 +2094,7 @@ export class AssemblyController {
 			case 'Escape':
 				if (this.animation) this.stopAnimation(false);
 				else if (this.linkTool) this.closeLinkTool();
+				else if (this.interference && !this.tool) this.closeInterference();
 				else if (this.tool) this.closeTool();
 				else if (this.moving) this.setMoving(false);
 				else this.select(undefined, 'replace');
@@ -1905,6 +2132,7 @@ export class AssemblyController {
 				}
 				if (event.shiftKey) return;
 				if (event.code === 'KeyM') this.setMoving(!this.moving);
+				else if (event.code === 'KeyI') this.interference ? this.closeInterference() : this.openInterference();
 				else if (event.code === 'KeyG') this.toggleGround(ids);
 				else if (event.code === 'KeyZ') this.workspace.fit();
 				else return;

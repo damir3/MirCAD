@@ -1022,6 +1022,7 @@ assembly = new AssemblyController({
 	fit: () => workspaceViewport.fit(),
 	number: field => featureValueControls.number(field),
 	refreshFields: () => featureValueControls.refresh(),
+	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
 	show,
 });
 

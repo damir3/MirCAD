@@ -12,6 +12,8 @@ import { countActiveFeatures, resolveTimelineEntries } from './timelineModel';
 
 export interface PartBuild {
 	bodies: DisplayBody[];
+	/** Each body's native record by body id, for interference checks. */
+	records?: ReadonlyMap<number, Uint8Array>;
 	failure?: string;
 	/** Construction items before the timeline marker, for joints to attach to. */
 	construction?: ConstructionItem[];
@@ -131,6 +133,11 @@ export class PartBuildService {
 		const incomplete = plan?.incomplete ?? blocked;
 		if (!steps.length) return { bodies: [], failure: incomplete };
 		const built = await worker.buildPart(steps);
-		return { bodies: built.bodies, failure: built.failure ?? incomplete };
+		const records = new Map<number, Uint8Array>();
+		built.bodies.forEach((body, index) => {
+			const record = built.records[index];
+			if (record) records.set(body.id, record);
+		});
+		return { bodies: built.bodies, records, failure: built.failure ?? incomplete };
 	}
 }

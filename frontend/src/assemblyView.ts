@@ -1,6 +1,6 @@
 import {
 	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
-	Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, type Ray, Raycaster, type Scene, Vector2, Vector3,
+	Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, type Ray, Raycaster, type Scene, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
@@ -9,6 +9,7 @@ import type { DragView } from './assemblyDrag';
 import type { ViewportCamera } from './camera';
 import { faceSnaps, partSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
+import type { ModelMesh } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
@@ -422,6 +423,34 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		syncMarkers();
 	}
 
+	// Interference: shared volumes in red, seen through the components around them.
+	const overlapRoot = new Group();
+	overlapRoot.name = 'interference';
+	root.add(overlapRoot);
+	const overlapMaterials = {
+		focused: new MeshBasicMaterial({ color: '#e53935', transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, toneMapped: false }),
+		other: new MeshBasicMaterial({ color: '#e53935', transparent: true, opacity: 0.4, depthTest: false, depthWrite: false, toneMapped: false }),
+	};
+	let overlapFocus: Box3 | undefined;
+
+	/** Show shared volumes, in assembly coordinates; the focused one is brighter and is what Fit frames. */
+	function setOverlaps(overlaps: readonly { mesh: ModelMesh; focused: boolean }[]): void {
+		for (const child of overlapRoot.children) (child as Mesh).geometry.dispose();
+		overlapRoot.clear();
+		overlapFocus = undefined;
+		for (const { mesh, focused } of overlaps) {
+			const geometry = new BufferGeometry();
+			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
+			geometry.setIndex(new BufferAttribute(mesh.indices, 1));
+			geometry.computeBoundingBox();
+			const object = new Mesh(geometry, focused ? overlapMaterials.focused : overlapMaterials.other);
+			object.renderOrder = focused ? 901 : 900;
+			overlapRoot.add(object);
+			if (focused && geometry.boundingBox) overlapFocus = geometry.boundingBox.clone();
+		}
+		context.render();
+	}
+
 	// Moving components.
 	const gizmo = createTransformGizmo(context.host, context.gizmoScene, context.getCamera, context.controls, {
 		onChange: (next, commit) => callbacks.transform(next, commit),
@@ -611,7 +640,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const overlay: ViewportOverlay = {
 		root,
 		bounds: () => bounds(),
-		fitBounds: () => bounds(state.selected),
+		fitBounds: () => overlapFocus?.clone() ?? bounds(state.selected),
 		beforeRender: () => {
 			gizmo.sync();
 			scaleMarkers();
@@ -630,6 +659,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		setGizmo,
 		setSnapping,
 		setMarkers,
+		setOverlaps,
 		occurrenceBounds,
 		bounds,
 		/** Whether the view handles pointer input: only while the assembly shows. */
@@ -645,6 +675,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				snapHover = undefined;
 				markers = [];
 				syncMarkers();
+				setOverlaps([]);
 				setGizmo(undefined);
 				context.canvas.style.cursor = '';
 			}

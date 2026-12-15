@@ -2687,3 +2687,17 @@
 #assembly-link-status[data-error] {
   color: var(--cad-red);
 }
+
+.assembly-interference-results {
+  margin: 4px 0 8px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.assembly-interference-results .tree-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+#assembly-interference-status[data-stale] {
+  color: var(--cad-orange, #f57c00);
+}

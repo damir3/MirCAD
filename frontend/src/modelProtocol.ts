@@ -1387,12 +1387,25 @@ export type PointSource = BodyPointReference
 export type PointSourceResult = { axis?: [Point3, Point3]; sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
 export type ExportFormat = 'step' | 'stl' | '3mf';
 
+/** Two bodies to check, by their index in the request's records, each placed by a column-major 4×4 matrix. */
+export interface InterferencePair {
+	a: number;
+	b: number;
+	poseA: number[];
+	poseB: number[];
+}
+
+/** No shared material (null), the shared volume in mm³ and its mesh in assembly coordinates, or why the check failed. */
+export type InterferenceResult = { volume: number; mesh?: ModelMesh } | { failure: string } | null;
+
 export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
 	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'body-records'; request: number; revision: number; bodies: number[] }
 	| { type: 'build-part'; request: number; steps: ModelStep[] }
+	| { type: 'interference'; request: number; records: Uint8Array[]; pairs: InterferencePair[] }
+	| { type: 'cancel-interference'; request: number }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
@@ -1440,7 +1453,10 @@ export type ModelResult =
 	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'body-records'; request: number; records: Uint8Array[] }
 	| { type: 'body-records-error'; request: number; message: string }
-	| { type: 'part-built'; request: number; bodies: DisplayBody[]; failure?: string }
+	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; failure?: string }
+	| { type: 'interference-progress'; request: number; done: number }
+	| { type: 'interference'; request: number; results: InterferenceResult[] }
+	| { type: 'interference-error'; request: number; message: string }
 	| { type: 'build-part-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }
