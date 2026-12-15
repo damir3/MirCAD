@@ -98,20 +98,20 @@ export function scaleStep(feature: ScaleFeature): ScaleStep {
 	return { kind, id, bodies, ...(point ? { point } : {}), scaleType, scaleFactor, xScale, yScale, zScale };
 }
 
-export function mirrorStep(feature: MirrorFeature): MirrorStep {
-	const { kind, id, bodies, plane, operation, target } = feature;
-	return { kind, id, bodies, plane, operation, ...(target != null ? { target } : {}) };
+export function mirrorStep(feature: MirrorFeature, plane: MirrorStep['plane']): MirrorStep {
+	const { kind, id, object, bodies, faces, features, operation, target } = feature;
+	return { kind, id, object, bodies, faces, features, plane, operation, ...(target != null ? { target } : {}) };
 }
 
 export function rectangularPatternStep(feature: RectangularPatternFeature): RectangularPatternStep {
 	const {
-		kind, id, object, bodies, faces, axis1, axis2,
+		kind, id, object, bodies, faces, features, axis1, axis2,
 		direction1, quantity1, spacing1,
 		direction2, quantity2, spacing2,
 		suppression, suppressedIndices, operation, target,
 	} = feature;
 	return {
-		kind, id, object, bodies, faces,
+		kind, id, object, bodies, faces, features,
 		...(axis1 ? { axis1 } : {}),
 		...(axis2 ? { axis2 } : {}),
 		direction1, quantity1, spacing1,

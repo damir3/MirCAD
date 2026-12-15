@@ -523,24 +523,24 @@ test('mirror features round-trip through project serialization, track dependenci
 			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
 		},
 		{
-			kind: 'mirror', id: 3, bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new',
+			kind: 'mirror', id: 3, object: 'bodies', faces: [], features: [], bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new',
 		},
 		{
-			kind: 'mirror', id: 4, bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join',
+			kind: 'mirror', id: 4, object: 'bodies', faces: [], features: [], bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join',
 		},
 		{
-			kind: 'mirror', id: 5, bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut',
+			kind: 'mirror', id: 5, object: 'bodies', faces: [], features: [], bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut',
 		},
 		{
-			kind: 'mirror', id: 6, bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect',
+			kind: 'mirror', id: 6, object: 'bodies', faces: [], features: [], bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect',
 		},
 	);
 	const loaded = readProject(JSON.stringify(project));
 	assert.equal(loaded.features.length, 6);
-	assert.deepEqual(loaded.features[2], { kind: 'mirror', id: 3, bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new', suppressed: undefined });
-	assert.deepEqual(loaded.features[3], { kind: 'mirror', id: 4, bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join', suppressed: undefined });
-	assert.deepEqual(loaded.features[4], { kind: 'mirror', id: 5, bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut', suppressed: undefined });
-	assert.deepEqual(loaded.features[5], { kind: 'mirror', id: 6, bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect', suppressed: undefined });
+	assert.deepEqual(loaded.features[2], { kind: 'mirror', id: 3, object: 'bodies', faces: [], features: [], bodies: [1, 2], plane: { kind: 'datum', axis: 'YZ' }, operation: 'new', suppressed: undefined });
+	assert.deepEqual(loaded.features[3], { kind: 'mirror', id: 4, object: 'bodies', faces: [], features: [], bodies: [3], plane: { kind: 'face', body: 1, face: { feature: 1, role: 'top' } }, operation: 'join', suppressed: undefined });
+	assert.deepEqual(loaded.features[4], { kind: 'mirror', id: 5, object: 'bodies', faces: [], features: [], bodies: [1], plane: { kind: 'datum', axis: 'XZ' }, operation: 'cut', suppressed: undefined });
+	assert.deepEqual(loaded.features[5], { kind: 'mirror', id: 6, object: 'bodies', faces: [], features: [], bodies: [2], plane: { kind: 'datum', axis: 'XY' }, operation: 'intersect', suppressed: undefined });
 
 	const chain = new FeatureChain();
 	const splitBody = 2 ** 32 + 3 * 2 ** 20;
@@ -585,7 +585,7 @@ test('rectangular pattern computes offsets, serializes, resolves expressions, an
 			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
 		},
 		{
-			kind: 'rectangular_pattern', id: 2, object: 'bodies', bodies: [1], faces: [],
+			kind: 'rectangular_pattern', id: 2, object: 'bodies', features: [], bodies: [1], faces: [],
 			axis1: { kind: 'global', axis: 'X' },
 			direction1: 'symmetric', quantity1: 3, spacing1: 20,
 			direction2: 'one_direction', quantity2: 2, spacing2: 15,
@@ -633,13 +633,13 @@ test('rectangular pattern computes offsets, serializes, resolves expressions, an
 			operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 },
 		},
 		{
-			kind: 'rectangular_pattern', id: 2, object: 'bodies', bodies: [1], faces: [],
+			kind: 'rectangular_pattern', id: 2, object: 'bodies', features: [], bodies: [1], faces: [],
 			direction1: 'one_direction', quantity1: 3, spacing1: 15,
 			direction2: 'one_direction', quantity2: 3, spacing2: 0,
 			suppression: false, suppressedIndices: [], operation: 'new',
 		},
 		{
-			kind: 'rectangular_pattern', id: 3, object: 'bodies', bodies: [1], faces: [],
+			kind: 'rectangular_pattern', id: 3, object: 'bodies', features: [], bodies: [1], faces: [],
 			direction1: 'one_direction', quantity1: 1, spacing1: 15,
 			direction2: 'one_direction', quantity2: 3, spacing2: 12,
 			suppression: false, suppressedIndices: [], operation: 'new',

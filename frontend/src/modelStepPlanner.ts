@@ -1,7 +1,7 @@
 import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
-import { resolveSketchPoint } from './constructionSnap';
+import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
-import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
+import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extrudeGizmo';
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
@@ -75,7 +75,8 @@ export async function prepareModelSteps(
 			try {
 				const ids = await context.bodyIds(steps, checkGeometry ? feature.id : undefined);
 				if (!context.isCurrent()) return;
-				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id));
+				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id
+					|| ('object' in feature && feature.object === 'features' && body === feature.id)));
 			} catch (error) {
 				if (!context.isCurrent()) return;
 				const message = error instanceof Error ? error.message : String(error);
@@ -117,10 +118,12 @@ export async function prepareModelSteps(
 				const plane = 'axis' in profilePlane ? datumFrame(profilePlane) : profilePlane;
 				sketches.set(sketch.id, { id: sketch.id, plane, drawing: state.drawing, projection,
 					regions: state.regions.map((region, index) => ({ ...region, index })), constructionEdges: sketch.constructionEdges });
-			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'facePoint' || input.kind === 'face') {
+			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'facePoint'
+				|| input.kind === 'face' || input.kind === 'faceAxis' || input.kind === 'edge') {
 				const key = JSON.stringify(input);
 				if (bodySources.has(key)) continue;
-				const result = await context.pointSource(input, steps);
+				const source = feature.kind === 'mirror' && input.kind === 'face' ? { ...input, includeCenter: true } : input;
+				const result = await context.pointSource(source, steps);
 				if (!context.isCurrent()) return;
 				bodySources.set(key, result);
 			}
@@ -134,8 +137,34 @@ export async function prepareModelSteps(
 				const sketch = sketches.get(reference.id);
 				return sketch && resolveSketchPoint(sketch, reference);
 			},
-			axis: () => undefined,
-			center: () => undefined,
+			axis: input => {
+				if (input.kind !== 'sketchLine') return bodySources.get(JSON.stringify(input))?.axis;
+				const sketch = sketches.get(input.id);
+				const line = sketchAxis(context.sketchStates.get(input.id), input.line, sketch?.projection);
+				if (sketch && line) return [sketchPoint(sketch.plane, line[0]), sketchPoint(sketch.plane, line[1])];
+			},
+			// Midplanes through non-parallel inputs use the same wedge as the viewport.
+			center: input => {
+				if (feature.kind !== 'mirror') return;
+				if (input.kind === 'face') return bodySources.get(JSON.stringify(input))?.sample?.point;
+				const sketch = sketches.get(input.id);
+				const state = context.sketchStates.get(input.id);
+				if (!sketch || !state) return;
+				const region = input.region && resolvedRegion(state, input.region);
+				let x = 0, y = 0, z = 0, area = 0;
+				for (const item of region ? [region] : state.regions) {
+					const mesh = profileToWorldGeometry(sketch.plane, item.profile);
+					if (!mesh) continue;
+					const center = profileMeshCenter(mesh);
+					mesh.dispose();
+					if (!center) continue;
+					x += center[0] * item.area;
+					y += center[1] * item.area;
+					z += center[2] * item.area;
+					area += item.area;
+				}
+				if (area > 0) return [x / area, y / area, z / area];
+			},
 		});
 	}
 	features: for (const saved of targetFeatures) {
@@ -228,6 +257,9 @@ export async function prepareModelSteps(
 				} else if ((feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference) {
 					const point = resolve(feature.pointReference);
 					if (point) located = { ...feature, point };
+				} else if (feature.kind === 'mirror' && feature.plane.kind === 'construction') {
+					const geometry = resolver.item(feature.plane.id)?.geometry;
+					if (geometry?.kind === 'plane') located = { ...feature, plane: { kind: 'frame', plane: geometry.plane } };
 				} else if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
 					const geometry = resolver.item(feature.tool.id)?.geometry;
 					const plane = geometry?.kind === 'plane' ? geometry.plane : feature.tool.plane;
@@ -242,7 +274,8 @@ export async function prepareModelSteps(
 				if (!context.isCurrent()) return;
 			}
 			if (!located) {
-				block(feature, feature.kind === 'split_body'
+				block(feature, feature.kind === 'mirror' ? 'The mirror construction plane is unavailable. Select a plane again.'
+					: feature.kind === 'split_body'
 					? 'The selected splitting plane is unavailable. Select a splitting tool again.'
 					: 'The selected point is unavailable. Select a point again.');
 				if (!validateGeometry) chain.block(feature);
@@ -351,15 +384,20 @@ export async function prepareModelSteps(
 			continue;
 		}
 		if (feature.kind === 'mirror') {
-			steps.push(mirrorStep(feature));
-			await acceptFeature(feature, (feature.operation === 'new' && feature.bodies.length > 1) || feature.operation === 'intersect');
+			if (feature.plane.kind === 'construction') {
+				block(feature, 'The mirror construction plane is unavailable. Select a plane again.');
+				continue;
+			}
+			steps.push(mirrorStep(feature, feature.plane));
+			await acceptFeature(feature, feature.object === 'features' || (feature.object === 'bodies'
+				&& ((feature.operation === 'new' && feature.bodies.length > 1) || feature.operation === 'intersect')));
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
 			continue;
 		}
 		if (feature.kind === 'rectangular_pattern') {
 			steps.push(rectangularPatternStep(feature));
-			await acceptFeature(feature, feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect'));
+			await acceptFeature(feature, (feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect')) || feature.object === 'features');
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
 			continue;

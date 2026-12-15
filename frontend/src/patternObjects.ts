@@ -1,0 +1,39 @@
+import type { FacePick, PatternObjectType } from './modelProtocol';
+import { sameFace } from './modelInputs';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+export interface PatternSelection {
+	object: PatternObjectType;
+	bodies: number[];
+	faces: FacePick[];
+	features: number[];
+	constructionIds: number[];
+}
+
+type SelectionWorkspace = Pick<WorkspaceBindings, 'tool' | 'selectedConstructionId' | 'selectedFeatureId'
+	| 'sceneSelection' | 'selectedFaceRefs' | 'selectedBodyIds'>;
+
+export function initialPatternSelection(workspace: SelectionWorkspace, hasBodies: boolean, saved?: Omit<PatternSelection, 'constructionIds'>) {
+	const useSelection = !saved && workspace.tool === 'select';
+	const constructionIds = useSelection && workspace.selectedConstructionId !== undefined ? [workspace.selectedConstructionId] : [];
+	const features = useSelection && !constructionIds.length && !workspace.sceneSelection.length && workspace.selectedFeatureId !== undefined
+		? [workspace.selectedFeatureId] : [];
+	const fromScene = useSelection && !constructionIds.length && !features.length;
+	const faces = fromScene && !workspace.sceneSelection.some(pick => pick.face === undefined) ? workspace.selectedFaceRefs() : [];
+	const bodies = fromScene && !faces.length ? workspace.selectedBodyIds() : [];
+	const object: PatternObjectType = constructionIds.length ? 'construction' : features.length ? 'features'
+		: faces.length ? 'faces' : bodies.length || hasBodies ? 'bodies' : 'construction';
+	const selection: PatternSelection = saved
+		? { object: saved.object, bodies: [...saved.bodies], faces: [...saved.faces], features: [...saved.features], constructionIds }
+		: { object, bodies, faces, features, constructionIds };
+	return { selection, hasPreselected: Boolean(constructionIds.length || features.length || faces.length || bodies.length) };
+}
+
+export function toggleId(ids: number[], id: number): number[] {
+	return ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id];
+}
+
+export function toggleFace(faces: FacePick[], pick: FacePick): FacePick[] {
+	const remaining = faces.filter(item => item.body !== pick.body || !sameFace(item.face, pick.face));
+	return remaining.length === faces.length ? [...faces, pick] : remaining;
+}

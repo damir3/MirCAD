@@ -297,11 +297,8 @@ export function resolveFeatureHoverGeometry(
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
 					: feature.kind === 'scale' || feature.kind === 'split_body'
 						? feature.bodies
-						: feature.kind === 'mirror'
-							? (feature.operation === 'new' ? [feature.id] : feature.bodies)
-							: feature.kind === 'rectangular_pattern'
-								? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [])
-								: feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'
+						: feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'
+								|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'
 									? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [feature.id])
 									: feature.kind === 'cell_grid' ? feature.targets
 								: feature.kind === 'remove'

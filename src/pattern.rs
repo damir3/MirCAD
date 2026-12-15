@@ -19,11 +19,13 @@ const MAX_QUANTITY: u32 = 100;
 const MAX_SPACING: f64 = 1e6;
 const SPACING_EPS: f64 = 1e-9;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PatternObject {
+    #[default]
     Bodies,
     Faces,
+    Features,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -75,6 +77,8 @@ pub struct RectangularPatternStep {
     pub bodies: Vec<BodyId>,
     #[serde(default)]
     pub faces: Vec<FacePick>,
+    #[serde(default)]
+    pub features: Vec<u32>,
     #[serde(default)]
     pub axis1: Option<PatternAxis>,
     #[serde(default)]
@@ -146,13 +150,7 @@ pub(crate) fn perpendicular_axis(u1: Vec3) -> Vec3 {
     unit(cross(reference, u1)).unwrap_or(y)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CircularPatternObject {
-    Bodies,
-    Faces,
-    Features,
-}
+pub type CircularPatternObject = PatternObject;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -882,18 +880,4 @@ pub(crate) fn pattern_faces_on_body_with_transforms(
     .map_err(at("Pattern faces"))?;
 
     Ok((result, history))
-}
-
-pub(crate) fn pattern_faces_on_body(
-    base: &Body,
-    record: &Record,
-    order: &Order,
-    indices: &[usize],
-    offsets: &[[f64; 3]],
-) -> Result<(Body, History), String> {
-    let mut transforms = Vec::with_capacity(offsets.len());
-    for offset in offsets {
-        transforms.push(affine::translation(*offset).map_err(at("Pattern translation"))?);
-    }
-    pattern_faces_on_body_with_transforms(base, record, order, indices, &transforms)
 }

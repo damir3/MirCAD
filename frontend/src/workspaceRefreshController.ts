@@ -92,7 +92,7 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.lofting.loftTool, panel: this.workspace.lofting.loftSettings, active: this.workspace.tool === 'loft', available },
 				{ button: this.workspace.sweeping.sweepTool, panel: this.workspace.sweeping.sweepSettings, active: this.workspace.tool === 'sweep', available },
 				{ button: this.workspace.mirrorToolController.mirrorTool, panel: this.workspace.mirrorToolController.mirrorSettings, active: mirroring,
-					available: available && (mirroring || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+					available: available && (mirroring || this.workspace.documents.project.construction.length > 0 || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.patternToolController.patternTool, panel: this.workspace.patternToolController.patternSettings, active: patterning,
 					available: available && (patterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
 				{ button: this.workspace.circularPatternToolController.circularPatternTool, panel: this.workspace.circularPatternToolController.circularPatternSettings, active: circularPatterning,
@@ -162,7 +162,7 @@ export class WorkspaceRefreshController {
 		);
 		const picks = this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
 			? [{ body: this.workspace.combine.selection.target }]
-			: mirroring && this.workspace.mirrorToolController.mirrorEdit
+			: mirroring && this.workspace.mirrorToolController.mirrorEdit?.object === 'bodies'
 				? this.workspace.mirrorToolController.mirrorEdit.bodies.map(body => ({ body }))
 				: splitting && this.workspace.splitBodyToolController.splitEdit
 					? this.workspace.splitBodyToolController.splitEdit.bodies.map(body => ({ body }))
@@ -229,7 +229,12 @@ export class WorkspaceRefreshController {
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
-			case 'mirror': return this.workspace.mirrorToolController.mirrorEdit?.pickingPlane ? 'mirrorPlane' : 'mirror';
+			case 'mirror': {
+				const edit = this.workspace.mirrorToolController.mirrorEdit;
+				if (edit?.pickingPlane) return 'mirrorPlane';
+				return edit?.object === 'faces' || edit?.object === 'features' ? 'mirrorFace'
+					: edit?.object === 'construction' ? 'mirrorConstruction' : 'mirror';
+			}
 			case 'splitBody': return this.workspace.splitBodyToolController.splitEdit?.picking === 'tool' ? 'splitTool' : 'splitBody';
 			case 'hole': return this.workspace.holeToolController.pickMode();
 			case 'thread': return 'thread';
@@ -237,7 +242,7 @@ export class WorkspaceRefreshController {
 				const edit = this.workspace.patternToolController.patternEdit;
 				if (!edit) return 'select';
 				if (edit.pickSlot === 'axes') return 'patternAxis';
-				return edit.object === 'faces' ? 'patternFace' : edit.object === 'construction' ? 'patternConstruction' : 'patternBody';
+				return edit.object === 'faces' || edit.object === 'features' ? 'patternFace' : edit.object === 'construction' ? 'patternConstruction' : 'patternBody';
 			}
 			case 'circularPattern': {
 				const edit = this.workspace.circularPatternToolController.circularEdit;

@@ -5,7 +5,8 @@ use solidcore_ops::{Body, Order};
 use solidcore_record::Vec3;
 
 use crate::model::at;
-use crate::timeline::{BodyId, DatumAxis, FaceKey, Operation, ProfilePlane};
+use crate::pattern::PatternObject;
+use crate::timeline::{BodyId, DatumAxis, FaceKey, FacePick, Operation, ProfilePlane};
 
 pub type MirrorOperation = Operation;
 
@@ -21,7 +22,14 @@ pub enum MirrorPlane {
 #[serde(rename_all = "camelCase")]
 pub struct MirrorStep {
     pub id: u32,
+    #[serde(default)]
+    pub object: PatternObject,
+    #[serde(default)]
     pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    #[serde(default)]
+    pub features: Vec<u32>,
     pub plane: MirrorPlane,
     pub operation: MirrorOperation,
     #[serde(default)]

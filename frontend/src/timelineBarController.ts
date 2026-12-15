@@ -352,6 +352,8 @@ export class TimelineBarController {
 		if (entry.kind === 'construction') return this.workspace.construction.selectedConstructionId === entry.id;
 		const feature = this.workspace.documents.project.features.find(item => item.id === entry.id);
 		if (!feature) return false;
+		if (this.workspace.tool === 'mirror' && this.workspace.mirrorToolController.selectedFeatureIds().includes(feature.id)) return true;
+		if (this.workspace.tool === 'pattern' && this.workspace.patternToolController.selectedFeatureIds().includes(feature.id)) return true;
 		if (this.workspace.tool === 'circularPattern' && this.workspace.circularPatternToolController.selectedFeatureIds().includes(feature.id)) return true;
 		if (this.workspace.tool === 'pathPattern' && this.workspace.pathPatternToolController.selectedFeatureIds().includes(feature.id)) return true;
 		if (feature.kind === 'union') return this.workspace.currentUnion === feature;
@@ -372,6 +374,14 @@ export class TimelineBarController {
 	}
 
 	private activePatternPickFilter(): ReadonlySet<number> | undefined {
+		if (this.workspace.tool === 'mirror' && this.workspace.mirrorToolController.mirrorEdit?.object === 'features'
+			&& !this.workspace.mirrorToolController.mirrorEdit.pickingPlane) {
+			return this.workspace.mirrorToolController.patternableFeatureIds();
+		}
+		if (this.workspace.tool === 'pattern' && this.workspace.patternToolController.patternEdit?.object === 'features'
+			&& this.workspace.patternToolController.patternEdit.pickSlot === 'objects') {
+			return this.workspace.patternToolController.patternableFeatureIds();
+		}
 		if (this.workspace.tool === 'circularPattern'
 			&& this.workspace.circularPatternToolController.circularEdit?.object === 'features'
 			&& this.workspace.circularPatternToolController.circularEdit.pickSlot === 'objects') {

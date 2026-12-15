@@ -1,12 +1,14 @@
-import { Vector3 } from 'three';
-import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
+import { Matrix4, Vector3 } from 'three';
+import { constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
+import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
-import { rectangularPatternStep, sameFace } from './modelInputs';
+import { rectangularPatternStep } from './modelInputs';
 import {
 	computePatternInstances, globalAxisDirection, perpendicularPatternAxis, sameEdgePick,
 	validPatternQuantity, validPatternSpacing,
-	type BodyPick, type EdgePick, type FacePick, type ModelResult, type Operation,
+	type BodyPick, type EdgePick, type ModelResult, type Operation,
 	type PatternAxis, type PatternDirection, type PatternObject, type PatternObjectType,
 	type Point3, type RectangularPatternStep,
 } from './modelProtocol';
@@ -18,11 +20,11 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'bodyOptions' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
-	| 'documents' | 'fieldNumber' | 'hasEdge' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature'
+	| 'documents' | 'featureName' | 'fieldNumber' | 'hasEdge' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature'
 	| 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq'
 	| 'profileSelection' | 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedConstructionId'
-	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'straightBodyEdge' | 'tool'
+	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'straightBodyEdge' | 'timelineActiveCount' | 'tool'
 	| 'updateInspector' | 'view'
 >;
 
@@ -51,73 +53,6 @@ function axisFrame(dir: Point3): { x: Point3; y: Point3; z: Point3 } {
 	return { x: x.toArray(), y: y.toArray(), z: z.toArray() };
 }
 
-function translateConstructionGeometry(geometry: ConstructionGeometry, offset: Point3): ConstructionGeometry {
-	const shift = (p: readonly [number, number, number]): Point3 => [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]];
-	if (geometry.kind === 'point') return { kind: 'point', point: shift(geometry.point) };
-	if (geometry.kind === 'axis') return { kind: 'axis', points: [shift(geometry.points[0]), shift(geometry.points[1])] };
-	return { kind: 'plane', plane: { ...geometry.plane, origin: shift(geometry.plane.origin) } };
-}
-
-function constructionGeometryCenter(geometry: ConstructionGeometry): Point3 {
-	if (geometry.kind === 'point') return geometry.point;
-	if (geometry.kind === 'axis') {
-		const [a, b] = geometry.points;
-		return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-	}
-	return [...geometry.plane.origin];
-}
-
-function createTranslatedConstructionItem(
-	id: number,
-	name: string,
-	geometry: ConstructionGeometry,
-	offset: Point3,
-): ConstructionItem {
-	const translated = translateConstructionGeometry(geometry, offset);
-	if (translated.kind === 'point') {
-		return {
-			id,
-			name,
-			mode: 'spacePoint',
-			inputs: [{ kind: 'position', point: translated.point, normal: [0, 0, 1] }],
-			values: [0, 0, 0],
-		};
-	}
-	if (translated.kind === 'axis') {
-		return {
-			id,
-			name,
-			mode: 'twoPoints',
-			inputs: [
-				{ kind: 'position', point: translated.points[0], normal: [0, 0, 1] },
-				{ kind: 'position', point: translated.points[1], normal: [0, 0, 1] },
-			],
-			values: [],
-		};
-	}
-	const { origin, x_dir: x, y_dir: y } = translated.plane;
-	const normal = planeNormal(translated.plane).toArray();
-	// Choose three points whose centroid is `origin`, with `q - p = x_dir` and `(q - p) x (r - p) = normal`.
-	const p: Point3 = [
-		origin[0] - (x[0] + y[0]) / 3,
-		origin[1] - (x[1] + y[1]) / 3,
-		origin[2] - (x[2] + y[2]) / 3,
-	];
-	const q: Point3 = [p[0] + x[0], p[1] + x[1], p[2] + x[2]];
-	const r: Point3 = [p[0] + y[0], p[1] + y[1], p[2] + y[2]];
-	return {
-		id,
-		name,
-		mode: 'planeThroughPoints',
-		inputs: [
-			{ kind: 'position', point: p, normal },
-			{ kind: 'position', point: q, normal },
-			{ kind: 'position', point: r, normal },
-		],
-		values: [],
-	};
-}
-
 export class RectangularPatternController {
 	readonly patternTool = button('pattern-tool');
 	readonly patternSettings = element<HTMLFormElement>('pattern-settings');
@@ -140,14 +75,10 @@ export class RectangularPatternController {
 	private readonly patternTarget = select('pattern-target');
 	private readonly patternStatus = element('pattern-preview-status');
 	readonly patternButton = button('pattern');
-	readonly missingPatternReference = 'A pattern face or axis edge is missing or ambiguous. Select it again.';
+	readonly missingPatternReference = 'A pattern face, feature, or axis edge is missing or ambiguous. Select it again.';
 
-	patternEdit: {
+	patternEdit: PatternSelection & {
 		feature?: RectangularPatternFeature;
-		object: PatternObjectType;
-		bodies: number[];
-		faces: FacePick[];
-		constructionIds: number[];
 		axes: PatternAxis[];
 		suppressedIndices: Set<number>;
 		pickSlot: PatternPickSlot;
@@ -184,6 +115,7 @@ export class RectangularPatternController {
 			if (!this.patternEdit) return;
 			if (this.patternEdit.object === 'bodies') this.patternEdit.bodies = [];
 			else if (this.patternEdit.object === 'faces') this.patternEdit.faces = [];
+			else if (this.patternEdit.object === 'features') this.patternEdit.features = [];
 			else this.patternEdit.constructionIds = [];
 			this.patternEdit.pickSlot = 'objects';
 			this.workspace.updateInspector(false);
@@ -237,6 +169,14 @@ export class RectangularPatternController {
 			? this.previewConstruction : [];
 	}
 
+	selectedFeatureIds(): readonly number[] {
+		return this.patternEdit?.object === 'features' ? this.patternEdit.features : [];
+	}
+
+	patternableFeatureIds(): Set<number> {
+		return patternableFeatureIds(this.workspace.documents.project.features, this.workspace.timelineActiveCount(), this.workspace.modelBuild.bodies, this.patternEdit?.feature);
+	}
+
 	beginPattern(feature?: RectangularPatternFeature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
 			|| (this.workspace.tool === 'pattern' && this.patternEdit?.feature === feature)) return;
@@ -245,19 +185,7 @@ export class RectangularPatternController {
 		const hasConstruction = this.workspace.documents.project.construction.length > 0;
 		if (!feature && !hasBodies && !hasConstruction) return;
 
-		const preselectedConstruction = !feature && this.workspace.selectedConstructionId !== undefined
-			? [this.workspace.selectedConstructionId] : [];
-		const hasWholeBodyPick = !feature && this.workspace.sceneSelection.some(pick => pick.face === undefined);
-		const preselectedFaces = !feature && !preselectedConstruction.length && !hasWholeBodyPick
-			? this.workspace.selectedFaceRefs() : [];
-		const preselectedBodies = !feature && !preselectedConstruction.length && !preselectedFaces.length
-			? this.workspace.selectedBodyIds() : [];
-		const hasPreselected = preselectedConstruction.length > 0 || preselectedFaces.length > 0 || preselectedBodies.length > 0;
-		const initialObject: PatternObjectType = feature?.object
-			?? (preselectedConstruction.length ? 'construction'
-				: preselectedFaces.length ? 'faces'
-				: preselectedBodies.length ? 'bodies'
-				: hasBodies ? 'bodies' : 'construction');
+		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		const initialAxes: PatternAxis[] = feature
 			? [...(feature.axis1 ? [feature.axis1] : []), ...(feature.axis2 ? [feature.axis2] : [])]
 			: [];
@@ -265,10 +193,7 @@ export class RectangularPatternController {
 		this.syncKernelPreview(undefined, false);
 		this.patternEdit = {
 			feature,
-			object: initialObject,
-			bodies: feature?.object === 'bodies' ? [...feature.bodies] : preselectedBodies,
-			faces: feature?.object === 'faces' ? [...feature.faces] : preselectedFaces,
-			constructionIds: preselectedConstruction,
+			...selection,
 			axes: initialAxes,
 			suppressedIndices: new Set(feature?.suppressedIndices ?? []),
 			pickSlot: !feature && hasPreselected ? 'axes' : 'objects',
@@ -283,7 +208,7 @@ export class RectangularPatternController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'pattern';
 		this.patternSettings.reset();
-		this.patternObject.value = initialObject;
+		this.patternObject.value = selection.object;
 		this.patternObject.disabled = Boolean(feature);
 		this.patternDirection1.value = feature?.direction1 ?? 'one_direction';
 		this.patternQuantity1.value = String(feature?.quantity1 ?? 3);
@@ -328,13 +253,21 @@ export class RectangularPatternController {
 
 	pickPatternFace(target: BodyPick): void {
 		const edit = this.patternEdit;
-		if (edit?.pickSlot !== 'objects' || edit.object !== 'faces' || !this.baseReady() || target.face === undefined) return;
+		if (!edit || edit.pickSlot !== 'objects' || !this.baseReady() || target.face === undefined) return;
 		const face = this.workspace.modelBuild.bodies.find(body => body.id === target.body)?.faceKeys[target.face];
 		if (!face) return;
-		const exists = edit.faces.some(entry => entry.body === target.body && sameFace(entry.face, face));
-		edit.faces = exists
-			? edit.faces.filter(entry => !(entry.body === target.body && sameFace(entry.face, face)))
-			: [...edit.faces, { body: target.body, face }];
+		if (edit.object === 'features') this.pickFeature(face.feature);
+		else if (edit.object === 'faces') {
+			edit.faces = toggleFace(edit.faces, { body: target.body, face });
+			this.workspace.updateInspector(false);
+		}
+	}
+
+	pickFeature(id: number): void {
+		const edit = this.patternEdit;
+		if (!edit || edit.pickSlot !== 'objects' || edit.object !== 'features' || !this.baseReady()) return;
+		if (!this.patternableFeatureIds().has(id)) return;
+		edit.features = toggleId(edit.features, id);
 		this.workspace.updateInspector(false);
 	}
 
@@ -414,7 +347,7 @@ export class RectangularPatternController {
 		return unitVec([pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]]);
 	}
 
-	private selectionAnchor(edit: NonNullable<RectangularPatternController['patternEdit']>): Point3 | undefined {
+	private selectionAnchor(edit: NonNullable<RectangularPatternController['patternEdit']>, resolvedFaces: readonly BodyPick[]): Point3 | undefined {
 		const view = this.workspace.view;
 		const centers: Point3[] = [];
 		if (edit.object === 'bodies') {
@@ -422,8 +355,8 @@ export class RectangularPatternController {
 				const center = view?.bodyCenter(id);
 				if (center) centers.push(center);
 			}
-		} else if (edit.object === 'faces') {
-			for (const pick of this.workspace.resolveFacePicks(edit.faces)) {
+		} else if (edit.object === 'faces' || edit.object === 'features') {
+			for (const pick of resolvedFaces) {
 				const center = view?.faceCenter(pick);
 				if (center) centers.push(center);
 			}
@@ -530,12 +463,15 @@ export class RectangularPatternController {
 		const ready = this.baseReady();
 		const isBodies = edit.object === 'bodies';
 		const isFaces = edit.object === 'faces';
+		const isFeatures = edit.object === 'features';
 		const isConstruction = edit.object === 'construction';
 
 		this.patternOperationRow.hidden = !isBodies;
 		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
 		const availableBodies = new Set(candidates);
-		const resolvedFaces = isFaces ? this.workspace.resolveFacePicks(edit.faces) : [];
+		const resolvedFeatureResult = resolveFeatureFaces(this.workspace.modelBuild.bodies, isFeatures ? edit.features : []);
+		const allowedFeatures = isFeatures ? this.patternableFeatureIds() : undefined;
+		const resolvedFaces = isFaces ? this.workspace.resolveFacePicks(edit.faces) : resolvedFeatureResult.faces;
 		this.workspace.view?.setPatternFaces(resolvedFaces);
 		this.workspace.view?.setPatternAxes(
 			edit.axes
@@ -547,6 +483,7 @@ export class RectangularPatternController {
 		const missingObject = ready && (
 			(isBodies && edit.bodies.some(id => !availableBodies.has(id)))
 			|| (isFaces && edit.faces.some(ref => !this.workspace.hasFace(ref)))
+			|| (isFeatures && (edit.features.some(id => !allowedFeatures?.has(id)) || resolvedFeatureResult.missing.size > 0))
 			|| (isConstruction && edit.constructionIds.some(id => !this.workspace.constructionEntry(id)))
 		);
 		const axis1 = edit.axes[0];
@@ -580,7 +517,7 @@ export class RectangularPatternController {
 
 		const validParams = validPatternQuantity(quantity1) && validPatternQuantity(quantity2)
 			&& validPatternSpacing(spacing1) && validPatternSpacing(spacing2);
-		const hasObjects = isBodies ? edit.bodies.length > 0 : isFaces ? edit.faces.length > 0 : edit.constructionIds.length > 0;
+		const hasObjects = isBodies ? edit.bodies.length > 0 : isFeatures ? edit.features.length > 0 : isFaces ? edit.faces.length > 0 : edit.constructionIds.length > 0;
 
 		const instances = validParams ? computePatternInstances(u1, u2, {
 			direction1, quantity1, spacing1,
@@ -590,7 +527,7 @@ export class RectangularPatternController {
 		}) : [];
 		const activeInstances = instances.filter(item => !item.suppressed);
 
-		const anchor = hasObjects && !missingObject ? this.selectionAnchor(edit) : undefined;
+		const anchor = hasObjects && !missingObject ? this.selectionAnchor(edit, resolvedFaces) : undefined;
 		if (anchor && ready && !missingAxis) {
 			const colors = VIEWPORT_STYLES.gizmos.transform.axes;
 			const makeArrow = (axis: 1 | 2, dir: Point3, spacing: number): TransformGizmoState => ({
@@ -642,7 +579,7 @@ export class RectangularPatternController {
 
 		// Update previews by object type & operation.
 		const canBuild = ready && !missingObject && !missingAxis && hasObjects && validParams && activeInstances.length > 0 && (!showTarget || target !== null);
-		const needsKernelPreview = canBuild && ((isBodies && operation !== 'new') || isFaces);
+		const needsKernelPreview = canBuild && ((isBodies && operation !== 'new') || isFaces || isFeatures);
 		let constructionChanged = false;
 
 		if (isConstruction) {
@@ -660,7 +597,7 @@ export class RectangularPatternController {
 						nextPreview.push({
 							id: tempId--,
 							name: item.name,
-							geometry: translateConstructionGeometry(resolved.geometry, instance.offset),
+							geometry: transformConstructionGeometry(resolved.geometry, new Matrix4().makeTranslation(...instance.offset)),
 							selected: false,
 							reference: false,
 						});
@@ -696,6 +633,7 @@ export class RectangularPatternController {
 					object: edit.object as PatternObject,
 					bodies: isBodies ? edit.bodies : [],
 					faces: isFaces ? edit.faces : [],
+					features: isFeatures ? edit.features : [],
 					...(axis1 ? { axis1 } : {}),
 					...(axis2 ? { axis2 } : {}),
 					direction1,
@@ -728,9 +666,11 @@ export class RectangularPatternController {
 		if (constructionChanged) this.workspace.refreshConstruction();
 
 		// Update UI labels & buttons.
-		const objectCount = isBodies ? edit.bodies.length : isFaces ? edit.faces.length : edit.constructionIds.length;
-		const emptyLabel = isBodies ? 'Select bodies' : isFaces ? 'Select faces' : 'Select construction';
-		this.patternPickObjects.textContent = objectCount === 0 ? emptyLabel
+		const objectCount = isBodies ? edit.bodies.length : isFeatures ? edit.features.length : isFaces ? edit.faces.length : edit.constructionIds.length;
+		const emptyLabel = isBodies ? 'Select bodies' : isFeatures ? 'Select features' : isFaces ? 'Select faces' : 'Select construction';
+		const singleFeature = isFeatures && objectCount === 1
+			? this.workspace.documents.project.features.find(entry => entry.id === edit.features[0]) : undefined;
+		this.patternPickObjects.textContent = singleFeature ? this.workspace.featureName(singleFeature) : objectCount === 0 ? emptyLabel
 			: isBodies && objectCount === 1 ? this.workspace.bodyName(edit.bodies[0])
 			: `${objectCount} selected`;
 		this.patternPickObjects.classList.toggle('empty', objectCount === 0);
@@ -760,6 +700,7 @@ export class RectangularPatternController {
 			this.workspace.show('Select up to 2 axes in the 3D viewport (X/Y/Z, straight edges, construction axes, or sketch lines).');
 		} else if (ready && !hasObjects) {
 			this.workspace.show(isBodies ? 'Select bodies to pattern in the viewport or tree.'
+				: isFeatures ? 'Select features in the timeline or click their faces in 3D.'
 				: isFaces ? 'Select faces to pattern in the 3D viewport.'
 				: 'Select construction planes, axes, or points.');
 		} else if (ready && instances.length === 0) {
@@ -812,11 +753,11 @@ export class RectangularPatternController {
 			let createdCount = 0;
 			for (const instance of activeInstances) {
 				for (const { item, geometry } of sources) {
-					const created = createTranslatedConstructionItem(
+					const created = createTransformedConstructionItem(
 						this.workspace.newId(),
 						uniqueName(item.name),
 						geometry,
-						instance.offset,
+						new Matrix4().makeTranslation(...instance.offset),
 					);
 					this.workspace.documents.project.construction.push(created);
 					createdCount++;
@@ -840,6 +781,7 @@ export class RectangularPatternController {
 			object: edit.object,
 			bodies: edit.object === 'bodies' ? [...edit.bodies] : [],
 			faces: edit.object === 'faces' ? [...edit.faces] : [],
+			features: edit.object === 'features' ? [...edit.features] : [],
 			...(axis1 ? { axis1 } : {}),
 			...(axis2 ? { axis2 } : {}),
 			direction1,

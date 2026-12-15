@@ -1,5 +1,6 @@
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
+import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import { export3mf, exportStl } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
@@ -115,11 +116,36 @@ function readFeatureEdges(preview: Model, id: number, featureId: number): number
 }
 
 function pointSource(part: Model, source: PointSource): PointSourceResult {
+	if (source.kind === 'edge') {
+		const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
+		const matches = body?.edges.flatMap((key, i) => key && sameEdge(key, source.edge) ? [i] : []);
+		return { axis: matches?.length === 1 ? body.straightEdges[matches[0]] ?? undefined : undefined };
+	}
+	if (source.kind === 'faceAxis') {
+		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
+		const matches = bodies.flatMap(body => body.faceAxes.filter(axis => axis && sameFace(axis.key, source.face)));
+		const [axis] = matches;
+		if (matches.length !== 1 || !axis) return {};
+		if (source.boundary) {
+			const edge = axis.boundary.find(edge => edge.key === source.boundary);
+			return { axis: edge && [edge.a, edge.b] };
+		}
+		const [x, y, z] = axis.origin;
+		const [a, b, c] = axis.direction;
+		return { axis: [axis.origin, [x + a, y + b, z + c]] };
+	}
 	if (source.kind === 'face') {
 		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => body.faceAxes.filter(axis => axis?.planar && sameFace(axis.key, source.face)));
-		const [axis] = matches;
-		return { frame: matches.length === 1 && axis ? planeFromNormal(axis.origin, axis.direction) : undefined };
+		const matches = bodies.flatMap(body => body.faceAxes.flatMap((axis, index) =>
+			axis?.planar && sameFace(axis.key, source.face) ? [{ body, index, axis }] : []));
+		if (matches.length !== 1) return {};
+		const [{ body, index, axis }] = matches;
+		const frame = planeFromNormal(axis.origin, axis.direction);
+		if (!source.includeCenter) return { frame };
+		const mesh = readMesh(part, body.id, []);
+		const triangles = Array.from(mesh.faces).flatMap((face, i) => face === index ? [i * 3] : []);
+		const sample = resolveBodyPoint({ kind: 'faceCenter', body: body.id, face: source.face }, mesh, triangles, { ...body, axis });
+		return { frame, sample };
 	}
 	const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
 	if (!body) return {};

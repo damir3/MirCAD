@@ -72,9 +72,11 @@ export function describeFeature(
 	} else if (feature.kind === 'mirror') {
 		icon = 'mirror';
 		const planeLabel = feature.plane.kind === 'datum' ? feature.plane.axis
+			: feature.plane.kind === 'construction' ? (context.constructionName(feature.plane.id) ?? 'Construction Plane')
 			: feature.plane.kind === 'frame' ? (feature.plane.name ?? 'Plane')
 			: 'Face';
-		const opLabel = feature.operation === 'join' ? 'Join'
+		const opLabel = feature.object === 'features' ? 'Features' : feature.object === 'faces' ? 'Faces'
+			: feature.operation === 'join' ? 'Join'
 			: feature.operation === 'cut' ? 'Cut'
 			: feature.operation === 'intersect' ? 'Intersect'
 			: 'New Body';

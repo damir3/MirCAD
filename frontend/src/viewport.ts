@@ -57,7 +57,7 @@ export type { TransformGizmoState } from './transformGizmo';
 export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
 type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -298,6 +298,7 @@ export function createViewport(
 		if (pickMode === 'draftPlane') return 'draft';
 		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') return pickMode;
 	};
+	const isMirrorMode = () => pickMode === 'mirror' || pickMode === 'mirrorFace' || pickMode === 'mirrorConstruction' || pickMode === 'mirrorPlane';
 	const isPatternMode = (mode: ViewportPickMode = pickMode): boolean =>
 		mode === 'patternBody' || mode === 'patternFace' || mode === 'patternConstruction' || mode === 'patternAxis' || mode === 'circularAxis' || mode === 'patternPath';
 	let patternFaces: readonly BodyPick[] = [];
@@ -683,6 +684,7 @@ export function createViewport(
 	let splitTargetBodies: number[] = [];
 	let splitToolHover: SplitToolPickTarget | undefined;
 	let mirrorPreview: { hiddenBodies: number[]; meshes: ReturnType<typeof makeSolidPreview>[] } | undefined;
+	let mirrorFaces: readonly BodyPick[] = [];
 	let mirrorPlaneFace: BodyPick | undefined;
 	let mirrorPlaneFrame: SketchPlane | undefined;
 	const patternPendingStyle = VIEWPORT_STYLES.previews.patternPending;
@@ -1092,13 +1094,13 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
 			|| (pickMode === 'thread' && hovered !== undefined)
 			|| (isTransformPointMode() && Boolean(movePointHover?.point))
 			|| (pickMode === 'construction' && Boolean(constructionHover?.input))
-			|| ((pickMode === 'patternConstruction' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternHoveredConstruction !== undefined)
+			|| ((pickMode === 'patternConstruction' || pickMode === 'mirrorConstruction' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternHoveredConstruction !== undefined)
 			|| ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && hoveredOriginAxis !== undefined)
 			|| ((pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'sectionPlane') && (hoveredPlane !== undefined || draftPlaneHover?.kind === 'construction'))
 			|| (pickMode === 'splitTool' && (hoveredPlane !== undefined || splitToolHover?.kind === 'construction'))
@@ -2294,7 +2296,8 @@ export function createViewport(
 	function syncFaceHighlights(): boolean {
 		const faceTool = activeFaceTool();
 		const activeSelections: readonly BodyPick[] = pickMode === 'measure' ? measureFaces
-			: isTransformPreviewMode() || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'patternBody' || pickMode === 'patternConstruction'
+			: isMirrorMode() ? mirrorFaces
+			: isTransformPreviewMode() || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'patternBody' || pickMode === 'patternConstruction'
 			? []
 			: isPatternMode(pickMode)
 				? patternFaces
@@ -2309,7 +2312,7 @@ export function createViewport(
 		const combineSelected = pickMode === 'combine' && hovered
 			&& (hovered.body === selection[0]?.body || combineTools.has(hovered.body));
 		const activePlaneFace = faceTool === 'draft' ? draftNeutralFace
-			: (pickMode === 'mirror' || pickMode === 'mirrorPlane') ? mirrorPlaneFace
+			: isMirrorMode() ? mirrorPlaneFace
 				: (pickMode === 'splitBody' || pickMode === 'splitTool') ? splitToolFace : undefined;
 		const pointerHoverActive = isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody'
 			? []
@@ -2504,12 +2507,12 @@ export function createViewport(
 				patternHoveredConstruction = undefined;
 				hovered = transformHit ? undefined : pickAt(x, y);
 				if (pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody') constructionGizmo.setMarkers([]);
-			} else if (pickMode === 'patternFace') {
+			} else if (pickMode === 'patternFace' || pickMode === 'mirrorFace') {
 				hoveredPlane = hoveredProfile = undefined;
 				patternHoveredConstruction = undefined;
 				hovered = transformHit ? undefined : pickFaceToolFaceAt(x, y);
 				constructionGizmo.setMarkers([]);
-			} else if (pickMode === 'patternConstruction') {
+			} else if (pickMode === 'patternConstruction' || pickMode === 'mirrorConstruction') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
 				patternHoveredConstruction = transformHit ? undefined : pickPatternConstructionAt(x, y, 10);
 				constructionGizmo.setMarkers([], undefined, patternHoveredConstruction);
@@ -2774,10 +2777,10 @@ export function createViewport(
 			} else if (pickMode === 'combine' || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody' || pickMode === 'scaleBody') {
 				const pick = pickAt(event.clientX, event.clientY);
 				if (pick) onSelect({ kind: 'face', pick });
-			} else if (pickMode === 'patternFace') {
+			} else if (pickMode === 'patternFace' || pickMode === 'mirrorFace') {
 				const pick = pickFaceToolFaceAt(event.clientX, event.clientY);
 				if (pick) onPattern?.pickFace(pick);
-			} else if (pickMode === 'patternConstruction') {
+			} else if (pickMode === 'patternConstruction' || pickMode === 'mirrorConstruction') {
 				const id = pickPatternConstructionAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 18 : 10);
 				if (id !== undefined) onPattern?.pickConstruction(id);
 			} else if (pickMode === 'patternAxis') {
@@ -2917,7 +2920,7 @@ export function createViewport(
 		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis' || heldPreviews.has('revolve'))
 			&& !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
 		const showDraftPlane = activeFaceTool() === 'draft' && draftNeutralPlane !== undefined;
-		const showMirrorPlane = (pickMode === 'mirror' || pickMode === 'mirrorPlane') && mirrorPlaneFrame !== undefined;
+		const showMirrorPlane = isMirrorMode() && mirrorPlaneFrame !== undefined;
 		const showSplitPlane = (pickMode === 'splitBody' || pickMode === 'splitTool') && splitToolPlane !== undefined;
 		draftPlaneGroup.visible = showDraftPlane || showMirrorPlane || showSplitPlane;
 		if (showSplitPlane && splitToolPlane) {
@@ -3028,7 +3031,7 @@ export function createViewport(
 			}
 		}
 		if (mirrorPreview) {
-			const visible = pickMode === 'mirror' || pickMode === 'mirrorPlane' || heldPreviews.has('mirror');
+			const visible = isMirrorMode() || heldPreviews.has('mirror');
 			for (const { surface, edges } of mirrorPreview.meshes) surface.visible = edges.visible = visible;
 			if (visible) {
 				for (const bodyId of mirrorPreview.hiddenBodies) hideOriginal(models.get(bodyId));
@@ -3742,7 +3745,7 @@ export function createViewport(
 			combinePreview.meshes.forEach(releaseSolidPreview);
 			combinePreview = undefined;
 		}
-		if (pickMode !== 'mirror' && pickMode !== 'mirrorPlane' && mirrorPreview) {
+		if (!isMirrorMode() && mirrorPreview) {
 			mirrorPreview.meshes.forEach(releaseSolidPreview);
 			mirrorPreview = undefined;
 		}
@@ -4063,7 +4066,7 @@ export function createViewport(
 		if (mode === 'cellGrid') hovered = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
 		if (mode !== 'edge' && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
-		if (mode !== 'patternConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
+		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
 			patternHoveredConstruction = undefined;
 			constructionGizmo.setMarkers([]);
 		}
@@ -4205,7 +4208,8 @@ export function createViewport(
 		render();
 	}
 
-	function setMirrorState(face: BodyPick | undefined, plane: SketchPlane | undefined): void {
+	function setMirrorState(face: BodyPick | undefined, plane: SketchPlane | undefined, faces: readonly BodyPick[] = []): void {
+		mirrorFaces = faces;
 		mirrorPlaneFace = face;
 		mirrorPlaneFrame = plane;
 		if (plane) {

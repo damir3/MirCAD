@@ -1,5 +1,5 @@
 import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CellGridCellKey, CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternObject, CircularPatternStep, DatumAxis, MirrorOperation, MirrorPlane, MirrorStep, PathOrientation, PathPatternObject, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import type { CellGridCellKey, CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
@@ -181,7 +181,11 @@ export type MoveFeature = MoveStep & {
 	suppressed?: boolean;
 };
 export type ScaleFeature = ScaleStep & { name?: string; suppressed?: boolean; pointReference?: PointReference };
-export type MirrorFeature = MirrorStep & { name?: string; suppressed?: boolean };
+export type MirrorFeature = Omit<MirrorStep, 'plane'> & {
+	plane: MirrorPlane | { kind: 'construction'; id: number };
+	name?: string;
+	suppressed?: boolean;
+};
 export type RectangularPatternFeature = RectangularPatternStep & { name?: string; suppressed?: boolean };
 export type CircularPatternFeature = CircularPatternStep & { name?: string; suppressed?: boolean };
 export type PathPatternFeature = Omit<PathPatternStep, 'path'> & { path: SweepPathRef[]; name?: string; suppressed?: boolean };
@@ -223,7 +227,9 @@ export interface SplitBodyFeature {
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
 export type StepImportFeature = StepImportStep & { name?: string; suppressed?: boolean };
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
+type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
+
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid'
@@ -323,7 +329,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			const createsBody = feature.kind === 'step_import' || cellGridCreatesBody(feature)
 				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
-				|| (feature.kind === 'mirror' && feature.operation === 'new')
+				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'path_pattern' && feature.object === 'bodies' && feature.operation === 'new');
@@ -331,6 +337,10 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			const selected = (item.kind === 'feature' && feature.id === item.id)
 				|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
 			const missing = (body: number) => removedFeatures.has(bodyOwner(body));
+			const missingSelection = (selection: PatternFeature) => selection.object === 'bodies'
+				? selection.bodies.some(missing)
+				: selection.object === 'faces' ? selection.faces.some(face => missing(face.body))
+					: selection.features.some(id => removedFeatures.has(id));
 			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
 				? feature.edges.some(edge => missing(edge.body))
 				: feature.kind === 'pull' || feature.kind === 'remove' || feature.kind === 'thread'
@@ -344,28 +354,20 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 									|| (feature.tool.kind === 'face' && missing(feature.tool.body))
 									|| (feature.tool.kind === 'construction' && removedConstruction.has(feature.tool.id))
 							: feature.kind === 'mirror'
-							? feature.bodies.some(missing)
+							? missingSelection(feature)
 								|| (feature.plane.kind === 'face' && missing(feature.plane.body))
 								|| (feature.target != null && missing(feature.target))
 							: feature.kind === 'rectangular_pattern'
-								? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
+								? missingSelection(feature)
 									|| (feature.axis1?.kind === 'edge' && missing(feature.axis1.body))
 									|| (feature.axis2?.kind === 'edge' && missing(feature.axis2.body))
 									|| (feature.target != null && missing(feature.target))
 								: feature.kind === 'circular_pattern'
-									? (feature.object === 'bodies'
-										? feature.bodies.some(missing)
-										: feature.object === 'faces'
-											? feature.faces.some(face => missing(face.body))
-											: feature.features.some(id => removedFeatures.has(id)))
+									? missingSelection(feature)
 										|| ((feature.axis.kind === 'edge' || feature.axis.kind === 'face') && missing(feature.axis.body))
 										|| (feature.target != null && missing(feature.target))
 									: feature.kind === 'path_pattern'
-										? (feature.object === 'bodies'
-											? feature.bodies.some(missing)
-											: feature.object === 'faces'
-												? feature.faces.some(face => missing(face.body))
-												: feature.features.some(id => removedFeatures.has(id)))
+										? missingSelection(feature)
 											|| feature.path.some(entry => entry.kind === 'edge' && missing(entry.body))
 											|| (feature.target != null && missing(feature.target))
 										: feature.kind === 'cell_grid'
@@ -425,7 +427,7 @@ export class FeatureChain {
 				...(feature.tool.kind === 'face' ? [feature.tool.body] : []),
 			];
 			case 'mirror': return [
-				...feature.bodies,
+				...(feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body)),
 				...(feature.plane.kind === 'face' ? [feature.plane.body] : []),
 				...(feature.target != null ? [feature.target] : []),
 			];
@@ -465,8 +467,8 @@ export class FeatureChain {
 			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
 			case 'split_body': outputs = feature.bodies; break;
-			case 'mirror': outputs = feature.operation === 'new' ? [] : (feature.target != null ? [feature.target] : feature.bodies); break;
-			case 'rectangular_pattern': outputs = feature.object === 'bodies' && feature.operation === 'new' ? [] : (feature.object === 'bodies' ? (feature.target != null ? [feature.target] : feature.bodies) : feature.faces.map(pick => pick.body)); break;
+			case 'mirror':
+			case 'rectangular_pattern':
 			case 'circular_pattern':
 			case 'path_pattern': outputs = feature.object === 'bodies' && feature.operation === 'new' ? [] : (feature.object === 'bodies' ? (feature.target != null ? [feature.target] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(pick => pick.body) : []); break;
 			case 'fillet':
@@ -524,9 +526,20 @@ export class FeatureChain {
 			}
 			return undefined;
 		}
+		if (feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'
+			|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern') {
+			if (feature.object === 'bodies') {
+				const missing = feature.bodies.find(id => !this.bodies.has(id));
+				if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
+			} else if (feature.object === 'faces') {
+				const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
+				if (missing) return `Target ${defaultBodyName(missing.body)} is unavailable.`;
+			} else {
+				const missing = feature.features.find(id => !this.solids.has(id));
+				if (missing !== undefined) return `Feature #${missing} is unavailable.`;
+			}
+		}
 		if (feature.kind === 'mirror') {
-			const missing = feature.bodies.find(id => !this.bodies.has(id));
-			if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
 			if (feature.plane.kind === 'face' && !this.bodies.has(feature.plane.body)) {
 				return `The mirror plane's ${defaultBodyName(feature.plane.body)} is unavailable.`;
 			}
@@ -536,13 +549,6 @@ export class FeatureChain {
 			return undefined;
 		}
 		if (feature.kind === 'rectangular_pattern') {
-			if (feature.object === 'bodies') {
-				const missing = feature.bodies.find(id => !this.bodies.has(id));
-				if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
-			} else {
-				const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
-				if (missing) return `Target ${defaultBodyName(missing.body)} is unavailable.`;
-			}
 			if (feature.axis1?.kind === 'edge' && !this.bodies.has(feature.axis1.body)) {
 				return `Axis 1 ${defaultBodyName(feature.axis1.body)} is unavailable.`;
 			}
@@ -555,16 +561,6 @@ export class FeatureChain {
 			return undefined;
 		}
 		if (feature.kind === 'circular_pattern') {
-			if (feature.object === 'bodies') {
-				const missing = feature.bodies.find(id => !this.bodies.has(id));
-				if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
-			} else if (feature.object === 'faces') {
-				const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
-				if (missing) return `Target ${defaultBodyName(missing.body)} is unavailable.`;
-			} else {
-				const missing = feature.features.find(id => !this.solids.has(id));
-				if (missing !== undefined) return `Feature #${missing} is unavailable.`;
-			}
 			if ((feature.axis.kind === 'edge' || feature.axis.kind === 'face') && !this.bodies.has(feature.axis.body)) {
 				return `Axis ${defaultBodyName(feature.axis.body)} is unavailable.`;
 			}
@@ -574,16 +570,6 @@ export class FeatureChain {
 			return undefined;
 		}
 		if (feature.kind === 'path_pattern') {
-			if (feature.object === 'bodies') {
-				const missing = feature.bodies.find(id => !this.bodies.has(id));
-				if (missing !== undefined) return `Target ${defaultBodyName(missing)} is unavailable.`;
-			} else if (feature.object === 'faces') {
-				const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
-				if (missing) return `Target ${defaultBodyName(missing.body)} is unavailable.`;
-			} else {
-				const missing = feature.features.find(id => !this.solids.has(id));
-				if (missing !== undefined) return `Feature #${missing} is unavailable.`;
-			}
 			const missingEdge = feature.path.find((entry): entry is Extract<SweepPathRef, { kind: 'edge' }> =>
 				entry.kind === 'edge' && !this.bodies.has(entry.body));
 			if (missingEdge) return `Path ${defaultBodyName(missingEdge.body)} is unavailable.`;
@@ -624,11 +610,8 @@ export class FeatureChain {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
 		} else if (feature.kind === 'move') {
 			if (feature.object === 'bodies' && feature.createCopy) this.bodies.add(feature.id);
-		} else if (feature.kind === 'mirror') {
-			if (feature.operation === 'new') this.bodies.add(feature.id);
-		} else if (feature.kind === 'rectangular_pattern') {
-			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
-		} else if (feature.kind === 'circular_pattern' || feature.kind === 'path_pattern') {
+		} else if (feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'
+			|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern') {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
 		} else if (feature.kind === 'remove') {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
@@ -667,6 +650,12 @@ export function featureSupports(project: Project, feature: Feature): FaceKey[] {
 	return [...keys, ...geometrySupports(project, feature)];
 }
 
+function patternSupports(feature: PatternFeature): FaceKey[] {
+	if (feature.object === 'faces') return feature.faces.map(pick => pick.face);
+	if (feature.object === 'features') return feature.features.map(feature => ({ feature, role: '' }));
+	return [];
+}
+
 function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union' || feature.kind === 'combine') return [];
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
@@ -699,31 +688,25 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return [];
 	}
 	if (feature.kind === 'mirror') {
-		return feature.plane.kind === 'face' ? [feature.plane.face] : [];
+		const keys = patternSupports(feature);
+		if (feature.plane.kind === 'face') keys.push(feature.plane.face);
+		return keys;
 	}
 	if (feature.kind === 'rectangular_pattern') {
-		const keys: FaceKey[] = feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
+		const keys = patternSupports(feature);
 		for (const axis of [feature.axis1, feature.axis2]) {
 			if (axis?.kind === 'edge') keys.push({ feature: bodyOwner(axis.body), role: '' }, ...edgeSupports(axis.edge));
 		}
 		return keys;
 	}
 	if (feature.kind === 'circular_pattern') {
-		const keys: FaceKey[] = feature.object === 'faces'
-			? feature.faces.map(({ face }) => face)
-			: feature.object === 'features'
-				? feature.features.map(id => ({ feature: id, role: '' }))
-				: [];
+		const keys = patternSupports(feature);
 		if (feature.axis.kind === 'edge') keys.push({ feature: bodyOwner(feature.axis.body), role: '' }, ...edgeSupports(feature.axis.edge));
 		else if (feature.axis.kind === 'face') keys.push({ feature: bodyOwner(feature.axis.body), role: '' }, feature.axis.face);
 		return keys;
 	}
 	if (feature.kind === 'path_pattern') {
-		const keys: FaceKey[] = feature.object === 'faces'
-			? feature.faces.map(({ face }) => face)
-			: feature.object === 'features'
-				? feature.features.map(id => ({ feature: id, role: '' }))
-				: [];
+		const keys = patternSupports(feature);
 		for (const item of feature.path) {
 			if (item.kind === 'edge') {
 				keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
@@ -774,6 +757,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 			: feature.moveType === 'point_to_position' ? [feature.originAnchor] : [feature.pivotAnchor];
 		return anchors.flatMap(anchor => anchor ? [anchor.reference] : []);
 	}
+	if (feature.kind === 'mirror' && feature.plane.kind === 'construction') return [feature.plane];
 	if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
 		return [{ kind: 'construction', id: feature.tool.id }];
 	}
@@ -1588,12 +1572,57 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				scaleFactor, xScale, yScale, zScale, suppressed,
 			};
 		}
+		function readPatternSelection() {
+			const patternObject = kind === 'mirror' && feature.object === undefined ? 'bodies' : feature.object;
+			if (patternObject !== 'bodies' && patternObject !== 'faces' && patternObject !== 'features') {
+				throw new Error('Invalid pattern object.');
+			}
+			let patternBodies: number[] = [];
+			const patternFaces: FacePick[] = [];
+			const patternFeatures: number[] = [];
+			if (patternObject === 'bodies') {
+				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to pattern.');
+				patternBodies = feature.bodies.map(body);
+				if (new Set(patternBodies).size !== patternBodies.length) throw new Error('Duplicate pattern body.');
+			} else if (patternObject === 'faces') {
+				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to pattern.');
+				for (const value of feature.faces) {
+					const ref = object(value);
+					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
+					if (patternFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate pattern face.');
+					patternFaces.push(pick);
+				}
+			} else {
+				if (!Array.isArray(feature.features) || !feature.features.length) throw new Error('Select at least one feature to pattern.');
+				for (const value of feature.features) {
+					const fid = id(value);
+					if (!priorFeatures.has(fid)) throw new Error('Invalid pattern feature dependency.');
+					if (patternFeatures.includes(fid)) throw new Error('Duplicate pattern feature.');
+					patternFeatures.push(fid);
+				}
+			}
+			return { object: patternObject as PatternObject, bodies: patternBodies, faces: patternFaces, features: patternFeatures };
+		}
+		function readPatternOperation(source: PatternObject): { operation: Operation; target?: number } {
+			const operation = feature.operation ?? 'new';
+			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
+				throw new Error('Invalid pattern operation.');
+			}
+			const target = source === 'bodies' && operation !== 'new' && feature.target != null ? body(feature.target) : null;
+			priorFeatures.add(featureId);
+			// A feature selection may cover entire bodies. The planner verifies the actual outputs.
+			if (source === 'features' || (source === 'bodies' && operation === 'new')) {
+				priorBodies.add(featureId);
+				priorSplitFeatures.add(featureId);
+			} else if (source === 'bodies' && operation === 'intersect') {
+				priorSplitFeatures.add(featureId);
+			}
+			return { operation: source === 'bodies' ? operation : 'new', ...(target !== null ? { target } : {}) };
+		}
 		if (kind === 'mirror') {
-			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to mirror.');
-			const mirrorBodies = feature.bodies.map(body);
-			if (new Set(mirrorBodies).size !== mirrorBodies.length) throw new Error('Duplicate mirror body.');
+			const selection = readPatternSelection();
 			const reference = object(feature.plane);
-			let plane: MirrorPlane;
+			let plane: MirrorFeature['plane'];
 			if (reference.kind === 'face') {
 				plane = { kind: 'face', body: body(reference.body), face: readFace(reference.face) };
 			} else if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
@@ -1602,41 +1631,22 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				const frame = readPlane(reference.plane);
 				if ('axis' in frame) throw new Error('Invalid mirror plane.');
 				plane = { kind: 'frame', plane: frame, name: optionalName(reference.name) };
+			} else if (reference.kind === 'construction') {
+				const planeId = id(reference.id);
+				if (!construction.some(entry => entry.id === planeId && constructionModes[entry.mode].kind === 'plane')) {
+					throw new Error('Invalid mirror construction plane.');
+				}
+				plane = { kind: 'construction', id: planeId };
 			} else throw new Error('Invalid mirror plane.');
-			const operation = feature.operation;
-			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') throw new Error('Invalid mirror operation.');
-			priorFeatures.add(featureId);
-			if (operation === 'new') {
-				priorBodies.add(featureId);
-				priorSplitFeatures.add(featureId);
-			} else if (operation === 'intersect') {
-				priorSplitFeatures.add(featureId);
-			}
-			const target = operation !== 'new' && feature.target != null ? body(feature.target) : null;
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				bodies: mirrorBodies, plane, operation: operation as MirrorOperation,
-				...(target !== null ? { target } : {}), suppressed,
+				...selection, ...readPatternOperation(selection.object),
+				plane,
+				suppressed,
 			};
 		}
 		if (kind === 'rectangular_pattern') {
-			const patternObject = feature.object;
-			if (patternObject !== 'bodies' && patternObject !== 'faces') throw new Error('Invalid pattern object.');
-			let patternBodies: number[] = [];
-			let patternFaces: FacePick[] = [];
-			if (patternObject === 'bodies') {
-				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to pattern.');
-				patternBodies = feature.bodies.map(body);
-				if (new Set(patternBodies).size !== patternBodies.length) throw new Error('Duplicate pattern body.');
-			} else {
-				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to pattern.');
-				for (const value of feature.faces) {
-					const ref = object(value);
-					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
-					if (patternFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate pattern face.');
-					patternFaces.push(pick);
-				}
-			}
+			const selection = readPatternSelection();
 			const readPatternAxis = (raw: unknown): PatternAxis | undefined => {
 				if (raw === undefined || raw === null) return undefined;
 				const ref = object(raw);
@@ -1679,60 +1689,19 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				throw new Error('Invalid suppressed pattern instances.');
 			}
 			const suppressedIndices = [...new Set(rawSuppressed)];
-			const operation = feature.operation ?? 'new';
-			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
-				throw new Error('Invalid pattern operation.');
-			}
-			priorFeatures.add(featureId);
-			if (patternObject === 'bodies') {
-				if (operation === 'new') {
-					priorBodies.add(featureId);
-					priorSplitFeatures.add(featureId);
-				} else if (operation === 'intersect') {
-					priorSplitFeatures.add(featureId);
-				}
-			}
-			const target = patternObject === 'bodies' && operation !== 'new' && feature.target != null ? body(feature.target) : null;
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				object: patternObject as PatternObject, bodies: patternBodies, faces: patternFaces,
+				...selection, ...readPatternOperation(selection.object),
 				...(axis1 ? { axis1 } : {}),
 				...(axis2 ? { axis2 } : {}),
 				direction1: direction1 as PatternDirection, quantity1, spacing1,
 				direction2: direction2 as PatternDirection, quantity2, spacing2,
-				suppression, suppressedIndices, operation,
-				...(target !== null ? { target } : {}), suppressed,
+				suppression, suppressedIndices,
+				suppressed,
 			};
 		}
 		if (kind === 'circular_pattern') {
-			const patternObject = feature.object;
-			if (patternObject !== 'bodies' && patternObject !== 'faces' && patternObject !== 'features') {
-				throw new Error('Invalid circular pattern object.');
-			}
-			let patternBodies: number[] = [];
-			let patternFaces: FacePick[] = [];
-			let patternFeatures: number[] = [];
-			if (patternObject === 'bodies') {
-				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to pattern.');
-				patternBodies = feature.bodies.map(body);
-				if (new Set(patternBodies).size !== patternBodies.length) throw new Error('Duplicate pattern body.');
-			} else if (patternObject === 'faces') {
-				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to pattern.');
-				for (const value of feature.faces) {
-					const ref = object(value);
-					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
-					if (patternFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate pattern face.');
-					patternFaces.push(pick);
-				}
-			} else {
-				if (!Array.isArray(feature.features) || !feature.features.length) throw new Error('Select at least one feature to pattern.');
-				for (const value of feature.features) {
-					const fid = id(value);
-					if (!priorFeatures.has(fid)) throw new Error('Invalid circular pattern feature dependency.');
-					if (patternFeatures.includes(fid)) throw new Error('Duplicate pattern feature.');
-					patternFeatures.push(fid);
-				}
-			}
+			const selection = readPatternSelection();
 			const axisRef = object(feature.axis);
 			let axis: CircularAxis;
 			if (axisRef.kind === 'global' && (axisRef.axis === 'X' || axisRef.axis === 'Y' || axisRef.axis === 'Z')) {
@@ -1769,60 +1738,16 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				throw new Error('Invalid suppressed pattern instances.');
 			}
 			const suppressedIndices = [...new Set(rawSuppressed)];
-			const operation = feature.operation ?? 'new';
-			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
-				throw new Error('Invalid pattern operation.');
-			}
-			priorFeatures.add(featureId);
-			if (patternObject === 'bodies') {
-				if (operation === 'new') {
-					priorBodies.add(featureId);
-					priorSplitFeatures.add(featureId);
-				} else if (operation === 'intersect') {
-					priorSplitFeatures.add(featureId);
-				}
-			} else if (patternObject === 'features') {
-				priorSplitFeatures.add(featureId);
-			}
-			const target = patternObject === 'bodies' && operation !== 'new' && feature.target != null ? body(feature.target) : null;
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				object: patternObject as CircularPatternObject,
-				bodies: patternBodies, faces: patternFaces, features: patternFeatures,
+				...selection, ...readPatternOperation(selection.object),
 				axis, distribution: distribution as CircularDistribution, totalAngle, quantity,
-				suppression, suppressedIndices, operation,
-				...(target !== null ? { target } : {}), suppressed,
+				suppression, suppressedIndices,
+				suppressed,
 			};
 		}
 		if (kind === 'path_pattern') {
-			const patternObject = feature.object;
-			if (patternObject !== 'bodies' && patternObject !== 'faces' && patternObject !== 'features') {
-				throw new Error('Invalid pattern on path object.');
-			}
-			let patternBodies: number[] = [];
-			let patternFaces: FacePick[] = [];
-			let patternFeatures: number[] = [];
-			if (patternObject === 'bodies') {
-				if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to pattern.');
-				patternBodies = feature.bodies.map(body);
-				if (new Set(patternBodies).size !== patternBodies.length) throw new Error('Duplicate pattern body.');
-			} else if (patternObject === 'faces') {
-				if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one face to pattern.');
-				for (const value of feature.faces) {
-					const ref = object(value);
-					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
-					if (patternFaces.some(other => sameFacePick(other, pick))) throw new Error('Duplicate pattern face.');
-					patternFaces.push(pick);
-				}
-			} else {
-				if (!Array.isArray(feature.features) || !feature.features.length) throw new Error('Select at least one feature to pattern.');
-				for (const value of feature.features) {
-					const fid = id(value);
-					if (!priorFeatures.has(fid)) throw new Error('Invalid pattern on path feature dependency.');
-					if (patternFeatures.includes(fid)) throw new Error('Duplicate pattern feature.');
-					patternFeatures.push(fid);
-				}
-			}
+			const selection = readPatternSelection();
 			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error('Choose a path for Pattern on Path.');
 			const path: SweepPathRef[] = feature.path.map((entry): SweepPathRef => {
 				const item = object(entry);
@@ -1866,33 +1791,16 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				throw new Error('Invalid suppressed pattern instances.');
 			}
 			const suppressedIndices = [...new Set(rawSuppressed)];
-			const operation = feature.operation ?? 'new';
-			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
-				throw new Error('Invalid pattern operation.');
-			}
-			priorFeatures.add(featureId);
-			if (patternObject === 'bodies') {
-				if (operation === 'new') {
-					priorBodies.add(featureId);
-					priorSplitFeatures.add(featureId);
-				} else if (operation === 'intersect') {
-					priorSplitFeatures.add(featureId);
-				}
-			} else if (patternObject === 'features') {
-				priorSplitFeatures.add(featureId);
-			}
-			const target = patternObject === 'bodies' && operation !== 'new' && feature.target != null ? body(feature.target) : null;
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				object: patternObject as PathPatternObject,
-				bodies: patternBodies, faces: patternFaces, features: patternFeatures,
+				...selection, ...readPatternOperation(selection.object),
 				path, tangentChain, quantity, spacing,
 				startType: startType as PathStartType, startDistance, startFraction,
 				...(flipDirection ? { flipDirection } : {}),
 				distribution: distribution as PatternDirection,
 				orientation: orientation as PathOrientation,
-				suppression, suppressedIndices, operation,
-				...(target !== null ? { target } : {}), suppressed,
+				suppression, suppressedIndices,
+				suppressed,
 			};
 		}
 		if (kind === 'cell_grid') {

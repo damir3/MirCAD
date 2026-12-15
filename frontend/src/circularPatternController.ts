@@ -1,5 +1,7 @@
 import { Matrix4, Vector3 } from 'three';
-import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
+import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
+import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
 import { circularPatternStep, sameFace } from './modelInputs';
@@ -7,7 +9,7 @@ import {
 	computeCircularPatternInstances, globalAxisDirection,
 	validCircularQuantity, validCircularTotalAngle,
 	type BodyPick, type CircularAxis, type CircularDistribution, type CircularPatternObject,
-	type CircularPatternObjectType, type CircularPatternStep, type EdgePick, type FacePick,
+	type CircularPatternObjectType, type CircularPatternStep, type EdgePick,
 	type ModelResult, type Operation, type Point3,
 } from './modelProtocol';
 import type { CircularPatternFeature, Feature } from './project';
@@ -20,7 +22,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq'
 	| 'profileSelection' | 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedConstructionId'
-	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'straightBodyEdge' | 'tool'
+	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'straightBodyEdge' | 'timelineActiveCount' | 'tool'
 	| 'updateInspector' | 'view'
 >;
 
@@ -37,91 +39,6 @@ function rotationMatrix(origin: Point3, direction: Point3, angleRad: number): Ma
 	const rot = new Matrix4().makeRotationAxis(axis, angleRad);
 	const t2 = new Matrix4().makeTranslation(origin[0], origin[1], origin[2]);
 	return t2.multiply(rot).multiply(t1);
-}
-
-function applyPointMatrix(p: readonly [number, number, number], m: Matrix4): Point3 {
-	return new Vector3(p[0], p[1], p[2]).applyMatrix4(m).toArray();
-}
-
-function applyDirectionMatrix(d: readonly [number, number, number], m: Matrix4): Point3 {
-	return new Vector3(d[0], d[1], d[2]).transformDirection(m).toArray();
-}
-
-function rotateConstructionGeometry(geometry: ConstructionGeometry, m: Matrix4): ConstructionGeometry {
-	if (geometry.kind === 'point') return { kind: 'point', point: applyPointMatrix(geometry.point, m) };
-	if (geometry.kind === 'axis') {
-		return {
-			kind: 'axis',
-			points: [applyPointMatrix(geometry.points[0], m), applyPointMatrix(geometry.points[1], m)],
-		};
-	}
-	return {
-		kind: 'plane',
-		plane: {
-			origin: applyPointMatrix(geometry.plane.origin, m),
-			x_dir: applyDirectionMatrix(geometry.plane.x_dir, m),
-			y_dir: applyDirectionMatrix(geometry.plane.y_dir, m),
-		},
-	};
-}
-
-function constructionGeometryCenter(geometry: ConstructionGeometry): Point3 {
-	if (geometry.kind === 'point') return geometry.point;
-	if (geometry.kind === 'axis') {
-		const [a, b] = geometry.points;
-		return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-	}
-	return [...geometry.plane.origin];
-}
-
-function createRotatedConstructionItem(
-	id: number,
-	name: string,
-	geometry: ConstructionGeometry,
-	matrix: Matrix4,
-): ConstructionItem {
-	const rotated = rotateConstructionGeometry(geometry, matrix);
-	if (rotated.kind === 'point') {
-		return {
-			id,
-			name,
-			mode: 'spacePoint',
-			inputs: [{ kind: 'position', point: rotated.point, normal: [0, 0, 1] }],
-			values: [0, 0, 0],
-		};
-	}
-	if (rotated.kind === 'axis') {
-		return {
-			id,
-			name,
-			mode: 'twoPoints',
-			inputs: [
-				{ kind: 'position', point: rotated.points[0], normal: [0, 0, 1] },
-				{ kind: 'position', point: rotated.points[1], normal: [0, 0, 1] },
-			],
-			values: [],
-		};
-	}
-	const { origin, x_dir: x, y_dir: y } = rotated.plane;
-	const normal = planeNormal(rotated.plane).toArray();
-	const p: Point3 = [
-		origin[0] - (x[0] + y[0]) / 3,
-		origin[1] - (x[1] + y[1]) / 3,
-		origin[2] - (x[2] + y[2]) / 3,
-	];
-	const q: Point3 = [p[0] + x[0], p[1] + x[1], p[2] + x[2]];
-	const r: Point3 = [p[0] + y[0], p[1] + y[1], p[2] + y[2]];
-	return {
-		id,
-		name,
-		mode: 'planeThroughPoints',
-		inputs: [
-			{ kind: 'position', point: p, normal },
-			{ kind: 'position', point: q, normal },
-			{ kind: 'position', point: r, normal },
-		],
-		values: [],
-	};
 }
 
 export class CircularPatternController {
@@ -146,13 +63,8 @@ export class CircularPatternController {
 	readonly applyButton = button('circular-pattern');
 	readonly missingReference = 'A circular pattern face, feature, or axis is missing or ambiguous. Select it again.';
 
-	circularEdit: {
+	circularEdit: PatternSelection & {
 		feature?: CircularPatternFeature;
-		object: CircularPatternObjectType;
-		bodies: number[];
-		faces: FacePick[];
-		features: number[];
-		constructionIds: number[];
 		axis?: CircularAxis;
 		distribution: CircularDistribution;
 		suppressedIndices: Set<number>;
@@ -260,15 +172,7 @@ export class CircularPatternController {
 	}
 
 	patternableFeatureIds(): Set<number> {
-		const editIndex = this.circularEdit?.feature
-			? this.workspace.documents.project.features.indexOf(this.circularEdit.feature)
-			: this.workspace.documents.project.features.length;
-		const allowed = new Set<number>();
-		for (let i = 0; i < editIndex; i++) {
-			const feature = this.workspace.documents.project.features[i];
-			if (!feature.suppressed) allowed.add(feature.id);
-		}
-		return allowed;
+		return patternableFeatureIds(this.workspace.documents.project.features, this.workspace.timelineActiveCount(), this.workspace.modelBuild.bodies, this.circularEdit?.feature);
 	}
 
 	beginCircularPattern(feature?: CircularPatternFeature): void {
@@ -279,33 +183,11 @@ export class CircularPatternController {
 		const hasConstruction = this.workspace.documents.project.construction.length > 0;
 		if (!feature && !hasBodies && !hasConstruction) return;
 
-		const preselectedConstruction = !feature && this.workspace.selectedConstructionId !== undefined
-			? [this.workspace.selectedConstructionId] : [];
-		const preselectedFeatures = !feature && !preselectedConstruction.length
-			&& !this.workspace.sceneSelection.length && this.workspace.selectedFeatureId !== undefined
-			? [this.workspace.selectedFeatureId] : [];
-		const hasWholeBodyPick = !feature && this.workspace.sceneSelection.some(pick => pick.face === undefined);
-		const preselectedFaces = !feature && !preselectedConstruction.length && !preselectedFeatures.length && !hasWholeBodyPick
-			? this.workspace.selectedFaceRefs() : [];
-		const preselectedBodies = !feature && !preselectedConstruction.length && !preselectedFeatures.length && !preselectedFaces.length
-			? this.workspace.selectedBodyIds() : [];
-		const hasPreselected = preselectedConstruction.length > 0 || preselectedFeatures.length > 0
-			|| preselectedFaces.length > 0 || preselectedBodies.length > 0;
-		const initialObject: CircularPatternObjectType = feature?.object
-			?? (preselectedConstruction.length ? 'construction'
-				: preselectedFeatures.length ? 'features'
-				: preselectedFaces.length ? 'faces'
-				: preselectedBodies.length ? 'bodies'
-				: hasBodies ? 'bodies' : 'construction');
-
+		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		this.syncKernelPreview(undefined, false);
 		this.circularEdit = {
 			feature,
-			object: initialObject,
-			bodies: feature?.object === 'bodies' ? [...feature.bodies] : preselectedBodies,
-			faces: feature?.object === 'faces' ? [...feature.faces] : preselectedFaces,
-			features: feature?.object === 'features' ? [...feature.features] : preselectedFeatures,
-			constructionIds: preselectedConstruction,
+			...selection,
 			axis: feature?.axis,
 			distribution: feature?.distribution ?? 'full',
 			suppressedIndices: new Set(feature?.suppressedIndices ?? []),
@@ -321,7 +203,7 @@ export class CircularPatternController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'circularPattern';
 		this.circularPatternSettings.reset();
-		this.objectSelect.value = initialObject;
+		this.objectSelect.value = selection.object;
 		this.objectSelect.disabled = Boolean(feature);
 		this.angleInput.value = String(feature?.totalAngle ?? 180);
 		this.quantityInput.value = String(feature?.quantity ?? 3);
@@ -365,24 +247,18 @@ export class CircularPatternController {
 		if (!edit || edit.pickSlot !== 'objects' || !this.baseReady() || target.face === undefined) return;
 		const face = this.workspace.modelBuild.bodies.find(body => body.id === target.body)?.faceKeys[target.face];
 		if (!face) return;
-		if (edit.object === 'faces') {
-			const exists = edit.faces.some(entry => entry.body === target.body && sameFace(entry.face, face));
-			edit.faces = exists
-				? edit.faces.filter(entry => !(entry.body === target.body && sameFace(entry.face, face)))
-				: [...edit.faces, { body: target.body, face }];
+		if (edit.object === 'features') this.pickFeature(face.feature);
+		else if (edit.object === 'faces') {
+			edit.faces = toggleFace(edit.faces, { body: target.body, face });
 			this.workspace.updateInspector(false);
-		} else if (edit.object === 'features') {
-			this.pickFeature(face.feature);
 		}
 	}
 
-	pickFeature(featureId: number): void {
+	pickFeature(id: number): void {
 		const edit = this.circularEdit;
 		if (!edit || edit.pickSlot !== 'objects' || edit.object !== 'features' || !this.baseReady()) return;
-		if (!this.patternableFeatureIds().has(featureId)) return;
-		edit.features = edit.features.includes(featureId)
-			? edit.features.filter(id => id !== featureId)
-			: [...edit.features, featureId];
+		if (!this.patternableFeatureIds().has(id)) return;
+		edit.features = toggleId(edit.features, id);
 		this.workspace.updateInspector(false);
 	}
 
@@ -501,22 +377,6 @@ export class CircularPatternController {
 				[o[0] + dir[0] * half, o[1] + dir[1] * half, o[2] + dir[2] * half],
 			],
 		};
-	}
-
-	private resolveFeatureFaces(featureIds: readonly number[]): { faces: BodyPick[]; wholeBodies: number[] } {
-		const featureSet = new Set(featureIds);
-		const faces: BodyPick[] = [];
-		const wholeBodies: number[] = [];
-		for (const body of this.workspace.modelBuild.bodies) {
-			const matched: BodyPick[] = [];
-			body.faceKeys.forEach((key, index) => {
-				if (key && featureSet.has(key.feature)) matched.push({ body: body.id, face: index });
-			});
-			if (!matched.length) continue;
-			faces.push(...matched);
-			if (matched.length === body.faces.length) wholeBodies.push(body.id);
-		}
-		return { faces, wholeBodies };
 	}
 
 	private selectionAnchor(
@@ -656,8 +516,8 @@ export class CircularPatternController {
 
 		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
 		const availableBodies = new Set(candidates);
-		const allowedFeatures = this.patternableFeatureIds();
-		const resolvedFeatureResult = isFeatures ? this.resolveFeatureFaces(edit.features) : { faces: [], wholeBodies: [] };
+		const allowedFeatures = isFeatures ? this.patternableFeatureIds() : undefined;
+		const resolvedFeatureResult = resolveFeatureFaces(this.workspace.modelBuild.bodies, isFeatures ? edit.features : []);
 		const resolvedFaces = isFaces ? this.workspace.resolveFacePicks(edit.faces)
 			: isFeatures ? resolvedFeatureResult.faces : [];
 		this.workspace.view?.setPatternFaces(resolvedFaces);
@@ -669,7 +529,7 @@ export class CircularPatternController {
 		const missingObject = ready && (
 			(isBodies && edit.bodies.some(id => !availableBodies.has(id)))
 			|| (isFaces && edit.faces.some(ref => !this.workspace.hasFace(ref)))
-			|| (isFeatures && (edit.features.some(id => !allowedFeatures.has(id)) || (edit.features.length > 0 && !resolvedFeatureResult.faces.length)))
+			|| (isFeatures && (edit.features.some(id => !allowedFeatures?.has(id)) || resolvedFeatureResult.missing.size > 0))
 			|| (isConstruction && edit.constructionIds.some(id => !this.workspace.constructionEntry(id)))
 		);
 		const missingAxis = ready && Boolean(edit.axis) && (
@@ -769,7 +629,7 @@ export class CircularPatternController {
 						nextPreview.push({
 							id: tempId--,
 							name: item.name,
-							geometry: rotateConstructionGeometry(resolved.geometry, matrix),
+							geometry: transformConstructionGeometry(resolved.geometry, matrix),
 							selected: false,
 							reference: false,
 						});
@@ -922,7 +782,7 @@ export class CircularPatternController {
 			for (const instance of activeInstances) {
 				const matrix = rotationMatrix(resolvedAxis.origin, resolvedAxis.direction, instance.angleRad);
 				for (const { item, geometry } of sources) {
-					const created = createRotatedConstructionItem(
+					const created = createTransformedConstructionItem(
 						this.workspace.newId(),
 						uniqueName(item.name),
 						geometry,

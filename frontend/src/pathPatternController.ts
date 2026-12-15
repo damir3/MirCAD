@@ -1,13 +1,14 @@
 import { Matrix4, Vector3 } from 'three';
-import { planeNormal, type ConstructionGeometry, type ConstructionItem } from './construction';
+import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
+import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
-import { sameFace } from './modelInputs';
 import {
 	bodyOwner, computePathPatternInstances, evaluateSampledPath, reverseSampledPath,
 	sameEdgePick, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance,
 	validPathStartFraction,
-	type BodyPick, type FacePick, type ModelResult, type Operation,
+	type BodyPick, type ModelResult, type Operation,
 	type PathOrientation, type PathPatternObject, type PathPatternObjectType,
 	type PathPatternStep, type PathStartType, type PatternDirection, type Point3,
 	type SampledPath,
@@ -26,7 +27,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions' | 'saveFeatureExpressions'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedConstructionId' | 'selectedEdges'
 	| 'selectedFaceRefs' | 'selectedFeatureId' | 'selectedSketch' | 'selectedSketchLine' | 'show'
-	| 'sketchSession' | 'sweeping' | 'tool' | 'updateInspector' | 'view'
+	| 'sketchSession' | 'sweeping' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
 >;
 
 export type PathPatternPickSlot = 'objects' | 'path';
@@ -106,91 +107,6 @@ function segmentsConnected(segments: readonly [Point3, Point3][]): boolean {
 	return visited.size === segments.length;
 }
 
-function applyPointMatrix(p: readonly [number, number, number], m: Matrix4): Point3 {
-	return new Vector3(p[0], p[1], p[2]).applyMatrix4(m).toArray();
-}
-
-function applyDirectionMatrix(d: readonly [number, number, number], m: Matrix4): Point3 {
-	return new Vector3(d[0], d[1], d[2]).transformDirection(m).toArray();
-}
-
-function transformConstructionGeometry(geometry: ConstructionGeometry, m: Matrix4): ConstructionGeometry {
-	if (geometry.kind === 'point') return { kind: 'point', point: applyPointMatrix(geometry.point, m) };
-	if (geometry.kind === 'axis') {
-		return {
-			kind: 'axis',
-			points: [applyPointMatrix(geometry.points[0], m), applyPointMatrix(geometry.points[1], m)],
-		};
-	}
-	return {
-		kind: 'plane',
-		plane: {
-			origin: applyPointMatrix(geometry.plane.origin, m),
-			x_dir: applyDirectionMatrix(geometry.plane.x_dir, m),
-			y_dir: applyDirectionMatrix(geometry.plane.y_dir, m),
-		},
-	};
-}
-
-function constructionGeometryCenter(geometry: ConstructionGeometry): Point3 {
-	if (geometry.kind === 'point') return geometry.point;
-	if (geometry.kind === 'axis') {
-		const [a, b] = geometry.points;
-		return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-	}
-	return [...geometry.plane.origin];
-}
-
-function createTransformedConstructionItem(
-	id: number,
-	name: string,
-	geometry: ConstructionGeometry,
-	matrix: Matrix4,
-): ConstructionItem {
-	const transformed = transformConstructionGeometry(geometry, matrix);
-	if (transformed.kind === 'point') {
-		return {
-			id,
-			name,
-			mode: 'spacePoint',
-			inputs: [{ kind: 'position', point: transformed.point, normal: [0, 0, 1] }],
-			values: [0, 0, 0],
-		};
-	}
-	if (transformed.kind === 'axis') {
-		return {
-			id,
-			name,
-			mode: 'twoPoints',
-			inputs: [
-				{ kind: 'position', point: transformed.points[0], normal: [0, 0, 1] },
-				{ kind: 'position', point: transformed.points[1], normal: [0, 0, 1] },
-			],
-			values: [],
-		};
-	}
-	const { origin, x_dir: x, y_dir: y } = transformed.plane;
-	const normal = planeNormal(transformed.plane).toArray();
-	const p: Point3 = [
-		origin[0] - (x[0] + y[0]) / 3,
-		origin[1] - (x[1] + y[1]) / 3,
-		origin[2] - (x[2] + y[2]) / 3,
-	];
-	const q: Point3 = [p[0] + x[0], p[1] + x[1], p[2] + x[2]];
-	const r: Point3 = [p[0] + y[0], p[1] + y[1], p[2] + y[2]];
-	return {
-		id,
-		name,
-		mode: 'planeThroughPoints',
-		inputs: [
-			{ kind: 'position', point: p, normal },
-			{ kind: 'position', point: q, normal },
-			{ kind: 'position', point: r, normal },
-		],
-		values: [],
-	};
-}
-
 function samePathRef(a: SweepPathRef, b: SweepPathRef): boolean {
 	if (a.kind === 'sketch') return b.kind === 'sketch' && a.sketch === b.sketch && a.curve === b.curve;
 	return b.kind === 'edge' && sameEdgePick(a, b);
@@ -225,13 +141,8 @@ export class PathPatternController {
 	readonly applyButton = button('path-pattern');
 	readonly missingReference = 'A pattern on path object, feature, or path curve is missing or ambiguous. Select it again.';
 
-	pathEdit: {
+	pathEdit: PatternSelection & {
 		feature?: PathPatternFeature;
-		object: PathPatternObjectType;
-		bodies: number[];
-		faces: FacePick[];
-		features: number[];
-		constructionIds: number[];
 		path: SweepPathRef[];
 		startType: PathStartType;
 		suppressedIndices: Set<number>;
@@ -388,15 +299,7 @@ export class PathPatternController {
 	}
 
 	patternableFeatureIds(): Set<number> {
-		const editIndex = this.pathEdit?.feature
-			? this.workspace.documents.project.features.indexOf(this.pathEdit.feature)
-			: this.workspace.documents.project.features.length;
-		const allowed = new Set<number>();
-		for (let i = 0; i < editIndex; i++) {
-			const feature = this.workspace.documents.project.features[i];
-			if (!feature.suppressed) allowed.add(feature.id);
-		}
-		return allowed;
+		return patternableFeatureIds(this.workspace.documents.project.features, this.workspace.timelineActiveCount(), this.workspace.modelBuild.bodies, this.pathEdit?.feature);
 	}
 
 	beginPathPattern(feature?: PathPatternFeature): void {
@@ -408,19 +311,7 @@ export class PathPatternController {
 		if (!feature && !hasBodies && !hasConstruction) return;
 
 		const useSelection = !feature && this.workspace.tool === 'select';
-		const preselectedConstruction = useSelection && this.workspace.selectedConstructionId !== undefined
-			? [this.workspace.selectedConstructionId] : [];
-		const preselectedFeatures = useSelection && !preselectedConstruction.length
-			&& !this.workspace.sceneSelection.length && this.workspace.selectedFeatureId !== undefined
-			? [this.workspace.selectedFeatureId] : [];
-		const hasWholeBodyPick = useSelection && this.workspace.sceneSelection.some(pick => pick.face === undefined);
-		const preselectedFaces = useSelection && !preselectedConstruction.length && !preselectedFeatures.length && !hasWholeBodyPick
-			? this.workspace.selectedFaceRefs() : [];
-		const preselectedBodies = useSelection && !preselectedConstruction.length && !preselectedFeatures.length && !preselectedFaces.length
-			? this.workspace.selectedBodyIds() : [];
-		const hasPreselected = preselectedConstruction.length > 0 || preselectedFeatures.length > 0
-			|| preselectedFaces.length > 0 || preselectedBodies.length > 0;
-
+		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		const initialPath: SweepPathRef[] = [];
 		if (useSelection && !hasPreselected) {
 			const sketchId = this.workspace.selectedSketch();
@@ -431,21 +322,10 @@ export class PathPatternController {
 			}
 		}
 
-		const initialObject: PathPatternObjectType = feature?.object
-			?? (preselectedConstruction.length ? 'construction'
-				: preselectedFeatures.length ? 'features'
-				: preselectedFaces.length ? 'faces'
-				: preselectedBodies.length ? 'bodies'
-				: hasBodies ? 'bodies' : 'construction');
-
 		this.syncKernelPreview(undefined, false);
 		this.pathEdit = {
 			feature,
-			object: initialObject,
-			bodies: feature?.object === 'bodies' ? [...feature.bodies] : preselectedBodies,
-			faces: feature?.object === 'faces' ? [...feature.faces] : preselectedFaces,
-			features: feature?.object === 'features' ? [...feature.features] : preselectedFeatures,
-			constructionIds: preselectedConstruction,
+			...selection,
 			path: feature ? structuredClone(feature.path) : initialPath,
 			startType: feature?.startType ?? 'distance',
 			suppressedIndices: new Set(feature?.suppressedIndices ?? []),
@@ -461,7 +341,7 @@ export class PathPatternController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'pathPattern';
 		this.pathPatternSettings.reset();
-		this.objectSelect.value = initialObject;
+		this.objectSelect.value = selection.object;
 		this.objectSelect.disabled = Boolean(feature);
 		this.tangentChainInput.checked = feature?.tangentChain ?? true;
 		this.quantityInput.value = String(feature?.quantity ?? 4);
@@ -511,24 +391,18 @@ export class PathPatternController {
 		if (!edit || edit.pickSlot !== 'objects' || !this.baseReady() || target.face === undefined) return;
 		const face = this.workspace.modelBuild.bodies.find(body => body.id === target.body)?.faceKeys[target.face];
 		if (!face) return;
-		if (edit.object === 'faces') {
-			const exists = edit.faces.some(entry => entry.body === target.body && sameFace(entry.face, face));
-			edit.faces = exists
-				? edit.faces.filter(entry => !(entry.body === target.body && sameFace(entry.face, face)))
-				: [...edit.faces, { body: target.body, face }];
+		if (edit.object === 'features') this.pickFeature(face.feature);
+		else if (edit.object === 'faces') {
+			edit.faces = toggleFace(edit.faces, { body: target.body, face });
 			this.workspace.updateInspector(false);
-		} else if (edit.object === 'features') {
-			this.pickFeature(face.feature);
 		}
 	}
 
-	pickFeature(featureId: number): void {
+	pickFeature(id: number): void {
 		const edit = this.pathEdit;
 		if (!edit || edit.pickSlot !== 'objects' || edit.object !== 'features' || !this.baseReady()) return;
-		if (!this.patternableFeatureIds().has(featureId)) return;
-		edit.features = edit.features.includes(featureId)
-			? edit.features.filter(id => id !== featureId)
-			: [...edit.features, featureId];
+		if (!this.patternableFeatureIds().has(id)) return;
+		edit.features = toggleId(edit.features, id);
 		this.workspace.updateInspector(false);
 	}
 
@@ -647,23 +521,6 @@ export class PathPatternController {
 		const rounded = Math.round(spacing * 100) / 100;
 		this.spacingInput.value = String(rounded);
 		this.spacingInput.dispatchEvent(new Event(commit ? 'change' : 'input', { bubbles: true }));
-	}
-
-	private resolveFeatureFaces(featureIds: readonly number[]): { faces: BodyPick[]; wholeBodies: number[] } {
-		const set = new Set(featureIds);
-		const faces: BodyPick[] = [];
-		const wholeBodies: number[] = [];
-		for (const body of this.workspace.modelBuild.bodies) {
-			const matched: number[] = [];
-			for (let i = 0; i < body.faceKeys.length; i++) {
-				const key = body.faceKeys[i];
-				if (key && set.has(key.feature)) matched.push(i);
-			}
-			if (!matched.length) continue;
-			if (matched.length === body.faceKeys.length) wholeBodies.push(body.id);
-			for (const face of matched) faces.push({ body: body.id, face });
-		}
-		return { faces, wholeBodies };
 	}
 
 	private selectionAnchor(edit: NonNullable<PathPatternController['pathEdit']>, featureFaces: readonly BodyPick[]): Point3 | undefined {
@@ -815,8 +672,8 @@ export class PathPatternController {
 
 		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
 		const availableBodies = new Set(candidates);
-		const allowedFeatures = this.patternableFeatureIds();
-		const resolvedFeatureResult = isFeatures ? this.resolveFeatureFaces(edit.features) : { faces: [], wholeBodies: [] };
+		const allowedFeatures = isFeatures ? this.patternableFeatureIds() : undefined;
+		const resolvedFeatureResult = resolveFeatureFaces(this.workspace.modelBuild.bodies, isFeatures ? edit.features : []);
 		const resolvedFaces = isFaces ? this.workspace.resolveFacePicks(edit.faces)
 			: isFeatures ? resolvedFeatureResult.faces : [];
 		this.workspace.view?.setPatternFaces(resolvedFaces);
@@ -842,7 +699,7 @@ export class PathPatternController {
 		const missingObject = ready && (
 			(isBodies && edit.bodies.some(id => !availableBodies.has(id)))
 			|| (isFaces && edit.faces.some(ref => !this.workspace.hasFace(ref)))
-			|| (isFeatures && (edit.features.some(id => !allowedFeatures.has(id)) || (edit.features.length > 0 && !resolvedFeatureResult.faces.length)))
+			|| (isFeatures && (edit.features.some(id => !allowedFeatures?.has(id)) || resolvedFeatureResult.missing.size > 0))
 			|| (isConstruction && edit.constructionIds.some(id => !this.workspace.constructionEntry(id)))
 		);
 		const hasObjects = isBodies ? edit.bodies.length > 0

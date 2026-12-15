@@ -89,12 +89,16 @@ export class ModelSelectionController {
 			return;
 		}
 		if (this.tool === 'mirror') {
+			if (target.kind === 'feature') {
+				this.workspace.mirrorToolController.pickFeature(target.id);
+				return;
+			}
 			if (target.kind === 'body') {
 				this.workspace.mirrorToolController.pickMirrorBody(target.id);
 				return;
 			}
 			if (target.kind === 'construction') {
-				this.workspace.mirrorToolController.pickMirrorPlane({ kind: 'construction', id: target.id });
+				this.workspace.mirrorToolController.pickConstruction(target.id);
 				return;
 			}
 		}
@@ -109,6 +113,10 @@ export class ModelSelectionController {
 			}
 		}
 		if (this.tool === 'pattern') {
+			if (target.kind === 'feature') {
+				this.workspace.patternToolController.pickFeature(target.id);
+				return;
+			}
 			if (target.kind === 'body') {
 				this.workspace.patternToolController.pickPatternBody(target.id);
 				return;

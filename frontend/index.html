@@ -1016,6 +1016,15 @@
             </form>
             <form id="mirror-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="mirror"></span>Mirror</h2>
+              <label class="inspector-param-row" for="mirror-object">
+                <span class="inspector-param-label">Object Type</span>
+                <select id="mirror-object" class="mircad-field">
+                  <option value="bodies">Bodies</option>
+                  <option value="faces">Faces</option>
+                  <option value="features">Features</option>
+                  <option value="construction">Construction Geometry</option>
+                </select>
+              </label>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Objects</span>
                 <span class="mircad-profile-picker">
@@ -1034,7 +1043,7 @@
                     title="Clear mirror plane" aria-label="Clear mirror plane" hidden>&times;</button>
                 </span>
               </div>
-              <div class="inspector-param-row">
+              <div id="mirror-operation-row" class="inspector-param-row">
                 <span class="inspector-param-label">Operation</span>
                 <div id="mirror-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
                   <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
@@ -1060,6 +1069,7 @@
                 <select id="pattern-object" class="mircad-field">
                   <option value="bodies">Bodies</option>
                   <option value="faces">Faces</option>
+                  <option value="features">Features</option>
                   <option value="construction">Construction Geometry</option>
                 </select>
               </label>

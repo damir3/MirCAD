@@ -735,12 +735,14 @@ try {
 				else patternToolController.toggleSuppression(copyIndex);
 			},
 			pickFace: pick => {
-				if (selection.tool === 'circularPattern') circularPatternToolController.pickFace(pick);
+				if (selection.tool === 'mirror') mirrorToolController.pickFace(pick);
+				else if (selection.tool === 'circularPattern') circularPatternToolController.pickFace(pick);
 				else if (selection.tool === 'pathPattern') pathPatternToolController.pickFace(pick);
 				else patternToolController.pickPatternFace(pick);
 			},
 			pickConstruction: id => {
-				if (selection.tool === 'circularPattern') circularPatternToolController.pickConstruction(id);
+				if (selection.tool === 'mirror') mirrorToolController.pickConstruction(id);
+				else if (selection.tool === 'circularPattern') circularPatternToolController.pickConstruction(id);
 				else if (selection.tool === 'pathPattern') pathPatternToolController.pickConstruction(id);
 				else patternToolController.pickPatternConstruction(id);
 			},

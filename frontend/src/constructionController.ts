@@ -14,7 +14,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -186,7 +186,9 @@ export class ConstructionController {
 				}
 			}
 		}
-		const patternSelected = this.workspace.tool === 'pattern'
+		const patternSelected = this.workspace.tool === 'mirror'
+			? new Set(this.workspace.mirrorToolController.selectedConstructionIds())
+			: this.workspace.tool === 'pattern'
 			? new Set(this.workspace.patternToolController.selectedConstructionIds())
 			: this.workspace.tool === 'circularPattern'
 				? new Set(this.workspace.circularPatternToolController.selectedConstructionIds())
@@ -201,7 +203,9 @@ export class ConstructionController {
 				selected: item.id === this.selectedConstructionId || Boolean(patternSelected?.has(item.id)),
 				reference: selected.some(input => input.kind === 'construction' && input.id === item.id) }] : [];
 		}) : [];
-		if (this.workspace.tool === 'pattern') {
+		if (this.workspace.tool === 'mirror') {
+			items.push(...this.workspace.mirrorToolController.previewConstructionItems());
+		} else if (this.workspace.tool === 'pattern') {
 			items.push(...this.workspace.patternToolController.previewConstructionItems());
 		} else if (this.workspace.tool === 'circularPattern') {
 			items.push(...this.workspace.circularPatternToolController.previewConstructionItems());

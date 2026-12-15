@@ -178,7 +178,10 @@ export type MirrorPlane = DraftNeutralPlane;
 export interface MirrorStep {
 	kind: 'mirror';
 	id: number;
+	object: PatternObject;
 	bodies: number[];
+	faces: FacePick[];
+	features: number[];
 	plane: MirrorPlane;
 	operation: MirrorOperation;
 	target?: number | null;
@@ -270,7 +273,7 @@ export interface SplitBodyPreviewBody {
 	seamEdges: number[];
 }
 
-export type PatternObject = 'bodies' | 'faces';
+export type PatternObject = 'bodies' | 'faces' | 'features';
 export type PatternObjectType = PatternObject | 'construction';
 export type PatternDirection = 'one_direction' | 'symmetric';
 export type GlobalAxis = 'X' | 'Y' | 'Z';
@@ -286,6 +289,7 @@ export interface RectangularPatternStep {
 	object: PatternObject;
 	bodies: number[];
 	faces: FacePick[];
+	features: number[];
 	axis1?: PatternAxis;
 	axis2?: PatternAxis;
 	direction1: PatternDirection;
@@ -382,8 +386,8 @@ export function computePatternInstances(
 	return instances;
 }
 
-export type CircularPatternObject = 'bodies' | 'faces' | 'features';
-export type CircularPatternObjectType = CircularPatternObject | 'construction';
+export type CircularPatternObject = PatternObject;
+export type CircularPatternObjectType = PatternObjectType;
 export type CircularDistribution = 'full' | 'partial' | 'symmetric';
 
 export type CircularAxis =
@@ -1376,8 +1380,11 @@ export interface DisplaySketch {
 	constructionEdges: readonly string[];
 }
 
-export type PointSource = BodyPointReference | { kind: 'face'; face: FaceKey };
-export type PointSourceResult = { sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
+export type PointSource = BodyPointReference
+	| ({ kind: 'edge' } & EdgePick)
+	| { kind: 'faceAxis'; face: FaceKey; boundary?: string }
+	| { kind: 'face'; face: FaceKey; includeCenter?: boolean };
+export type PointSourceResult = { axis?: [Point3, Point3]; sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
 export type ExportFormat = 'step' | 'stl' | '3mf';
 
 export type ModelRequest =

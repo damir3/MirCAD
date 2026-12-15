@@ -1,5 +1,10 @@
-import { datumFrame, mirrorStep } from './modelInputs';
-import type { MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
+import { planeFromNormal } from './construction';
+import type { ConstructionDisplay } from './constructionGizmo';
+import { reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry } from './patternConstruction';
+import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
+import { datumFrame, mirrorStep, sameFace } from './modelInputs';
+import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
 import type { MirrorFeature } from './project';
 import { type SketchPickTarget } from './viewport';
 import { button, element, segmented, select } from './dom';
@@ -10,12 +15,16 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId' | 'show' | 'sketchSession'
+	| 'timeline' | 'timelineActiveCount' | 'selectedConstructionId' | 'selectedFaceRefs' | 'featureName' | 'refreshConstruction'
 	| 'tool' | 'updateInspector' | 'view'
 >;
 
 export class MirrorController {
 	readonly mirrorTool = button('mirror-tool');
 	readonly mirrorSettings = element<HTMLFormElement>('mirror-settings');
+	private readonly mirrorObject = select('mirror-object');
+	private readonly operationRow = element('mirror-operation-row');
+	private constructionPreview: ConstructionDisplay[] = [];
 	private readonly mirrorPickObjects = button('mirror-pick-objects');
 	private readonly mirrorClearObjects = button('mirror-clear-objects');
 	private readonly mirrorPickPlane = button('mirror-pick-plane');
@@ -25,12 +34,11 @@ export class MirrorController {
 	private readonly mirrorTarget = select('mirror-target');
 	private readonly mirrorStatus = element('mirror-preview-status');
 	readonly mirrorButton = button('mirror');
-	readonly missingMirrorPlane = 'The mirror plane face is missing or ambiguous. Select it again.';
+	readonly missingMirrorPlane = 'A mirror object or plane is missing or ambiguous. Select it again.';
 
-	mirrorEdit: {
+	mirrorEdit: PatternSelection & {
 		feature?: MirrorFeature;
-		bodies: number[];
-		plane?: MirrorPlane;
+		plane?: MirrorFeature['plane'];
 		pickingPlane: boolean;
 		target?: number | null;
 	} | undefined;
@@ -48,6 +56,13 @@ export class MirrorController {
 	constructor(private readonly workspace: Workspace) {
 		this.mirrorTool.onclick = () => this.beginMirror();
 		button('cancel-mirror').onclick = () => this.cancelMirror();
+		this.mirrorObject.onchange = () => {
+			const edit = this.mirrorEdit;
+			if (!edit || edit.feature) return;
+			edit.object = this.mirrorObject.value as PatternSelection['object'];
+			edit.pickingPlane = false;
+			this.workspace.updateInspector(false);
+		};
 		this.mirrorPickObjects.onclick = () => {
 			if (this.mirrorEdit) this.mirrorEdit.pickingPlane = false;
 			this.workspace.updateInspector(false);
@@ -58,7 +73,9 @@ export class MirrorController {
 		};
 		this.mirrorClearObjects.onclick = () => {
 			if (this.mirrorEdit) {
-				this.mirrorEdit.bodies = [];
+				const edit = this.mirrorEdit;
+				if (edit.object === 'construction') edit.constructionIds = [];
+				else edit[edit.object] = [];
 				this.mirrorEdit.pickingPlane = false;
 			}
 			this.workspace.updateInspector(false);
@@ -84,14 +101,15 @@ export class MirrorController {
 	beginMirror(feature?: MirrorFeature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
 			|| (this.workspace.tool === 'mirror' && this.mirrorEdit?.feature === feature)) return;
-		if (!feature && (!this.workspace.modelBuild.bodies.length
-			|| this.workspace.modelBuild.solidRevision !== this.workspace.modelBuild.revision)) return;
-		const preselected = feature ? [] : this.workspace.selectedBodyIds();
+		const hasBodies = this.workspace.modelBuild.bodies.length > 0
+			&& this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision;
+		if (!feature && !hasBodies && !this.workspace.documents.project.construction.length) return;
+		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		this.mirrorEdit = {
 			feature,
-			bodies: feature ? [...feature.bodies] : preselected,
+			...selection,
 			plane: feature?.plane,
-			pickingPlane: !feature && preselected.length > 0,
+			pickingPlane: hasPreselected,
 			target: feature?.target,
 		};
 		this.workspace.profileRequestSeq++;
@@ -103,6 +121,8 @@ export class MirrorController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'mirror';
 		this.mirrorSettings.reset();
+		this.mirrorObject.value = selection.object;
+		this.mirrorObject.disabled = Boolean(feature);
 		this.mirrorOperation.value = feature?.operation ?? 'new';
 		this.workspace.updateInspector();
 	}
@@ -117,6 +137,7 @@ export class MirrorController {
 
 	private baseReady(): boolean {
 		if (this.workspace.tool !== 'mirror' || this.workspace.documents.isOpening) return false;
+		if (this.mirrorEdit?.object === 'construction') return true;
 		if (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence) return false;
 		return this.mirrorEdit?.feature
 			? this.workspace.modelBuild.rolledBackFeatureId === this.mirrorEdit.feature.id
@@ -126,24 +147,68 @@ export class MirrorController {
 
 	pickMirrorBody(id: number): void {
 		const edit = this.mirrorEdit;
-		if (!edit || !this.baseReady() || !this.workspace.modelBuild.bodies.some(body => body.id === id)) return;
-		edit.bodies = edit.bodies.includes(id)
-			? edit.bodies.filter(body => body !== id)
-			: [...edit.bodies, id];
+		if (!edit || edit.object !== 'bodies' || edit.pickingPlane || !this.baseReady() || !this.workspace.modelBuild.bodies.some(body => body.id === id)) return;
+		edit.bodies = toggleId(edit.bodies, id);
+		this.workspace.updateInspector(false);
+	}
+
+	selectedFeatureIds(): readonly number[] {
+		return this.mirrorEdit?.object === 'features' ? this.mirrorEdit.features : [];
+	}
+
+	patternableFeatureIds(): Set<number> {
+		return patternableFeatureIds(this.workspace.documents.project.features, this.workspace.timelineActiveCount(), this.workspace.modelBuild.bodies, this.mirrorEdit?.feature);
+	}
+
+	pickFeature(id: number): void {
+		const edit = this.mirrorEdit;
+		if (!edit || edit.pickingPlane || edit.object !== 'features' || !this.baseReady() || !this.patternableFeatureIds().has(id)) return;
+		edit.features = toggleId(edit.features, id);
+		this.workspace.updateInspector(false);
+	}
+
+	pickFace(pick: BodyPick): void {
+		const edit = this.mirrorEdit;
+		if (!edit || edit.pickingPlane || !this.baseReady() || pick.face === undefined) return;
+		const face = this.workspace.modelBuild.bodies.find(body => body.id === pick.body)?.faceKeys[pick.face];
+		if (!face) return;
+		if (edit.object === 'features') this.pickFeature(face.feature);
+		else if (edit.object === 'faces') {
+			edit.faces = toggleFace(edit.faces, { body: pick.body, face });
+			this.workspace.updateInspector(false);
+		}
+	}
+
+	selectedConstructionIds(): readonly number[] {
+		return this.mirrorEdit?.object === 'construction' ? this.mirrorEdit.constructionIds : [];
+	}
+
+	previewConstructionItems(): readonly ConstructionDisplay[] {
+		return this.constructionPreview;
+	}
+
+	pickConstruction(id: number): void {
+		const edit = this.mirrorEdit;
+		if (!edit || !this.workspace.constructionEntry(id)) return;
+		if (edit.pickingPlane || edit.object !== 'construction') {
+			this.pickMirrorPlane({ kind: 'construction', id });
+			return;
+		}
+		edit.constructionIds = toggleId(edit.constructionIds, id);
 		this.workspace.updateInspector(false);
 	}
 
 	pickMirrorPlane(target: SketchPickTarget): void {
 		const edit = this.mirrorEdit;
 		if (!edit || !this.baseReady()) return;
-		let plane: MirrorPlane;
+		let plane: MirrorFeature['plane'];
 		if (target.kind === 'plane') {
 			plane = { kind: 'datum', axis: target.axis };
 		} else if (target.kind === 'construction') {
 			const item = this.workspace.constructionEntry(target.id);
 			const geometry = item && this.workspace.constructionResolver().item(item.id)?.geometry;
 			if (geometry?.kind !== 'plane') return;
-			plane = { kind: 'frame', plane: geometry.plane, name: item?.name };
+			plane = { kind: 'construction', id: target.id };
 		} else {
 			const { body, face: index } = target.pick;
 			const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === body);
@@ -183,7 +248,7 @@ export class MirrorController {
 			this.mirrorPreview.ready = Boolean(data.bodies?.length);
 			this.mirrorPreview.failure = data.failure;
 			const existing = new Set(this.workspace.modelBuild.bodies.map(body => body.id));
-			const hiddenBodies = this.mirrorPreview.step.operation === 'new'
+			const hiddenBodies = this.mirrorPreview.step.object === 'bodies' && this.mirrorPreview.step.operation === 'new'
 				? []
 				: (data.bodies ?? []).map(body => body.id).filter(id => existing.has(id));
 			this.workspace.view?.setMirrorPreview(data.bodies?.map(body => body.mesh), hiddenBodies);
@@ -194,25 +259,39 @@ export class MirrorController {
 	syncMirror(): void {
 		const edit = this.workspace.tool === 'mirror' && !this.workspace.documents.isOpening ? this.mirrorEdit : undefined;
 		if (!edit && !this.mirrorEdit) return;
-		const plane = edit?.plane;
-		const planeFace = plane?.kind === 'face' ? this.workspace.resolveFacePicks([plane])[0] : undefined;
-		const planeFrame = plane?.kind === 'datum' ? datumFrame({ axis: plane.axis, offset: 0 })
-			: plane?.kind === 'frame' ? plane.plane : undefined;
-		this.workspace.view?.setMirrorState(planeFace, planeFrame);
-
 		if (!edit) {
 			this.mirrorEdit = undefined;
+			this.constructionPreview = [];
+			this.workspace.view?.setMirrorState(undefined, undefined);
 			this.syncPreview();
 			return;
 		}
 
 		const ready = this.baseReady();
+		const isBodies = edit.object === 'bodies';
+		const isConstruction = edit.object === 'construction';
+		const resolver = isConstruction || edit.plane?.kind === 'construction' ? this.workspace.constructionResolver() : undefined;
+		const ref = edit.plane;
+		const geometry = ref?.kind === 'construction' ? resolver?.item(ref.id)?.geometry : undefined;
+		const plane: MirrorPlane | undefined = ref?.kind !== 'construction' ? ref
+			: geometry?.kind === 'plane' ? { kind: 'frame', plane: geometry.plane } : undefined;
+		const planeFace = plane?.kind === 'face' ? this.workspace.resolveFacePicks([plane])[0] : undefined;
+		const planeFrame = plane?.kind === 'datum' ? datumFrame({ axis: plane.axis, offset: 0 })
+			: plane?.kind === 'frame' ? plane.plane : undefined;
+
 		const candidates = this.workspace.modelBuild.bodies.map(body => body.id);
-		const available = new Set(candidates);
-		const missingBody = ready && edit.bodies.some(id => !available.has(id));
-		const missingPlane = ready && plane?.kind === 'face' && !this.workspace.hasFace(plane);
-		const operation = this.mirrorOperation.value as MirrorOperation;
-		const targetRequired = operation !== 'new';
+		const resolved = resolveFeatureFaces(this.workspace.modelBuild.bodies, this.selectedFeatureIds());
+		this.workspace.view?.setMirrorState(planeFace, planeFrame, edit.object === 'faces' ? this.workspace.resolveFacePicks(edit.faces) : resolved.faces);
+		const allowed = edit.object === 'features' ? this.patternableFeatureIds() : undefined;
+		const missingObject = ready && (isBodies ? edit.bodies.some(id => !candidates.includes(id))
+			: edit.object === 'faces' ? edit.faces.some(face => !this.workspace.hasFace(face))
+			: edit.object === 'features' ? resolved.missing.size > 0 || edit.features.some(id => !allowed?.has(id))
+			: edit.constructionIds.some(id => !resolver?.item(id)));
+		const count = edit.object === 'construction' ? edit.constructionIds.length : edit[edit.object].length;
+		const missingPlane = ready && Boolean(ref && (!plane || (plane.kind === 'face' && !this.workspace.hasFace(plane))));
+		this.operationRow.hidden = !isBodies;
+		const operation = (isBodies ? this.mirrorOperation.value : 'new') as MirrorOperation;
+		const targetRequired = isBodies && operation !== 'new';
 		const targetCandidates = candidates.filter(id => !edit.bodies.includes(id));
 		const showTarget = targetRequired && targetCandidates.length > 0;
 		this.mirrorTargetRow.hidden = !showTarget;
@@ -222,33 +301,60 @@ export class MirrorController {
 			this.workspace.bodyOptions(this.mirrorTarget, targetCandidates, preferredTarget, 'Choose a target');
 		}
 		const target = showTarget && this.mirrorTarget.value ? Number(this.mirrorTarget.value) : null;
-		const canPreview = ready && !missingBody && !missingPlane && edit.bodies.length > 0 && plane !== undefined && (!showTarget || target !== null);
+		const canPreview = ready && !missingObject && !missingPlane && count > 0 && plane !== undefined && (!showTarget || target !== null);
 
-		this.syncPreview(canPreview ? {
+		this.syncPreview(canPreview && edit.object !== 'construction' ? {
 			kind: 'mirror',
 			id: edit.feature?.id ?? this.workspace.newId(),
-			bodies: edit.bodies,
+			object: edit.object,
+			bodies: isBodies ? edit.bodies : [],
+			faces: edit.object === 'faces' ? edit.faces : [],
+			features: edit.object === 'features' ? edit.features : [],
 			plane,
 			operation,
 			...(target !== null ? { target } : {}),
 		} : undefined);
 
-		this.mirrorPickObjects.textContent = edit.bodies.length === 1
-			? this.workspace.bodyName(edit.bodies[0])
-			: edit.bodies.length > 1 ? `${edit.bodies.length} selected` : 'Select bodies';
-		this.mirrorPickObjects.title = edit.bodies.map(id => this.workspace.bodyName(id)).join(', ');
-		this.mirrorPickObjects.classList.toggle('empty', !edit.bodies.length);
+		const copies: ConstructionDisplay[] = [];
+		if (canPreview && isConstruction) {
+			const axis = plane.kind === 'face' ? this.workspace.modelBuild.bodies.find(body => body.id === plane.body)
+				?.faceAxes.find(item => item && sameFace(item.key, plane.face)) : undefined;
+			const frame = planeFrame ?? (axis?.planar ? planeFromNormal(axis.origin, axis.direction) : undefined);
+			if (frame) {
+				const matrix = reflectionMatrix(frame);
+				for (const id of edit.constructionIds) {
+					const source = resolver?.item(id);
+					const item = this.workspace.constructionEntry(id);
+					if (source && item) copies.push({ id: -id, name: item.name,
+						geometry: transformConstructionGeometry(source.geometry, matrix), selected: false, reference: false });
+				}
+			}
+		}
+		if (JSON.stringify(copies) !== JSON.stringify(this.constructionPreview)) {
+			this.constructionPreview = copies;
+			this.workspace.refreshConstruction();
+		}
+
+		const single = edit.object === 'features' && count === 1
+			? this.workspace.documents.project.features.find(item => item.id === edit.features[0]) : undefined;
+		this.mirrorPickObjects.textContent = !count ? 'Select ' + edit.object
+			: single ? this.workspace.featureName(single)
+			: isBodies && count === 1 ? this.workspace.bodyName(edit.bodies[0]) : count + ' selected';
+		this.mirrorPickObjects.title = isBodies ? edit.bodies.map(id => this.workspace.bodyName(id)).join(', ') : this.mirrorPickObjects.textContent;
+		this.mirrorPickObjects.classList.toggle('empty', !count);
 		this.mirrorPickObjects.setAttribute('aria-pressed', String(!edit.pickingPlane));
-		this.mirrorClearObjects.hidden = !edit.bodies.length;
+		this.mirrorClearObjects.hidden = !count;
 
-		this.mirrorPickPlane.textContent = plane?.kind === 'face' ? 'Planar face'
+		this.mirrorPickPlane.textContent = ref?.kind === 'construction' ? this.workspace.constructionEntry(ref.id)?.name ?? 'Missing plane'
+			: plane?.kind === 'face' ? 'Planar face'
 			: plane?.kind === 'datum' ? plane.axis : plane?.name ?? (plane ? 'Construction plane' : 'Select plane');
-		this.mirrorPickPlane.classList.toggle('empty', !plane);
+		this.mirrorPickPlane.classList.toggle('empty', !ref);
 		this.mirrorPickPlane.setAttribute('aria-pressed', String(edit.pickingPlane));
-		this.mirrorClearPlane.hidden = !plane;
+		this.mirrorClearPlane.hidden = !ref;
 
-		const error = missingBody ? 'A selected body is unavailable. Select bodies again.'
+		const error = missingObject ? 'A selected object is unavailable. Select objects again.'
 			: missingPlane ? this.missingMirrorPlane
+			: isConstruction && canPreview && copies.length !== count ? 'Select a planar mirror face.'
 			: this.mirrorPreview?.failure;
 		const message = error
 			?? (this.mirrorPreview && this.mirrorPreview.ready === undefined ? 'Calculating preview…' : '');
@@ -258,20 +364,38 @@ export class MirrorController {
 
 		if (error) this.workspace.show(error, true);
 		else if (ready && edit.pickingPlane) this.workspace.show('Select a planar face, origin plane, or construction plane.');
-		else if (ready && !edit.bodies.length) this.workspace.show('Select bodies to mirror in the viewport or tree.');
+		else if (ready && !count) this.workspace.show(edit.object === 'features' ? 'Select features in the timeline or click their faces in 3D.'
+			: isConstruction ? 'Select construction planes, axes, or points.' : 'Select ' + edit.object + ' to mirror.');
 		else if (ready && !plane) this.workspace.show('Select a mirror plane.');
-		else if (ready && this.mirrorPreview?.ready) this.workspace.show('Select OK to keep the preview.');
+		else if (ready && (isConstruction || this.mirrorPreview?.ready)) this.workspace.show('Select OK to keep the preview.');
 
-		this.mirrorButton.disabled = !canPreview || this.mirrorPreview?.ready !== true;
+		this.mirrorButton.disabled = !canPreview || Boolean(error) || (!isConstruction && this.mirrorPreview?.ready !== true);
 	}
 
 	applyMirror(): void {
 		const edit = this.mirrorEdit;
 		const preview = this.mirrorPreview;
-		if (this.workspace.tool !== 'mirror' || this.workspace.documents.isOpening || !edit || !preview?.ready || this.mirrorButton.disabled) return;
+		if (this.workspace.tool !== 'mirror' || this.workspace.documents.isOpening || !edit?.plane || this.mirrorButton.disabled) return;
+		if (edit.object === 'construction') {
+			const before = this.workspace.checkpoint();
+			const names = new Set(this.workspace.documents.project.construction.map(item => item.name));
+			for (const copy of this.constructionPreview) {
+				let n = 1;
+				while (names.has(copy.name + ' (' + n + ')')) n++;
+				const name = copy.name + ' (' + n + ')';
+				names.add(name);
+				this.workspace.timeline.insertConstruction(constructionItemFromGeometry(this.workspace.newId(), name, copy.geometry));
+			}
+			this.workspace.history.record(before);
+			this.workspace.tool = 'select';
+			this.workspace.updateInspector();
+			return;
+		}
+		if (!preview?.ready) return;
 		const previous = edit.feature;
-		const updated: MirrorFeature = { ...preview.step, name: previous?.name, suppressed: previous?.suppressed };
-		const changed = !previous || JSON.stringify(mirrorStep(previous)) !== JSON.stringify(preview.step);
+		const updated: MirrorFeature = { ...preview.step, plane: edit.plane, name: previous?.name, suppressed: previous?.suppressed };
+		const changed = !previous || JSON.stringify(previous.plane) !== JSON.stringify(edit.plane)
+			|| JSON.stringify(mirrorStep(previous, preview.step.plane)) !== JSON.stringify(preview.step);
 		if (changed) {
 			const before = this.workspace.checkpoint();
 			if (previous) this.workspace.documents.project.features[this.workspace.documents.project.features.indexOf(previous)] = updated;

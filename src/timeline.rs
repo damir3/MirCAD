@@ -44,9 +44,9 @@ use crate::move_copy::{
 #[cfg(test)]
 use crate::pattern as pattern_tool;
 use crate::pattern::{
-    CircularAxis, CircularPatternObject, CircularPatternStep, GlobalAxis, PathPatternStep,
+    CircularAxis, CircularPatternStep, GlobalAxis, PathPatternStep,
     PatternAxis, PatternObject, RectangularPatternStep, SampledPath, circular_pattern_transforms,
-    path_pattern_transforms, pattern_faces_on_body, pattern_faces_on_body_with_transforms,
+    path_pattern_transforms, pattern_faces_on_body_with_transforms,
     pattern_offsets, perpendicular_axis,
 };
 use crate::primitive::{self, PipeStep, PrimitiveStep};
@@ -578,7 +578,7 @@ pub(crate) const MISSING_MIRROR_PLANE: &str =
     "The mirror plane face is missing or ambiguous. Select it again.";
 
 pub(crate) const MISSING_PATTERN_REFERENCE: &str =
-    "A pattern face or axis edge is missing or ambiguous. Select it again.";
+    "A pattern face, feature, or axis edge is missing or ambiguous. Select it again.";
 
 pub(crate) struct MirrorResult {
     pub(crate) updated: Vec<ModelBody>,
@@ -640,6 +640,21 @@ pub(crate) const MISSING_PULL_FACE: &str =
 #[cfg(target_arch = "wasm32")]
 pub(crate) const MISSING_MOVE_FACE: &str =
     "The move face is missing or ambiguous. Select a face again.";
+
+#[derive(Clone, Copy)]
+enum CopyTransforms<'a> {
+    Pattern(&'a [solidcore_ops::affine::Matrix]),
+    Mirror(&'a solidcore_ops::affine::Matrix),
+}
+
+impl<'a> CopyTransforms<'a> {
+    fn matrices(self) -> &'a [solidcore_ops::affine::Matrix] {
+        match self {
+            Self::Pattern(matrices) => matrices,
+            Self::Mirror(matrix) => std::slice::from_ref(matrix),
+        }
+    }
+}
 
 impl Part {
     pub fn build(steps: Vec<Step>) -> Result<Self, String> {
@@ -886,13 +901,6 @@ impl Part {
     }
 
     pub(crate) fn mirror(&self, step: &MirrorStep) -> Result<MirrorResult, String> {
-        if step.bodies.is_empty() {
-            return Err("Select at least one body to mirror.".into());
-        }
-        let mut seen = HashSet::new();
-        if !step.bodies.iter().all(|id| seen.insert(*id)) {
-            return Err("A body can only be selected once.".into());
-        }
         let (origin, normal) = match &step.plane {
             MirrorPlane::Datum { axis } => {
                 let plane = DatumPlane {
@@ -924,12 +932,16 @@ impl Part {
             }
         };
         let matrix = mirror_tool::reflection_matrix(origin, normal)?;
-        let mut mirrored = Vec::with_capacity(step.bodies.len());
-        for (index, &body_id) in step.bodies.iter().enumerate() {
-            let source = self.body(body_id)?;
-            mirrored.push((body_id, source.mirror_body(step.id, index, &matrix)?));
-        }
-        self.apply_boolean_copies(step.id, step.operation, step.target, mirrored, "Mirrored body")
+        self.apply_object_pattern_transforms(
+            step.id,
+            step.object,
+            &step.bodies,
+            &step.faces,
+            &step.features,
+            step.operation,
+            step.target,
+            CopyTransforms::Mirror(&matrix),
+        )
     }
 
     fn apply_boolean_copies(
@@ -1219,7 +1231,7 @@ impl Part {
         bodies: &[BodyId],
         operation: Operation,
         target: Option<BodyId>,
-        transforms: &[solidcore_ops::affine::Matrix],
+        transforms: CopyTransforms<'_>,
     ) -> Result<MirrorResult, String> {
         if bodies.is_empty() {
             return Err("Select at least one body to pattern.".into());
@@ -1228,6 +1240,15 @@ impl Part {
         if !bodies.iter().all(|id| seen.insert(*id)) {
             return Err("A body can only be selected once.".into());
         }
+        // Reflections need the mirror naming and orientation rules, including whole-body features.
+        if let CopyTransforms::Mirror(matrix) = transforms {
+            let mut mirrored = Vec::with_capacity(bodies.len());
+            for (index, &id) in bodies.iter().enumerate() {
+                mirrored.push((id, self.body(id)?.mirror_body(step_id, index, matrix)?));
+            }
+            return self.apply_boolean_copies(step_id, operation, target, mirrored, "Mirrored body");
+        }
+        let transforms = transforms.matrices();
         let mut copies = Vec::with_capacity(bodies.len() * transforms.len());
         let mut copy_index = 0usize;
         for matrix in transforms {
@@ -1254,82 +1275,38 @@ impl Part {
             None => perpendicular_axis(u1),
         };
         let offsets = pattern_offsets(step, u1, u2)?;
-        match step.object {
-            PatternObject::Bodies => {
-                let mut transforms = Vec::with_capacity(offsets.len());
-                for &offset in &offsets {
-                    transforms.push(
-                        solidcore_ops::affine::translation(offset)
-                            .map_err(at("Pattern translation"))?,
-                    );
-                }
-                self.apply_body_pattern_transforms(
-                    step.id,
-                    &step.bodies,
-                    step.operation,
-                    step.target,
-                    &transforms,
-                )
-            }
-            PatternObject::Faces => {
-                if step.faces.is_empty() {
-                    return Err("Select faces to pattern.".into());
-                }
-                let mut groups = std::collections::BTreeMap::<BodyId, Vec<&FaceKey>>::new();
-                for pick in &step.faces {
-                    let faces = groups.entry(pick.body).or_default();
-                    if faces.contains(&&pick.face) {
-                        return Err("A face can only be selected once.".into());
-                    }
-                    faces.push(&pick.face);
-                }
-                let mut updated = Vec::with_capacity(groups.len());
-                for (id, face_keys) in groups {
-                    let source = self.body(id)?;
-                    let base = &source.solid.body;
-                    let (record, order) = base
-                        .to_record()
-                        .map_err(at("Read pattern face target"))?;
-                    let keys = source.face_keys();
-                    let mut indices = Vec::with_capacity(face_keys.len());
-                    for face in face_keys {
-                        let index = keys
-                            .iter()
-                            .position(|key| key.as_ref() == Some(face))
-                            .ok_or(MISSING_PATTERN_REFERENCE)?;
-                        indices.push(index);
-                    }
-                    let (body, history) =
-                        pattern_faces_on_body(base, &record, &order, &indices, &offsets)?;
-                    let mut built =
-                        finish_body(source.id, body, Some((source, &history)), step.id, &[])?;
-                    built.name_generated_faces(step.id, false)?;
-                    updated.push(built);
-                }
-                Ok(MirrorResult {
-                    updated,
-                    created: Vec::new(),
-                })
-            }
-        }
+        let transforms = offsets
+            .into_iter()
+            .map(|offset| solidcore_ops::affine::translation(offset).map_err(at("Pattern translation")))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.apply_object_pattern_transforms(
+            step.id,
+            step.object,
+            &step.bodies,
+            &step.faces,
+            &step.features,
+            step.operation,
+            step.target,
+            CopyTransforms::Pattern(&transforms),
+        )
     }
 
     fn apply_object_pattern_transforms(
         &self,
         step_id: u32,
-        object: CircularPatternObject,
+        object: PatternObject,
         bodies: &[BodyId],
         faces: &[FacePick],
         features: &[u32],
         operation: Operation,
         target: Option<BodyId>,
-        transforms: &[solidcore_ops::affine::Matrix],
+        transforms: CopyTransforms<'_>,
     ) -> Result<MirrorResult, String> {
         match object {
-            CircularPatternObject::Bodies => {
+            PatternObject::Bodies => {
                 self.apply_body_pattern_transforms(step_id, bodies, operation, target, transforms)
             }
-            CircularPatternObject::Faces => {
+            PatternObject::Faces => {
                 if faces.is_empty() {
                     return Err("Select faces to pattern.".into());
                 }
@@ -1362,7 +1339,7 @@ impl Part {
                         &record,
                         &order,
                         &indices,
-                        transforms,
+                        transforms.matrices(),
                     )?;
                     let mut built =
                         finish_body(source.id, body, Some((source, &history)), step_id, &[])?;
@@ -1374,11 +1351,15 @@ impl Part {
                     created: Vec::new(),
                 })
             }
-            CircularPatternObject::Features => {
+            PatternObject::Features => {
                 if features.is_empty() {
                     return Err("Select features to pattern.".into());
                 }
                 let feature_set: HashSet<u32> = features.iter().copied().collect();
+                if feature_set.len() != features.len() {
+                    return Err("A feature can only be selected once.".into());
+                }
+                let mut missing = feature_set.clone();
                 let mut updated = Vec::new();
                 let mut whole_bodies = Vec::new();
                 for source in &self.bodies {
@@ -1389,7 +1370,10 @@ impl Part {
                         .filter_map(|(index, key)| {
                             key.as_ref()
                                 .filter(|face| feature_set.contains(&face.feature))
-                                .map(|_| index)
+                                .map(|face| {
+                                    missing.remove(&face.feature);
+                                    index
+                                })
                         })
                         .collect();
                     if indices.is_empty() {
@@ -1408,12 +1392,15 @@ impl Part {
                         &record,
                         &order,
                         &indices,
-                        transforms,
+                        transforms.matrices(),
                     )?;
                     let mut built =
                         finish_body(source.id, body, Some((source, &history)), step_id, &[])?;
                     built.name_generated_faces(step_id, false)?;
                     updated.push(built);
+                }
+                if !missing.is_empty() {
+                    return Err(MISSING_PATTERN_REFERENCE.into());
                 }
                 let mut created = Vec::new();
                 if !whole_bodies.is_empty() {
@@ -1449,7 +1436,7 @@ impl Part {
             &step.features,
             step.operation,
             step.target,
-            &transforms,
+            CopyTransforms::Pattern(&transforms),
         )
     }
 
@@ -1484,7 +1471,7 @@ impl Part {
     fn path_pattern_anchor(&self, step: &PathPatternStep) -> Option<Vec3> {
         let mut centers = Vec::new();
         match step.object {
-            CircularPatternObject::Bodies => {
+            PatternObject::Bodies => {
                 for &id in &step.bodies {
                     if let Ok(body) = self.body(id) {
                         if let Ok((min, max)) = body.solid.body.bounds() {
@@ -1497,7 +1484,7 @@ impl Part {
                     }
                 }
             }
-            CircularPatternObject::Faces => {
+            PatternObject::Faces => {
                 for pick in &step.faces {
                     if let Ok(body) = self.body(pick.body) {
                         let keys = body.face_keys();
@@ -1512,7 +1499,7 @@ impl Part {
                     }
                 }
             }
-            CircularPatternObject::Features => {
+            PatternObject::Features => {
                 let feature_set: HashSet<u32> = step.features.iter().copied().collect();
                 for body in &self.bodies {
                     let keys = body.face_keys();
@@ -1700,7 +1687,7 @@ impl Part {
             &step.features,
             step.operation,
             step.target,
-            &transforms,
+            CopyTransforms::Pattern(&transforms),
         )
     }
 
@@ -2261,7 +2248,7 @@ impl Part {
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
-                Err(error) if error == MISSING_MIRROR_PLANE => {
+                Err(error) if error == MISSING_MIRROR_PLANE || error == MISSING_PATTERN_REFERENCE => {
                     self.blocked_fillets.push(step.id);
                     return Ok(());
                 }
@@ -12250,6 +12237,9 @@ mod tests {
     fn mirror_new_body_across_datum_plane() {
         let base = new_solid(1, rectangle(10.0, 0.0, 20.0, 10.0), 10.0);
         let mirror = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12296,6 +12286,9 @@ mod tests {
 
         let base2 = new_solid(1, rectangle(0.0, 0.0, 20.0, 10.0), 10.0);
         let mirror = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Face {
@@ -12320,6 +12313,9 @@ mod tests {
         let b1 = new_solid(1, rectangle(5.0, 0.0, 10.0, 10.0), 10.0);
         let b2 = new_solid(2, rectangle(5.0, 20.0, 10.0, 10.0), 10.0);
         let mirror = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 3,
             bodies: vec![1, 2],
             plane: MirrorPlane::Frame {
@@ -12344,6 +12340,9 @@ mod tests {
     fn mirror_join_non_touching_errors_and_touching_other_body_joins() {
         let b1 = new_solid(1, rectangle(10.0, 0.0, 10.0, 10.0), 10.0);
         let fail = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12379,6 +12378,9 @@ mod tests {
             circular_sides: vec![],
         });
         let mirror = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 3,
             bodies: vec![2],
             plane: MirrorPlane::Datum {
@@ -12403,6 +12405,9 @@ mod tests {
         };
         let base = new_solid(1, profile, 10.0);
         let mirror_new = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12419,6 +12424,9 @@ mod tests {
         // Overlapping join: box x in [-5, 15], mirrored across YZ (x = 0) -> x in [-15, 15].
         let overlapping = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
         let mirror_join = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12440,6 +12448,9 @@ mod tests {
         // subtracting mirror leaves x in [5, 15].
         let base_cut = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
         let mirror_cut = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12458,6 +12469,9 @@ mod tests {
         // Self-overlap intersect: box x in [-5, 15] mirrored across YZ (x = 0) -> intersection is [-5, 5].
         let base_int = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
         let mirror_int = Step::Mirror(MirrorStep {
+            object: PatternObject::Bodies,
+            faces: vec![],
+            features: vec![],
             id: 2,
             bodies: vec![1],
             plane: MirrorPlane::Datum {
@@ -12488,6 +12502,9 @@ mod tests {
             plate,
             pin,
             Step::Mirror(MirrorStep {
+                object: PatternObject::Bodies,
+                faces: vec![],
+                features: vec![],
                 id: 3,
                 bodies: vec![2],
                 plane: MirrorPlane::Datum {
@@ -12508,6 +12525,9 @@ mod tests {
         let err = Part::build(vec![
             touching,
             Step::Mirror(MirrorStep {
+                object: PatternObject::Bodies,
+                faces: vec![],
+                features: vec![],
                 id: 2,
                 bodies: vec![1],
                 plane: MirrorPlane::Datum {
@@ -12527,6 +12547,7 @@ mod tests {
         // 1D pattern when spacing2 = 0 (quantity2 = 3 should collapse to 1).
         let base = new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0);
         let pat_1d = Step::RectangularPattern(RectangularPatternStep {
+            features: vec![],
             id: 2,
             object: PatternObject::Bodies,
             bodies: vec![1],
@@ -12557,6 +12578,7 @@ mod tests {
         // 2D symmetric pattern (3 x 2 = 6 total, 5 copies) with one copy suppressed -> 4 copies + 1 original = 5 bodies.
         let base2 = new_solid(1, rectangle(0.0, 0.0, 5.0, 5.0), 5.0);
         let pat_2d = Step::RectangularPattern(RectangularPatternStep {
+            features: vec![],
             id: 2,
             object: PatternObject::Bodies,
             bodies: vec![1],
@@ -12590,6 +12612,7 @@ mod tests {
         // Join chained touching bricks: [0..10] patterned by +10 qty=3 -> single solid [0..30].
         let brick = new_solid(1, rectangle(0.0, 0.0, 10.0, 10.0), 10.0);
         let pat_join = Step::RectangularPattern(RectangularPatternStep {
+            features: vec![],
             id: 2,
             object: PatternObject::Bodies,
             bodies: vec![1],
@@ -12625,6 +12648,7 @@ mod tests {
                 make_plate(),
                 make_pin(),
                 Step::RectangularPattern(RectangularPatternStep {
+                    features: vec![],
                     id: 3,
                     object: PatternObject::Bodies,
                     bodies: vec![2],
@@ -12669,6 +12693,7 @@ mod tests {
             make_plate(),
             tall_pin,
             Step::RectangularPattern(RectangularPatternStep {
+                features: vec![],
                 id: 3,
                 object: PatternObject::Bodies,
                 bodies: vec![2],
@@ -12719,6 +12744,7 @@ mod tests {
         let patterned_holes = Part::build(vec![
             new_solid(1, profile, 10.0),
             Step::RectangularPattern(RectangularPatternStep {
+                features: vec![],
                 id: 2,
                 object: PatternObject::Faces,
                 bodies: vec![],
@@ -12828,6 +12854,7 @@ mod tests {
             plate_step2,
             boss_step2,
             Step::RectangularPattern(RectangularPatternStep {
+                features: vec![],
                 id: 3,
                 object: PatternObject::Faces,
                 bodies: vec![],
@@ -12866,7 +12893,7 @@ mod tests {
             off_center_box,
             Step::CircularPattern(CircularPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -12901,7 +12928,7 @@ mod tests {
             off_center_box2,
             Step::CircularPattern(CircularPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -12924,7 +12951,33 @@ mod tests {
     }
 
     #[test]
-    fn circular_pattern_features_and_cylindrical_axis() {
+    fn mirror_feature_copies_keep_body_ids_and_reject_partial_references() {
+        let base = Part::build(vec![
+            new_solid(1, rectangle(2.0, 0.0, 3.0, 4.0), 5.0),
+            new_solid(2, rectangle(8.0, 0.0, 3.0, 4.0), 5.0),
+        ]).unwrap();
+        let mirror = |features| base.mirror(&MirrorStep {
+            id: 3,
+            object: PatternObject::Features,
+            features,
+            bodies: vec![],
+            faces: vec![],
+            plane: MirrorPlane::Datum { axis: DatumAxis::Yz },
+            operation: Operation::New,
+            target: None,
+        });
+        let result = mirror(vec![1, 2]).unwrap();
+        assert!(result.updated.is_empty());
+        assert_eq!(result.created.len(), 2);
+        assert_eq!(result.created[0].id, 3);
+        assert_eq!(result.created[1].id, split_body_id(3, 3, 1));
+        assert!((result.created[0].solid.body.bounds().unwrap().0[0] + 5.0).abs() < 1e-6);
+        assert_eq!(mirror(vec![1, 42]).err().unwrap(), MISSING_PATTERN_REFERENCE);
+        assert!(mirror(vec![1, 1]).is_err());
+    }
+
+    #[test]
+    fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
         let make_disk = || {
             Step::Extrusion(ExtrusionStep {
                 id: 1,
@@ -12982,12 +13035,69 @@ mod tests {
             .unwrap();
         let hole_vol = std::f64::consts::PI * 9.0 * 10.0;
 
+        let verify_two_holes = |step| {
+            let part = Part::build(vec![make_disk(), make_hole(), step]).unwrap();
+            assert_eq!(part.bodies.len(), 1);
+            let volume = part.body(1).unwrap().solid.volume().unwrap();
+            assert!((volume - (vol_one_hole - hole_vol)).abs() < 2.0);
+        };
+        let hole_face = base_part.body(1).unwrap().face_keys().into_iter()
+            .flatten().find(|key| key.feature == 2).unwrap();
+        for object in [PatternObject::Features, PatternObject::Faces] {
+            verify_two_holes(Step::Mirror(MirrorStep {
+                id: 3,
+                object,
+                bodies: vec![],
+                faces: if object == PatternObject::Faces {
+                    vec![FacePick { body: 1, face: hole_face.clone() }]
+                } else {
+                    vec![]
+                },
+                features: if object == PatternObject::Features { vec![2] } else { vec![] },
+                plane: MirrorPlane::Datum { axis: DatumAxis::Yz },
+                operation: Operation::New,
+                target: None,
+            }));
+        }
+        verify_two_holes(Step::RectangularPattern(serde_json::from_value(serde_json::json!({
+            "id": 3, "object": "features", "features": [2], "quantity1": 3, "spacing1": -18,
+            "suppression": true, "suppressedIndices": [1000]
+        })).unwrap()));
+        verify_two_holes(Step::PathPattern(PathPatternStep {
+            id: 3,
+            object: PatternObject::Features,
+            bodies: vec![],
+            faces: vec![],
+            features: vec![2],
+            path: vec![SweepPathItem::Sketch {
+                support: None,
+                plane: None,
+                segments: vec![Seg2::Line {
+                    a: Vec2::new(18.0, 0.0),
+                    b: Vec2::new(-18.0, 0.0),
+                }],
+            }],
+            tangent_chain: true,
+            quantity: 2,
+            spacing: 36.0,
+            start_type: pattern_tool::PathStartType::Distance,
+            start_distance: 0.0,
+            start_fraction: 0.0,
+            flip_direction: false,
+            distribution: pattern_tool::PatternDirection::OneDirection,
+            orientation: pattern_tool::PathOrientation::Identical,
+            suppression: false,
+            suppressed_indices: vec![],
+            operation: Operation::New,
+            target: None,
+        }));
+
         let patterned = Part::build(vec![
             make_disk(),
             make_hole(),
             Step::CircularPattern(CircularPatternStep {
                 id: 3,
-                object: CircularPatternObject::Features,
+                object: PatternObject::Features,
                 bodies: vec![],
                 faces: vec![],
                 features: vec![2],
@@ -13068,7 +13178,7 @@ mod tests {
                 make_pin(),
                 Step::CircularPattern(CircularPatternStep {
                     id: 3,
-                    object: CircularPatternObject::Bodies,
+                    object: PatternObject::Bodies,
                     bodies: vec![2],
                     faces: vec![],
                     features: vec![],
@@ -13171,7 +13281,7 @@ mod tests {
             make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -13208,7 +13318,7 @@ mod tests {
             make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -13245,7 +13355,7 @@ mod tests {
             make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -13294,7 +13404,7 @@ mod tests {
             make_box(1, 16.0, -1.0, 8.0, 2.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -13358,7 +13468,7 @@ mod tests {
             make_box(1, -2.0, 18.0, 4.0, 4.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
@@ -13390,7 +13500,7 @@ mod tests {
             pin,
             Step::PathPattern(PathPatternStep {
                 id: 3,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![2],
                 faces: vec![],
                 features: vec![],
@@ -13419,7 +13529,7 @@ mod tests {
             make_box(1, 0.0, 0.0, 4.0, 4.0, 4.0),
             Step::PathPattern(PathPatternStep {
                 id: 2,
-                object: CircularPatternObject::Bodies,
+                object: PatternObject::Bodies,
                 bodies: vec![1],
                 faces: vec![],
                 features: vec![],
