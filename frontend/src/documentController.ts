@@ -268,6 +268,15 @@ export class DocumentController {
 		return true;
 	}
 
+	/**
+	 * Keep what the assembly saves of its solved state up to date: where joints place components
+	 * and the frames their snaps resolve to. This follows from the parts, so it is no undo step;
+	 * history keeps its own copies, so they are not changed.
+	 */
+	refreshAssembly(update: (assembly: Assembly) => void): void {
+		if (this.assemblyState && !this.isOpening && !this.saving) update(this.assemblyState);
+	}
+
 	/** How many components of the assembly place a part. */
 	usage(part: number): number {
 		return this.assemblyState?.occurrences.filter(occurrence => occurrence.part === part).length ?? 0;

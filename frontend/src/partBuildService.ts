@@ -1,5 +1,7 @@
 import { contentKey } from './contentKey';
-import type { DisplayBody, ModelStep } from './modelProtocol';
+import type { ConstructionItem } from './construction';
+import type { DisplayBody, ModelStep, SketchPlane } from './modelProtocol';
+import { datumFrame } from './modelInputs';
 import { prepareModelSteps } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph } from './parameters';
@@ -11,6 +13,10 @@ import { countActiveFeatures, resolveTimelineEntries } from './timelineModel';
 export interface PartBuild {
 	bodies: DisplayBody[];
 	failure?: string;
+	/** Construction items before the timeline marker, for joints to attach to. */
+	construction?: ConstructionItem[];
+	/** Planes of sketches drawn on origin planes, which construction items may use. */
+	sketchPlanes?: Record<number, SketchPlane>;
 }
 
 export interface PartBuildContext {
@@ -27,13 +33,28 @@ const cacheLimit = 24;
 /** How many features are active before the timeline marker, as the Model workspace counts them. */
 export function activeFeatureCount(project: Project, marker: TimelineMarker): number {
 	const entries = resolveTimelineEntries(project);
-	let slot = entries.length;
-	if (marker === null) slot = 0;
-	else if (marker !== undefined) {
-		const index = entries.findIndex(entry => entry.id === marker);
-		if (index >= 0 && index < entries.length - 1) slot = index + 1;
+	return countActiveFeatures(entries, markerSlot(entries, marker));
+}
+
+function markerSlot(entries: readonly { id: number }[], marker: TimelineMarker): number {
+	if (marker === null) return 0;
+	const index = marker === undefined ? -1 : entries.findIndex(entry => entry.id === marker);
+	return index >= 0 && index < entries.length - 1 ? index + 1 : entries.length;
+}
+
+/** What joints can attach to besides the bodies: construction items before the marker and the planes they may stand on. */
+function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes'> {
+	const entries = resolveTimelineEntries(project);
+	const active = new Set(entries.slice(0, markerSlot(entries, marker)).flatMap(entry => entry.kind === 'construction' ? [entry.id] : []));
+	const construction = project.construction.filter(item => active.has(item.id));
+	if (!construction.length) return {};
+	const sketchPlanes: Record<number, SketchPlane> = {};
+	for (const sketch of project.sketches) {
+		if (sketch.support) continue;
+		const plane = sketch.plane ?? { axis: 'XY', offset: 0 };
+		sketchPlanes[sketch.id] = 'axis' in plane ? datumFrame(plane) : plane;
 	}
-	return countActiveFeatures(entries, slot);
+	return { construction, sketchPlanes };
 }
 
 /**
@@ -80,6 +101,12 @@ export class PartBuildService {
 	}
 
 	private async run(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+		const references = partReferences(project, marker);
+		const built = await this.runBodies(project, marker);
+		return { ...built, ...references };
+	}
+
+	private async runBodies(project: Project, marker: TimelineMarker): Promise<PartBuild> {
 		const count = activeFeatureCount(project, marker);
 		if (!count) return { bodies: [] };
 		const parameters = parameterGraph(project.parameters).values;

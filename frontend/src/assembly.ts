@@ -35,6 +35,8 @@ export interface Frame {
 export type JointSnap =
 	| { kind: 'origin' }
 	| { kind: 'point'; reference: BodyPointReference }
+	/** A construction point, axis or plane of the part. */
+	| { kind: 'construction'; id: number }
 	/** Set where the component stood when the joint was made, as in an as-built joint. */
 	| { kind: 'fixed' };
 
@@ -359,6 +361,7 @@ function readJointOrigin(value: unknown, occurrences: ReadonlySet<number>): Join
 	let parsed: JointSnap;
 	if (snap.kind === 'origin' || snap.kind === 'fixed') parsed = { kind: snap.kind };
 	else if (snap.kind === 'point') parsed = { kind: 'point', reference: readReference(snap.reference) };
+	else if (snap.kind === 'construction') parsed = { kind: 'construction', id: identifier(snap.id) };
 	else throw new Error('Invalid joint reference.');
 	return { occurrence, snap: parsed, frame: readFrame(data.frame) };
 }

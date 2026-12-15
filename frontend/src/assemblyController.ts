@@ -2,7 +2,7 @@ import { Box3, Quaternion, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, anglesRotation, identityPose, jointName, jointTypeLabels, jointUsesAxis, movePose,
 	nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix, removeOccurrences, rigidGroupName, transformFrame,
-	type Assembly, type Joint, type JointAxis, type JointOrigin, type JointType, type Occurrence, type Pose, type Vec3,
+	type Assembly, type Frame, type Joint, type JointAxis, type JointOrigin, type JointType, type Occurrence, type Pose, type Vec3,
 } from './assembly';
 import { settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
@@ -19,7 +19,7 @@ import type { Project } from './project';
 
 export interface AssemblyWorkspace {
 	documents: Pick<DocumentController,
-		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'>;
+		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
 	activeMarker(): TimelineMarker;
@@ -402,11 +402,46 @@ export class AssemblyController {
 		}
 		view.update({ parts: this.viewParts(), occurrences: this.occurrences, selected: this.shownSelection(), isolated: this.isolated, poses });
 		view.setMarkers(this.markers());
+		if (solution) this.saveSolved(solution);
 		if (this.fitPending && !this.pending()) {
 			this.fitPending = false;
 			this.workspace.fit();
 		}
 		this.updateGizmo();
+	}
+
+	/**
+	 * Once every part is built, save where the joints place components and the frames their snaps
+	 * resolve to, so the file and lost references fall back to the newest ones.
+	 */
+	private saveSolved(solution: AssemblySolution): void {
+		const assembly = this.assembly;
+		if (!assembly || this.tool || this.drag || this.tween || this.pending()) return;
+		const poses = new Map<number, Pose>();
+		for (const occurrence of assembly.occurrences) {
+			const pose = solution.poses.get(occurrence.id);
+			if (pose && solution.roots.get(occurrence.id) !== occurrence.id && JSON.stringify(pose) !== JSON.stringify(occurrence.pose)) {
+				poses.set(occurrence.id, pose);
+			}
+		}
+		const frames: { joint: number; side: 'child' | 'parent'; frame: Frame }[] = [];
+		for (const joint of assembly.joints) {
+			for (const side of ['child', 'parent'] as const) {
+				const resolved = this.frameOf(joint[side], assembly);
+				if (!resolved.lost && JSON.stringify(resolved.frame) !== JSON.stringify(joint[side].frame)) frames.push({ joint: joint.id, side, frame: resolved.frame });
+			}
+		}
+		if (!poses.size && !frames.length) return;
+		this.workspace.documents.refreshAssembly(target => {
+			for (const occurrence of target.occurrences) {
+				const pose = poses.get(occurrence.id);
+				if (pose) occurrence.pose = pose;
+			}
+			for (const { joint, side, frame } of frames) {
+				const entry = target.joints.find(item => item.id === joint);
+				if (entry) entry[side].frame = frame;
+			}
+		});
 	}
 
 	/** Components shown as selected: the selection, a rigid group's members, or the joint's two components. */
@@ -968,13 +1003,13 @@ export class AssemblyController {
 		}
 		if (tool.stage !== 'parent' || !tool.child || pick.occurrence === tool.child.occurrence) return;
 		const picked = tool.child;
-		const child: JointOrigin = { occurrence: picked.occurrence, snap: { kind: 'point', reference: picked.reference }, frame: picked.frame };
+		const child: JointOrigin = { occurrence: picked.occurrence, snap: picked.snap, frame: picked.frame };
 		const parentPose = this.shownPose(pick.occurrence);
 		if (!parentPose) return;
 		const parent: JointOrigin = tool.kind === 'asBuilt'
 			// The parent's frame is the child's where it stands, so neither moves.
 			? { occurrence: pick.occurrence, snap: { kind: 'fixed' }, frame: transformFrame(picked.world, poseMatrix(parentPose).invert()) }
-			: { occurrence: pick.occurrence, snap: { kind: 'point', reference: pick.reference }, frame: pick.frame };
+			: { occurrence: pick.occurrence, snap: pick.snap, frame: pick.frame };
 		const draft: Joint = tool.template
 			? { ...structuredClone(tool.template), child, parent }
 			: { id: assembly.nextId, index: nextJointIndex(assembly), type: 'rigid', axis: 'z', offset: [0, 0, 0], angle: 0, values: {}, child, parent };

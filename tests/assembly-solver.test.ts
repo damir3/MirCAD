@@ -179,3 +179,31 @@ test('joints and rigid groups are saved and checked when read', () => {
 	assert.throws(() => readAssembly(clash, parts), /Duplicate/);
 	assert.deepEqual(readAssembly({ occurrences: [], nextId: 1 }, parts), emptyAssembly(), 'Older files have no joints');
 });
+
+test('a part\'s origin and construction items before its marker are joint snaps', async () => {
+	const { partSnaps, resolveSnap } = await import('../frontend/src/jointSnaps');
+	const { PartBuildService } = await import('../frontend/src/partBuildService');
+	const { emptyProject } = await import('../frontend/src/project');
+	const project = {
+		...emptyProject(),
+		construction: [
+			{ id: 1, name: 'Shelf', mode: 'offsetPlane' as const, inputs: [{ kind: 'datum' as const, axis: 'XY' as const }], values: [5] },
+			{ id: 2, name: 'Spot', mode: 'spacePoint' as const, inputs: [{ kind: 'position' as const, point: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number] }], values: [1, 2, 3] },
+		],
+	};
+	const builds = new PartBuildService({
+		resolveSketches: async () => [], solveProjection: async () => assert.fail(),
+		worker: { buildPart: async () => assert.fail(), pointSource: async () => assert.fail(), projectFace: async () => assert.fail(), bodyIds: async () => assert.fail() },
+	});
+	const build = await builds.build(project, undefined);
+	const snaps = partSnaps(build);
+	assert.deepEqual(snaps.map(snap => snap.label), ['Origin', 'Shelf', 'Spot']);
+	near(snaps[1].frame.origin, [0, 0, 5]);
+	near(snaps[1].frame.z, [0, 0, 1]);
+	near(snaps[2].frame.origin, [1, 2, 3]);
+	near(resolveSnap(build, { kind: 'construction', id: 1 })!.origin, [0, 0, 5]);
+	assert.equal(resolveSnap(build, { kind: 'construction', id: 9 }), undefined, 'A deleted item is a lost reference');
+
+	const early = await builds.build(project, 1);
+	assert.deepEqual(partSnaps(early).map(snap => snap.label), ['Origin', 'Shelf'], 'Items after the marker are rolled back');
+});

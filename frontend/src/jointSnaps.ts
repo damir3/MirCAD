@@ -1,10 +1,17 @@
 import { Triangle, Vector3 } from 'three';
 import { identityFrame, type Frame, type JointSnap, type Vec3 } from './assembly';
-import type { BodyPointReference } from './construction';
+import { planeFromNormal, planeNormal, resolveConstruction, type BodyPointReference, type ConstructionSources } from './construction';
 import { bodySnapPoints, resolveBodyPoint, triangleCenter } from './constructionSnap';
-import { sameFace } from './modelInputs';
-import { sameEdge, type DisplayBody, type ModelMesh } from './modelProtocol';
+import { datumFrame, sameFace } from './modelInputs';
+import { sameEdge, type DisplayBody, type FaceKey, type ModelMesh, type Point3 } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
+
+/** The part's origin or one of its construction items, which a joint can attach to. */
+export interface PartSnap {
+	snap: Extract<JointSnap, { kind: 'origin' | 'construction' }>;
+	label: string;
+	frame: Frame;
+}
 
 /** A place a joint can attach to, in part coordinates. */
 export interface SnapCandidate {
@@ -20,6 +27,7 @@ interface BodyIndex {
 }
 
 const indexes = new WeakMap<PartBuild, Map<number, BodyIndex>>();
+const partSnapCache = new WeakMap<PartBuild, PartSnap[]>();
 
 function bodyIndex(build: PartBuild, id: number): BodyIndex | undefined {
 	let bodies = indexes.get(build);
@@ -116,11 +124,22 @@ export function faceSnaps(build: PartBuild, bodyId: number, face: number): SnapC
 	return snaps;
 }
 
-/** A snap's frame in this build of its part, or undefined when the picked geometry is gone. */
-export function resolveSnap(build: PartBuild, snap: JointSnap): Frame | undefined {
-	if (snap.kind === 'origin') return identityFrame();
-	if (snap.kind === 'fixed') return;
-	const { reference } = snap;
+/** The face of the build with this name, when exactly one body has it. */
+function findFace(build: PartBuild, key: FaceKey): { index: BodyIndex; face: number } | undefined {
+	let found: { index: BodyIndex; face: number } | undefined;
+	for (const body of build.bodies) {
+		const index = bodyIndex(build, body.id);
+		if (!index) continue;
+		for (const [face, faceKey] of body.faceKeys.entries()) {
+			if (!sameFace(faceKey, key)) continue;
+			if (found) return;
+			found = { index, face };
+		}
+	}
+	return found;
+}
+
+function bodyPoint(build: PartBuild, reference: BodyPointReference) {
 	const index = bodyIndex(build, reference.body);
 	if (!index) return;
 	const { body } = index;
@@ -130,5 +149,89 @@ export function resolveSnap(build: PartBuild, snap: JointSnap): Frame | undefine
 	const sample = resolveBodyPoint(reference, body.mesh, index.faces.get(face) ?? [], {
 		edges: body.edges, arcCenters: body.arcCenters, axis: body.faceAxes[face], center: body.roundCenters?.[face],
 	});
-	return sample && snapFrame(index, face, reference, sample.point, sample.normal);
+	return sample && { index, face, sample };
+}
+
+/** Construction inputs from the build's bodies; sketch lines and points and faces' sketches are not available here. */
+function bodySources(build: PartBuild): ConstructionSources {
+	return {
+		datum: axis => datumFrame({ axis, offset: 0 }),
+		sketch: id => build.sketchPlanes?.[id],
+		face: key => {
+			const found = findFace(build, key);
+			const axis = found?.index.body.faceAxes[found.face];
+			if (!found || !axis?.planar) return;
+			const center = triangleCenter(facets(found.index.body.mesh, found.index.faces.get(found.face) ?? []));
+			return planeFromNormal(center ? center.toArray() : axis.origin, axis.direction);
+		},
+		axis: input => {
+			if (input.kind === 'edge') {
+				const index = bodyIndex(build, input.body);
+				const edge = index?.body.edges.findIndex(key => key !== null && sameEdge(key, input.edge)) ?? -1;
+				return edge >= 0 ? index!.body.straightEdges[edge] ?? undefined : undefined;
+			}
+			if (input.kind !== 'faceAxis') return;
+			const found = findFace(build, input.face);
+			const axis = found?.index.body.faceAxes[found.face];
+			if (!found || !axis || axis.planar) return;
+			const direction = new Vector3(...axis.direction).normalize();
+			const origin = new Vector3(...axis.origin);
+			let start = Infinity, end = -Infinity;
+			for (const { a, b, c } of facets(found.index.body.mesh, found.index.faces.get(found.face) ?? [])) {
+				for (const vertex of [a, b, c]) {
+					const along = vertex.clone().sub(origin).dot(direction);
+					start = Math.min(start, along);
+					end = Math.max(end, along);
+				}
+			}
+			if (!(end > start)) return;
+			return [origin.clone().addScaledVector(direction, start).toArray(), origin.clone().addScaledVector(direction, end).toArray()];
+		},
+		center: () => undefined,
+		point: reference => reference.kind === 'sketchPoint' ? undefined : bodyPoint(build, reference)?.sample,
+	};
+}
+
+function vec(point: Readonly<Point3>): Vec3 {
+	return [point[0], point[1], point[2]];
+}
+
+/** The part's origin and its construction points, axes and planes, as joint frames. */
+export function partSnaps(build: PartBuild): PartSnap[] {
+	const cached = partSnapCache.get(build);
+	if (cached) return cached;
+	const snaps: PartSnap[] = [{ snap: { kind: 'origin' }, label: 'Origin', frame: identityFrame() }];
+	const items = build.construction ?? [];
+	if (items.length) {
+		const resolved = resolveConstruction(items, bodySources(build));
+		for (const item of items) {
+			const geometry = resolved.item(item.id)?.geometry;
+			if (!geometry) continue;
+			let frame: Frame;
+			if (geometry.kind === 'plane') {
+				const { plane } = geometry;
+				frame = { origin: vec(plane.origin), x: vec(plane.x_dir), z: vec(planeNormal(plane).toArray()) };
+			} else if (geometry.kind === 'axis') {
+				const [a, b] = geometry.points.map(point => new Vector3(...point));
+				const z = b.clone().sub(a);
+				if (z.lengthSq() < 1e-18) continue;
+				z.normalize();
+				frame = { origin: vec(a.add(b).multiplyScalar(0.5).toArray()), x: perpendicular(z).toArray(), z: z.toArray() };
+			} else {
+				frame = { origin: vec(geometry.point), x: [1, 0, 0], z: [0, 0, 1] };
+			}
+			snaps.push({ snap: { kind: 'construction', id: item.id }, label: item.name, frame });
+		}
+	}
+	partSnapCache.set(build, snaps);
+	return snaps;
+}
+
+/** A snap's frame in this build of its part, or undefined when the picked geometry is gone. */
+export function resolveSnap(build: PartBuild, snap: JointSnap): Frame | undefined {
+	if (snap.kind === 'origin') return identityFrame();
+	if (snap.kind === 'fixed') return;
+	if (snap.kind === 'construction') return partSnaps(build).find(entry => entry.snap.kind === 'construction' && entry.snap.id === snap.id)?.frame;
+	const found = bodyPoint(build, snap.reference);
+	return found && snapFrame(found.index, found.face, snap.reference, found.sample.point, found.sample.normal);
 }
