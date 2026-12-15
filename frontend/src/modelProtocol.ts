@@ -1391,6 +1391,7 @@ export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
 	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
+	| { type: 'body-records'; request: number; revision: number; bodies: number[] }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
@@ -1436,6 +1437,8 @@ export type ModelResult =
 	| { type: 'encode-import-records-error'; request: number; message: string }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
+	| { type: 'body-records'; request: number; records: Uint8Array[] }
+	| { type: 'body-records-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }
 	| { type: 'projection'; request: number; projection: FaceProjection }

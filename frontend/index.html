@@ -19,6 +19,20 @@
             <div class="brand-title">MirCAD</div>
           </div>
           <div class="header-divider"></div>
+          <button id="workspace-mode" class="btn-header mircad-header-select" type="button"
+            title="Workspace" aria-label="Workspace: Model" aria-haspopup="menu" aria-expanded="false" disabled>
+            <span class="mircad-header-select-label">Model</span>
+            <span class="mircad-header-select-chevron" data-icon="chevronDown"></span>
+          </button>
+          <button id="part-picker" class="btn-header mircad-header-select" type="button"
+            title="Part" aria-label="Part" aria-haspopup="menu" aria-expanded="false" disabled>
+            <span class="mircad-header-select-icon" data-icon="body"></span>
+            <span id="part-name" class="mircad-header-select-label">Part 1</span>
+            <span class="mircad-header-select-chevron" data-icon="chevronDown"></span>
+          </button>
+          <input id="part-rename" class="mircad-header-rename" type="text" maxlength="120"
+            spellcheck="false" autocomplete="off" aria-label="Part name" hidden>
+          <div class="header-divider"></div>
           <button id="new-document" class="btn-header btn-icon" type="button" data-icon="newDocument"
             title="New MirCAD document" aria-label="New MirCAD document" disabled></button>
           <button id="open" class="btn-header btn-icon" type="button" data-icon="open"

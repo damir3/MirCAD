@@ -9,6 +9,10 @@ import pipe from './assets/icons/pipe.svg?raw';
 import ambientOcclusion from './assets/icons/ambient-occlusion.svg?raw';
 import axis from './assets/icons/axis.svg?raw';
 import body from './assets/icons/body.svg?raw';
+import assembly from './assets/icons/assembly.svg?raw';
+import check from './assets/icons/check.svg?raw';
+import chevronDown from './assets/icons/chevron-down.svg?raw';
+import duplicate from './assets/icons/duplicate.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
@@ -74,6 +78,10 @@ export const mircadIcons = {
 	new: newSketch,
 	newDocument,
 	body,
+	assembly,
+	check,
+	chevronDown,
+	duplicate,
 	box,
 	cylinder,
 	cone,

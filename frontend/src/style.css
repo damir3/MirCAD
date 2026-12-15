@@ -63,6 +63,57 @@
   flex-wrap: wrap;
 }
 
+.mircad-header-select {
+  gap: 6px;
+  max-width: 220px;
+  padding-inline: 10px 6px;
+}
+
+.mircad-header-select-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mircad-header-select-icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.mircad-header-select-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mircad-header-select-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.mircad-header-select-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mircad-header-rename {
+  box-sizing: border-box;
+  width: 180px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--cad-blue);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  box-shadow: 0 0 0 1px var(--cad-blue);
+}
+
 #model-shell .cad-toolbar,
 #model-shell .cad-sidebar {
   flex-shrink: 0;

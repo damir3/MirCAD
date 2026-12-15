@@ -189,6 +189,17 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		clear();
 		return;
 	}
+	if (data.type === 'body-records') {
+		try {
+			if (current?.revision !== data.revision) throw new Error('The model changed. Try again once it is rebuilt.');
+			const part = current.part;
+			const records = data.bodies.map(body => part.body_record(BigInt(body)));
+			send({ type: 'body-records', request: data.request, records }, records.map(record => record.buffer));
+		} catch (error) {
+			send({ type: 'body-records-error', request: data.request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'measure') {
 		let empty: Model | undefined;
 		try {

@@ -31,6 +31,7 @@ import type { CircularPatternController } from './circularPatternController';
 import type { PathPatternController } from './pathPatternController';
 import type { CombineController } from './combineController';
 import type { SketchSession } from './sketchSession';
+import type { BodyPartCommands } from './bodyPartCommands';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import type { DocumentController } from './documentController';
@@ -92,6 +93,7 @@ export interface WorkspaceBindings {
 	readonly history: ProjectHistory;
 	readonly holdToolPreview: (kind: ToolPreviewKind, options?: { hiddenTools?: readonly number[]; }) => void;
 	readonly insertFeature: (feature: Feature) => void;
+	readonly bodyPartCommands: BodyPartCommands;
 	readonly inspector: InspectorView;
 	readonly isFeatureRolledBackByMarker: (featureId: number) => boolean;
 	readonly isTimelineRolledBack: () => boolean;

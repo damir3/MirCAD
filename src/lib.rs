@@ -216,6 +216,18 @@ mod browser {
             self.part()?.step().map_err(js_error)
         }
 
+        /// The body as a native solid record, for a part that starts from a copy of it.
+        pub fn body_record(&self, id: BodyId) -> Result<Vec<u8>, JsError> {
+            let body = self.part()?.body(id).map_err(js_error)?;
+            let (record, _) = body
+                .solid
+                .body
+                .to_record()
+                .map_err(model::at("Read body"))
+                .map_err(js_error)?;
+            step_import::encode_record(record).map_err(js_error)
+        }
+
         pub fn print_mesh(&self, id: BodyId) -> Result<PrintMesh, JsError> {
             let body = self.part()?.body(id).map_err(js_error)?;
             crate::print_mesh::print_mesh(&body.solid.body)

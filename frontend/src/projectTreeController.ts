@@ -16,7 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'removeToolController' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedSketch' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
-	| 'extrusion' | 'revolution'
+	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds'
 >;
 
 interface ActiveRename {
@@ -544,6 +544,35 @@ export class ProjectTreeController {
 					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
 					onSelect: () => this.workspace.sketchOnFace({ feature: gear.id, role: 'start' }, true),
 				});
+			}
+			if (target.kind === 'body') {
+				// A body in a multi-body selection copies the whole selection.
+				const selected = this.workspace.sceneSelection.some(pick => pick.body === target.id);
+				const ids = selected ? this.workspace.selectedBodyIds() : [target.id];
+				const enabled = this.workspace.bodyPartCommands.canCopy(ids);
+				const title = enabled ? undefined : 'Available once the part is built and no operation is being edited';
+				const several = ids.length > 1;
+				items.push(
+					{
+						kind: 'action',
+						id: 'copy-to-new-part',
+						label: several ? `Copy ${ids.length} Bodies to New Parts` : 'Copy to New Part',
+						icon: mircadIcons.duplicate,
+						disabled: !enabled,
+						title: title ?? 'A new part that starts from a fixed copy of the body',
+						onSelect: () => void this.workspace.bodyPartCommands.copyToNewParts(ids, false),
+					},
+					{
+						kind: 'action',
+						id: 'move-to-new-part',
+						label: several ? `Move ${ids.length} Bodies to New Parts` : 'Move to New Part',
+						icon: mircadIcons.body,
+						disabled: !enabled,
+						title: title ?? 'Copy the body into a new part and remove it from this one',
+						onSelect: () => void this.workspace.bodyPartCommands.copyToNewParts(ids, true),
+					},
+					{ kind: 'separator' },
+				);
 			}
 			items.push(
 				{

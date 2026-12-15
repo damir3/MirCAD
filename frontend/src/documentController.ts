@@ -251,6 +251,28 @@ export class DocumentController {
 		return id;
 	}
 
+	/**
+	 * Add parts after the others as one undoable step. `editActive` changes the active part in the
+	 * same step, as moving bodies out of it does. The new parts do not become active.
+	 */
+	addParts(entries: readonly { name: string; project: Project }[], editActive?: (project: Project) => void): number[] {
+		if (!this.canEditParts() || !entries.length) return [];
+		const before = this.checkpoint(this.workspace.selectedSketch());
+		let parts = this.storedParts;
+		const ids: number[] = [];
+		for (const { name, project } of entries) {
+			const id = nextPartId(parts);
+			const unique = parts.some(part => part.name === partName(name)) ? copyPartName(parts, partName(name)) : partName(name);
+			parts = [...parts, partRecord(id, unique, project)];
+			ids.push(id);
+		}
+		this.storedParts = parts;
+		editActive?.(this.current);
+		this.history.record(before);
+		this.workspace.changed();
+		return ids;
+	}
+
 	renamePart(id: number, name: string): boolean {
 		if (!this.canEditParts()) return false;
 		const next = partName(name);

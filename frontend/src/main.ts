@@ -64,6 +64,8 @@ import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu } from './contextMenu';
+import { PartsHeaderController } from './partsHeaderController';
+import { BodyPartCommands } from './bodyPartCommands';
 import { applyUiCssStyles } from './styles';
 import { createViewport } from './viewport';
 
@@ -208,6 +210,18 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 }, nextRequest, request => sketchEditor.send(request), contents => modelWorker.importStep(contents),
 	records => modelWorker.encodeImportRecords(records));
 const history = documents.history;
+const partsHeader = new PartsHeaderController({
+	mode: button('workspace-mode'),
+	picker: button('part-picker'),
+	name: element('part-name'),
+	rename: input('part-rename'),
+}, {
+	documents,
+	menu: treeContextMenu,
+	confirmDialog,
+	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
+	show,
+});
 const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	modelWorker,
 	() => documents.project,
@@ -396,6 +410,7 @@ function checkpoint(): HistoryEntry {
 }
 
 function updateHistoryButtons(): void {
+	partsHeader.refresh();
 	const locked = Boolean(documents.isOpening || sketchSession.hasEdit) || documents.project.sketches.some(sketch => sketch.snapshot === undefined);
 	undo.disabled = locked || !history.peek('undo');
 	redo.disabled = locked || !history.peek('redo');
@@ -439,7 +454,19 @@ const workspaceViewport = new WorkspaceViewport(
 	() => bodyMaterials.syncBodyMaterialPanel(),
 );
 
+const bodyPartCommands = new BodyPartCommands({
+	documents,
+	modelBuild,
+	modelWorker,
+	bodyName: id => bodyName(id),
+	newId: () => newId(),
+	insertFeature: feature => timeline.insertFeature(feature),
+	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
+	show,
+});
+
 const workspace: WorkspaceBindings = {
+	bodyPartCommands,
 	get sketchVisibilityOverrides() { return sceneVisibility.sketchVisibilityOverrides; },
 	addSelectedProfileFaces: (...args) => profiles.addSelectedProfileFaces(...args),
 	addSketchProfiles: (...args) => profiles.addSketchProfiles(...args),

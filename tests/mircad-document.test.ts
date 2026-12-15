@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encode } from '@msgpack/msgpack';
+import { BodyPartCommands, type BodyPartWorkspace } from '../frontend/src/bodyPartCommands';
 import { DocumentController } from '../frontend/src/documentController';
 import { copyPartName, emptyDocument, nextPartName, partRecord, type MircadDocument, type PartRecord } from '../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type ProjectScene } from '../frontend/src/project';
@@ -280,4 +281,73 @@ test('a single-part file names its part after the file, and saving writes every 
 	assert.deepEqual(controller.parts.map(part => part.name), ['Housing', 'Part 2']);
 	assert.equal(controller.activePartId, 1);
 	assert.equal(controller.history.dirty, false);
+});
+
+function bodyPartSetup(revision = 3) {
+	const { controller, complete } = partsController();
+	controller.project.features.push(box(1), box(2, 4));
+	controller.project.bodyMaterials = { 2: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } };
+	const queries: { revision: number; bodies: number[] }[] = [];
+	const rebuilds: number[] = [];
+	const messages: string[] = [];
+	const model = { bodies: [{ id: 1 }, { id: 2 }], solidRevision: revision as number | undefined, revision, rolledBackFeatureId: undefined as number | undefined,
+		rebuild: async () => { rebuilds.push(1); } };
+	let nextId = 10;
+	const commands = new BodyPartCommands({
+		documents: controller,
+		modelBuild: model as unknown as BodyPartWorkspace['modelBuild'],
+		modelWorker: { bodyRecords: async (revision, bodies) => { queries.push({ revision, bodies }); return bodies.map(body => record(`body ${body}`)); } },
+		bodyName: id => (id === 1 ? 'Base' : 'Lid'),
+		newId: () => nextId++,
+		insertFeature: feature => controller.project.features.push(feature),
+		available: () => true,
+		show: message => messages.push(message),
+	});
+	return { controller, complete, commands, model, queries, rebuilds, messages };
+}
+
+test('copying a body makes a part that starts from its solid, with its name and appearance', async () => {
+	const { controller, commands, queries, rebuilds } = bodyPartSetup();
+	await commands.copyToNewParts([2], false);
+	assert.deepEqual(queries, [{ revision: 3, bodies: [2] }]);
+	assert.deepEqual(controller.parts.map(part => part.name), ['Part 1', 'Lid']);
+	const copy = controller.parts[1].project;
+	assert.deepEqual(plain(copy.features), plain([{ kind: 'step_import', id: 1, record: record('body 2') }]));
+	assert.deepEqual(copy.bodyNames, { 1: 'Lid' });
+	assert.deepEqual(copy.bodyMaterials, { 1: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } });
+	assert.equal(controller.project.features.length, 2, 'Copying leaves the source part alone');
+	assert.deepEqual(rebuilds, []);
+	assert.equal(controller.activePartId, 1);
+});
+
+test('moving bodies removes them from the active part in the same undo step', async () => {
+	const { controller, complete, commands, rebuilds } = bodyPartSetup();
+	controller.createPart('Lid');
+	await commands.copyToNewParts([1, 2], true);
+	assert.deepEqual(controller.parts.map(part => part.name), ['Part 1', 'Lid', 'Base', 'Lid (2)']);
+	assert.deepEqual(controller.project.features.at(-1), { kind: 'remove', id: 10, selection: [{ kind: 'body', body: 1 }, { kind: 'body', body: 2 }] });
+	assert.deepEqual(rebuilds, [1]);
+
+	controller.restore('undo', undefined);
+	complete();
+	assert.deepEqual(controller.parts.map(part => part.name), ['Part 1', 'Lid']);
+	assert.deepEqual(controller.project.features.map(feature => feature.kind), ['primitive', 'primitive']);
+});
+
+test('bodies are not copied from a model that is building or has changed', async () => {
+	const stale = bodyPartSetup();
+	stale.model.solidRevision = undefined;
+	assert.equal(stale.commands.canCopy([1]), false);
+	await stale.commands.copyToNewParts([1], false);
+	assert.deepEqual(stale.queries, []);
+
+	const missing = bodyPartSetup();
+	assert.equal(missing.commands.canCopy([7]), false);
+
+	const changed = bodyPartSetup();
+	const copying = changed.commands.copyToNewParts([1], false);
+	changed.model.solidRevision = 4;
+	await copying;
+	assert.deepEqual(changed.controller.parts.map(part => part.name), ['Part 1']);
+	assert.match(changed.messages.at(-1) ?? '', /changed before the bodies were copied/);
 });
