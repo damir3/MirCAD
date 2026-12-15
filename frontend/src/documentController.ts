@@ -1,12 +1,13 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
 import { parameterGraph } from './parameters';
-import type { ImportedStepBody } from './modelProtocol';
+import type { ImportedStep } from './modelProtocol';
+import { stepDocument } from './stepDocument';
 import {
 	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
-	singlePartDocument, type MircadDocument, type PartRecord,
+	type MircadDocument, type MircadDocumentFile, type PartRecord,
 } from './mircadDocument';
-import { emptyProject, type Project, type ProjectFile, type ProjectScene } from './project';
+import { emptyProject, type Project, type ProjectScene } from './project';
 import { projectFileType, readDocumentFile, writeDocumentFile } from './projectFile';
 import { ProjectHistory, type DocumentParts, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import type { EditorRequest, SketchState } from './sketchProtocol';
@@ -85,7 +86,7 @@ export class DocumentController {
 		private readonly workspace: DocumentWorkspace,
 		private readonly nextRequest: () => number,
 		private readonly resolveSketches: (request: Extract<EditorRequest, { type: 'mircad:resolve' }>) => void,
-		private readonly importStep: (contents: string) => Promise<ImportedStepBody[]>,
+		private readonly importStep: (contents: string) => Promise<ImportedStep>,
 		private readonly encodeImportRecords: (records: string[]) => Promise<Uint8Array[]>,
 	) {}
 
@@ -173,7 +174,7 @@ export class DocumentController {
 		try {
 			const imported = stepExtension.test(file.name);
 			const document = imported
-				? singlePartDocument(await this.readStepProject(file))
+				? await this.readStepDocument(file)
 				: await readDocumentFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
 			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
 			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
@@ -191,19 +192,12 @@ export class DocumentController {
 		}
 	}
 
-	private async readStepProject(file: File): Promise<ProjectFile> {
+	private async readStepDocument(file: File): Promise<MircadDocumentFile> {
 		this.readingStep = true;
 		this.workspace.changed();
 		this.workspace.show('Reading STEP…');
 		try {
-			const bodies = await this.importStep(await file.text());
-			const project = emptyProject();
-			project.features = bodies.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
-			project.bodyNames = Object.fromEntries(bodies.flatMap(({ name }, index) => {
-				const label = name.trim().slice(0, 120);
-				return label ? [[index + 1, label]] : [];
-			}));
-			return project;
+			return stepDocument(await this.importStep(await file.text()));
 		} finally {
 			this.readingStep = false;
 			this.workspace.changed();

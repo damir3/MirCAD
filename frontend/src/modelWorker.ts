@@ -4,7 +4,7 @@ import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { AssemblyBodies, encode_import_record, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { AssemblyBodies, encode_import_record, import_step_document, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
@@ -164,12 +164,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const imported = import_step_native(data.contents);
+			const imported = import_step_document(data.contents);
+			const native = imported.take_bodies();
 			try {
-				const bodies = imported.map(body => ({ name: body.name(), record: body.take_record() }));
-				send({ type: 'import-step', request, bodies }, bodies.map(body => body.record.buffer));
+				const bodies = native.map(body => ({ name: body.name(), record: body.take_record() }));
+				const layout = imported.layout();
+				send({ type: 'import-step', request, imported: { bodies, ...layout ? { assembly: JSON.parse(layout) } : {} } }, bodies.map(body => body.record.buffer));
 			} finally {
-				for (const body of imported) body.free();
+				for (const body of native) body.free();
+				imported.free();
 			}
 		} catch (error) {
 			send({ type: 'import-step-error', request, message: error instanceof Error ? error.message : String(error) });

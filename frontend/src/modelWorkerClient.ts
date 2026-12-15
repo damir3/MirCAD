@@ -1,5 +1,5 @@
 import type {
-	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceKey, FaceProjection, ImportedStepBody, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
+	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceKey, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
 } from './modelProtocol';
 import type { MeasurePick, MeasureReport } from './measureProtocol';
 
@@ -29,7 +29,7 @@ export class ModelWorkerClient {
 	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
 	private readonly volumeQueries = new Map<number, (volumes: (number | null)[]) => void>();
 	private readonly assemblyExports = new Map<number, { resolve(value: string | ArrayBuffer): void; reject(error: Error): void }>();
-	private readonly imports = new Map<number, { resolve(value: ImportedStepBody[]): void; reject(error: Error): void }>();
+	private readonly imports = new Map<number, { resolve(value: ImportedStep): void; reject(error: Error): void }>();
 	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
@@ -49,7 +49,7 @@ export class ModelWorkerClient {
 				case 'import-step-error': {
 					const pending = this.imports.get(data.request);
 					this.imports.delete(data.request);
-					if (data.type === 'import-step') pending?.resolve(data.bodies);
+					if (data.type === 'import-step') pending?.resolve(data.imported);
 					else pending?.reject(new Error(data.message));
 					break;
 				}
@@ -159,7 +159,7 @@ export class ModelWorkerClient {
 		this.worker.postMessage(message);
 	}
 
-	importStep(contents: string): Promise<ImportedStepBody[]> {
+	importStep(contents: string): Promise<ImportedStep> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
 			this.worker.postMessage({ type: 'import-step', request, contents } satisfies ModelRequest);

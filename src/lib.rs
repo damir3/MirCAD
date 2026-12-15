@@ -877,6 +877,87 @@ mod browser {
             .collect()
     }
 
+    /// A STEP file as the browser opens it: its bodies' native records, and, for an assembly,
+    /// which part each belongs to and where each component places a part.
+    #[wasm_bindgen]
+    pub struct ImportedStep {
+        bodies: Vec<ImportedNativeBody>,
+        layout: Option<String>,
+    }
+
+    #[wasm_bindgen]
+    impl ImportedStep {
+        pub fn take_bodies(&mut self) -> Vec<ImportedNativeBody> {
+            std::mem::take(&mut self.bodies)
+        }
+
+        /// For an assembly, JSON `{ parts: { name, bodies: number[] }[], components: { part,
+        /// matrix: number[16] }[] }`, the matrices column-major; none for a part.
+        pub fn layout(&self) -> Option<String> {
+            self.layout.clone()
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn import_step_document(contents: &str) -> Result<ImportedStep, JsError> {
+        #[derive(Serialize)]
+        struct Part {
+            name: String,
+            bodies: Vec<usize>,
+        }
+        #[derive(Serialize)]
+        struct Component {
+            part: usize,
+            matrix: Vec<f64>,
+        }
+        #[derive(Serialize)]
+        struct Layout {
+            parts: Vec<Part>,
+            components: Vec<Component>,
+        }
+        let native = |body: step_import::ImportedBody| -> Result<ImportedNativeBody, JsError> {
+            Ok(ImportedNativeBody {
+                name: body.name,
+                record: step_import::encode_record(body.record).map_err(js_error)?,
+            })
+        };
+        match step_import::read_step_document(contents).map_err(js_error)? {
+            step_import::StepDocument::Part(bodies) => Ok(ImportedStep {
+                bodies: bodies.into_iter().map(native).collect::<Result<_, _>>()?,
+                layout: None,
+            }),
+            step_import::StepDocument::Assembly(assembly) => {
+                let mut bodies = Vec::new();
+                let mut parts = Vec::new();
+                for part in assembly.parts {
+                    let start = bodies.len();
+                    for body in part.bodies {
+                        bodies.push(native(body)?);
+                    }
+                    parts.push(Part {
+                        name: part.name,
+                        bodies: (start..bodies.len()).collect(),
+                    });
+                }
+                let components = assembly
+                    .components
+                    .into_iter()
+                    .map(|(part, matrix)| Component {
+                        part,
+                        matrix: matrix.into_iter().flatten().collect(),
+                    })
+                    .collect();
+                let layout = serde_json::to_string(&Layout { parts, components })
+                    .map_err(model::at("Write STEP assembly"))
+                    .map_err(js_error)?;
+                Ok(ImportedStep {
+                    bodies,
+                    layout: Some(layout),
+                })
+            }
+        }
+    }
+
     #[wasm_bindgen]
     pub fn encode_import_record(record: &str) -> Result<Vec<u8>, JsError> {
         let record = serde_json::from_str(record)

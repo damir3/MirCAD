@@ -362,7 +362,7 @@ test('opening STEP preserves the document on failure and saves imported bodies i
 		show: (message, error) => { if (error) errors.push(message); },
 	}, () => 1, noop, async contents => {
 		if (contents === 'invalid') throw new Error('Could not read STEP');
-		return [{ name: 'Imported plate', record }];
+		return { bodies: [{ name: 'Imported plate', record }] };
 	}, unexpectedRecordConversion);
 	const original = controller.project;
 	await controller.open({ name: 'plate.STP', text: async () => 'invalid' } as File);

@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 
-use solidcore::geom::step_matrix::IDENTITY;
+use solidcore::geom::step_matrix::{
+    IDENTITY, Matrix4, concat, frame_matrix, inverse, operator_matrix,
+};
 use solidcore_ops::pcurve::{EdgeUse, TrimFace, Trims, pcurves_within};
 use solidcore_ops::{Body, PlacedBody, placed_bodies};
 use solidcore_record::{
     brep::{Brep, Curve2, envelope},
     native,
-    step::product,
+    step::geom::Placement,
+    step::product::{self, Frame, Occurrence, ProductStructure, Transformation},
 };
 use solidcore_step::{p21, topology};
 
@@ -38,7 +41,13 @@ pub(crate) fn encode_record(solid: Brep) -> Result<Vec<u8>, String> {
     .map_err(at("Save imported solid"))
 }
 
-pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
+/// The solids and product structure of a STEP file.
+struct StepFile {
+    solids: HashMap<u64, topology::Solid>,
+    structure: ProductStructure,
+}
+
+fn read_file(contents: &str) -> Result<StepFile, String> {
     enable_kernel_fixes();
     let exchange = p21::parse(contents).map_err(at("Read STEP"))?;
     if let Some(id) = exchange.duplicates.first() {
@@ -52,57 +61,272 @@ pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
         ));
     }
     let structure = product::read(&exchange).map_err(at("Read STEP product structure"))?;
-    let mut placements = placed_bodies(&structure).map_err(at("Place STEP bodies"))?;
+    let solids = read
+        .solids
+        .into_iter()
+        .map(|solid| (solid.item, solid))
+        .collect();
+    Ok(StepFile { solids, structure })
+}
+
+/// One STEP body as a checked solid record, placed by `transform`.
+fn imported_body(
+    file: &StepFile,
+    entity: u64,
+    transform: &Matrix4,
+) -> Result<ImportedBody, String> {
+    let solid = file
+        .solids
+        .get(&entity)
+        .ok_or_else(|| format!("Could not resolve STEP body #{entity}."))?;
+    if solid.sheet {
+        return Err(format!(
+            "STEP body #{} is an open surface. Import requires closed solids.",
+            solid.item
+        ));
+    }
+    let (body, _) = Body::from_record(&solid.brep, false).map_err(at("Build STEP solid"))?;
+    if *transform != IDENTITY {
+        body.transform(transform).map_err(at("Place STEP solid"))?;
+    }
+    if body.solid_count().map_err(at("Count STEP solids"))? != 1 {
+        return Err(format!(
+            "STEP body #{} must be one connected solid.",
+            solid.item
+        ));
+    }
+    let (record, _) = body.to_record().map_err(at("Record STEP solid"))?;
+    // Check the same record the browser will replay before replacing its open document.
+    ModelBody::from_import(1, &record)?
+        .solid
+        .mesh()
+        .map_err(at("Display STEP solid"))?;
+    Ok(ImportedBody {
+        name: solid.name.clone(),
+        record,
+    })
+}
+
+pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
+    flat_bodies(&read_file(contents)?)
+}
+
+/// What a STEP file opens as.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum StepDocument {
+    Part(Vec<ImportedBody>),
+    Assembly(StepAssembly),
+}
+
+/// A STEP file as an assembly of parts when it is one, else as one part's bodies.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn read_step_document(contents: &str) -> Result<StepDocument, String> {
+    let file = read_file(contents)?;
+    Ok(match assembly_of(&file)? {
+        Some(assembly) => StepDocument::Assembly(assembly),
+        None => StepDocument::Part(flat_bodies(&file)?),
+    })
+}
+
+/// Every body of a file placed in its world frame.
+fn flat_bodies(file: &StepFile) -> Result<Vec<ImportedBody>, String> {
+    let structure = &file.structure;
+    let mut placements = placed_bodies(structure).map_err(at("Place STEP bodies"))?;
     if placements.is_empty() && structure.occurrences.is_empty() && structure.maps.is_empty() {
-        placements.extend(read.solids.iter().map(|solid| PlacedBody {
-            entity: solid.item,
+        let mut entities = file.solids.keys().copied().collect::<Vec<_>>();
+        entities.sort_unstable();
+        placements.extend(entities.into_iter().map(|entity| PlacedBody {
+            entity,
             transform: IDENTITY,
         }));
     }
     if placements.is_empty() {
         return Err("The STEP file contains no supported solid bodies.".into());
     }
-    let solids: HashMap<_, _> = read
-        .solids
-        .into_iter()
-        .map(|solid| (solid.item, solid))
-        .collect();
     placements
-        .into_iter()
-        .map(|placement| {
-            let solid = solids
-                .get(&placement.entity)
-                .ok_or_else(|| format!("Could not resolve STEP body #{}.", placement.entity))?;
-            if solid.sheet {
-                return Err(format!(
-                    "STEP body #{} is an open surface. Import requires closed solids.",
-                    solid.item
-                ));
-            }
-            let (body, _) =
-                Body::from_record(&solid.brep, false).map_err(at("Build STEP solid"))?;
-            if placement.transform != IDENTITY {
-                body.transform(&placement.transform)
-                    .map_err(at("Place STEP solid"))?;
-            }
-            if body.solid_count().map_err(at("Count STEP solids"))? != 1 {
-                return Err(format!(
-                    "STEP body #{} must be one connected solid.",
-                    solid.item
-                ));
-            }
-            let (record, _) = body.to_record().map_err(at("Record STEP solid"))?;
-            // Check the same record the browser will replay before replacing its open document.
-            ModelBody::from_import(1, &record)?
-                .solid
-                .mesh()
-                .map_err(at("Display STEP solid"))?;
-            Ok(ImportedBody {
-                name: solid.name.clone(),
-                record,
-            })
-        })
+        .iter()
+        .map(|placement| imported_body(file, placement.entity, &placement.transform))
         .collect()
+}
+
+/// A part of a STEP assembly: a product with bodies of its own, in its own frame.
+pub(crate) struct StepPart {
+    pub name: String,
+    pub bodies: Vec<ImportedBody>,
+}
+
+/// A STEP assembly flattened to one level: its parts, and each use of one placed in the file's
+/// world frame by a rigid matrix in the kernel's convention.
+pub(crate) struct StepAssembly {
+    pub parts: Vec<StepPart>,
+    pub components: Vec<(usize, Matrix4)>,
+}
+
+#[cfg(test)]
+fn read_step_assembly(contents: &str) -> Result<Option<StepAssembly>, String> {
+    assembly_of(&read_file(contents)?)
+}
+
+/// The parts and components of a STEP assembly, or `None` for a file that is one part (or that
+/// places a part other than rigidly), which opens as one part.
+fn assembly_of(file: &StepFile) -> Result<Option<StepAssembly>, String> {
+    let structure = &file.structure;
+    if structure.occurrences.is_empty() {
+        return Ok(None);
+    }
+    // Each definition's own bodies, in its frame: the structure with it as the only root and no
+    // occurrences, so the walk places its mapped items and nothing below it.
+    let mut parts = Vec::new();
+    let mut part_of = HashMap::new();
+    let alone = ProductStructure {
+        occurrences: Vec::new(),
+        roots: Vec::new(),
+        ..structure.clone()
+    };
+    for (index, definition) in structure.definitions.iter().enumerate() {
+        let own = ProductStructure {
+            roots: vec![index],
+            ..alone.clone()
+        };
+        let placed = placed_bodies(&own).map_err(at("Place STEP bodies"))?;
+        if placed.is_empty() {
+            continue;
+        }
+        let bodies = placed
+            .iter()
+            .map(|body| imported_body(file, body.entity, &body.transform))
+            .collect::<Result<Vec<_>, _>>()?;
+        let name = structure
+            .products
+            .get(definition.product)
+            .map(|product| product.name.trim().to_string())
+            .unwrap_or_default();
+        part_of.insert(index, parts.len());
+        parts.push(StepPart { name, bodies });
+    }
+    let instances = structure.instances().map_err(at("Read STEP assembly"))?;
+    let mut world = Vec::with_capacity(instances.len());
+    let mut components = Vec::new();
+    for instance in &instances {
+        let placed = match (instance.occurrence, instance.parent) {
+            (Some(occurrence), Some(parent)) => {
+                let occurrence = &structure.occurrences[occurrence];
+                let local = occurrence_matrix(structure, occurrence)?;
+                concat(&local, &world[parent])
+            }
+            _ => IDENTITY,
+        };
+        world.push(placed);
+        if let Some(&part) = part_of.get(&instance.definition) {
+            if !rigid(&placed) {
+                return Ok(None);
+            }
+            components.push((part, placed));
+        }
+    }
+    Ok((components.len() > 1).then_some(StepAssembly { parts, components }))
+}
+
+/// Whether a matrix only turns and moves.
+fn rigid(matrix: &Matrix4) -> bool {
+    let axes = [0, 1, 2].map(|row| [matrix[row][0], matrix[row][1], matrix[row][2]]);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let orthonormal = (0..3).all(|i| {
+        (0..3).all(|j| (dot(axes[i], axes[j]) - f64::from(u8::from(i == j))).abs() < 1e-6)
+    });
+    let [x, y, z] = axes;
+    let cross = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    orthonormal
+        && dot(cross, z) > 0.0
+        && matrix[0][3] == 0.0
+        && matrix[1][3] == 0.0
+        && matrix[2][3] == 0.0
+}
+
+/// Where an occurrence places its child in its parent, as solidcore's walk does.
+fn occurrence_matrix(
+    structure: &ProductStructure,
+    occurrence: &Occurrence,
+) -> Result<Matrix4, String> {
+    let Some(&link) = occurrence.placements.first() else {
+        return Ok(IDENTITY);
+    };
+    let link = structure
+        .links
+        .get(link)
+        .ok_or_else(|| format!("Missing STEP placement #{link}."))?;
+    let Some(transformation) = &link.transformation else {
+        return Ok(IDENTITY);
+    };
+    match transformation {
+        Transformation::Frame(value) => frame(value),
+        Transformation::Items { item_1, item_2, .. } => {
+            let child = representation_closure(structure, occurrence.child);
+            let first = frame(item_1)?;
+            let second = frame(item_2)?;
+            let child_is_first = child.contains(&link.rep_1) || !child.contains(&link.rep_2);
+            let (from, to) = if child_is_first {
+                (&first, &second)
+            } else {
+                (&second, &first)
+            };
+            let inverse_from = inverse(from)
+                .ok_or_else(|| format!("Singular STEP placement #{}.", link.entity))?;
+            Ok(concat(&inverse_from, to))
+        }
+    }
+}
+
+/// The representations a definition's shape reaches through plain relationships.
+fn representation_closure(structure: &ProductStructure, definition: usize) -> Vec<usize> {
+    let Some(definition) = structure.definitions.get(definition) else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    let mut stack = definition.shapes.clone();
+    while let Some(representation) = stack.pop() {
+        if seen.contains(&representation) {
+            continue;
+        }
+        seen.push(representation);
+        for link in structure
+            .links
+            .iter()
+            .filter(|link| link.transformation.is_none())
+        {
+            if link.rep_1 == representation {
+                stack.push(link.rep_2);
+            } else if link.rep_2 == representation {
+                stack.push(link.rep_1);
+            }
+        }
+    }
+    seen
+}
+
+fn frame(value: &Frame) -> Result<Matrix4, String> {
+    match value {
+        Frame::Placement(Placement {
+            origin,
+            axis,
+            ref_direction,
+        }) => frame_matrix(*origin, *axis, *ref_direction)
+            .ok_or_else(|| "Degenerate STEP placement.".to_string()),
+        Frame::Operator(operator) => operator_matrix(
+            operator.axis1,
+            operator.axis2,
+            operator.axis3,
+            operator.origin,
+            operator.scale,
+            operator.scale2,
+            operator.scale3,
+        )
+        .ok_or_else(|| "Degenerate STEP transformation.".to_string()),
+    }
 }
 
 struct KernelTrims;
@@ -234,5 +458,160 @@ mod tests {
             assert!((bounds[1].0[axis] - bounds[0].0[axis] - delta).abs() < 1e-6);
             assert!((bounds[1].1[axis] - bounds[0].1[axis] - delta).abs() < 1e-6);
         }
+    }
+
+    fn box_record(length: f64) -> Brep {
+        let (body, _) = build(
+            Plane::XY,
+            Vec3::new(0.0, 0.0, 0.0),
+            PrimitiveShape::Box {
+                length,
+                width: 8.0,
+                height: 4.0,
+            },
+        )
+        .unwrap();
+        body.to_record().unwrap().0
+    }
+
+    fn moved(x: f64, y: f64, z: f64) -> Matrix4 {
+        let mut matrix = IDENTITY;
+        matrix[3] = [x, y, z, 1.0];
+        matrix
+    }
+
+    #[test]
+    fn a_step_assembly_reads_as_parts_placed_by_components() {
+        let plate = box_record(10.0);
+        let pin = box_record(2.0);
+        // A quarter turn about Z, then a move: rows are the axes' images, then the origin.
+        let turned = [
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [5.0, 0.0, 0.0, 1.0],
+        ];
+        let body = |name: &str, record| ExportBody {
+            name: name.into(),
+            record,
+            color: None,
+            faces: vec![],
+            layer: String::new(),
+        };
+        let tree = [
+            ExportProduct {
+                name: "Machine".into(),
+                bodies: vec![],
+                children: vec![
+                    (1, IDENTITY, "Base".into()),
+                    (2, moved(100.0, 0.0, 0.0), "Arm".into()),
+                ],
+            },
+            ExportProduct {
+                name: "Plate".into(),
+                bodies: vec![body("Plate body", &plate)],
+                children: vec![],
+            },
+            // A sub-assembly with a body of its own and two pins.
+            ExportProduct {
+                name: "Arm".into(),
+                bodies: vec![body("Arm body", &plate)],
+                children: vec![
+                    (3, turned, "Pin 1".into()),
+                    (3, moved(0.0, 20.0, 0.0), "Pin 2".into()),
+                ],
+            },
+            ExportProduct {
+                name: "Pin".into(),
+                bodies: vec![body("Pin body", &pin)],
+                children: vec![],
+            },
+        ];
+        let text = products(&tree, 0, &Header::default()).unwrap();
+        let assembly = read_step_assembly(&text).unwrap().expect("an assembly");
+        let names = assembly
+            .parts
+            .iter()
+            .map(|part| part.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 3, "{names:?}");
+        for name in ["Plate", "Arm", "Pin"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        let part = |name: &str| names.iter().position(|entry| *entry == name).unwrap();
+        assert!(assembly.parts.iter().all(|part| part.bodies.len() == 1));
+        assert_eq!(assembly.parts[part("Pin")].bodies[0].name, "Pin body");
+        // The sub-assembly is flattened: its pins are placed in the world.
+        let mut placed = assembly
+            .components
+            .iter()
+            .map(|(index, matrix)| (names[*index], matrix[3][0], matrix[3][1], matrix[0][1]))
+            .collect::<Vec<_>>();
+        placed.sort_by(|a, b| {
+            a.0.cmp(b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+        });
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let expected = [
+            ("Arm", 100.0, 0.0, 0.0),
+            ("Pin", 100.0, 20.0, 0.0),
+            ("Pin", 105.0, 0.0, 1.0),
+            ("Plate", 0.0, 0.0, 0.0),
+        ];
+        assert_eq!(placed.len(), expected.len(), "{placed:?}");
+        for (found, wanted) in placed.iter().zip(expected) {
+            assert!(
+                found.0 == wanted.0
+                    && close(found.1, wanted.1)
+                    && close(found.2, wanted.2)
+                    && close(found.3, wanted.3),
+                "{placed:?}"
+            );
+        }
+        // A part's body stays in the part's frame, where the box is built about the origin.
+        let (body, _) =
+            Body::from_record(&assembly.parts[part("Pin")].bodies[0].record, true).unwrap();
+        let (min, max) = body.bounds().unwrap();
+        assert!(close(min[0], -1.0) && close(max[0], 1.0), "{min:?} {max:?}");
+    }
+
+    #[test]
+    fn a_single_part_is_no_assembly() {
+        let plate = box_record(10.0);
+        let single = [ExportProduct {
+            name: "Plate".into(),
+            bodies: vec![ExportBody {
+                name: "Plate".into(),
+                record: &plate,
+                color: None,
+                faces: vec![],
+                layer: String::new(),
+            }],
+            children: vec![],
+        }];
+        let text = products(&single, 0, &Header::default()).unwrap();
+        assert!(read_step_assembly(&text).unwrap().is_none());
+        // One use of one part is no assembly either.
+        let once = [
+            ExportProduct {
+                name: "Top".into(),
+                bodies: vec![],
+                children: vec![(1, moved(5.0, 0.0, 0.0), "Plate".into())],
+            },
+            ExportProduct {
+                name: "Plate".into(),
+                bodies: vec![ExportBody {
+                    name: "Plate".into(),
+                    record: &plate,
+                    color: None,
+                    faces: vec![],
+                    layer: String::new(),
+                }],
+                children: vec![],
+            },
+        ];
+        let text = products(&once, 0, &Header::default()).unwrap();
+        assert!(read_step_assembly(&text).unwrap().is_none());
     }
 }

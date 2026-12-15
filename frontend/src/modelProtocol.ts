@@ -1084,6 +1084,15 @@ export interface ImportedStepBody {
 	record: Uint8Array;
 }
 
+/**
+ * A STEP file's bodies and, for an assembly, its parts (their bodies by index) and the
+ * components placing them, each by a column-major 4×4 matrix.
+ */
+export interface ImportedStep {
+	bodies: ImportedStepBody[];
+	assembly?: { parts: { name: string; bodies: number[] }[]; components: { part: number; matrix: number[] }[] };
+}
+
 export type ModelStep =
 	| StepImportStep
 	| ExtrusionStep
@@ -1460,7 +1469,7 @@ export interface EdgeToolPreviewBody {
 }
 
 export type ModelResult =
-	| { type: 'import-step'; request: number; bodies: ImportedStepBody[] }
+	| { type: 'import-step'; request: number; imported: ImportedStep }
 	| { type: 'import-step-error'; request: number; message: string }
 	| { type: 'encoded-import-records'; request: number; records: Uint8Array[] }
 	| { type: 'encode-import-records-error'; request: number; message: string }
