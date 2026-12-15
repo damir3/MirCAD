@@ -151,7 +151,7 @@ pub struct CellGridStep {
     pub flip: bool,
 }
 
-/// Grids above this many cells take seconds to cut; the panel warns.
+/// Grids above this many cells take seconds to cut; the panel warns, with an estimate.
 pub const LARGE_GRID: usize = 300;
 
 /// Rounded corners cost about four plain cells each to cut (a 100×60×3 plate of 81 rounded
@@ -331,6 +331,9 @@ pub struct CellGridPreview {
     /// The lattice's node `(0, 0)`, world coordinates.
     pub anchor: [f64; 3],
     pub large: bool,
+    /// The cells weighted by how hard each is to cut (see [`ROUNDED_CELL_COST`]): what the
+    /// panel's estimate of the build time goes by.
+    pub cost: usize,
     /// The bodies the grid cuts: those chosen, or every body under it.
     pub targets: Vec<BodyId>,
 }
@@ -387,6 +390,7 @@ pub fn preview(grid: &PlannedGrid, plane: &Plane, rounded: bool) -> CellGridPrev
         outline_suppressed: dimmed,
         anchor: [anchor.x, anchor.y, anchor.z],
         large: cost > LARGE_GRID,
+        cost,
         targets: Vec::new(),
     }
 }

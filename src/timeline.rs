@@ -14506,13 +14506,15 @@ mod tests {
             assert!((volume - expected_volume).abs() < 0.01, "depth={depth}, volume={volume}");
         }
     }
+    /// A grid on the 100 × 60 mm plate: cells of 12 mm, about forty, keep the kernel's
+    /// booleans quick; a test that counts cells names its own size.
     fn cell_grid(extra: serde_json::Value) -> Step {
         let mut step = serde_json::json!({
             "kind": "cell_grid",
             "id": 2,
             "profiles": [rectangle(0.0, 0.0, 100.0, 60.0)],
             "shape": "hexagon",
-            "cellSize": 6.0,
+            "cellSize": 12.0,
             "web": 1.5,
             "margin": 2.0,
         });
@@ -14602,12 +14604,12 @@ mod tests {
     fn cell_grid_reports_bad_input() {
         let cases = [
             (serde_json::json!({ "cellSize": 200.0 }), "No cells fit"),
-            (serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }), "5000"),
+            (serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }), "2000"),
             (serde_json::json!({ "clip": "snap", "shape": "voronoi" }), "Snap"),
             (serde_json::json!({ "suppressedCells": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, -1, 0]], "cellSize": 30.0, "margin": 2.0 }), "suppressed"),
             (serde_json::json!({ "mode": "raised" }), "Through all"),
             (serde_json::json!({ "shape": "polygon", "sides": 2 }), "sides"),
-            (serde_json::json!({ "cornerRadius": 4.0 }), "Corner radius"),
+            (serde_json::json!({ "cornerRadius": 7.0 }), "Corner radius"),
             (serde_json::json!({ "web": 0.0 }), "Web"),
             (serde_json::json!({ "profiles": [] }), "profile"),
             (serde_json::json!({ "throughAll": false, "depth": 0.0 }), "depth"),
@@ -14655,19 +14657,19 @@ mod tests {
 
     #[test]
     fn cell_grid_cuts_and_raises_sketch_cells() {
-        let brick = rectangle(10.0, 4.0, 6.0, 2.0);
+        let brick = rectangle(10.0, 4.0, 12.0, 4.0);
         let bricks = serde_json::json!({
-            "shape": "sketch", "cellProfile": brick, "pitchX": 7.0, "pitchY": 3.0, "stagger": 0.5,
+            "shape": "sketch", "cellProfile": brick, "pitchX": 14.0, "pitchY": 6.0, "stagger": 0.5,
             "web": 1.0, "clip": "free", "cellAngle": 15.0,
         });
-        // Turned 15°, 7×3 pitches are too tight: widen them.
+        // Turned 15°, 14×6 pitches are too tight: widen them.
         let error = plate_with(cell_grid(bricks.clone())).err().unwrap();
         assert!(error.contains("closer than the web"), "{error}");
         let mut bricks = bricks;
         bricks["cellAngle"] = serde_json::json!(0.0);
         let grid = cell_grid(bricks.clone());
         let plan = cell_plan(&grid);
-        assert!(plan.cells.len() > 100, "{}", plan.cells.len());
+        assert!(plan.cells.len() > 25, "{}", plan.cells.len());
         let volume = plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
         assert!((volume - (18000.0 - 3.0 * plan.open_area)).abs() < 1e-2, "{volume}");
         let mut raised = bricks.clone();
@@ -14683,15 +14685,111 @@ mod tests {
         assert!((volume - (18000.0 + open)).abs() < 1e-2, "{volume}");
         // A profile with a hole, none, and Snap are refused.
         let mut holed = brick.clone();
-        holed.holes.push(Loop2::circle(Vec2::new(13.0, 5.0), 0.5));
+        holed.holes.push(Loop2::circle(Vec2::new(16.0, 6.0), 1.0));
         for (extra, expected) in [
-            (serde_json::json!({ "shape": "sketch", "cellProfile": holed, "pitchX": 7.0, "pitchY": 3.0, "web": 1.0 }), "holes"),
-            (serde_json::json!({ "shape": "sketch", "pitchX": 7.0, "pitchY": 3.0 }), "sketch profile"),
-            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 7.0, "pitchY": 3.0, "web": 1.0, "clip": "snap" }), "Snap"),
+            (serde_json::json!({ "shape": "sketch", "cellProfile": holed, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0 }), "holes"),
+            (serde_json::json!({ "shape": "sketch", "pitchX": 14.0, "pitchY": 6.0 }), "sketch profile"),
+            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0, "clip": "snap" }), "Snap"),
             (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 0.0, "pitchY": 3.0 }), "Pitch X"),
         ] {
             let error = plate_with(cell_grid(extra.clone())).err().unwrap();
             assert!(error.contains(expected), "{extra}: {error}");
+        }
+    }
+
+    /// Load test: plan, preview, build and mesh of hexagons (Whole) and Voronoi cells (Free)
+    /// near 500, 1000 and the 2000-cell limit, on a plate grown to fit them, then one cell over.
+    /// `cargo test --release --lib cell_grid_load -- --ignored --nocapture`; `CELL_GRID_LOAD=1000`
+    /// picks the counts.
+    #[test]
+    #[ignore = "load test: run in release with --ignored --nocapture"]
+    fn cell_grid_load() {
+        use std::time::Instant;
+        let counts: Vec<usize> = std::env::var("CELL_GRID_LOAD")
+            .ok()
+            .map(|s| s.split(',').filter_map(|c| c.trim().parse().ok()).collect())
+            .unwrap_or_else(|| vec![500, 1000, 1950]);
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let grid_on = |shape: &str, clip: &str, w: f64, h: f64| {
+            serde_json::from_value::<Step>(serde_json::json!({
+                "kind": "cell_grid", "id": 2, "profiles": [rectangle(0.0, 0.0, w, h)],
+                "shape": shape, "clip": clip, "cellSize": 6.0, "web": 1.5, "margin": 2.0,
+            }))
+            .unwrap()
+        };
+        let cell_plan_of = |grid: &Step| {
+            let Step::CellGrid(step) = grid else { panic!() };
+            step.plan()
+        };
+        // The plate's sides, 5:3, that hold about `n` cells.
+        let size_for = |shape: &str, clip: &str, n: usize| {
+            let mut scale = (n as f64 / 120.0).sqrt();
+            for _ in 0..6 {
+                let Step::CellGrid(step) = grid_on(shape, clip, 100.0 * scale, 60.0 * scale) else {
+                    panic!()
+                };
+                // Past the limit the plan is refused: come back under it.
+                match step.plan() {
+                    Ok(plan) => scale *= (n as f64 / plan.cells.len() as f64).sqrt(),
+                    Err(_) => scale *= 0.99,
+                }
+            }
+            while cell_plan_of(&grid_on(shape, clip, 100.0 * scale, 60.0 * scale)).is_err() {
+                scale *= 0.99;
+            }
+            (100.0 * scale, 60.0 * scale)
+        };
+        println!("shape | clip | cells | plan | preview | build | mesh | total  [ms]");
+        let shapes =
+            std::env::var("CELL_GRID_LOAD_SHAPES").unwrap_or_else(|_| "hexagon,voronoi".into());
+        for (shape, clip) in [("hexagon", "whole"), ("voronoi", "free")] {
+            if !shapes.contains(shape) {
+                continue;
+            }
+            for &n in &counts {
+                let (w, h) = size_for(shape, clip, n);
+                let grid = grid_on(shape, clip, w, h);
+                let t = Instant::now();
+                let plan = cell_plan(&grid);
+                let plan_ms = ms(t);
+                let plate =
+                    Part::build(vec![new_solid(1, rectangle(0.0, 0.0, w, h), 3.0)]).unwrap();
+                let Step::CellGrid(step) = &grid else {
+                    panic!()
+                };
+                let t = Instant::now();
+                let preview = plate.cell_grid_preview(step).unwrap();
+                let preview_ms = ms(t);
+                let t = Instant::now();
+                let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, w, h), 3.0), grid])
+                    .unwrap_or_else(|e| panic!("{shape} {n}: {e}"));
+                let build_ms = ms(t);
+                let t = Instant::now();
+                crate::model::mesh_body(&part.bodies[0].solid.body).unwrap();
+                let mesh_ms = ms(t);
+                let volume = part.bodies[0].solid.volume().unwrap();
+                let expected = w * h * 3.0 - 3.0 * preview.open_area;
+                assert!(
+                    (volume - expected).abs() < 1e-3 * expected,
+                    "{shape} {n}: {volume} vs {expected}"
+                );
+                println!(
+                    "{shape} | {clip} | {} | {plan_ms:.0} | {preview_ms:.0} | {build_ms:.0} | {mesh_ms:.0} | {:.0}  (large: {})",
+                    plan.cells.len(),
+                    preview_ms + build_ms + mesh_ms,
+                    preview.large
+                );
+            }
+            // Just over the limit: refused, before any cutting, with what to change.
+            let (mut w, mut h) = size_for(shape, clip, 1950);
+            let error = loop {
+                (w, h) = (w * 1.005, h * 1.005);
+                if let Err(error) = cell_plan_of(&grid_on(shape, clip, w, h)) {
+                    break error;
+                }
+            };
+            println!("{shape} over the limit: {error}");
+            assert!(error.contains("2000"), "{error}");
         }
     }
 
@@ -14775,7 +14873,7 @@ mod tests {
     #[test]
     fn cell_grid_preview_has_outlines_on_the_plane() {
         let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
-        let Step::CellGrid(step) = cell_grid(serde_json::json!({ "shape": "circle" })) else { panic!() };
+        let Step::CellGrid(step) = cell_grid(serde_json::json!({ "shape": "circle", "cellSize": 6.0 })) else { panic!() };
         let preview = part.cell_grid_preview(&step).unwrap();
         assert_eq!(preview.count, preview.outlines.len());
         assert!(preview.count > 50 && !preview.large);
@@ -14786,9 +14884,10 @@ mod tests {
     #[test]
     fn cell_grid_cuts_and_raises_voronoi_cells() {
         let top = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        // Cut plain by the raised and free cases; round corners are arcs, the slowest to cut,
+        // so fewer, larger cells.
         for extra in [
-            serde_json::json!({ "shape": "voronoi" }),
-            serde_json::json!({ "shape": "voronoi", "seed": 12, "irregularity": 1.0, "cornerRadius": 0.8 }),
+            serde_json::json!({ "shape": "voronoi", "seed": 12, "irregularity": 1.0, "cornerRadius": 0.8, "cellSize": 16.0 }),
             serde_json::json!({ "shape": "voronoi", "clip": "free", "angle": 20.0 }),
             serde_json::json!({
                 "shape": "voronoi", "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0,
@@ -14804,8 +14903,8 @@ mod tests {
             let expected = if raised { 18000.0 + 2.0 * open } else { 18000.0 - 3.0 * open };
             assert!((volume - expected).abs() < 1e-3 * expected, "{extra}: {volume} vs {expected}");
         }
-        // The plate's defaults: the WebAssembly test (tests/cell-grid.test.ts) expects the same.
-        let plan = cell_plan(&cell_grid(serde_json::json!({ "shape": "voronoi" })));
+        // 6 mm cells on the plate: the WebAssembly test (tests/cell-grid.test.ts) expects the same.
+        let plan = cell_plan(&cell_grid(serde_json::json!({ "shape": "voronoi", "cellSize": 6.0 })));
         assert_eq!(plan.cells.len(), 149);
         assert!((plan.open_area - 2503.203445366).abs() < 1e-6, "{}", plan.open_area);
         let error = plate_with(cell_grid(serde_json::json!({ "shape": "voronoi", "irregularity": 1.5 }))).err().unwrap();
@@ -14814,12 +14913,13 @@ mod tests {
 
     #[test]
     fn cell_grid_cuts_triangles_polygons_and_round_corners() {
+        // Round corners are arcs, the slowest to cut: fewer, larger cells.
         for extra in [
             serde_json::json!({ "shape": "triangle" }),
-            serde_json::json!({ "shape": "triangle", "angle": 15.0, "cornerRadius": 0.5 }),
+            serde_json::json!({ "shape": "triangle", "angle": 15.0, "cornerRadius": 0.5, "cellSize": 20.0 }),
             serde_json::json!({ "shape": "polygon", "sides": 5 }),
-            serde_json::json!({ "shape": "polygon", "sides": 8, "cornerRadius": 1.0 }),
-            serde_json::json!({ "shape": "hexagon", "cornerRadius": 1.5 }),
+            serde_json::json!({ "shape": "polygon", "sides": 8, "cornerRadius": 1.0, "cellSize": 20.0 }),
+            serde_json::json!({ "shape": "hexagon", "cornerRadius": 1.5, "cellSize": 16.0 }),
         ] {
             let grid = cell_grid(extra.clone());
             let open = cell_plan(&grid).open_area;
@@ -14877,7 +14977,7 @@ mod tests {
         let far = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 20.0), ..Plane::XY }).unwrap();
         let single = cell_grid(serde_json::json!({
             "plane": far, "mode": "raised", "throughAll": false, "depth": 2.0,
-            "profiles": [rectangle(0.0, 0.0, 12.0, 12.0)], "shape": "circle",
+            "profiles": [rectangle(0.0, 0.0, 12.0, 12.0)], "shape": "circle", "cellSize": 6.0,
         }));
         let part = plate_with(single).unwrap();
         assert_eq!(part.bodies.len(), 2);

@@ -1,4 +1,8 @@
 import { button, element, input, select } from './dom';
+import {
+	cellGridPresetList, cellGridPresetNamed, cellGridPresetOf, cellGridPresetStorageKey, deleteCellGridPreset, loadCellGridPresets,
+	restoreCellGridPresets, saveCellGridPreset, storeCellGridPresets, type CellGridPresetStore,
+} from './cellGridPresets';
 import { coplanarPlanes, reprojectProfile } from './extrudeGizmo';
 import type { PointReference } from './construction';
 import {
@@ -12,7 +16,7 @@ import type { Profile } from './sketchProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
+	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'confirmDialog' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
 	| 'constructionResolver' | 'roundCoord'
@@ -33,8 +37,27 @@ type ProfileFace = Extract<ProfileSelectionItem, { kind: 'face' }>;
 
 export const cellGridPrompt = 'Select a closed sketch profile or a planar face: its outline is the field, its holes are keep-out zones.';
 const prompt = cellGridPrompt;
+const restorePresets = '__restore';
+/** Whether Snap clipping can move a field's edges onto this shape's grid lines. */
+export const cellGridSnaps = (shape: CellGridShape) => shape !== 'voronoi' && shape !== 'sketch';
 const cellPrompt = 'Click a closed sketch profile, drawn with lines and arcs: every cell repeats it.';
-export const largeGridWarning = 'Large grid: building may take several seconds.';
+/**
+ * About how long cutting `count` cells takes in the browser: measured at about 70 s for 1000
+ * plain hexagons or Voronoi cells, growing as the count to the power 2.1 (5.5–7 min at 2000).
+ * `cost` weighs harder cells (rounded ones count four), and the time grows with it.
+ */
+export function cellGridBuildSeconds(count: number, cost = count): number {
+	return count > 0 ? 70 * Math.pow(count / 1000, 2.1) * (cost / count) : 0;
+}
+
+/** The large-grid warning, with the build time in seconds under 90 s, else minutes. */
+export function largeGridWarning(count: number, cost = count): string {
+	const seconds = cellGridBuildSeconds(count, cost);
+	const time = seconds < 10 ? 'a few seconds'
+		: seconds < 90 ? `about ${Math.round(seconds / 5) * 5} s`
+			: `about ${Math.round(seconds / 60)} min`;
+	return `Large grid: ${time} to build.`;
+}
 
 /** The Cell Grid tool: lays a grid of cells over sketch profiles and cuts them out of bodies, or
  * raises them as material. */
@@ -49,6 +72,12 @@ export class CellGridController {
 	private readonly clearProfiles = button('cell-grid-clear-profiles');
 	private readonly bodies = select('cell-grid-bodies');
 	private readonly mode = select('cell-grid-mode');
+	private readonly preset = select('cell-grid-preset');
+	private readonly presetSave = button('cell-grid-preset-save');
+	private readonly presetDelete = button('cell-grid-preset-delete');
+	private readonly presetNameRow = element('cell-grid-preset-name-row');
+	private readonly presetName = input('cell-grid-preset-name');
+	private presets: CellGridPresetStore = loadCellGridPresets();
 	private readonly shape = select('cell-grid-shape');
 	private readonly sides = input('cell-grid-sides');
 	private readonly cornerRadius = input('cell-grid-corner');
@@ -94,6 +123,45 @@ export class CellGridController {
 		this.toolButton.onclick = () => void this.begin();
 		button('cancel-cell-grid').onclick = () => this.cancel();
 		this.form.onsubmit = event => { event.preventDefault(); this.apply(); };
+		this.presetOptions();
+		// Picking a preset fills its fields before the form's own change handler syncs the grid.
+		this.preset.addEventListener('change', () => {
+			if (this.preset.value === restorePresets) {
+				this.keepPresets(restoreCellGridPresets(this.presets));
+				return;
+			}
+			const preset = cellGridPresetList(this.presets).find(entry => entry.id === this.preset.value);
+			if (!preset) return;
+			const settings = { ...this.readSettings(), ...preset.values };
+			// A Voronoi preset over a grid that snaps its keep-outs: Free, as choosing the shape does.
+			if (!cellGridSnaps(settings.shape)) {
+				if (settings.clip === 'snap') settings.clip = 'free';
+				if (settings.keepOutClip === 'snap') settings.keepOutClip = 'free';
+			}
+			this.writeSettings(settings);
+		});
+		this.presetSave.onclick = () => this.namePreset(true);
+		this.presetDelete.onclick = () => void this.deletePreset();
+		button('cell-grid-preset-name-save').onclick = () => void this.savePreset();
+		button('cell-grid-preset-name-cancel').onclick = () => this.namePreset(false);
+		this.presetName.addEventListener('keydown', event => {
+			// Enter saves the preset, not the grid; Escape leaves the name.
+			if (event.key === 'Enter') {
+				event.preventDefault();
+				void this.savePreset();
+			} else if (event.key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.namePreset(false);
+			}
+		});
+		// Presets saved or deleted in another tab.
+		globalThis.addEventListener?.('storage', (event: StorageEvent) => {
+			if (event.key !== cellGridPresetStorageKey) return;
+			this.presets = loadCellGridPresets();
+			this.presetOptions();
+			if (this.workspace.tool === 'cellGrid') this.sync();
+		});
 		this.form.oninput = event => {
 			if (event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') this.sync();
 		};
@@ -102,6 +170,11 @@ export class CellGridController {
 			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
 			// On a face, cut cells go into its body and raised ones stand out of it.
 			if (event.target === this.mode && this.onFace()) this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
+			// Voronoi and sketch cells have no grid lines to snap edges to: Snap becomes Free.
+			if (event.target === this.shape && !cellGridSnaps(this.shape.value as CellGridShape)) {
+				if (this.clip.value === 'snap') this.clip.value = 'free';
+				if (this.keepOutClip.value === 'snap') this.keepOutClip.value = 'free';
+			}
 			// A sketch cell still to choose: the next profile clicked is the cell, not more field.
 			if (event.target === this.shape && this.shape.value === 'sketch' && !this.cellSource) {
 				this.pickingCell = true;
@@ -164,6 +237,7 @@ export class CellGridController {
 		this.pickingAnchor = false;
 		this.cellSource = feature?.cellSource ? { ...feature.cellSource } : undefined;
 		this.pickingCell = false;
+		this.presetNameRow.hidden = true;
 		this.workspace.tool = 'cellGrid';
 		this.writeSettings(feature ?? defaultCellGridSettings);
 		this.workspace.restoreFeatureExpressions(feature);
@@ -289,6 +363,75 @@ export class CellGridController {
 		return resolvedRegion(this.workspace.sketchSession.states.get(source.sketch), source.region)?.profile;
 	}
 
+	/** The preset list: Custom, the presets, and a way back for deleted built-in ones. */
+	private presetOptions(): void {
+		const options = [new Option('Custom', ''), ...cellGridPresetList(this.presets).map(preset => new Option(preset.name, preset.id))];
+		if (this.presets.hidden.length) {
+			const rule = new Option('──────────', '');
+			rule.disabled = true;
+			options.push(rule, new Option('Restore Default Presets', restorePresets));
+		}
+		this.preset.replaceChildren(...options);
+	}
+
+	private keepPresets(store: CellGridPresetStore): void {
+		this.presets = store;
+		if (!storeCellGridPresets(store)) this.workspace.show('Could not keep the presets in this browser: they last until the page reloads.', true);
+		this.presetOptions();
+		this.sync();
+	}
+
+	private namePreset(open: boolean): void {
+		this.presetNameRow.hidden = !open;
+		if (!open) return;
+		this.presetName.value = cellGridPresetOf(this.readSettings(), cellGridPresetList(this.presets))?.name ?? '';
+		this.presetName.focus();
+		this.presetName.select();
+	}
+
+	private async savePreset(): Promise<void> {
+		const name = this.presetName.value.trim();
+		if (!name) {
+			this.workspace.show('Name the preset.', true);
+			this.presetName.focus();
+			return;
+		}
+		const existing = cellGridPresetNamed(this.presets, name);
+		if (existing) {
+			const answer = await this.workspace.confirmDialog.ask({
+				title: 'Replace preset?',
+				message: `A preset named “${existing.name}” exists. Replace it with these cells?`,
+				buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'replace', label: 'Replace', tone: 'primary', autofocus: true }],
+				cancelValue: 'cancel',
+			});
+			if (answer !== 'replace') return;
+		}
+		try {
+			const { store, preset } = saveCellGridPreset(this.presets, name, this.readSettings());
+			this.namePreset(false);
+			this.keepPresets(store);
+			this.workspace.show(`Saved the preset “${preset.name}”.`);
+		} catch (error) {
+			this.workspace.show(error instanceof Error ? error.message : String(error), true);
+		}
+	}
+
+	private async deletePreset(): Promise<void> {
+		const preset = cellGridPresetOf(this.readSettings(), cellGridPresetList(this.presets));
+		if (!preset) return;
+		const answer = await this.workspace.confirmDialog.ask({
+			title: 'Delete preset?',
+			message: preset.builtIn
+				? `“${preset.name}” leaves the list. Restore Default Presets brings it back.`
+				: `“${preset.name}” is deleted from this browser. Grids made with it keep their cells.`,
+			buttons: [{ id: 'cancel', label: 'Cancel', autofocus: true }, { id: 'delete', label: 'Delete', tone: 'danger' }],
+			cancelValue: 'cancel',
+		});
+		if (answer !== 'delete') return;
+		this.keepPresets(deleteCellGridPreset(this.presets, preset.id));
+		this.workspace.show(`Deleted the preset “${preset.name}”.`);
+	}
+
 	/** Pick the cell's profile. A new profile sets the pitches to its size plus the web. */
 	pickCell(source: CellGridCellSource, profile: Profile): void {
 		if (this.workspace.tool !== 'cellGrid') return;
@@ -378,6 +521,12 @@ export class CellGridController {
 		element('cell-grid-direction-row').hidden = settings.throughAll;
 		this.throughAll.disabled = raised;
 		element('cell-grid-through-all-row').hidden = raised;
+		// Custom as soon as one of a preset's values is changed.
+		const preset = cellGridPresetOf(settings, cellGridPresetList(this.presets));
+		this.preset.value = preset?.id ?? '';
+		this.presetDelete.disabled = !preset;
+		this.presetSave.disabled = settings.shape === 'sketch';
+		this.presetSave.title = settings.shape === 'sketch' ? 'Sketch cells cannot be saved as a preset' : 'Save as Preset';
 		element('cell-grid-sides-row').hidden = settings.shape !== 'polygon';
 		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
 		const sketchCells = settings.shape === 'sketch';
@@ -393,6 +542,13 @@ export class CellGridController {
 		element('cell-grid-seed-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-irregularity-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-snap-inset-row').hidden = settings.clip !== 'snap' && settings.keepOutClip !== 'snap';
+		const snaps = cellGridSnaps(settings.shape);
+		for (const select of [this.clip, this.keepOutClip]) {
+			const snap = select.querySelector<HTMLOptionElement>('option[value="snap"]');
+			// Never chosen for these; an older grid that has it still shows it, and its error.
+			if (snap) snap.disabled = !snaps;
+			if (snap) snap.title = snaps ? '' : 'Snap is not available for Voronoi or sketch cells';
+		}
 		const explicitAnchor = Boolean(this.anchorPoint || this.anchorReference);
 		const anchor = this.anchor();
 		this.anchorButton.textContent = this.pickingAnchor ? 'Select a point'
@@ -439,7 +595,7 @@ export class CellGridController {
 			: this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
 			: !sources ? prompt
 			: !ready ? 'Preparing model…'
-				: result ? (result.large ? largeGridWarning : done)
+				: result ? (result.large ? largeGridWarning(result.count, result.cost) : done)
 					: 'Planning cells…');
 		this.status.classList.toggle('error', Boolean(error));
 		this.applyButton.disabled = !ready || !result || Boolean(error) || (!targets.length && !raised);

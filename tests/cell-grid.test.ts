@@ -10,7 +10,12 @@ import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
-import { cellGridDefaultPitches, cellGridPicksCell, cellGridProfileSize, cellGridSourcesLabel, cellGridSummary } from '../frontend/src/cellGridController';
+import { cellGridBuildSeconds, cellGridDefaultPitches, cellGridPicksCell, cellGridProfileSize, largeGridWarning, cellGridSourcesLabel, cellGridSummary } from '../frontend/src/cellGridController';
+import {
+	builtInCellGridPresets, cellGridPresetList, cellGridPresetNamed, cellGridPresetOf, cellGridPresetStorageKey, cellGridPresetValues,
+	deleteCellGridPreset, emptyCellGridPresetStore, loadCellGridPresets, readCellGridPresetStore, restoreCellGridPresets, saveCellGridPreset,
+	storeCellGridPresets, type BuiltInCellGridPresetId,
+} from '../frontend/src/cellGridPresets';
 import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
 import { cellGridSettingsError, defaultCellGridSettings, randomCellGridSeed, type CellGridPreview, type FaceKey, type FaceProjection, type ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
@@ -113,7 +118,7 @@ test('Cell Grid defaults are valid and bad settings are named', () => {
 	assert.match(cellGridSettingsError({ ...defaultCellGridSettings, throughAll: false, depth: 0 }) ?? '', /depth/i);
 	const feature = gridFeature();
 	const preview: CellGridPreview = { count: 12, openArea: 30, fieldArea: 100, outlines: [], outlineCells: [], outlineSuppressed: [],
-		anchor: [0, 0, 0], large: false, targets: [1] };
+		anchor: [0, 0, 0], large: false, cost: 0, targets: [1] };
 	assert.equal(cellGridSummary(preview, new Intl.NumberFormat('en-US')), '12 cells · 30% open');
 	const square: [number, number, number][] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]];
 	const dimmed = { ...preview, outlines: [square, square, square], outlineCells: [[0, 0, 0], [2, 1, 1], [2, 1, 1]] as [number, number, number][],
@@ -536,4 +541,175 @@ test('Cell Grid takes a sketch profile off the field plane as the cell, wherever
 	// Other shapes have no sketch cell; with the picker on, every profile is the cell.
 	assert.equal(cellGridPicksCell(false, 'hexagon', top, xy), false);
 	assert.equal(cellGridPicksCell(true, 'sketch', top, top), true);
+});
+
+test('Cell Grid presets set only the cells, turn Custom when edited and survive saving', async () => {
+	await ensureKernels();
+	// Old projects, and the defaults, match no preset: they show Custom.
+	assert.equal(cellGridPresetOf(defaultCellGridSettings), undefined);
+	for (const id of Object.keys(builtInCellGridPresets) as BuiltInCellGridPresetId[]) {
+		const { values } = builtInCellGridPresets[id];
+		for (const key of ['mode', 'suppressedCells', 'depth', 'throughAll', 'direction', 'seed', 'pitchX'] as const) assert.ok(!(key in values), `${id} sets ${key}`);
+		// Applied over a raised grid with cells left out, it keeps both.
+		const settings = { ...defaultCellGridSettings, mode: 'raised' as const, throughAll: false, suppressedCells: [[1, 2, 0]] as [number, number, number][], ...values };
+		assert.equal(cellGridPresetOf(settings)?.id, id);
+		assert.equal(cellGridSettingsError(settings), undefined, id);
+		assert.equal(cellGridPresetOf({ ...settings, web: settings.web + 0.1 }), undefined, `${id}: edited web`);
+		assert.equal(cellGridPresetOf({ ...settings, shape: settings.shape === 'square' ? 'hexagon' : 'square' }), undefined, `${id}: edited shape`);
+		assert.equal(cellGridPresetOf({ ...settings, seed: 7, depth: 9, mode: 'cut' })?.id, id, `${id}: what it does not set`);
+
+		// Saved and opened, the grid is still the preset's; each one cuts the plate.
+		const feature = gridFeature({ ...values, targets: [1] });
+		const reopened = readProject(JSON.stringify(plateProject(feature))).features[1];
+		assert.ok(reopened.kind === 'cell_grid');
+		assert.equal(cellGridPresetOf(reopened)?.id, id);
+		const { preview, volumes } = await buildVolumes(plateProject(feature));
+		assert.ok(preview.count > 20, `${id}: ${preview.count}`);
+		const expected = 100 * 60 * 3 - preview.openArea * 3;
+		assert.ok(Math.abs(volumes.get(1)! - expected) < 0.01 * expected, `${id}: ${volumes.get(1)} vs ${expected}`);
+		console.log(`cell grid preset ${id}: ${preview.count} cells, ${(100 * preview.openArea / preview.fieldArea).toFixed(0)}% open`);
+	}
+});
+
+test('Cell Grid load in WebAssembly near 500, 1000 and the 2000-cell limit', { skip: !process.env.CELL_GRID_LOAD && 'set CELL_GRID_LOAD=1' }, async () => {
+	await ensureKernels();
+	const counts = (process.env.CELL_GRID_LOAD ?? '').split(',').map(Number).filter(n => n > 1);
+	const project = (shape: 'hexagon' | 'voronoi', clip: 'whole' | 'free', scale: number) => {
+		const [w, h] = [100 * scale, 60 * scale];
+		const result = emptyProject();
+		result.sketches.push({ id: 2, name: 'Field', support: null, plane: { axis: 'XY', offset: 3 },
+			snapshot: rectangleSketch(w, h).snapshot, links: [], constructionEdges: [] });
+		result.features.push({ ...plate, shape: { type: 'box', length: w, width: h, height: 3 } },
+			gridFeature({ shape, clip, cellSize: 6, web: 1.5, margin: 2, targets: [1],
+				sources: [{ kind: 'sketch', sketch: 2, region: { signature: 'line,line,line,line', area: w * h, center: [0, 0], index: 0 } }] }));
+		return result;
+	};
+	for (const [shape, clip] of [['hexagon', 'whole'], ['voronoi', 'free']] as const) {
+		for (const n of counts.length ? counts : [500, 1000, 1950]) {
+			let scale = Math.sqrt(n / 120);
+			let steps: ModelStep[] = [];
+			let base = rebuild_part('[]');
+			let preview: CellGridPreview | undefined;
+			let previewMs = 0;
+			for (let round = 0; round < 6; round++) {
+				steps = (await plan(project(shape, clip, scale))).steps;
+				base.free();
+				base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+				const started = performance.now();
+				try {
+					preview = JSON.parse(base.preview_cell_grid(JSON.stringify(steps[1]))) as CellGridPreview;
+				} catch {
+					// Past the limit the plan is refused: come back under it.
+					scale *= 0.99;
+					continue;
+				}
+				previewMs = performance.now() - started;
+				scale *= Math.sqrt(n / preview.count);
+			}
+			base.free();
+			const started = performance.now();
+			const part = rebuild_part(JSON.stringify(steps));
+			const buildMs = performance.now() - started;
+			try {
+				assert.equal(part.failure(), undefined);
+				const meshStarted = performance.now();
+				const mesh = part.print_mesh(1n);
+				const meshMs = performance.now() - meshStarted;
+				mesh.free();
+				console.log(`wasm ${shape} ${clip}: ${preview!.count} cells, plan+preview ${previewMs.toFixed(0)} ms, build ${buildMs.toFixed(0)} ms, mesh ${meshMs.toFixed(0)} ms, large ${preview!.large}`);
+			} finally { part.free(); }
+		}
+	}
+});
+
+test('Cell Grid estimates the build time of large grids and refuses over 2000 cells', async () => {
+	// About 70 s at 1000 plain cells in the browser, growing as the count to the power 2.1.
+	assert.ok(Math.abs(cellGridBuildSeconds(1000) - 70) < 1e-9);
+	assert.ok(Math.abs(cellGridBuildSeconds(2000) / cellGridBuildSeconds(1000) - 2 ** 2.1) < 1e-9);
+	// Rounded cells weigh four each: four times as long.
+	assert.ok(Math.abs(cellGridBuildSeconds(500, 2000) - 4 * cellGridBuildSeconds(500)) < 1e-9);
+	assert.equal(cellGridBuildSeconds(0), 0);
+	assert.equal(largeGridWarning(301), 'Large grid: a few seconds to build.');
+	assert.equal(largeGridWarning(500), 'Large grid: about 15 s to build.');
+	assert.equal(largeGridWarning(1000), 'Large grid: about 70 s to build.');
+	assert.equal(largeGridWarning(1200), 'Large grid: about 2 min to build.');
+	assert.equal(largeGridWarning(2000), 'Large grid: about 5 min to build.');
+	assert.equal(largeGridWarning(400, 1600), 'Large grid: about 40 s to build.');
+
+	// The kernel says the same through the preview, and refuses a grid over the limit.
+	await ensureKernels();
+	const { steps } = await plan(plateProject(gridFeature({ cellSize: 2, web: 0.5, margin: 1 })));
+	const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
+	try {
+		const preview: CellGridPreview = JSON.parse(base.preview_cell_grid(JSON.stringify(steps[1])));
+		assert.ok(preview.count > 300 && preview.count <= 2000 && preview.large && preview.cost === preview.count, `${preview.count} ${preview.cost}`);
+		const rounded: CellGridPreview = JSON.parse(base.preview_cell_grid(JSON.stringify({ ...steps[1], cornerRadius: 0.3 })));
+		assert.equal(rounded.cost, 4 * rounded.count);
+		const over = { ...steps[1], cellSize: 1.2, web: 0.4 };
+		assert.throws(() => base.preview_cell_grid(JSON.stringify(over)), /over 2000 cells/);
+	} finally { base.free(); }
+});
+
+test('Cell Grid presets of your own are saved in the browser, and built-in ones can be deleted and restored', () => {
+	const memory = new Map<string, string>();
+	const storage = { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => void memory.set(key, value) };
+	let store = loadCellGridPresets(storage);
+	assert.deepEqual(store, emptyCellGridPresetStore());
+	assert.deepEqual(cellGridPresetList(store).map(preset => preset.id), ['vent', 'honeycomb', 'voronoi', 'square', 'round']);
+
+	// Your own: the cell's values that its shape and clipping use, not the seed, mode or depth.
+	const mine = { ...defaultCellGridSettings, shape: 'polygon' as const, sides: 7, cornerRadius: 0.5, cellSize: 7, web: 1.4, clip: 'snap' as const,
+		snapInset: 1, seed: 42, mode: 'raised' as const, throughAll: false, depth: 2, suppressedCells: [[1, 1, 0]] as [number, number, number][] };
+	assert.deepEqual(cellGridPresetValues(mine), { shape: 'polygon', cellSize: 7, web: 1.4, margin: 2, angle: 0, clip: 'snap', keepOutClip: 'same',
+		snapInset: 1, cornerRadius: 0.5, sides: 7 });
+	assert.deepEqual(cellGridPresetValues({ ...defaultCellGridSettings, shape: 'voronoi' }), { shape: 'voronoi', cellSize: 6, web: 1.5, margin: 2, angle: 0,
+		clip: 'whole', keepOutClip: 'same', cornerRadius: 0, irregularity: 0.7 });
+	assert.deepEqual(cellGridPresetValues({ ...defaultCellGridSettings, shape: 'circle' }), { shape: 'circle', cellSize: 6, web: 1.5, margin: 2, angle: 0,
+		clip: 'whole', keepOutClip: 'same' });
+	let saved = saveCellGridPreset(store, '  Heptagons  ', mine, 'custom-1');
+	store = saved.store;
+	assert.equal(saved.preset.name, 'Heptagons');
+	assert.ok(storeCellGridPresets(store, storage));
+	assert.deepEqual(loadCellGridPresets(storage), store);
+	assert.equal(cellGridPresetOf(mine, cellGridPresetList(store))?.id, 'custom-1');
+	assert.equal(cellGridPresetOf({ ...mine, seed: 1, mode: 'cut', depth: 5 }, cellGridPresetList(store))?.id, 'custom-1');
+	assert.equal(cellGridPresetOf({ ...mine, sides: 8 }, cellGridPresetList(store)), undefined);
+
+	// The same name, any case, replaces it; a built-in one's name puts yours in its place.
+	assert.equal(cellGridPresetNamed(store, 'HEPTAGONS')?.id, 'custom-1');
+	saved = saveCellGridPreset(store, 'heptagons', { ...mine, web: 1.6 }, 'custom-2');
+	store = saved.store;
+	assert.deepEqual(store.custom.map(entry => entry.id), ['custom-2']);
+	store = saveCellGridPreset(store, 'vent grille', { ...defaultCellGridSettings, cellSize: 4 }, 'custom-3').store;
+	assert.deepEqual(store.hidden, ['vent']);
+	assert.equal(cellGridPresetNamed(store, 'Vent Grille')?.id, 'custom-3');
+	assert.throws(() => saveCellGridPreset(store, ' ', mine), /Name/);
+	assert.throws(() => saveCellGridPreset(store, 'Bricks', { ...defaultCellGridSettings, shape: 'sketch' }), /Sketch cells/);
+
+	// Deleting: yours is gone, a built-in one hidden until restored; grids with its values turn Custom.
+	const vent = { ...defaultCellGridSettings, ...builtInCellGridPresets.honeycomb.values };
+	store = deleteCellGridPreset(store, 'honeycomb');
+	assert.equal(cellGridPresetOf(vent, cellGridPresetList(store)), undefined);
+	store = deleteCellGridPreset(store, 'custom-2');
+	assert.deepEqual(store.custom.map(entry => entry.id), ['custom-3']);
+	store = restoreCellGridPresets(store);
+	assert.deepEqual(store.hidden, []);
+	assert.equal(cellGridPresetOf(vent, cellGridPresetList(store))?.id, 'honeycomb');
+	assert.deepEqual(cellGridPresetList(store).map(preset => preset.id), ['vent', 'honeycomb', 'voronoi', 'square', 'round', 'custom-3']);
+
+	// What does not read is dropped, the rest kept; storage that refuses leaves the defaults.
+	const damaged = JSON.stringify({ hidden: ['vent', 'nope', 3, 'vent'], custom: [
+		{ id: 'ok', name: 'Fine', values: { shape: 'square', cellSize: 3, clip: 'free' } },
+		{ id: 'ok', name: 'Same id', values: { shape: 'square' } },
+		{ id: 'bad-shape', name: 'Bricks', values: { shape: 'sketch' } },
+		{ id: 'bad-number', name: 'NaN', values: { shape: 'square', web: 'thick' } },
+		{ id: 'bad-clip', name: 'Clip', values: { shape: 'square', clip: 'cut' } },
+		{ id: 'no-name', name: ' ', values: { shape: 'square' } },
+		null,
+	] });
+	assert.deepEqual(readCellGridPresetStore(damaged), { hidden: ['vent'], custom: [{ id: 'ok', name: 'Fine', values: { shape: 'square', cellSize: 3, clip: 'free' } }] });
+	for (const raw of [null, '', 'not json', '[]', '{"custom": 5}']) assert.deepEqual(readCellGridPresetStore(raw), emptyCellGridPresetStore());
+	assert.deepEqual(loadCellGridPresets({ getItem: () => { throw new Error('denied'); } }), emptyCellGridPresetStore());
+	assert.equal(storeCellGridPresets(store, { setItem: () => { throw new Error('quota'); } }), false);
+	assert.equal(cellGridPresetStorageKey, 'mircad.cellGridPresets');
 });

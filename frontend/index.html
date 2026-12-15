@@ -1843,6 +1843,28 @@
                 <span class="inspector-param-label">Mode</span>
                 <select id="cell-grid-mode" class="mircad-field"><option value="cut">Cut</option><option value="raised">Raised</option></select>
               </label>
+              <div class="inspector-param-row" id="cell-grid-preset-row">
+                <label class="inspector-param-label" for="cell-grid-preset">Preset</label>
+                <span class="cell-grid-preset-control">
+                  <select id="cell-grid-preset" class="mircad-field"></select>
+                  <button id="cell-grid-preset-save" class="mircad-clear-btn cell-grid-preset-btn" type="button" data-icon="save"
+                    title="Save as Preset" aria-label="Save these cells as a preset"></button>
+                  <button id="cell-grid-preset-delete" class="mircad-clear-btn cell-grid-preset-btn" type="button" data-icon="remove"
+                    title="Delete Preset" aria-label="Delete the selected preset"></button>
+                </span>
+              </div>
+              <div id="cell-grid-preset-name-row" class="cell-grid-preset-name" hidden>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="cell-grid-preset-name">Name</label>
+                  <span class="cell-grid-preset-control">
+                    <input id="cell-grid-preset-name" class="mircad-field" type="text" maxlength="60" placeholder="Preset name" autocomplete="off">
+                  </span>
+                </div>
+                <div class="cell-grid-preset-name-actions">
+                  <button id="cell-grid-preset-name-save" class="btn-header primary" type="button">Save</button>
+                  <button id="cell-grid-preset-name-cancel" class="btn-header" type="button">Cancel</button>
+                </div>
+              </div>
               <label class="inspector-param-row" id="cell-grid-shape-row" for="cell-grid-shape">
                 <span class="inspector-param-label">Shape</span>
                 <select id="cell-grid-shape" class="mircad-field"><option value="hexagon">Hexagon</option><option value="square">Square</option><option value="circle">Circle</option><option value="triangle">Triangle</option><option value="polygon">Polygon</option><option value="voronoi">Voronoi</option><option value="sketch">Sketch</option></select>

@@ -907,6 +907,8 @@ export type CellGridCellKey = [number, number, number];
 export const cellGridMaxSnapInset = 1000;
 export type CellGridKeepOutClip = 'same' | CellGridClip;
 export const cellGridShapes: readonly CellGridShape[] = ['hexagon', 'square', 'circle', 'triangle', 'polygon', 'voronoi', 'sketch'];
+export const cellGridClips: readonly CellGridClip[] = ['whole', 'free', 'snap'];
+export const cellGridKeepOutClips: readonly CellGridKeepOutClip[] = ['same', ...cellGridClips];
 /** The largest Voronoi seed: seeds are unsigned 32-bit integers. */
 export const cellGridMaxSeed = 0xffffffff;
 
@@ -1016,6 +1018,8 @@ export interface CellGridPreview {
 	/** The lattice's node (0, 0), world coordinates. */
 	anchor: Point3;
 	large: boolean;
+	/** The cells weighted by how hard each is to cut: rounded ones count four. */
+	cost: number;
 	/** The bodies the grid cuts: those chosen, or every body under it. */
 	targets: number[];
 }

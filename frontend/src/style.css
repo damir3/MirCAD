@@ -1551,6 +1551,44 @@
   margin-left: 4px;
 }
 
+/* Preset: the list, then saving and deleting presets beside it. */
+.cell-grid-preset-control {
+  display: flex;
+  flex: 0 1 65%;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.cell-grid-preset-control .mircad-field {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Naming a preset: the name, then Save and Cancel on a line of their own. */
+.cell-grid-preset-name-actions {
+  display: flex;
+  width: 65%;
+  gap: 6px;
+  margin: 4px 0 6px auto;
+}
+
+/* As wide as the fields above them, shared between the two. */
+.cell-grid-preset-name-actions .btn-header {
+  flex: 1;
+  justify-content: center;
+}
+
+.cell-grid-preset-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cell-grid-preset-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
 .cell-grid-shuffle svg {
   width: 15px;
   height: 15px;

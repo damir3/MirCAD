@@ -14,7 +14,7 @@ use super::snap;
 use super::voronoi::{self, Voronoi};
 
 /// The most cells one grid may have.
-pub const MAX_CELLS: usize = 5000;
+pub const MAX_CELLS: usize = 2000;
 
 /// The most lattice nodes the planner walks over the field's box before giving up: a field
 /// whose box is far larger than its area (a long thin diagonal strip) would walk many.
@@ -214,6 +214,102 @@ impl Bounds {
             && other.min.x <= self.max.x
             && self.min.y <= other.max.y
             && other.min.y <= self.max.y
+    }
+}
+
+/// How far the arcs that follow a curve of the field may stray from it, mm: well under any
+/// web or margin a printer makes.
+pub const FLATTEN_TOLERANCE: f64 = 0.01;
+
+fn lines_and_arcs(region: &Region2) -> bool {
+    region
+        .loops()
+        .flat_map(|lp| &lp.segs)
+        .all(|seg| matches!(seg, Seg2::Line { .. } | Seg2::Arc { .. }))
+}
+
+/// The arc from `a` through `m` to `b`, or the line from `a` to `b` when they are in line.
+fn arc_through(a: Vec2, m: Vec2, b: Vec2) -> Seg2 {
+    let (bx, by) = (m.x - a.x, m.y - a.y);
+    let (cx, cy) = (b.x - a.x, b.y - a.y);
+    let d = 2.0 * (bx * cy - by * cx);
+    let span = cx.hypot(cy).max(bx.hypot(by));
+    // Bulging less than a nanometre over the span: a line.
+    if d.abs() <= 1e-9 * span * span {
+        return Seg2::Line { a, b };
+    }
+    let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
+    let center = Vec2::new(a.x + (cy * b2 - by * c2) / d, a.y + (bx * c2 - cx * b2) / d);
+    let radius = (a.x - center.x).hypot(a.y - center.y);
+    let angle = |p: Vec2| (p.y - center.y).atan2(p.x - center.x);
+    let turn = |from: f64, to: f64| (to - from).rem_euclid(2.0 * std::f64::consts::PI);
+    let start = angle(a);
+    let to_b = turn(start, angle(b));
+    // Round the side `m` lies on.
+    let sweep = if turn(start, angle(m)) < to_b {
+        to_b
+    } else {
+        to_b - 2.0 * std::f64::consts::PI
+    };
+    Seg2::Arc {
+        center,
+        radius,
+        start,
+        sweep,
+    }
+}
+
+fn distance_to(seg: &Seg2, p: Vec2) -> f64 {
+    match *seg {
+        Seg2::Line { a, b } => {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / length
+            } else {
+                (p.x - a.x).hypot(p.y - a.y)
+            }
+        }
+        Seg2::Arc { center, radius, .. } => ((p.x - center.x).hypot(p.y - center.y) - radius).abs(),
+        _ => f64::INFINITY,
+    }
+}
+
+/// The field with every curve but lines and arcs followed by arcs, each within
+/// [`FLATTEN_TOLERANCE`] of the curve: clipping offsets lines and arcs only.
+fn flatten(region: &Region2) -> Region2 {
+    fn follow(seg: &Seg2, t0: f64, t1: f64, depth: u32, out: &mut Vec<Seg2>) {
+        let point = |k: f64| segment_point(seg, t0 + (t1 - t0) * k);
+        let arc = arc_through(point(0.0), point(0.5), point(1.0));
+        // Checked between the three points it passes: one could lie on an S-bend.
+        let strays = [0.125, 0.25, 0.375, 0.625, 0.75, 0.875]
+            .iter()
+            .any(|&k| distance_to(&arc, point(k)) > FLATTEN_TOLERANCE);
+        if depth < 1 || (strays && depth < 12) {
+            let mid = 0.5 * (t0 + t1);
+            follow(seg, t0, mid, depth + 1, out);
+            follow(seg, mid, t1, depth + 1, out);
+        } else {
+            out.push(arc);
+        }
+    }
+    let follow_loop = |lp: &Loop2| Loop2 {
+        segs: lp
+            .segs
+            .iter()
+            .flat_map(|seg| match seg {
+                Seg2::Line { .. } | Seg2::Arc { .. } => vec![*seg],
+                _ => {
+                    let mut out = Vec::new();
+                    follow(seg, 0.0, 1.0, 0, &mut out);
+                    out
+                }
+            })
+            .collect(),
+    };
+    Region2 {
+        outer: follow_loop(&region.outer),
+        holes: region.holes.iter().map(follow_loop).collect(),
     }
 }
 
@@ -448,6 +544,16 @@ pub fn plan_cells(field: &Region2, params: &CellGridParams) -> Result<CellPlan, 
     // Snap cuts free, at edges moved onto the grid.
     let outer_free = params.clip != ClipMode::Whole;
     let holes_free = params.keep_out_clip != ClipMode::Whole && !field.holes.is_empty();
+    // Clipping offsets lines and arcs, and placing a cell against other curves of the field
+    // (the edge a modeled thread leaves on a face, a spline) is undecided: those are followed
+    // by short lines instead.
+    let flattened;
+    let field = if !lines_and_arcs(field) {
+        flattened = flatten(field);
+        &flattened
+    } else {
+        field
+    };
     let outer = Bounds::of(&field.outer);
     // Nodes a cell can have: whole, inside the field's box shrunk by the cell and the margin;
     // clipped, anywhere its cell meets the box. The motif's offsets widen it by one pitch.
@@ -1168,7 +1274,7 @@ mod tests {
             ..params(CellShape::Square, 0.0)
         };
         let err = plan_cells(&field, &p).unwrap_err();
-        assert!(err.contains("5000"), "{err}");
+        assert!(err.contains("2000"), "{err}");
     }
 
     #[test]
@@ -1347,6 +1453,112 @@ mod tests {
             keep_out_clip,
             ..params(shape, 0.3)
         }
+    }
+
+    /// A keep-out of other curves than lines and arcs (here cubics round a circle, as a
+    /// modeled thread leaves on a face) is followed by lines, for every clipping.
+    #[test]
+    fn free_clipping_follows_a_keep_out_of_cubics() {
+        let (centre, radius) = (Vec2::new(50.0, 30.0), 6.0);
+        let k = 4.0 / 3.0 * (std::f64::consts::FRAC_PI_8).tan() * radius;
+        let at = |a: f64| Vec2::new(centre.x + radius * a.cos(), centre.y + radius * a.sin());
+        let tangent = |a: f64, s: f64| Vec2::new(-a.sin() * s, a.cos() * s);
+        let segs = (0..4)
+            .map(|q| {
+                // Clockwise, as a keep-out runs.
+                let (a0, a1) = (-(q as f64) * PI / 2.0, -(q as f64 + 1.0) * PI / 2.0);
+                let (p0, p3) = (at(a0), at(a1));
+                let (t0, t1) = (tangent(a0, -k), tangent(a1, -k));
+                Seg2::Cubic {
+                    p0,
+                    p1: Vec2::new(p0.x + t0.x, p0.y + t0.y),
+                    p2: Vec2::new(p3.x - t1.x, p3.y - t1.y),
+                    p3,
+                }
+            })
+            .collect();
+        let mut field = rect(100.0, 60.0);
+        field.holes.push(Loop2 { segs });
+        assert!(!lines_and_arcs(&field));
+        // Arcs follow the circle the cubics are near: two to a quarter.
+        assert_eq!(flatten(&field).holes[0].segs.len(), 8);
+        for clip in [ClipMode::Whole, ClipMode::Free, ClipMode::Snap] {
+            let p = CellGridParams {
+                clip,
+                keep_out_clip: clip,
+                ..params(CellShape::Hexagon, 0.3)
+            };
+            let plan = plan_cells(&field, &p).unwrap();
+            assert!(
+                plan.cells.iter().any(|c| c.clipped) == (clip != ClipMode::Whole),
+                "{clip:?}"
+            );
+            for q in outline_points(&plan) {
+                let d = (q.x - centre.x).hypot(q.y - centre.y);
+                assert!(d >= radius + MARGIN - 0.01, "{clip:?} {q:?} {d}");
+            }
+        }
+    }
+
+    /// Arcs follow any curve within the tolerance: an S-bend splits at its turn, a straight
+    /// cubic becomes lines.
+    #[test]
+    fn curves_of_the_field_are_followed_by_arcs() {
+        let v = Vec2::new;
+        let bend = Seg2::Cubic {
+            p0: v(0.0, 0.0),
+            p1: v(10.0, 12.0),
+            p2: v(20.0, -12.0),
+            p3: v(30.0, 0.0),
+        };
+        let straight = Seg2::Cubic {
+            p0: v(30.0, 0.0),
+            p1: v(30.0, -5.0),
+            p2: v(30.0, -10.0),
+            p3: v(30.0, -20.0),
+        };
+        let field = Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    bend,
+                    straight,
+                    Seg2::Line {
+                        a: v(30.0, -20.0),
+                        b: v(0.0, -20.0),
+                    },
+                    Seg2::Line {
+                        a: v(0.0, -20.0),
+                        b: v(0.0, 0.0),
+                    },
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let followed = flatten(&field);
+        assert!(lines_and_arcs(&followed));
+        let segs = &followed.outer.segs;
+        // Joined end to start, and as near the curve as allowed.
+        for (k, seg) in segs.iter().enumerate() {
+            let (end, next) = (
+                segment_point(seg, 1.0),
+                segment_point(&segs[(k + 1) % segs.len()], 0.0),
+            );
+            assert!((end.x - next.x).hypot(end.y - next.y) < 1e-9, "{k}");
+        }
+        for k in 0..=200 {
+            let p = segment_point(&bend, k as f64 / 200.0);
+            let d = segs
+                .iter()
+                .map(|seg| distance_to(seg, p))
+                .fold(f64::INFINITY, f64::min);
+            assert!(d <= FLATTEN_TOLERANCE, "{k}: {d}");
+        }
+        let lines = segs
+            .iter()
+            .filter(|seg| matches!(seg, Seg2::Line { a, b } if a.x == 30.0 && b.x == 30.0))
+            .count();
+        assert!(lines >= 2, "{segs:?}");
+        assert!(segs.len() < 40, "{}", segs.len());
     }
 
     #[test]
@@ -1914,8 +2126,8 @@ mod tests {
         let cases = [
             (rect(10.0, 10.0), 3.0, 0.5, 0.5, 0.0),
             (rect(10.0, 10.0), 3.0, 0.5, 0.5, 17f64.to_radians()),
-            (keep_out.clone(), 6.0, 1.5, 2.0, 0.0),
-            (keep_out, 6.0, 1.5, 2.0, 17f64.to_radians()),
+            (keep_out.clone(), 10.0, 1.5, 2.0, 0.0),
+            (keep_out, 10.0, 1.5, 2.0, 17f64.to_radians()),
         ];
         for (field, cell_size, web, margin, angle) in &cases {
             for shape in [
