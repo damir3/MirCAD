@@ -1,4 +1,4 @@
-import { Box2, Frustum, Matrix4, Vector2, Vector3 } from 'three';
+import { Box2, Frustum, Matrix4, OrthographicCamera, Vector2, Vector3 } from 'three';
 import { SNAP_GRID_DISTANCE_PX } from '../../vendor/svg-sketcher/src/canvas/distances';
 import { getGridStep, GRID_SUBDIVISIONS } from '../../vendor/svg-sketcher/src/canvas/gridSpacing';
 import { COLORS, STROKE_WIDTH, SVG_NS } from '../../vendor/svg-sketcher/src/canvas/styles';
@@ -15,15 +15,18 @@ function gridPath(stroke: string, width: number): SVGPathElement {
 	return path;
 }
 
-function projectedGridScale(projection: Matrix4, point: Vector3, width: number, height: number): Vector2 {
+function projectedGridScale(projection: Matrix4, x: number, y: number, width: number, height: number, axis: GridAxis): number {
 	const m = projection.elements;
-	const w = m[3] * point.x + m[7] * point.y + m[15];
-	const ndc = point.clone().applyMatrix4(projection);
-	const dx = new Vector2((m[0] - ndc.x * m[3]) * width / 2, (m[1] - ndc.y * m[3]) * height / 2).divideScalar(w);
-	const dy = new Vector2((m[4] - ndc.x * m[7]) * width / 2, (m[5] - ndc.y * m[7]) * height / 2).divideScalar(w);
+	const w = m[3] * x + m[7] * y + m[15];
+	const u = (m[0] * x + m[4] * y + m[12]) / w;
+	const v = (m[1] * x + m[5] * y + m[13]) / w;
+	const dx = (m[0] - u * m[3]) * width / (2 * w);
+	const dy = (m[1] - v * m[3]) * height / (2 * w);
+	const ex = (m[4] - u * m[7]) * width / (2 * w);
+	const ey = (m[5] - v * m[7]) * height / (2 * w);
 	// Spacing between neighboring lines is measured perpendicular to each line.
-	const area = Math.abs(dx.cross(dy));
-	return new Vector2(area / (dy.length() || 1), area / (dx.length() || 1));
+	const length = axis === 'x' ? Math.hypot(ex, ey) : Math.hypot(dx, dy);
+	return Math.abs(dx * ey - dy * ex) / (length || 1);
 }
 
 export function createViewportGrid(host: HTMLElement) {
@@ -45,6 +48,9 @@ export function createViewportGrid(host: HTMLElement) {
 	const worldToPlane = new Matrix4();
 	const localTarget = new Vector3();
 	const frustum = new Frustum();
+	const sidePlanes = frustum.planes.slice(0, 4);
+	const farPlane = frustum.planes[4];
+	let planes = frustum.planes;
 	const bounds = new Box2();
 	const corner = new Vector3();
 	const center = new Vector3();
@@ -54,6 +60,10 @@ export function createViewportGrid(host: HTMLElement) {
 	let previousHeight = 0;
 	let previousVisible = false;
 	let previousFrame: SketchPlane | undefined;
+
+	function inGridView(point: Vector3, tolerance = 0): boolean {
+		return planes.every(plane => plane.distanceToPoint(point) >= -tolerance);
+	}
 
 	function screen(x: number, y: number): Vector2 {
 		projected.set(x, y, 0).applyMatrix4(projection);
@@ -65,10 +75,32 @@ export function createViewportGrid(host: HTMLElement) {
 		const { x, y } = new Vector3(...point).applyMatrix4(worldToPlane);
 		const nearestX = Number((Math.round(x / snapSpacing.x) * snapSpacing.x).toFixed(10));
 		const nearestY = Number((Math.round(y / snapSpacing.y) * snapSpacing.y).toFixed(10));
-		if (!frustum.containsPoint(new Vector3(nearestX, nearestY, 0))) return;
+		if (!inGridView(new Vector3(nearestX, nearestY, 0))) return;
 		if (screen(x, y).distanceToSquared(screen(nearestX, nearestY)) <= SNAP_GRID_DISTANCE_PX ** 2) {
 			return [nearestX, nearestY];
 		}
+	}
+
+	function updateBounds(): number {
+		bounds.makeEmpty();
+		center.set(0, 0, 0);
+		let corners = 0;
+		for (const [i, a] of planes.entries()) {
+			for (const b of planes.slice(i + 1)) {
+				const det = a.normal.x * b.normal.y - a.normal.y * b.normal.x;
+				if (Math.abs(det) < 1e-10) continue;
+				corner.set(
+					(a.normal.y * b.constant - b.normal.y * a.constant) / det,
+					(b.normal.x * a.constant - a.normal.x * b.constant) / det,
+					0,
+				);
+				if (!inGridView(corner, 1e-7)) continue;
+				bounds.expandByPoint(corner);
+				center.add(corner);
+				corners++;
+			}
+		}
+		return corners;
 	}
 
 	function render(camera: ViewportCamera, target: Vector3, width: number, height: number, frame?: SketchPlane): void {
@@ -101,25 +133,25 @@ export function createViewportGrid(host: HTMLElement) {
 		// In grid coordinates the placement plane is XY, so clipping and spacing
 		// work the same way for origin planes, faces, and construction planes.
 		frustum.setFromProjectionMatrix(projection);
-		bounds.makeEmpty();
-		center.set(0, 0, 0);
-		let corners = 0;
-		const { planes } = frustum;
-		for (const [i, a] of planes.entries()) {
-			for (const b of planes.slice(i + 1)) {
-				const det = a.normal.x * b.normal.y - a.normal.y * b.normal.x;
-				if (Math.abs(det) < 1e-10) continue;
-				corner.set(
-					(a.normal.y * b.constant - b.normal.y * a.constant) / det,
-					(b.normal.x * a.constant - a.normal.x * b.constant) / det,
-					0,
-				);
-				if (!planes.every(plane => plane.distanceToPoint(corner) >= -1e-7)) continue;
-				bounds.expandByPoint(corner);
-				center.add(corner);
-				corners++;
-			}
+		// Orthographic grid lines extend past the model's near and far planes.
+		// Keep depth bounds when the grid is edge-on and the side planes alone
+		// cannot enclose a finite region, or when projecting in perspective.
+		const perspective = !(camera instanceof OrthographicCamera);
+		planes = !perspective && Math.abs(farPlane.normal.z) >= 1e-10 ? sidePlanes : frustum.planes;
+		let focus = localTarget;
+		if (!inGridView(focus)) {
+			const count = updateBounds();
+			if (count) focus = center.clone().divideScalar(count);
 		}
+		if (perspective) {
+			// Clip both families of lines at one depth before computing their
+			// ranges. At three times the focus depth, spacing along the view
+			// direction has already shrunk to roughly a ninth of its size.
+			const m = projection.elements;
+			const depth = m[3] * focus.x + m[7] * focus.y + m[15];
+			farPlane.constant = Math.min(farPlane.constant, 3 * depth - m[15]);
+		}
+		const corners = updateBounds();
 
 		const minorLines: string[] = [];
 		const majorLines: string[] = [];
@@ -127,9 +159,6 @@ export function createViewportGrid(host: HTMLElement) {
 		const axes = { x: '', y: '' };
 		if (corners) {
 			const size = bounds.getSize(new Vector2());
-			const focus = corner.copy(localTarget);
-			if (!frustum.containsPoint(focus)) focus.copy(center).divideScalar(corners);
-			const scale = projectedGridScale(projection, focus, width, height);
 
 			const clippedRange = (axis: GridAxis, across: GridAxis, value: number): [number, number] => {
 				let lo = bounds.min[across];
@@ -146,9 +175,11 @@ export function createViewportGrid(host: HTMLElement) {
 
 			for (const axis of ['x', 'y'] as const) {
 				const across = axis === 'x' ? 'y' : 'x';
-				const zoom = scale[axis];
-				// Bound the number of lines when a perspective view reaches the far plane.
-				const { step, subStep } = getGridStep(Math.min(zoom, 1600 / size[axis]));
+				const zoom = projectedGridScale(projection, focus.x, focus.y, width, height, axis);
+				const scaleAt = (value: number, coord: number) => axis === 'x'
+					? projectedGridScale(projection, value, coord, width, height, axis)
+					: projectedGridScale(projection, coord, value, width, height, axis);
+				const { step, subStep } = getGridStep(perspective ? zoom : Math.min(zoom, 1600 / size[axis]));
 				const showMinor = subStep * zoom >= 6;
 				const showLines = step * zoom >= 6 && Number.isFinite(subStep);
 				snapSpacing[axis] = showLines ? (showMinor ? subStep : step) : 0;
@@ -171,6 +202,7 @@ export function createViewportGrid(host: HTMLElement) {
 					const label = Number((index / GRID_SUBDIVISIONS * step).toFixed(6));
 					if (Math.abs(label) <= 1e-4) return;
 
+					if (perspective && scaleAt(value, 0) * step < 20) return;
 					const anchor = pointAt(0);
 					const x = (anchor.x + (axis === 'y' ? 8 : 0)).toFixed(1);
 					const y = (anchor.y + (axis === 'x' ? 4 : 0)).toFixed(1);

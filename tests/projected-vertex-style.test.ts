@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { OrthographicCamera, Vector3 } from 'three';
+import { OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ViewportCamera } from '../frontend/src/camera';
 import { createConstructionGizmo } from '../frontend/src/constructionGizmo';
@@ -100,6 +100,111 @@ class FakeSvgElement {
 		return out;
 	}
 }
+
+test('shallow orthographic grid spans the viewport beyond both model clipping planes', () => {
+	const previousDocument = globalThis.document;
+	globalThis.document = {
+		createElementNS: (_ns: string, tag: string) => new FakeSvgElement(tag),
+		createDocumentFragment: () => new FakeSvgElement('fragment'),
+	} as unknown as Document;
+
+	try {
+		const host = new FakeSvgElement('div');
+		const grid = createViewportGrid(host as unknown as HTMLElement);
+		const camera = new OrthographicCamera(-40, 40, 30, -30, 1, 200);
+		camera.position.set(0, -100, 10);
+		camera.up.set(0, 0, 1);
+		const target = new Vector3();
+		camera.lookAt(target);
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+
+		const [minor, major] = host.children[0].children;
+		for (const path of [minor, major]) {
+			assert.match(path.getAttribute('d')!, /M [\d.]+ 600\.0 L [\d.]+ 0\.0/);
+		}
+		for (const y of [-200, 200]) {
+			assert.deepEqual(grid.snapCoordinates([0, y, 0]), [0, y]);
+		}
+	} finally {
+		globalThis.document = previousDocument;
+	}
+});
+
+test('perspective grid spacing follows each projected axis independently of the far plane', () => {
+	const previousDocument = globalThis.document;
+	globalThis.document = {
+		createElementNS: (_ns: string, tag: string) => new FakeSvgElement(tag),
+		createDocumentFragment: () => new FakeSvgElement('fragment'),
+	} as unknown as Document;
+
+	try {
+		const host = new FakeSvgElement('div');
+		const grid = createViewportGrid(host as unknown as HTMLElement);
+		const camera = new PerspectiveCamera(35, 4 / 3, 0.1, 10000);
+		camera.up.set(0, 0, 1);
+		const target = new Vector3();
+		for (const far of [10000, 1000000]) {
+			camera.far = far;
+			camera.updateProjectionMatrix();
+			for (const alongY of [true, false]) {
+				camera.position.set(alongY ? 0 : -100, alongY ? -100 : 0, 10);
+				camera.lookAt(target);
+				grid.render(camera, target, host.clientWidth, host.clientHeight);
+				const labels = host.querySelectorAll('.grid-label');
+				const firstTick = (x: boolean) => Math.min(...labels
+					.filter(label => label.hasAttribute('transform') === x)
+					.map(label => Math.abs(Number(label.textContent))));
+				assert.equal(firstTick(true), alongY ? 10 : 100);
+				assert.equal(firstTick(false), alongY ? 100 : 10);
+				const [x, y] = alongY ? [2, 20] : [20, 2];
+				assert.deepEqual(grid.snapCoordinates([x, y, 0]), [x, y]);
+			}
+		}
+	} finally {
+		globalThis.document = previousDocument;
+	}
+});
+
+test('both perspective grid directions reach the same edge below the horizon', () => {
+	const previousDocument = globalThis.document;
+	globalThis.document = {
+		createElementNS: (_ns: string, tag: string) => new FakeSvgElement(tag),
+		createDocumentFragment: () => new FakeSvgElement('fragment'),
+	} as unknown as Document;
+
+	try {
+		const host = new FakeSvgElement('div');
+		const grid = createViewportGrid(host as unknown as HTMLElement);
+		const camera = new PerspectiveCamera(35, 4 / 3, 0.1, 10000);
+		camera.up.set(0, 0, 1);
+		camera.position.set(50, -100, 15);
+		const target = new Vector3();
+		camera.lookAt(target);
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+
+		const [minor, major] = host.children[0].children;
+		const horizon = new Vector3(-50, 100, 0).transformDirection(camera.matrixWorldInverse)
+			.applyMatrix4(camera.projectionMatrix);
+		const horizonY = (1 - horizon.y) * host.clientHeight / 2;
+		const edges = new Set<number>();
+		for (const path of [minor, major]) {
+			const slopes = new Set<number>();
+			for (const match of path.getAttribute('d')!.matchAll(/M (\S+) (\S+) L (\S+) (\S+)/g)) {
+				const [x1, y1, x2, y2] = match.slice(1).map(Number);
+				const x = y1 < y2 ? x1 : x2;
+				if (x <= 0 || x >= host.clientWidth) continue;
+				edges.add(Math.min(y1, y2));
+				slopes.add(Math.sign((x2 - x1) * (y2 - y1)));
+			}
+			assert.deepEqual(slopes, new Set([-1, 1]));
+		}
+		assert.equal(edges.size, 1);
+		const [edge] = edges;
+		assert.ok(edge > horizonY + 1 && edge < host.clientHeight / 2);
+	} finally {
+		globalThis.document = previousDocument;
+	}
+});
 
 test('placement snaps in the active plane coordinates and shows the Sketcher square', () => {
 	const previousDocument = globalThis.document;
