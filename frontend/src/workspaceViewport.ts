@@ -1,6 +1,7 @@
 import type { Vector3 } from 'three';
 import { cycleTheme, getNextTheme, getTheme, onThemeChange } from '../../vendor/svg-sketcher/src/theme/themeController';
-import { button } from './dom';
+import type { ContextMenuEntry } from './contextMenu';
+import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import { datumFrame, defaultPlane, sameFace } from './modelInputs';
@@ -8,16 +9,12 @@ import type { DisplayRegion, DisplaySketch, FaceProjection, SketchPlane } from '
 import type { Feature, SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 import type { SketchSession } from './sketchSession';
-import type { createViewport, CameraProjection } from './viewport';
+import type { createViewport } from './viewport';
 
 const aoStorageKey = 'mircad:ao';
 
 export class WorkspaceViewport {
 	private readonly regions = new WeakMap<SketchState, DisplayRegion[]>();
-	private readonly projectionButton = button('projection');
-	private readonly aoButton = button('ambient-occlusion');
-	private readonly themeButton = button('theme');
-
 	constructor(
 		private readonly viewport: () => ReturnType<typeof createViewport> | undefined,
 		private readonly model: Pick<ModelBuildCoordinator, 'placements' | 'blockedFeatures' | 'kernelBlockedFillets' | 'splitBodiesByFeature' | 'builtSteps'>,
@@ -28,40 +25,14 @@ export class WorkspaceViewport {
 		private readonly refreshMaterials: () => void,
 	) {}
 
-	disableWebGLControls(): void {
-		this.projectionButton.disabled = true;
-		this.aoButton.disabled = true;
-	}
-
 	connect(): void {
 		const view = this.viewport();
-		this.projectionButton.onclick = () => {
-			if (!view) return;
-			view.setProjection(view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic');
-			this.updateProjectionButton();
-		};
-		this.updateProjectionButton();
-		this.aoButton.innerHTML = mircadIcons.ambientOcclusion;
-		this.aoButton.setAttribute('aria-label', 'Ambient Occlusion');
 		try {
 			const savedAo = localStorage.getItem(aoStorageKey);
 			if (savedAo === '0' || savedAo === 'false') view?.setAmbientOcclusion(false);
 		} catch {
 			// Keep default enabled state.
 		}
-		this.aoButton.onclick = () => {
-			if (!view) return;
-			const next = !view.getAmbientOcclusion();
-			view.setAmbientOcclusion(next);
-			try {
-				localStorage.setItem(aoStorageKey, next ? '1' : '0');
-			} catch {
-				// Ignore storage restrictions.
-			}
-			this.updateAoButton();
-		};
-		this.updateAoButton();
-		this.themeButton.onclick = () => this.sendTheme(cycleTheme().id);
 		onThemeChange(() => this.updateTheme());
 		this.updateTheme();
 	}
@@ -105,35 +76,44 @@ export class WorkspaceViewport {
 		view.updateSketches(drawings);
 	}
 
-	updateProjectionButton(): void {
+	viewItems(gridVisible: () => boolean, toggleGrid: () => void): ContextMenuEntry[] {
 		const view = this.viewport();
-		const projection: CameraProjection = view?.getProjection() ?? 'orthographic';
-		const isOrtho = projection === 'orthographic';
-		this.projectionButton.innerHTML = isOrtho ? mircadIcons.projectionPerspective : mircadIcons.projectionOrtho;
-		const label = isOrtho
-			? 'Switch to Perspective Camera'
-			: 'Switch to Orthographic Camera';
-		this.projectionButton.title = label;
-		this.projectionButton.setAttribute('aria-label', label);
-		this.projectionButton.dataset.projection = projection;
-	}
-
-	private updateAoButton(): void {
-		const view = this.viewport();
-		const enabled = view?.getAmbientOcclusion() ?? false;
-		this.aoButton.classList.toggle('active', enabled);
-		this.aoButton.setAttribute('aria-pressed', String(enabled));
-		this.aoButton.title = enabled ? 'Disable Ambient Occlusion' : 'Enable Ambient Occlusion';
+		const next = getNextTheme();
+		return [
+			{ kind: 'action', id: 'fit-view', label: 'Fit to View', shortcut: 'Z', icon: ICONS.fitView, disabled: !view, onSelect: () => this.fit() },
+			{ kind: 'separator' },
+			{ kind: 'action', id: 'grid-toggle', label: 'Grid', checked: gridVisible, onSelect: toggleGrid },
+			{
+				kind: 'action', id: 'ambient-occlusion', label: 'Ambient Occlusion', disabled: !view,
+				checked: () => view?.getAmbientOcclusion() ?? false,
+				onSelect: () => {
+					if (!view) return;
+					const enabled = !view.getAmbientOcclusion();
+					view.setAmbientOcclusion(enabled);
+					try {
+						localStorage.setItem(aoStorageKey, enabled ? '1' : '0');
+					} catch {
+						// Ignore storage restrictions.
+					}
+				},
+			},
+			{
+				kind: 'action', id: 'projection', label: 'Perspective Camera', disabled: !view,
+				checked: () => view?.getProjection() === 'perspective',
+				onSelect: () => view?.setProjection(view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic'),
+			},
+			{ kind: 'separator' },
+			{
+				kind: 'action', id: 'theme', label: `${next.label} Theme`,
+				icon: next.id === 'dark' ? mircadIcons.themeDark : mircadIcons.themeLight,
+				onSelect: () => this.sendTheme(cycleTheme().id),
+			},
+		];
 	}
 
 	private updateTheme(): void {
 		const view = this.viewport();
 		const theme = getTheme();
-		const next = getNextTheme();
-		this.themeButton.innerHTML = next.id === 'dark' ? mircadIcons.themeDark : mircadIcons.themeLight;
-		const label = `Switch to ${next.label} Theme`;
-		this.themeButton.title = label;
-		this.themeButton.setAttribute('aria-label', label);
 		view?.setTheme(theme);
 		this.refreshMaterials();
 		document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.ui['bg-surface']);

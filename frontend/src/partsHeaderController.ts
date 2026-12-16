@@ -93,7 +93,7 @@ export class PartsHeaderController {
 		}));
 		items.push(
 			{ kind: 'separator' },
-			{ kind: 'action', id: 'new-part', label: 'New Part', icon: mircadIcons.newDocument, onSelect: () => this.newPart() },
+			{ kind: 'action', id: 'new-part', label: 'New Part', icon: mircadIcons.newPart, onSelect: () => this.newPart() },
 			{ kind: 'action', id: 'rename-part', label: 'Rename Part', icon: mircadIcons.rename, onSelect: () => this.startRename() },
 			{ kind: 'action', id: 'duplicate-part', label: 'Duplicate Part', icon: mircadIcons.duplicate, onSelect: () => this.duplicatePart() },
 			{ kind: 'separator' },

@@ -6,6 +6,8 @@ export interface ContextMenuAction {
 	label: string;
 	icon?: string;
 	shortcut?: string;
+	/** Keep a toggle open and read its live state after each selection. */
+	checked?: () => boolean;
 	tone?: ContextMenuTone;
 	disabled?: boolean;
 	title?: string;
@@ -57,6 +59,12 @@ export class ContextMenu {
 		return this.openState;
 	}
 
+	setActionDisabled(anchor: HTMLElement, id: string, disabled: boolean): void {
+		if (this.anchorEl !== anchor) return;
+		const item = this.itemButtons.find(button => button.dataset.action === id);
+		if (item) item.disabled = disabled;
+	}
+
 	open(options: ContextMenuOpenOptions): void {
 		const normalized = this.normalizeEntries(options.items);
 		if (!normalized.length) {
@@ -88,13 +96,15 @@ export class ContextMenu {
 			btn.type = 'button';
 			btn.className = 'mircad-context-menu-item';
 			if (entry.tone === 'danger') btn.classList.add('danger');
-			btn.setAttribute('role', 'menuitem');
+			btn.setAttribute('role', entry.checked ? 'menuitemcheckbox' : 'menuitem');
+			if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
 			btn.dataset.action = entry.id;
 			btn.disabled = Boolean(entry.disabled);
 			if (entry.title) btn.title = entry.title;
 
 			const iconWrap = document.createElement('span');
 			iconWrap.className = 'mircad-context-menu-icon';
+			iconWrap.setAttribute('aria-hidden', 'true');
 			if (entry.icon) iconWrap.innerHTML = entry.icon;
 
 			const labelEl = document.createElement('span');
@@ -113,8 +123,9 @@ export class ContextMenu {
 			btn.addEventListener('click', event => {
 				event.stopPropagation();
 				if (btn.disabled) return;
-				this.close(false);
+				if (!entry.checked) this.close(false);
 				entry.onSelect();
+				if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
 			});
 			btn.addEventListener('pointerenter', () => {
 				if (!btn.disabled && document.activeElement !== btn) {

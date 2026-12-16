@@ -77,7 +77,6 @@ export class WorkspaceRefreshController {
 		const owner = key ? this.workspace.documents.project.features.findIndex(feature => feature.id === key.feature) : -1;
 		this.workspace.inspector.render({
 			documentAvailable: available,
-			canSave: available && this.workspace.documents.project.sketches.every(sketch => sketch.snapshot !== undefined),
 			canReattach: !this.workspace.documents.isOpening,
 			reattachVisible: Boolean(key && sketch?.support && owner >= 0 && (index < 0 || owner < index)),
 			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,

@@ -58,9 +58,32 @@
   z-index: -1;
 }
 
-#model-shell .header-start,
-#model-shell .header-actions {
-  flex-wrap: wrap;
+@media (min-width: 1000px) {
+  #model-shell .cad-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(110px, 100% - 980px, 32%) minmax(0, 1fr);
+  }
+
+  #model-shell .header-actions {
+    justify-self: end;
+  }
+
+  #part-picker,
+  #part-rename {
+    min-width: 0;
+  }
+}
+
+.btn-header.header-menu {
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 9px;
+}
+
+.btn-header.header-menu:hover,
+.btn-header.header-menu[aria-expanded="true"] {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-color);
 }
 
 .mircad-header-select {
@@ -1068,6 +1091,13 @@
 .mircad-context-menu-item.danger:hover:not(:disabled) .mircad-context-menu-icon,
 .mircad-context-menu-item.danger:focus-visible:not(:disabled) .mircad-context-menu-icon {
   color: var(--cad-red);
+}
+
+.mircad-context-menu-item[aria-checked="true"] .mircad-context-menu-icon::before {
+  content: "✓";
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--cad-blue);
 }
 
 .mircad-context-menu-icon svg {
@@ -2184,12 +2214,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 760px) {
-  #model-shell {
-    --sidebar-width: 236px;
+@media (width < 1000px) {
+  #model-shell .header-start,
+  #model-shell .header-actions {
+    flex-wrap: wrap;
   }
 
   #model-shell .cad-header {
+    display: flex;
     height: auto;
     min-height: var(--header-height);
     flex-wrap: wrap;
@@ -2201,6 +2233,12 @@
     order: -1;
     flex-basis: 100%;
     margin-inline: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  #model-shell {
+    --sidebar-width: 236px;
   }
 }
 
@@ -2603,8 +2641,7 @@
 #model-shell[data-workspace="assembly"] #sidebar-tree-pane > :not(.assembly-only),
 #model-shell[data-workspace="assembly"] #sidebar-settings-pane > :not(.assembly-only),
 #model-shell[data-workspace="assembly"] #timeline-bar,
-#model-shell[data-workspace="assembly"] #part-picker,
-#model-shell[data-workspace="assembly"] #export {
+#model-shell[data-workspace="assembly"] #part-picker {
   display: none !important;
 }
 

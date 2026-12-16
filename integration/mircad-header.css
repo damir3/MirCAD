@@ -23,12 +23,19 @@
   height: 16px;
 }
 
-@media (max-width: 1180px) {
+@media (min-width: 1080px) {
   .mircad-sketcher .cad-header {
+    grid-template-columns: 1fr clamp(130px, 100% - 920px, 32%) 1fr;
+  }
+}
+
+@media (width < 1080px) {
+  .mircad-sketcher .cad-header {
+    display: flex;
     height: auto;
     min-height: var(--header-height);
     flex-wrap: wrap;
-    row-gap: 8px;
+    gap: 8px;
     padding-block: 8px;
   }
 
@@ -37,7 +44,9 @@
     flex-wrap: wrap;
   }
 
-  .mircad-sketcher .header-actions {
-    width: 100%;
+  .mircad-sketcher .sketch-name {
+    order: -1;
+    flex-basis: 100%;
+    margin: 0;
   }
 }

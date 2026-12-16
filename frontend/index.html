@@ -19,6 +19,11 @@
             <div class="brand-title">MirCAD</div>
           </div>
           <div class="header-divider"></div>
+          <button id="file-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false" disabled>File</button>
+          <button id="edit-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false" disabled>Edit</button>
+          <button id="view-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false">View</button>
+          <input id="file" type="file" accept=".mircad,.json,.step,.stp,application/json" hidden>
+          <div class="header-divider"></div>
           <button id="workspace-mode" class="btn-header mircad-header-select" type="button"
             title="Workspace" aria-label="Workspace: Model" aria-haspopup="menu" aria-expanded="false" disabled>
             <span class="mircad-header-select-label">Model</span>
@@ -32,32 +37,11 @@
           </button>
           <input id="part-rename" class="mircad-header-rename" type="text" maxlength="120"
             spellcheck="false" autocomplete="off" aria-label="Part name" hidden>
-          <div class="header-divider"></div>
-          <button id="new-document" class="btn-header btn-icon" type="button" data-icon="newDocument"
-            title="New MirCAD document" aria-label="New MirCAD document" disabled></button>
-          <button id="open" class="btn-header btn-icon" type="button" data-icon="open"
-            title="Open MirCAD or STEP file" aria-label="Open MirCAD or STEP file" disabled></button>
-          <button id="save" class="btn-header btn-icon" type="button" data-icon="save"
-            title="Save MirCAD document" aria-label="Save MirCAD document" disabled></button>
-          <button id="export" class="btn-header btn-icon" type="button" data-icon="export"
-            title="Export model" aria-label="Export model" aria-haspopup="menu" aria-expanded="false" disabled></button>
-          <input id="file" type="file" accept=".mircad,.json,.step,.stp,application/json" hidden>
-          <div class="header-divider"></div>
-          <button id="undo" class="btn-header btn-icon" type="button" data-icon="undo"
-            title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled></button>
-          <button id="redo" class="btn-header btn-icon" type="button" data-icon="redo"
-            title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled></button>
         </div>
         <div id="document-name" class="sketch-name" title="Untitled">Untitled</div>
         <div class="header-actions">
-          <button id="project-parameters" class="btn-header btn-icon" type="button" title="Parameters" aria-label="Parameters" disabled></button>
+          <button id="project-parameters" class="btn-header btn-icon" type="button" title="Parameters (Ctrl/Cmd+P)" aria-label="Parameters" disabled></button>
           <div class="header-divider"></div>
-          <button id="grid-toggle" class="btn-header btn-icon" type="button"></button>
-          <button id="ambient-occlusion" class="btn-header btn-icon" type="button"></button>
-          <div class="header-divider"></div>
-          <button id="projection" class="btn-header btn-icon" type="button"></button>
-          <div class="header-divider"></div>
-          <button id="theme" class="btn-header btn-icon" type="button"></button>
           <a class="btn-header btn-icon" data-icon="github" href="https://github.com/damir3/MirCAD"
             target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"></a>
         </div>
@@ -72,7 +56,7 @@
                 title="Insert Part" aria-label="Insert Part" aria-haspopup="menu" aria-expanded="false"></button>
               <button id="assembly-insert-file" class="tool-btn" type="button" data-icon="insertFile"
                 title="Insert from File" aria-label="Insert from File"></button>
-              <button id="assembly-new-part" class="tool-btn" type="button" data-icon="newDocument"
+              <button id="assembly-new-part" class="tool-btn" type="button" data-icon="newPart"
                 title="New Part" aria-label="New Part"></button>
               <input id="assembly-insert-file-input" type="file" accept=".mircad,.json,.step,.stp,application/json" hidden>
             </div>

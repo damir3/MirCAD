@@ -49,7 +49,6 @@ import { SketchEditorClient } from './sketchEditorClient';
 import { SidebarSplitter } from './sidebarSplitter';
 import { DocumentController } from './documentController';
 import { download, pickProjectFile } from './browserFiles';
-import { setupGridToggle } from '../../vendor/svg-sketcher/src/ui/gridToggle';
 import { constructionModes } from './construction';
 import { getTheme, initTheme, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
@@ -63,7 +62,7 @@ import type { Feature } from './project';
 import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
-import { ContextMenu } from './contextMenu';
+import { ContextMenu, type ContextMenuEntry } from './contextMenu';
 import { PartsHeaderController } from './partsHeaderController';
 import { BodyPartCommands } from './bodyPartCommands';
 import { addOccurrence, type WorkspaceMode } from './assembly';
@@ -77,14 +76,14 @@ import { createViewport } from './viewport';
 
 const parametersButton = button('project-parameters');
 parametersButton.innerHTML = ICONS.parameters;
+const fileMenu = button('file-menu');
+const editMenu = button('edit-menu');
+const viewMenu = button('view-menu');
 const frame = element<HTMLIFrameElement>('sketch-frame');
 const modelShell = element('model-shell');
 const viewportHost = element('viewport');
 const modelCanvas = viewportHost.parentElement!;
 const newSketch = button('new');
-const newDocument = button('new-document');
-const save = button('save');
-const exportButton = button('export');
 const exportFormats = {
 	step: 'model/step',
 	stl: 'model/stl',
@@ -98,13 +97,10 @@ for (const message of [status, status.nextElementSibling]) {
 	for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'] as const) message?.addEventListener(type, event => event.stopPropagation());
 }
 const buildTime = element<HTMLOutputElement>('build-time');
-const undo = button('undo');
-const redo = button('redo');
 const notice = element('view-notice');
 const newSketchSettings = element('new-sketch-settings');
 const sketchPlaneTitle = element('sketch-plane-title');
 const reattach = button('reattach');
-const open = button('open');
 const modelSidebar = element('model-sidebar');
 const sidebarTreePane = element('sidebar-tree-pane');
 const sidebarSplitter = element('sidebar-splitter');
@@ -132,16 +128,13 @@ let requestId = 0;
 const nextRequest = () => ++requestId;
 const modelWorker = new ModelWorkerClient(new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' }), nextRequest);
 const sketchEditor = new SketchEditorClient(frame, nextRequest);
-const gridToggle = setupGridToggle(button('grid-toggle'), visible => {
-	view?.setGridVisible(visible);
-	sketchEditor.send({ type: 'mircad:grid', visible });
-});
+let gridVisible = true;
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const documents: DocumentController = new DocumentController({ download, pickProjectFile }, {
 	editorReady: () => sketchSession.isReady,
 	inModelMode: () => sketchSession.phase === 'model',
-	canSave: () => !save.disabled,
-	canRestore: direction => !(direction === 'undo' ? undo.disabled : redo.disabled),
+	canSave,
+	canRestore,
 	commitMaterialHistory: () => bodyMaterials.commitMaterialHistory(),
 	closeInteractions: () => {
 		timelineBar.closeInteractions();
@@ -205,10 +198,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		if (view && newScene && scene?.camera) {
 			// The assembly keeps its own camera: the part's waits until the Model workspace returns.
 			if (shownMode === 'assembly') modelCamera = scene.camera;
-			else {
-				view.restoreCamera(scene.camera);
-				workspaceViewport.updateProjectionButton();
-			}
+			else view.restoreCamera(scene.camera);
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
 		else if (shownMode === 'model') show('Part opened.');
@@ -278,7 +268,7 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	{
 		setExportEnabled: enabled => {
 			modelExportEnabled = enabled;
-			syncExportButton();
+			syncExportAction();
 		},
 		buildTime: value => {
 			buildTime.value = value ?? '';
@@ -449,9 +439,18 @@ function checkpoint(): HistoryEntry {
 function updateHistoryButtons(): void {
 	partsHeader.refresh();
 	assembly?.scheduleRefresh();
-	const locked = Boolean(documents.isOpening || sketchSession.hasEdit) || documents.project.sketches.some(sketch => sketch.snapshot === undefined);
-	undo.disabled = locked || !history.peek('undo');
-	redo.disabled = locked || !history.peek('redo');
+	treeContextMenu.setActionDisabled(editMenu, 'undo', !canRestore('undo'));
+	treeContextMenu.setActionDisabled(editMenu, 'redo', !canRestore('redo'));
+	treeContextMenu.setActionDisabled(fileMenu, 'save', !canSave());
+	treeContextMenu.setActionDisabled(fileMenu, 'save-as', !canSave());
+}
+
+function canSave(): boolean {
+	return sketchSession.isReady && !documents.isOpening && documents.project.sketches.every(sketch => sketch.snapshot !== undefined);
+}
+
+function canRestore(direction: HistoryDirection): boolean {
+	return canSave() && !sketchSession.hasEdit && Boolean(history.peek(direction));
 }
 
 function restoreHistory(direction: HistoryDirection): void {
@@ -745,8 +744,7 @@ const pathPatternToolController = new PathPatternController(workspace);
 const moveToolController = new MoveController(workspace);
 const scaleToolController = new ScaleController(workspace);
 const inspector = new InspectorView({
-	documentActions: [newDocument, open, parametersButton],
-	save,
+	documentActions: [fileMenu, editMenu, parametersButton],
 	reattach,
 	sketchPlaneTitle,
 	profileCount: extrusion.extrudeProfilesStatus,
@@ -840,7 +838,6 @@ try {
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
 	notice.hidden = false;
-	workspaceViewport.disableWebGLControls();
 }
 
 sketchEditor.connect(data => {
@@ -848,7 +845,7 @@ sketchEditor.connect(data => {
 		case 'sketcher:ready':
 			sketchSession.ready(Boolean(data.curves));
 			sketchEditor.send({ type: 'mircad:theme', themeId: getTheme().id });
-			sketchEditor.send({ type: 'mircad:grid', visible: gridToggle.isVisible() });
+			sketchEditor.send({ type: 'mircad:grid', visible: gridVisible });
 			workspaceRefresh.updateInspector();
 			show('Ready.');
 			break;
@@ -867,7 +864,7 @@ sketchEditor.connect(data => {
 			break;
 		}
 		case 'sketcher:grid':
-			gridToggle.setVisible(data.visible);
+			gridVisible = data.visible;
 			view?.setGridVisible(data.visible);
 			break;
 		case 'sketcher:state':
@@ -1026,7 +1023,7 @@ assembly = new AssemblyController({
 	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
 	measureBodies: records => modelWorker.assemblyVolumes(records),
 	exportAssembly: (format, spec) => modelWorker.exportAssembly(format, spec),
-	exportChanged: () => syncExportButton(),
+	exportChanged: syncExportAction,
 	download,
 	documentName: () => documentNameLabel.textContent?.trim() || 'assembly',
 	show,
@@ -1113,10 +1110,9 @@ function syncWorkspace(): void {
 			modelCamera = undefined;
 			show(modelBuild.bodies.length ? 'Part built.' : 'Ready.');
 		}
-		workspaceViewport.updateProjectionButton();
 		workspaceRefresh.updateInspector();
 	}
-	syncExportButton();
+	syncExportAction();
 	updateHistoryButtons();
 }
 
@@ -1129,8 +1125,6 @@ function editPart(id: number): void {
 }
 
 new SidebarSplitter(modelSidebar, sidebarTreePane, sidebarSplitter);
-undo.onclick = () => restoreHistory('undo');
-redo.onclick = () => restoreHistory('redo');
 
 workspaceViewport.connect();
 
@@ -1164,12 +1158,24 @@ const escapeTool: Partial<Record<WorkspaceTool, () => void>> = {
 	scale: () => scaleToolController.cancelPickOrScale(),
 };
 
+const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
+	|| confirmDialog.open || projectParameters.isOpen || treeContextMenu.isOpen;
+
+const documentCommands = {
+	new: () => void documents.create(),
+	open: () => fileInput.click(),
+	save: () => void documents.save(),
+	saveAs: () => void documents.save(true),
+	export: showExportFormats,
+	parameters: () => projectParameters.showParameters(),
+};
+
 bindWorkspaceKeyboard({
+	documentCommands,
+	documentBlocked: () => keyboardBlocked() || fileMenu.disabled,
 	tool: () => selection.tool,
-	blocked: () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model' || shownMode === 'assembly'
-		|| confirmDialog.open || projectParameters.isOpen || treeContextMenu.isOpen,
+	blocked: () => keyboardBlocked() || shownMode === 'assembly',
 	opening: () => documents.isOpening,
-	showParameters: () => projectParameters.showParameters(),
 	modeShortcuts: {
 		construct: index => {
 			if (!construction.constructionDraft) return false;
@@ -1221,49 +1227,74 @@ bindWorkspaceKeyboard({
 	},
 });
 
-newDocument.onclick = () => void documents.create();
-
-parametersButton.onclick = projectParameters.showParameters.bind(projectParameters);
-open.onclick = () => fileInput.click();
+parametersButton.onclick = documentCommands.parameters;
 fileInput.onchange = () => {
 	const file = fileInput.files?.[0];
 	fileInput.value = '';
 	if (file) void documents.open(file);
 };
-save.onclick = () => void documents.save();
-/** The header's Export exports the part in Model and the assembly in Assembly. */
-function syncExportButton(): void {
-	const inAssembly = shownMode === 'assembly';
-	const enabled = inAssembly ? Boolean(assembly?.canExport) : modelExportEnabled;
-	const label = inAssembly ? 'Export assembly' : 'Export model';
-	exportButton.title = label;
-	exportButton.setAttribute('aria-label', label);
-	exportButton.disabled = !enabled;
-	if (!enabled && exportButton.getAttribute('aria-expanded') === 'true') treeContextMenu.close(false);
+function showHeaderMenu(anchor: HTMLButtonElement, label: string, items: ContextMenuEntry[]): void {
+	const bounds = anchor.getBoundingClientRect();
+	treeContextMenu.open({ x: bounds.left, y: bounds.bottom + 4, anchorEl: anchor, label, focusFirst: true, items });
 }
 
-exportButton.onclick = () => {
-	const bounds = exportButton.getBoundingClientRect();
-	if (shownMode === 'assembly' && assembly) {
-		treeContextMenu.open({ x: bounds.left, y: bounds.bottom + 4, anchorEl: exportButton, label: 'Export format', focusFirst: true, items: assembly.exportItems() });
-		return;
-	}
-	treeContextMenu.open({
-		x: bounds.left,
-		y: bounds.bottom + 4,
-		anchorEl: exportButton,
-		label: 'Export format',
-		focusFirst: true,
-		items: (['step', 'stl', '3mf'] as const).map(format => ({
-			kind: 'action',
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const shortcut = (key: string, shift = false) => mac
+	? (shift ? '⇧⌘' : '⌘') + key
+	: (shift ? 'Ctrl+Shift+' : 'Ctrl+') + key;
+
+fileMenu.onclick = () => {
+	const saveDisabled = !canSave();
+	showHeaderMenu(fileMenu, 'File', [
+		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
+		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
+		{ kind: 'separator' },
+		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), disabled: saveDisabled, onSelect: documentCommands.save },
+		{ kind: 'action', id: 'save-as', label: 'Save As…', shortcut: shortcut('S', true), disabled: saveDisabled, onSelect: documentCommands.saveAs },
+		{ kind: 'separator' },
+		{ kind: 'action', id: 'export', label: shownMode === 'assembly' ? 'Export Assembly…' : 'Export Model…',
+			icon: mircadIcons.export, shortcut: shortcut('E'), disabled: !canExport(), onSelect: documentCommands.export },
+	]);
+};
+
+editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
+	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), disabled: !canRestore('undo'), onSelect: () => restoreHistory('undo') },
+	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), disabled: !canRestore('redo'), onSelect: () => restoreHistory('redo') },
+	{ kind: 'separator' },
+	{ kind: 'action', id: 'parameters', label: 'Parameters…', icon: ICONS.parameters, shortcut: shortcut('P'), onSelect: documentCommands.parameters },
+]);
+
+viewMenu.onclick = () => showHeaderMenu(viewMenu, 'View', workspaceViewport.viewItems(
+	() => gridVisible,
+	() => {
+		gridVisible = !gridVisible;
+		view?.setGridVisible(gridVisible);
+		sketchEditor.send({ type: 'mircad:grid', visible: gridVisible });
+	},
+));
+
+function canExport(): boolean {
+	return shownMode === 'assembly' ? Boolean(assembly?.canExport) : modelExportEnabled;
+}
+
+function syncExportAction(): void {
+	treeContextMenu.setActionDisabled(fileMenu, 'export', !canExport());
+}
+
+function showExportFormats(): void {
+	if (!canExport()) return;
+	const items = shownMode === 'assembly' && assembly ? assembly.exportItems()
+		: (['step', 'stl', '3mf'] as const).map(format => ({
+			kind: 'action' as const,
 			id: format,
 			label: format.toUpperCase(),
 			onSelect: () => modelBuild.exportModel(format, format === '3mf'
 				? Object.fromEntries(modelBuild.bodies.map(({ id }) => [id, bodyName(id)]))
 				: undefined),
-		})),
-	});
-};
+		}));
+	showHeaderMenu(fileMenu, 'Export format', items);
+}
+
 sketchEditor.load();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

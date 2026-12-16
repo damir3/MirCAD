@@ -79,6 +79,7 @@ export class DocumentController {
 	private name = untitledName;
 	private pending: PendingOpen | undefined;
 	private saving = false;
+	private saveHandle?: FileSystemFileHandle;
 	private readingStep = false;
 	parameterValues = parameterGraph(this.current.parameters).values;
 
@@ -155,6 +156,7 @@ export class DocumentController {
 		if (source.restore) {
 			this.history.restore(source.restore.direction, source.restore.current);
 		} else if (source.fileName !== undefined) {
+			this.saveHandle = undefined;
 			this.setName(fileBaseName(source.fileName, source.imported ? stepExtension : documentExtension));
 			this.history.reset(source.imported);
 		} else if (pending.record) {
@@ -223,6 +225,7 @@ export class DocumentController {
 		this.activeId = document.activePart;
 		this.assemblyState = undefined;
 		this.mode = 'model';
+		this.saveHandle = undefined;
 		this.setName();
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.history.reset();
@@ -415,7 +418,7 @@ export class DocumentController {
 		return true;
 	}
 
-	async save(): Promise<boolean> {
+	async save(saveAs = false): Promise<boolean> {
 		if (this.saving || !this.workspace.canSave() || !this.workspace.inModelMode()) return false;
 		this.workspace.commitMaterialHistory();
 		const name = this.name.replace(/(?:\s*\(\d+\))+$/, '') || untitledName;
@@ -424,7 +427,7 @@ export class DocumentController {
 		this.saving = true;
 		const finishSave = this.workspace.beginSave();
 		try {
-			const handle = await this.files.pickProjectFile(suggestedName);
+			const handle = saveAs || !this.saveHandle ? await this.files.pickProjectFile(suggestedName) : this.saveHandle;
 			if (handle === null || this.current !== activeProject) return false;
 			const file = this.snapshot(this.workspace.captureScene());
 			const version = this.history.currentVersion;
@@ -440,6 +443,7 @@ export class DocumentController {
 			await stream.write(contents);
 			await stream.close();
 			if (this.current !== activeProject) return false;
+			this.saveHandle = handle;
 			this.setName(handle.name.replace(/\.mircad$/i, '') || handle.name);
 			this.history.save(version);
 			this.workspace.show('Document saved.');

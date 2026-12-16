@@ -379,7 +379,7 @@ export function connectMirCAD({
 	finishButton.title = 'Finish sketch and return to Model';
 	finishButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Finish Sketch';
 	finishButton.onclick = finishSketch;
-	document.getElementById('btn-redo')!.after(finishDivider, finishButton);
+	document.querySelector('.header-start')!.append(finishDivider, finishButton);
 	const github = headerActions.querySelector<HTMLAnchorElement>('a[aria-label="GitHub"]')!;
 	github.href = 'https://github.com/damir3/MirCAD';
 	onThemeChange(theme => send({ type: 'sketcher:theme', themeId: theme.id }));

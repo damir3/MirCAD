@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Quaternion, Scene, Vector3 } from 'three';
 import type { ModelCameraState } from '../frontend/src/camera';
+import { documentShortcut } from '../frontend/src/workspaceKeyboard';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
@@ -234,6 +235,47 @@ test('opening a document commits only the matching successful sketch solve', asy
 	assert.notEqual(controller.project, original);
 	assert.equal(controller.isOpening, false);
 	assert.deepEqual(opened, ['example']);
+});
+
+test('document shortcuts use Ctrl or Cmd and reserve Shift for Save As', () => {
+	for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+		const shortcut = (code: string, options = {}) => documentShortcut({ code, ...modifier, ...options } as KeyboardEvent);
+		assert.equal(shortcut('KeyN'), 'new');
+		assert.equal(shortcut('KeyO'), 'open');
+		assert.equal(shortcut('KeyS'), 'save');
+		assert.equal(shortcut('KeyS', { shiftKey: true }), 'saveAs');
+		assert.equal(shortcut('KeyE'), 'export');
+		assert.equal(shortcut('KeyP'), 'parameters');
+		assert.equal(shortcut('KeyN', { shiftKey: true }), undefined);
+		assert.equal(shortcut('KeyS', { altKey: true }), undefined);
+		assert.equal(shortcut('KeyE', { isComposing: true }), undefined);
+	}
+	assert.equal(documentShortcut({ code: 'KeyS' } as KeyboardEvent), undefined);
+});
+
+test('Save reuses the last successful destination until a different document is opened or created', async () => {
+	const writes: string[] = [];
+	const handle = (name: string) => ({
+		name,
+		createWritable: async () => ({ write: async () => { writes.push(name); }, close: async () => {} }),
+	} as unknown as FileSystemFileHandle);
+	const choices = [handle('first.mircad'), null, handle('copy.mircad'), handle('opened.mircad'), handle('new.mircad')];
+	const controller = new DocumentController({
+		pickProjectFile: async () => choices.shift(),
+		download: () => assert.fail('Unexpected download'),
+	}, documentWorkspace(noop), () => 1, noop, unexpectedStepImport, unexpectedRecordConversion);
+
+	assert.equal(await controller.save(), true);
+	assert.equal(await controller.save(true), false);
+	assert.equal(await controller.save(), true);
+	assert.equal(await controller.save(true), true);
+	assert.equal(await controller.save(), true);
+	await controller.open(new File([JSON.stringify(emptyProject())], 'opened.mircad'));
+	controller.completeOpen(1, []);
+	assert.equal(await controller.save(), true);
+	await controller.create();
+	assert.equal(await controller.save(), true);
+	assert.deepEqual(writes, ['first.mircad', 'first.mircad', 'copy.mircad', 'copy.mircad', 'opened.mircad', 'new.mircad']);
 });
 
 test('a project downloads directly when the save picker is unavailable', async () => {

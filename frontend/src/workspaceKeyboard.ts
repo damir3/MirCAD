@@ -10,11 +10,26 @@ interface ApplyAction {
 	triggerButton?: HTMLButtonElement;
 }
 
+type DocumentCommand = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'parameters';
+
+export function documentShortcut(event: KeyboardEvent): DocumentCommand | undefined {
+	if (event.altKey || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
+	if (event.shiftKey) return event.code === 'KeyS' ? 'saveAs' : undefined;
+	switch (event.code) {
+		case 'KeyN': return 'new';
+		case 'KeyO': return 'open';
+		case 'KeyS': return 'save';
+		case 'KeyE': return 'export';
+		case 'KeyP': return 'parameters';
+	}
+}
+
 interface KeyboardActions {
+	documentCommands: Record<DocumentCommand, () => void>;
+	documentBlocked(): boolean;
 	tool(): Tool;
 	blocked(): boolean;
 	opening(): boolean;
-	showParameters(): void;
 	modeShortcuts: ToolActions<(index: number) => boolean>;
 	restoreHistory(direction: HistoryDirection): void;
 	rename(): void;
@@ -29,12 +44,14 @@ interface KeyboardActions {
 
 export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 	window.addEventListener('keydown', event => {
-		if (actions.blocked() || event.defaultPrevented) return;
-		if (event.code === 'KeyP' && (event.ctrlKey || event.metaKey)) {
+		if (event.defaultPrevented) return;
+		const command = documentShortcut(event);
+		if (command) {
 			event.preventDefault();
-			actions.showParameters();
+			if (!event.repeat && !actions.documentBlocked()) actions.documentCommands[command]();
 			return;
 		}
+		if (actions.blocked()) return;
 		if (event.altKey) {
 			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
 				const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);

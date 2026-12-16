@@ -36,6 +36,7 @@ import thread from './assets/icons/thread.svg?raw';
 import shuffle from './assets/icons/shuffle.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
+import newPart from './assets/icons/new-part.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
 import opCut from './assets/icons/op-cut.svg?raw';
 import opIntersect from './assets/icons/op-intersect.svg?raw';
@@ -88,6 +89,7 @@ export const mircadIcons = {
 	point,
 	new: newSketch,
 	newDocument,
+	newPart,
 	body,
 	assembly,
 	check,

@@ -8,7 +8,6 @@ interface ToolControl {
 
 interface InspectorControls {
 	documentActions: HTMLButtonElement[];
-	save: HTMLButtonElement;
 	reattach: HTMLButtonElement;
 	sketchPlaneTitle: HTMLElement;
 	profileCount: HTMLElement;
@@ -21,7 +20,6 @@ interface InspectorState {
 	tools: readonly ToolControl[];
 	shortcuts: readonly { button: HTMLButtonElement; active: boolean; available: boolean }[];
 	documentAvailable: boolean;
-	canSave: boolean;
 	canReattach: boolean;
 	reattachVisible: boolean;
 	sketchPlaneName?: string;
@@ -42,7 +40,6 @@ export class InspectorView {
 
 		const controls = this.controls;
 		for (const button of controls.documentActions) button.disabled = !state.documentAvailable;
-		controls.save.disabled = !state.canSave;
 		controls.reattach.disabled = !state.canReattach;
 		controls.reattach.hidden = !state.reattachVisible;
 		controls.sketchPlaneTitle.textContent = state.sketchPlaneName === undefined ? 'New Sketch' : `Change Plane of ${state.sketchPlaneName}`;
