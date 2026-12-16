@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Ray, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, canLink, clampDof, emptyAssembly, identityFrame, jointSuppressed, linkedValues, poseAngles, readAssembly, removeJoints,
-	removeOccurrences, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
+	removeOccurrences, replacePart, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
 } from '../frontend/src/assembly';
 import { beginComponentDrag } from '../frontend/src/assemblyDrag';
 import { animationRange, animationValue, gearRatio } from '../frontend/src/assemblyMotion';
@@ -190,6 +190,30 @@ test('a suppressed component is left out with its joints and stays where it was 
 	const read = readAssembly(JSON.parse(JSON.stringify(assembly)), new Set([1, 2, 3, 4]));
 	assert.equal(read.occurrences.find(entry => entry.id === arm.id)?.suppressed, true, 'Suppression is saved');
 	assert.equal(read.occurrences.find(entry => entry.id === hand.id)?.suppressed, undefined);
+});
+
+test('replacing a part keeps where components are, how they are held and their own names', () => {
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	const first = addOccurrence(assembly, 2, at(40, 0, 0));
+	const second = addOccurrence(assembly, 2, at(80, 0, 0));
+	const other = addOccurrence(assembly, 3, at(0, 50, 0));
+	second.name = 'Left arm';
+	const hinge = joint(assembly, first.id, base.id, 'revolute', { values: { rz: 30 } });
+	addRigidGroup(assembly, [second.id, other.id]);
+	const before = structuredClone(assembly);
+
+	assert.equal(replacePart(assembly, [first.id, second.id, base.id], 3), 3);
+	assert.deepEqual(assembly.occurrences.map(entry => [entry.part, entry.index]), [[3, 2], [3, 3], [3, 4], [3, 1]],
+		'Each takes the next number of its new part');
+	assert.equal(assembly.occurrences[0].grounded, true);
+	assert.equal(assembly.occurrences[2].name, 'Left arm');
+	assert.deepEqual(assembly.occurrences.map(entry => entry.pose), before.occurrences.map(entry => entry.pose));
+	assert.deepEqual(assembly.joints, before.joints, 'Joints stay; their points are found again on the new part');
+	assert.deepEqual(assembly.rigidGroups, before.rigidGroups);
+	assert.equal(solveAssembly(assembly).joints.get(hinge.id), 'ok');
+	assert.equal(replacePart(assembly, [other.id], 3), 0, 'A component of that part already is left alone');
+	assert.equal(other.index, 1);
 });
 
 test('joints and rigid groups are saved and checked when read', () => {

@@ -3,7 +3,7 @@ import {
 	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, explodedPoses, explodeStepName, identityPose,
 	isRotation, jointDofs, jointName, jointSuppressed, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
-	removeJoints, removeOccurrences, rigidGroupName, transformFrame,
+	removeJoints, removeOccurrences, replacePart, rigidGroupName, transformFrame,
 	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
@@ -1503,6 +1503,22 @@ export class AssemblyController {
 		if (occurrence) {
 			items.push({ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, shortcut: 'F2', disabled: !editable, onSelect: () => this.startRename(occurrence.id) });
 		}
+		const partsOf = new Set(ids.flatMap(id => this.occurrence(id)?.part ?? []));
+		const [only] = partsOf.size === 1 ? partsOf : [];
+		const copies = only === undefined ? 0 : this.occurrences.filter(entry => entry.part === only).length;
+		const otherParts = this.workspace.documents.parts.length > 1;
+		const anchor = row.querySelector<HTMLElement>('.tree-item-button') ?? undefined;
+		items.push({
+			kind: 'action', id: 'replace-part', label: 'Replace Part…', icon: mircadIcons.insertPart, disabled: !editable || !otherParts,
+			title: otherParts ? undefined : 'The document has no other part', onSelect: () => this.openReplaceMenu(ids, x, y, row, anchor),
+		});
+		if (only !== undefined && copies > ids.length) {
+			const all = this.occurrences.filter(entry => entry.part === only).map(entry => entry.id);
+			items.push({
+				kind: 'action', id: 'replace-all', label: `Replace All ${copies} Copies…`, icon: mircadIcons.insertPart, disabled: !editable,
+				onSelect: () => this.openReplaceMenu(all, x, y, row, anchor),
+			});
+		}
 		items.push(
 			{ kind: 'action', id: 'duplicate', label: several ? `Duplicate ${ids.length} Components` : 'Duplicate', icon: mircadIcons.duplicate, disabled: !editable, onSelect: () => this.duplicate(ids) },
 			...(several ? [{ kind: 'action' as const, id: 'rigid-group', label: 'Rigid Group', icon: mircadIcons.rigidGroup, disabled: !editable, onSelect: () => this.createRigidGroup(ids) }] : []),
@@ -1510,6 +1526,47 @@ export class AssemblyController {
 			{ kind: 'action', id: 'delete', label: several ? `Delete ${ids.length} Components` : 'Delete', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger', disabled: !editable, onSelect: () => this.remove(ids) },
 		);
 		this.workspace.menu.open({ x, y, items, label: 'Component', anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined, highlightEl: row });
+	}
+
+	/** Choose the part the components become. */
+	private openReplaceMenu(ids: number[], x: number, y: number, row: HTMLElement, anchor?: HTMLElement): void {
+		if (!this.available) return;
+		const current = new Set(ids.flatMap(id => this.occurrence(id)?.part ?? []));
+		const [only] = current.size === 1 ? current : [];
+		this.workspace.menu.open({
+			x, y, label: ids.length === 1 ? 'Replace Part' : `Replace Part of ${ids.length} Components`, focusFirst: true, highlightEl: row, anchorEl: anchor,
+			items: this.workspace.documents.parts.map(part => ({
+				kind: 'action' as const, id: `replace-${part.id}`, label: part.name,
+				icon: part.id === only ? mircadIcons.check : mircadIcons.body, disabled: part.id === only,
+				onSelect: () => void this.replaceParts(ids, part.id),
+			})),
+		});
+	}
+
+	/**
+	 * Make components copies of another part, as one undo step. Joints find their points on the new
+	 * part where they can; the others keep where they were and show as lost until picked again.
+	 */
+	private async replaceParts(ids: number[], part: number): Promise<void> {
+		if (!this.available) return;
+		let count = 0;
+		this.edit(assembly => { count = replacePart(assembly, ids, part); });
+		if (!count) return;
+		const name = this.workspace.documents.parts.find(entry => entry.id === part)?.name ?? 'the part';
+		const replaced = new Set(ids);
+		this.lastStatus = '';
+		this.refresh();
+		const source = this.partSource(part);
+		if (source) await this.workspace.builds.build(source.project, source.marker, source.key);
+		// Let the build's own refresh settle the joints first.
+		await new Promise(resolve => setTimeout(resolve));
+		if (!this.active) return;
+		const lost = (this.assembly?.joints ?? []).filter(joint => this.solution?.joints.get(joint.id) === 'lost'
+			&& (replaced.has(joint.child.occurrence) || replaced.has(joint.parent.occurrence))).length;
+		const what = count === 1 ? 'the component' : `${count} components`;
+		this.workspace.show(lost
+			? `Replaced the part of ${what} with ${name}. ${lost === 1 ? '1 joint lost its point' : `${lost} joints lost their points`} on the new part: pick ${lost === 1 ? 'it' : 'them'} again.`
+			: `Replaced the part of ${what} with ${name}.`, Boolean(lost));
 	}
 
 	private openPartMenu(part: number, x: number, y: number, row: HTMLElement): void {

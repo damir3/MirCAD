@@ -358,6 +358,23 @@ export function addOccurrence(assembly: Assembly, part: number, pose: Pose = ide
 	return occurrence;
 }
 
+/**
+ * Make components copies of another part. They keep their pose, grounding, name, groups and joints;
+ * a component with its default name takes the next number of its new part. Returns how many changed.
+ */
+export function replacePart(assembly: Assembly, ids: Iterable<number>, part: number): number {
+	const replaced = new Set(ids);
+	let index = assembly.occurrences.reduce((max, entry) => entry.part === part ? Math.max(max, entry.index) : max, 0);
+	let count = 0;
+	for (const occurrence of assembly.occurrences) {
+		if (!replaced.has(occurrence.id) || occurrence.part === part) continue;
+		occurrence.part = part;
+		occurrence.index = ++index;
+		count++;
+	}
+	return count;
+}
+
 export function poseMatrix(pose: Pose, target = new Matrix4()): Matrix4 {
 	return target.compose(new Vector3(...pose.position), new Quaternion(...pose.rotation), new Vector3(1, 1, 1));
 }
