@@ -74,9 +74,23 @@ export function createFeatureValueControls(
 		group.append(display, editor);
 
 		let original: string | undefined;
-		function render({ value, error }: Evaluation): void {
+		function render(result: Evaluation): void {
 			const expression = controlExpression(field);
 			display.disabled = field.disabled;
+			// A field left empty on purpose, such as one with several values, shows its placeholder.
+			const empty = !field.value.trim() && Boolean(field.placeholder);
+			if (empty) {
+				badge.hidden = true;
+				summary.textContent = field.placeholder;
+				display.title = 'Click to edit';
+				display.classList.remove('mircad-value-error');
+				field.removeAttribute('aria-invalid');
+				wrapper.classList.remove('error');
+				preview.classList.remove('error');
+				preview.hidden = true;
+				return;
+			}
+			const { value, error } = result;
 			badge.hidden = !expression;
 			summary.textContent = value === undefined ? 'Invalid' : formatWithUnit(formatNumber(value), unit);
 			display.title = [expression ? `fx: ${expression}` : '', error ?? '', 'Click to edit'].filter(Boolean).join('\n');

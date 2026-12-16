@@ -267,6 +267,121 @@ export function explodedPoses(poses: ReadonlyMap<number, Pose>, explode: Explode
 	return shown;
 }
 
+/**
+ * Each moved component's path in an exploded view: where it is assembled, then where each step that
+ * moved it, done by now, left it. Where it shows now ends the path. `also` adds components moving
+ * outside the steps, as while a step is being made.
+ */
+export function explodeTrails(poses: ReadonlyMap<number, Pose>, explode: Explode, also: Iterable<number> = []): Map<number, Pose[]> {
+	const moved = new Set(also);
+	for (const step of explode.steps) for (const move of step.moves) moved.add(move.occurrence);
+	const trails = new Map<number, Pose[]>();
+	for (const id of moved) {
+		const pose = poses.get(id);
+		if (pose) trails.set(id, [pose]);
+	}
+	const count = explode.steps.length;
+	const done = Math.min(count, Math.floor(explode.factor * count + 1e-9));
+	for (let index = 0; index < done; index++) {
+		const after = explodedPoses(poses, { ...explode, active: true, factor: (index + 1) / count });
+		for (const move of explode.steps[index].moves) {
+			const pose = after.get(move.occurrence);
+			if (pose) trails.get(move.occurrence)?.push(pose);
+		}
+	}
+	return trails;
+}
+
+/** How far a step moves its components along each axis, or undefined where they move apart. */
+export function stepOffset(step: Pick<ExplodeStep, 'moves'>): (number | undefined)[] {
+	return [0, 1, 2].map(axis => {
+		const values = step.moves.map(move => move.translation[axis]);
+		return values.every(value => Math.abs(value - values[0]) < 1e-9) ? values[0] : undefined;
+	});
+}
+
+/** Move every component of a step by the same amount along an axis. */
+export function setStepOffset(step: ExplodeStep, axis: 0 | 1 | 2, value: number): void {
+	for (const move of step.moves) move.translation[axis] = value;
+}
+
+/**
+ * Turn a step's components by these angles, about its pivot or, when it had no turn yet, about
+ * `pivot`. No turn at all leaves the step without one.
+ */
+export function setStepAngles(step: ExplodeStep, angles: Vec3, pivot: Vec3): void {
+	if (angles.every(value => value === 0)) delete step.rotation;
+	else step.rotation = { pivot: step.rotation?.pivot ?? pivot, angles: [...angles] };
+}
+
+/**
+ * The frame the exploded view stands at: how many steps are done, when the view is at the end of a
+ * step (0 when it shows the assembly as built). Undefined between the ends of steps.
+ */
+export function explodeKeyframe(explode: Pick<Explode, 'steps'>, factor: number): number | undefined {
+	const count = explode.steps.length;
+	if (!count) return 0;
+	const done = factor * count;
+	const frame = Math.round(done);
+	return Math.abs(done - frame) < 1e-6 ? frame : undefined;
+}
+
+/** Where the exploded view shows the end of the step at `position` in the play order. */
+export function stepEndFactor(explode: Pick<Explode, 'steps'>, position: number): number {
+	return explode.steps.length ? (position + 1) / explode.steps.length : 0;
+}
+
+/**
+ * A drag in the exploded view standing at `frame` (steps done): the components take their new place
+ * there and in every later frame, since later steps move them on from where this one leaves them.
+ * The drag goes into the step that ends at `frame` when it can: a move adds to it, taking in new
+ * components unless the step turns; a turn joins the step's own when it turns exactly these
+ * components. Otherwise, or with `insert`, a new step after `frame` takes the drag. Returns the step.
+ */
+export function dragExplodeStep(
+	assembly: Assembly, frame: number, ids: readonly number[], pivot: Vec3, translation: Vec3, angles: Vec3, insert = false,
+): ExplodeStep {
+	const explode = assembly.explode ??= { steps: [], active: true, factor: 1 };
+	const step = insert || frame < 1 ? undefined : explode.steps[frame - 1];
+	const turning = angles.some(value => value !== 0);
+	if (step) {
+		const inStep = new Set(step.moves.map(move => move.occurrence));
+		const all = ids.every(id => inStep.has(id));
+		if (!turning && (all || !step.rotation)) {
+			for (const id of ids) {
+				const move = step.moves.find(entry => entry.occurrence === id);
+				if (move) move.translation = move.translation.map((value, axis) => value + translation[axis]) as Vec3;
+				else step.moves.push({ occurrence: id, translation: [...translation] });
+			}
+			return step;
+		}
+		if (turning && all && ids.length === inStep.size) {
+			// Turn about the step's own pivot by both turns; each move makes up for the pivots differing.
+			const before = new Vector3(...step.rotation?.pivot ?? pivot);
+			const after = new Vector3(...pivot);
+			const added = new Quaternion(...anglesRotation(angles));
+			const turn = added.clone().multiply(new Quaternion(...anglesRotation(step.rotation?.angles ?? [0, 0, 0])));
+			for (const move of step.moves) {
+				move.translation = before.clone().add(new Vector3(...move.translation)).sub(after).applyQuaternion(added)
+					.add(after).add(new Vector3(...translation)).sub(before).toArray().map(value => clean([value], 1e-9)[0]) as Vec3;
+			}
+			step.rotation = { pivot: before.toArray() as Vec3, angles: poseAngles({ position: [0, 0, 0], rotation: turn.toArray() as Quat }) };
+			return step;
+		}
+	}
+	// A step put between others takes the number after the one before it; those after move up one.
+	const position = Math.min(Math.max(0, frame), explode.steps.length);
+	const index = position < explode.steps.length ? (explode.steps[position - 1]?.index ?? 0) + 1 : nextExplodeIndex(assembly);
+	for (const later of explode.steps) if (later.index >= index) later.index++;
+	const added: ExplodeStep = {
+		id: assembly.nextId++, index,
+		moves: ids.map(occurrence => ({ occurrence, translation: [...translation] })),
+		...turning ? { rotation: { pivot: [...pivot], angles: [...angles] } } : {},
+	};
+	explode.steps.splice(position, 0, added);
+	return added;
+}
+
 export function explodeStepName(step: Pick<ExplodeStep, 'index'>): string {
 	return `Step ${step.index}`;
 }
@@ -335,12 +450,18 @@ export function removeOccurrences(assembly: Assembly, ids: Iterable<number>): vo
 		const base = poseMatrix(kept[0].pose).invert();
 		return [{ ...group, members: kept.map(member => ({ ...member, pose: matrixPose(base.clone().multiply(poseMatrix(member.pose))) })) }];
 	});
-	if (assembly.explode) {
-		assembly.explode.steps = assembly.explode.steps.flatMap(step => {
-			const moves = step.moves.filter(move => !removed.has(move.occurrence));
-			return moves.length ? [{ ...step, moves }] : [];
-		});
-	}
+	dropExplodeMoves(assembly, removed);
+}
+
+/** Take components out of the explode steps, or out of one; a step left with no moves goes. */
+export function dropExplodeMoves(assembly: Assembly, ids: Iterable<number>, stepId?: number): void {
+	if (!assembly.explode) return;
+	const dropped = new Set(ids);
+	assembly.explode.steps = assembly.explode.steps.flatMap(step => {
+		if (stepId !== undefined && step.id !== stepId) return [step];
+		const moves = step.moves.filter(move => !dropped.has(move.occurrence));
+		return moves.length ? [{ ...step, moves }] : [];
+	});
 }
 
 export function occurrenceName(occurrence: Occurrence, parts: readonly Pick<PartRecord, 'id' | 'name'>[]): string {

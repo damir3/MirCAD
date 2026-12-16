@@ -2731,6 +2731,16 @@
   overflow: auto;
 }
 
+.assembly-step-components {
+  margin: 0 0 8px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.assembly-step-components .tree-meta {
+  font-variant-numeric: tabular-nums;
+}
+
 .assembly-interference-results .tree-meta {
   font-variant-numeric: tabular-nums;
 }
@@ -2748,9 +2758,19 @@
   flex: 0 1 260px;
 }
 
-.assembly-explode-bar-icon {
+.assembly-explode-bar-icon > svg {
   width: 18px;
   height: 18px;
+}
+
+.assembly-explode-add {
+  flex: none;
+}
+
+.assembly-explode-add[aria-pressed="true"] {
+  background-color: var(--cad-blue-soft);
+  color: var(--cad-blue);
+  border-color: var(--cad-blue-border);
 }
 
 .assembly-explode-hint {

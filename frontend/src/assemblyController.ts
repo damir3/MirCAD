@@ -1,10 +1,10 @@
 import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, explodedPoses, explodeStepName, identityPose,
+	addOccurrence, addRigidGroup, anglesRotation, dropExplodeMoves, canLink, clampDof, dofLabel, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
 	isRotation, jointDofs, jointName, jointSuppressed, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
 	removeJoints, removeOccurrences, replacePart, rigidGroupName, transformFrame,
-	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
+	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type ExplodeStep, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
@@ -143,11 +143,22 @@ const statusText: Partial<Record<JointStatus, string>> = {
 	conflict: 'This joint does not fit with the other joints and grounded components. Unground a component or change a joint.',
 };
 const tweenTime = 280;
+/** How long Play takes over each explode step, in ms. */
+const explodeStepTime = 700;
+
+/** Why joints, motion and interference wait while the assembly is exploded. */
+const explodedReason = 'The assembly is exploded: collapse it (E) to work with joints, motion and interference.';
 
 /** What to tell about a joint's state; a joint suppressed with one of its components says so. */
 function jointWarning(joint: Pick<Joint, 'suppressed'>, state: JointStatus | undefined): string | undefined {
 	return state === 'suppressed' ? joint.suppressed ? undefined : 'A component of this joint is suppressed, so the joint is too. Unsuppress the component to use it.'
 		: state && statusText[state];
+}
+
+/** Add why a toolbar button waits in the exploded view to its own title, or take it away. */
+function blockTitle(button: HTMLButtonElement, blocked: boolean): void {
+	button.dataset.title ??= button.title;
+	button.title = blocked ? `${button.dataset.title}\n${explodedReason}` : button.dataset.title;
 }
 
 function boundsOf(build: PartBuild): Box3 {
@@ -188,6 +199,8 @@ export class AssemblyController {
 	/** The explode slider while it moves, or plays after Auto Explode; the saved factor otherwise. */
 	private liveFactor: number | undefined;
 	private factorFrame = 0;
+	/** The explode slider plays on its own, from Play. */
+	private explodePlaying = false;
 	/** A gizmo drag in the exploded view: a step being made. */
 	private explodeDraft: { ids: number[]; pivot: Vec3; translation: Vec3; rotation: Vec3 } | undefined;
 	private selectedStep: number | undefined;
@@ -292,6 +305,21 @@ export class AssemblyController {
 	private readonly explodeFactor = input('assembly-explode-factor');
 	private readonly explodeValue = element('assembly-explode-value');
 	private readonly explodeHint = element('assembly-explode-hint');
+	private readonly explodeAddButton = button('assembly-explode-add');
+	private readonly explodePrevButton = button('assembly-explode-prev');
+	private readonly explodeNextButton = button('assembly-explode-next');
+	private readonly explodePlayButton = button('assembly-explode-play');
+	private readonly explodeFrames = element('assembly-explode-frames');
+	/** The next drag in the exploded view adds a step after the frame shown rather than changing it. */
+	private explodeNewStep = false;
+	private readonly stepForm = element<HTMLFormElement>('assembly-step-settings');
+	private readonly stepTitle = element('assembly-step-title');
+	private readonly stepHint = element('assembly-step-hint');
+	private readonly stepOffsetFields = [input('assembly-step-x'), input('assembly-step-y'), input('assembly-step-z')] as const;
+	private readonly stepAngleFields = [input('assembly-step-rx'), input('assembly-step-ry'), input('assembly-step-rz')] as const;
+	private readonly stepComponents = element('assembly-step-components');
+	private readonly stepShowButton = button('assembly-step-show');
+	private readonly stepDeleteButton = button('assembly-step-delete');
 
 	constructor(private readonly workspace: AssemblyWorkspace) {
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
@@ -379,19 +407,31 @@ export class AssemblyController {
 		this.explodeButton.onclick = () => this.setExploded(!this.exploded);
 		this.autoExplodeButton.onclick = () => this.autoExplode();
 		this.explodeFactor.addEventListener('input', () => {
-			cancelAnimationFrame(this.factorFrame);
+			this.cancelFactor();
 			this.liveFactor = Number(this.explodeFactor.value);
 			this.updateView();
 			this.updateExplodeBar();
 		});
 		this.explodeFactor.addEventListener('change', () => {
-			const factor = Number(this.explodeFactor.value);
+			const factor = this.snapFactor(Number(this.explodeFactor.value));
 			this.liveFactor = undefined;
+			this.explodeNewStep = false;
 			this.workspace.documents.refreshAssembly(assembly => {
 				if (assembly.explode) assembly.explode.factor = factor;
 			});
 			this.refresh();
 		});
+		this.explodeAddButton.onclick = () => this.toggleNewStep();
+		this.explodePrevButton.onclick = () => this.stepFrame(-1);
+		this.explodePlayButton.onclick = () => this.explodePlaying ? this.pauseExplode() : this.playExplode();
+		this.explodeNextButton.onclick = () => this.stepFrame(1);
+		this.stepForm.addEventListener('submit', event => event.preventDefault());
+		this.stepOffsetFields.forEach((field, axis) => field.addEventListener('change', () => this.applyStepOffset(axis as 0 | 1 | 2)));
+		for (const field of this.stepAngleFields) field.addEventListener('change', () => this.applyStepAngles());
+		this.stepShowButton.onclick = () => this.showToStep();
+		this.stepDeleteButton.onclick = () => {
+			if (this.selectedStep !== undefined) this.deleteSteps([this.selectedStep]);
+		};
 		this.explodeList.addEventListener('contextmenu', event => {
 			const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-step]') : null;
 			if (!row) return;
@@ -444,7 +484,7 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
-		cancelAnimationFrame(this.factorFrame);
+		this.cancelFactor();
 		this.liveFactor = undefined;
 		this.explodeDraft = undefined;
 		this.motion = undefined;
@@ -692,21 +732,12 @@ export class AssemblyController {
 				});
 			}
 		}
-		let trails: Map<number, Pose> | undefined;
+		let trails: Map<number, Pose[]> | undefined;
 		const explode = this.shownExplode();
 		if (poses && explode) {
-			const assembled = poses;
-			poses = explodedPoses(assembled, explode);
-			const draft = this.explodeDraft;
-			if (draft) {
-				const moved = new Map(poses);
-				for (const id of draft.ids) {
-					const pose = moved.get(id);
-					if (pose) moved.set(id, movePose(pose, draft.pivot, draft.translation, draft.rotation));
-				}
-				poses = moved;
-			}
-			trails = new Map([...assembled].filter(([id]) => explode.steps.some(step => step.moves.some(move => move.occurrence === id)) || draft?.ids.includes(id)));
+			const shown = this.draftExplode(explode);
+			trails = explodeTrails(poses, shown);
+			poses = explodedPoses(poses, shown);
 		}
 		view.update({ parts: this.viewParts(), occurrences: this.included, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
 		view.setMarkers(this.markers());
@@ -801,15 +832,20 @@ export class AssemblyController {
 		const view = this.workspace.view();
 		if (!view || this.drag || this.explodeDraft) return;
 		const movable = this.moving && this.available && !this.tool ? this.exploded ? this.explodable() : this.movable() : [];
-		const bounds = view.bounds(movable.length ? this.selected : []);
+		const bounds = view.bounds(!movable.length ? [] : this.exploded ? movable.map(entry => entry.id) : this.selected);
 		if (!movable.length || bounds.isEmpty()) {
 			view.setGizmo(undefined);
 			return;
 		}
-		view.setGizmo({
-			origin: bounds.getCenter(new Vector3()).toArray(),
-			translation: [0, 0, 0],
-			rotation: [0, 0, 0],
+		this.setGizmo(bounds.getCenter(new Vector3()).toArray() as Vec3, [0, 0, 0], [0, 0, 0]);
+	}
+
+	/** The gizmo at the pivot carried along by a drag, so it stays on what it moves. */
+	private setGizmo(pivot: Vec3, translation: Vec3, rotation: Vec3): void {
+		this.workspace.view()?.setGizmo({
+			origin: pivot.map((value, axis) => value + translation[axis]) as Vec3,
+			translation: [...translation],
+			rotation: [...rotation],
 			translateAxes: ['x', 'y', 'z'],
 			translatePlanes: ['xy', 'yz', 'xz'],
 			rotateAxes: ['x', 'y', 'z'],
@@ -833,6 +869,7 @@ export class AssemblyController {
 		const { start, pivot, poses } = this.drag;
 		for (const [id, pose] of start) poses.set(id, movePose(pose, pivot, translation, rotation));
 		if (!commit) {
+			this.setGizmo(pivot, translation, rotation);
 			this.updateView();
 			this.showPose(translation, rotation);
 			return;
@@ -937,7 +974,7 @@ export class AssemblyController {
 	private startAnimation(): void {
 		const [joint, dof] = this.animateJoint.value.split(':');
 		const saved = this.working()?.joints.find(entry => entry.id === Number(joint));
-		if (!this.available || !saved || !dofs.includes(dof as Dof) || this.pending()) return;
+		if (!this.available || !saved || !dofs.includes(dof as Dof) || this.pending() || this.blockedByExplode()) return;
 		this.closeTool(false);
 		this.closeLinkTool(false);
 		this.setMoving(false);
@@ -993,7 +1030,8 @@ export class AssemblyController {
 
 	private updateMotionBar(): void {
 		const options = this.animatable();
-		this.motionBar.hidden = !options.length;
+		// One bar at a time: an exploded view shows its own, and nothing animates while exploded.
+		this.motionBar.hidden = !options.length || (this.exploded && !this.animation);
 		const current = this.animation ? dofRefKey(this.animation) : this.animateJoint.value;
 		const keys = options.map(option => dofRefKey(option.ref));
 		if (this.animateJoint.options.length !== options.length || Array.from(this.animateJoint.options).some((option, index) => option.value !== keys[index] || option.textContent !== options[index].label)) {
@@ -1001,9 +1039,9 @@ export class AssemblyController {
 		}
 		this.animateJoint.value = keys.includes(current) ? current : keys[0] ?? '';
 		const playing = Boolean(this.animation);
-		this.animatePlay.disabled = !options.length || (!playing && !this.workspace.documents.canEdit);
+		this.animatePlay.disabled = !options.length || (!playing && (!this.workspace.documents.canEdit || this.exploded));
 		this.animatePlay.setAttribute('aria-pressed', String(playing));
-		this.animatePlay.title = playing ? 'Stop' : 'Animate';
+		this.animatePlay.title = playing ? 'Stop' : this.exploded ? `Animate\n${explodedReason}` : 'Animate';
 		this.animatePlay.setAttribute('aria-label', playing ? 'Stop' : 'Animate');
 		this.animatePlay.innerHTML = playing ? mircadIcons.pause : mircadIcons.resume;
 	}
@@ -1024,7 +1062,15 @@ export class AssemblyController {
 		if (next) this.closeTool(false);
 		this.moving = next;
 		this.moveButton.setAttribute('aria-pressed', String(next));
-		if (next && this.selected.size && !this.movable().length) this.workspace.show(this.heldMessage());
+		if (next && this.exploded) {
+			// In the exploded view any component moves, but only at the end of a step.
+			const frame = this.explodeFrame();
+			if (!this.explodable().length) {
+				this.workspace.show(frame === undefined ? 'Slide to the end of a step to change it.'
+					: frame === 0 && this.assembly?.explode?.steps.length && !this.explodeNewStep ? 'Slide to a step to change it, or add a step.'
+					: 'Select components to move.');
+			}
+		} else if (next && this.selected.size && !this.movable().length) this.workspace.show(this.heldMessage());
 		else if (next && !this.selected.size) this.workspace.show('Select components to move.');
 		this.updateGizmo();
 	}
@@ -1062,16 +1108,19 @@ export class AssemblyController {
 		this.groundButton.setAttribute('aria-pressed', String(allGrounded));
 		this.groundButton.title = allGrounded ? 'Unground (G)' : 'Ground (G)';
 		this.groundButton.setAttribute('aria-label', allGrounded ? 'Unground' : 'Ground');
-		const joinable = editable && this.included.length > 1;
+		const exploded = this.exploded;
+		const joinable = editable && this.included.length > 1 && !exploded;
 		this.jointButton.disabled = !joinable;
 		this.asBuiltButton.disabled = !joinable;
+		for (const button of [this.jointButton, this.asBuiltButton, this.rigidGroupButton, this.linkButton, this.interferenceButton]) blockTitle(button, exploded);
+		this.moveButton.title = exploded ? 'Move: change the explode step shown (M)' : 'Move (M)';
 		this.jointButton.setAttribute('aria-pressed', String(this.tool?.kind === 'joint' && this.tool.editing === undefined));
 		this.asBuiltButton.setAttribute('aria-pressed', String(this.tool?.kind === 'asBuilt' && this.tool.editing === undefined));
-		this.rigidGroupButton.disabled = !editable || this.selected.size < 2;
-		this.linkButton.disabled = !editable || this.linkOptions().length < 2;
+		this.rigidGroupButton.disabled = !editable || this.selected.size < 2 || exploded;
+		this.linkButton.disabled = !editable || this.linkOptions().length < 2 || exploded;
 		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
 		if (this.linkTool && !editable) this.closeLinkTool(false);
-		this.interferenceButton.disabled = this.included.length < 2;
+		this.interferenceButton.disabled = this.included.length < 2 || exploded;
 		this.bomButton.disabled = !this.included.length;
 		this.workspace.exportChanged();
 		this.bomButton.setAttribute('aria-pressed', String(this.bomOpen));
@@ -1214,9 +1263,15 @@ export class AssemblyController {
 		this.linkForm.hidden = !this.linkTool;
 		this.interferencePanel.hidden = Boolean(tool || this.linkTool) || !this.interference;
 		this.bomPanel.hidden = Boolean(tool || this.linkTool || this.interference) || !this.bomOpen;
-		if (tool || this.linkTool || this.interference || this.bomOpen) {
+		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
+		this.stepForm.hidden = Boolean(tool || this.linkTool || this.interference || this.bomOpen) || !step;
+		if (tool || this.linkTool || this.interference || this.bomOpen || step) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
+			if (step && !this.stepForm.hidden) {
+				this.updateStepForm(step);
+				return;
+			}
 			if (tool) this.updateJointForm(tool);
 			else if (this.linkTool) this.updateLinkForm(this.linkTool);
 			else if (this.interference) this.updateInterference();
@@ -1227,9 +1282,7 @@ export class AssemblyController {
 		const occurrence = this.single();
 		this.settings.hidden = !occurrence;
 		this.settingsHint.hidden = Boolean(occurrence);
-		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
-		this.settingsHint.textContent = step ? `${explodeStepName(step)} moves ${step.moves.length === 1 ? '1 component' : `${step.moves.length} components`}.`
-			: group ? `${rigidGroupName(group)}: ${group.members.length} components move as one.`
+		this.settingsHint.textContent = group ? `${rigidGroupName(group)}: ${group.members.length} components move as one.`
 			: this.selected.size > 1 ? `${this.selected.size} components selected.` : 'Select a component to see where it sits.';
 		if (!occurrence) return;
 		const parts = this.workspace.documents.parts;
@@ -1521,7 +1574,10 @@ export class AssemblyController {
 		}
 		items.push(
 			{ kind: 'action', id: 'duplicate', label: several ? `Duplicate ${ids.length} Components` : 'Duplicate', icon: mircadIcons.duplicate, disabled: !editable, onSelect: () => this.duplicate(ids) },
-			...(several ? [{ kind: 'action' as const, id: 'rigid-group', label: 'Rigid Group', icon: mircadIcons.rigidGroup, disabled: !editable, onSelect: () => this.createRigidGroup(ids) }] : []),
+			...(several ? [{
+				kind: 'action' as const, id: 'rigid-group', label: 'Rigid Group', icon: mircadIcons.rigidGroup, disabled: !editable || this.exploded,
+				title: this.exploded ? explodedReason : undefined, onSelect: () => this.createRigidGroup(ids),
+			}] : []),
 			{ kind: 'separator' },
 			{ kind: 'action', id: 'delete', label: several ? `Delete ${ids.length} Components` : 'Delete', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger', disabled: !editable, onSelect: () => this.remove(ids) },
 		);
@@ -1656,13 +1712,12 @@ export class AssemblyController {
 	}
 
 	private startJoint(kind: JointTool['kind']): void {
-		if (!this.available || this.occurrences.length < 2) return;
+		if (!this.available || this.occurrences.length < 2 || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
-		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1711,13 +1766,12 @@ export class AssemblyController {
 
 	private editJoint(id: number): void {
 		const joint = this.assembly?.joints.find(entry => entry.id === id);
-		if (!joint || !this.available) return;
+		if (!joint || !this.available || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
-		this.setExploded(false, false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1969,7 +2023,7 @@ export class AssemblyController {
 	}
 
 	private createRigidGroup(ids: number[]): void {
-		if (!this.available || ids.length < 2) return;
+		if (!this.available || ids.length < 2 || this.blockedByExplode()) return;
 		let group: number | undefined;
 		this.edit(assembly => { group = addRigidGroup(assembly, ids)?.id; });
 		if (group === undefined) return;
@@ -2185,12 +2239,32 @@ export class AssemblyController {
 		return factor > 0 || this.explodeDraft ? { ...explode, factor } : undefined;
 	}
 
-	/** Show or collapse the exploded view. It is view state: no undo step. */
+	/**
+	 * Whether the assembly is exploded, so a tool that works on assembled positions cannot start; it
+	 * says so. The exploded view is a mode of its own: those tools wait rather than collapse it.
+	 */
+	private blockedByExplode(): boolean {
+		if (!this.exploded) return false;
+		this.workspace.show(explodedReason);
+		return true;
+	}
+
+	/**
+	 * Show or collapse the exploded view. It is view state: no undo step. Exploding closes the tools
+	 * that work on assembled positions: joints, motion links, animation and interference.
+	 */
 	private setExploded(active: boolean, refresh = true): void {
 		if (active === this.exploded || (active && !this.occurrences.length)) return;
-		cancelAnimationFrame(this.factorFrame);
+		if (active) {
+			this.stopAnimation(false, false);
+			this.closeLinkTool(false);
+			this.closeTool(false);
+			this.closeInterference(false);
+		}
+		this.cancelFactor();
 		this.liveFactor = undefined;
 		this.explodeDraft = undefined;
+		this.explodeNewStep = false;
 		this.workspace.documents.refreshAssembly(assembly => {
 			assembly.explode ??= { steps: [], active: false, factor: 1 };
 			assembly.explode.active = active;
@@ -2200,13 +2274,57 @@ export class AssemblyController {
 		else this.scheduleRefresh();
 	}
 
-	/** Components a gizmo drag moves in the exploded view: the selected ones, grounded or held by joints too, once every step shows. */
-	private explodable(): Occurrence[] {
-		if ((this.liveFactor ?? this.assembly?.explode?.factor ?? 1) < 1) return [];
-		return [...this.selected].flatMap(id => this.occurrence(id) ?? []).filter(entry => !entry.suppressed);
+	/** The frame the exploded view stands at, as steps done; undefined between the ends of steps. */
+	private explodeFrame(): number | undefined {
+		const explode = this.assembly?.explode;
+		return explode ? explodeKeyframe(explode, this.liveFactor ?? explode.factor) : undefined;
 	}
 
-	/** A gizmo drag in the exploded view previews a step and adds it when it ends. */
+	/**
+	 * Components a gizmo drag moves in the exploded view, grounded or held by joints too: the selected
+	 * ones, or the selected step's when the view is at its end. Only at a frame, the end of a step,
+	 * since the drag changes that step; at the start only to add a step.
+	 */
+	private explodable(): Occurrence[] {
+		if (this.explodePlaying) return [];
+		const frame = this.explodeFrame();
+		const steps = this.assembly?.explode?.steps ?? [];
+		if (frame === undefined || (frame === 0 && steps.length && !this.explodeNewStep)) return [];
+		const step = steps.find(entry => entry.id === this.selectedStep);
+		const ids = step && steps.indexOf(step) === frame - 1 ? step.moves.map(move => move.occurrence) : [...this.selected];
+		return ids.flatMap(id => this.occurrence(id) ?? []).filter(entry => !entry.suppressed);
+	}
+
+	/**
+	 * Make the next drag add a step after the frame shown, or stop. Between frames the view goes on to
+	 * the end of the step playing, where the new one starts from.
+	 */
+	private toggleNewStep(): void {
+		this.pauseExplode();
+		const explode = this.assembly?.explode;
+		if (!explode || !this.available) return;
+		this.explodeNewStep = !this.explodeNewStep;
+		const factor = this.liveFactor ?? explode.factor;
+		if (this.explodeNewStep && explodeKeyframe(explode, factor) === undefined) {
+			const end = Math.ceil(factor * explode.steps.length) / explode.steps.length;
+			this.cancelFactor();
+			this.liveFactor = undefined;
+			this.workspace.documents.refreshAssembly(assembly => {
+				if (assembly.explode) assembly.explode.factor = end;
+			});
+		}
+		this.refresh();
+	}
+
+	/** A factor near the end of a step lands on it, so the frame there can be changed. */
+	private snapFactor(factor: number): number {
+		const count = this.assembly?.explode?.steps.length ?? 0;
+		if (!count) return factor;
+		const frame = Math.round(factor * count);
+		return Math.abs(factor * count - frame) < 0.15 ? frame / count : factor;
+	}
+
+	/** A gizmo drag in the exploded view previews the move and, when it ends, puts it into the step of the frame shown. */
 	private explodeTransform(translation: Vec3, rotation: Vec3, commit: boolean): void {
 		const view = this.workspace.view();
 		if (!view) return;
@@ -2219,27 +2337,30 @@ export class AssemblyController {
 		draft.translation = translation;
 		draft.rotation = rotation;
 		if (!commit) {
+			this.setGizmo(draft.pivot, translation, rotation);
 			this.updateView();
 			this.showPose(translation, rotation);
 			return;
 		}
 		this.explodeDraft = undefined;
+		const frame = this.explodeFrame() ?? 0;
 		if (translation.some(value => value !== 0) || rotation.some(value => value !== 0)) {
+			const insert = this.explodeNewStep;
+			this.explodeNewStep = false;
 			this.edit(assembly => {
-				const explode = assembly.explode ??= { steps: [], active: true, factor: 1 };
-				explode.steps.push({
-					id: assembly.nextId++, index: nextExplodeIndex(assembly),
-					moves: draft.ids.map(occurrence => ({ occurrence, translation: [...translation] as Vec3 })),
-					...rotation.some(value => value !== 0) ? { rotation: { pivot: draft.pivot, angles: [...rotation] as Vec3 } } : {},
-				});
+				const step = dragExplodeStep(assembly, frame, draft.ids, draft.pivot, translation, rotation, insert);
+				const explode = assembly.explode!;
 				explode.active = true;
-				explode.factor = 1;
+				explode.factor = stepEndFactor(explode, explode.steps.indexOf(step));
 			});
 		}
 		this.refresh();
 	}
 
-	/** Explode the selected components, when there are several, or else all shown ones that are not grounded, away from the assembly's centre. */
+	/**
+	 * Explode the selected components, when there are several, or else all shown ones that are not
+	 * grounded, away from the assembly's centre. Their earlier explode moves are replaced, not added to.
+	 */
 	private autoExplode(): void {
 		const solution = this.solution;
 		if (!this.available || !solution || this.pending()) return;
@@ -2270,7 +2391,9 @@ export class AssemblyController {
 			this.workspace.show('Nothing to explode: unground a component or select several.');
 			return;
 		}
+		// The new steps take the place of what these components did before, so exploding again lays them out the same.
 		this.edit(assembly => {
+			dropExplodeMoves(assembly, ids);
 			const explode = assembly.explode ??= { steps: [], active: true, factor: 1 };
 			for (const moves of levels) explode.steps.push({ id: assembly.nextId++, index: nextExplodeIndex(assembly), moves });
 			explode.active = true;
@@ -2279,9 +2402,93 @@ export class AssemblyController {
 		this.playFactor(0, 1);
 	}
 
+	/** Glide to the end of the step before or after the frame shown; from between frames, to the nearer one that way. */
+	private stepFrame(direction: -1 | 1): void {
+		this.pauseExplode();
+		const explode = this.assembly?.explode;
+		const count = explode?.steps.length ?? 0;
+		if (!explode || !count) return;
+		const from = this.liveFactor ?? explode.factor;
+		const done = from * count;
+		const frame = explodeKeyframe(explode, from);
+		const next = Math.min(count, Math.max(0, frame !== undefined ? frame + direction : direction < 0 ? Math.floor(done) : Math.ceil(done)));
+		const to = next / count;
+		if (Math.abs(to - from) < 1e-9) return;
+		this.explodeNewStep = false;
+		this.workspace.documents.refreshAssembly(assembly => {
+			if (assembly.explode) assembly.explode.factor = to;
+		});
+		this.refresh();
+		this.playFactor(from, to);
+	}
+
+	/**
+	 * The exploded view with a gizmo drag already in the step it goes into, so components and their
+	 * trails show as they will be: a step being changed moves the end of its trail with the drag.
+	 */
+	private draftExplode(explode: Explode): Explode {
+		const draft = this.explodeDraft;
+		if (!draft || !this.assembly) return explode;
+		const preview: Assembly = { ...this.assembly, explode: structuredClone({ ...explode, active: true }) };
+		const step = dragExplodeStep(preview, explodeKeyframe(explode, explode.factor) ?? 0, draft.ids, draft.pivot, draft.translation, draft.rotation, this.explodeNewStep);
+		const steps = preview.explode!;
+		return { ...steps, factor: stepEndFactor(steps, steps.steps.indexOf(step)) };
+	}
+
+	/** Stop the explode slider gliding or playing, leaving the saved factor as it is. */
+	private cancelFactor(): void {
+		cancelAnimationFrame(this.factorFrame);
+		if (!this.explodePlaying) return;
+		this.explodePlaying = false;
+		this.updateExplodeBar();
+	}
+
+	/** Play the exploded view on to the end, a while for each step; from the end, from the start again. */
+	private playExplode(): void {
+		const explode = this.assembly?.explode;
+		const count = explode?.steps.length ?? 0;
+		if (!explode?.active || !count) return;
+		this.cancelFactor();
+		this.explodeNewStep = false;
+		const current = this.liveFactor ?? explode.factor;
+		const from = current > 1 - 1e-6 ? 0 : current;
+		const duration = (1 - from) * count * explodeStepTime;
+		const start = performance.now();
+		this.explodePlaying = true;
+		this.liveFactor = from;
+		this.workspace.view()?.setGizmo(undefined);
+		const tick = () => {
+			if (!this.active || !this.explodePlaying) return;
+			const t = Math.min(1, (performance.now() - start) / duration);
+			this.liveFactor = from + (1 - from) * t;
+			if (t < 1) {
+				this.factorFrame = requestAnimationFrame(tick);
+				this.updateView();
+				this.updateExplodeBar();
+				return;
+			}
+			this.pauseExplode();
+		};
+		tick();
+	}
+
+	/** Stop playing where the view is, and keep it there. */
+	private pauseExplode(): void {
+		if (!this.explodePlaying) return;
+		const factor = this.liveFactor;
+		this.cancelFactor();
+		this.liveFactor = undefined;
+		if (factor !== undefined) {
+			this.workspace.documents.refreshAssembly(assembly => {
+				if (assembly.explode) assembly.explode.factor = factor;
+			});
+		}
+		this.refresh();
+	}
+
 	/** Glide the view between two factors without saving them. */
 	private playFactor(from: number, to: number): void {
-		cancelAnimationFrame(this.factorFrame);
+		this.cancelFactor();
 		const start = performance.now();
 		const tick = () => {
 			const t = Math.min(1, (performance.now() - start) / 800);
@@ -2300,11 +2507,41 @@ export class AssemblyController {
 		this.explodeBar.hidden = !this.active || !explode?.active || Boolean(this.animation);
 		if (this.explodeBar.hidden || !explode) return;
 		const factor = this.liveFactor ?? explode.factor;
+		const steps = explode.steps;
 		if (document.activeElement !== this.explodeFactor) this.explodeFactor.value = String(factor);
 		this.explodeValue.textContent = `${Math.round(factor * 100)}%`;
-		this.explodeFactor.disabled = !explode.steps.length;
-		this.explodeHint.textContent = !explode.steps.length ? 'Select components, press M and drag the arrows to add a step, or use Auto Explode.'
-			: factor < 1 ? 'Slide to 100% to add steps.' : 'Select components, press M and drag the arrows to add a step.';
+		this.explodeFactor.disabled = !steps.length;
+		const done = factor * steps.length;
+		this.explodePrevButton.disabled = done < 1e-6;
+		this.explodeNextButton.disabled = done > steps.length - 1e-6;
+		this.explodePlayButton.disabled = !steps.length;
+		this.explodePlayButton.setAttribute('aria-pressed', String(this.explodePlaying));
+		this.explodePlayButton.title = this.explodePlaying ? 'Pause' : done > steps.length - 1e-6 ? 'Play from the start' : 'Play';
+		this.explodePlayButton.setAttribute('aria-label', this.explodePlaying ? 'Pause' : 'Play');
+		const state = this.explodePlaying ? 'pause' : 'resume';
+		if (this.explodePlayButton.dataset.state !== state) {
+			this.explodePlayButton.innerHTML = mircadIcons[state];
+			this.explodePlayButton.dataset.state = state;
+		}
+		const named = (frame: number) => frame ? explodeStepName(steps[frame - 1]) : 'the assembled view';
+		this.explodePrevButton.title = `Previous step: ${named(Math.max(0, Math.ceil(done - 1e-6) - 1))}`;
+		this.explodeNextButton.title = `Next step: ${steps.length ? named(Math.min(steps.length, Math.floor(done + 1e-6) + 1)) : ''}`;
+		const ticks = steps.map((_, index) => String(stepEndFactor(explode, index)));
+		if (Array.from(this.explodeFrames.children, option => (option as HTMLOptionElement).value).join() !== ['0', ...ticks].join()) {
+			this.explodeFrames.replaceChildren(...['0', ...ticks].map(value => new Option('', value)));
+		}
+		const frame = explodeKeyframe(explode, factor);
+		this.explodeAddButton.hidden = !steps.length;
+		this.explodeAddButton.disabled = !this.available;
+		this.explodeAddButton.setAttribute('aria-pressed', String(this.explodeNewStep));
+		const after = frame ?? Math.ceil(factor * steps.length);
+		this.explodeAddButton.title = after === 0 ? 'Add a step before the others' : `Add a step after ${explodeStepName(steps[after - 1])}`;
+		this.explodeHint.textContent = !steps.length ? 'Select components, press M and drag the arrows to add a step, or use Auto Explode.'
+			: this.explodePlaying ? `Playing ${explodeStepName(steps[Math.min(steps.length - 1, Math.floor(done))])}…`
+			: this.explodeNewStep ? `Move components (M) to add a step ${frame ? `after ${explodeStepName(steps[frame - 1])}` : 'before the others'}.`
+			: frame === undefined ? 'Slide to the end of a step to change it.'
+			: frame === 0 ? 'Slide to a step to change it, or add a step.'
+			: `${explodeStepName(steps[frame - 1])}: move components (M) to change where they are here.`;
 	}
 
 	private updateExplodeTree(): void {
@@ -2334,6 +2571,115 @@ export class AssemblyController {
 		this.refresh();
 	}
 
+	private selectedStepEntry(): ExplodeStep | undefined {
+		return this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
+	}
+
+	/** The selected step's moves, turn and components, to edit as numbers. */
+	private updateStepForm(step: ExplodeStep): void {
+		const editable = this.available;
+		const steps = this.assembly?.explode?.steps ?? [];
+		const position = steps.indexOf(step);
+		this.stepTitle.textContent = explodeStepName(step);
+		const offset = stepOffset(step);
+		const mixed = offset.some(value => value === undefined);
+		this.stepHint.textContent = mixed ? 'Its components move apart. Set an axis to move them all alike.' : 'Its components move alike.';
+		this.stepOffsetFields.forEach((field, axis) => {
+			const value = offset[axis];
+			if (document.activeElement !== field) field.value = value === undefined ? '' : String(Math.round(value * 1e6) / 1e6);
+			field.placeholder = value === undefined ? 'Mixed' : '';
+			field.disabled = !editable;
+		});
+		const angles = step.rotation?.angles ?? [0, 0, 0];
+		this.stepAngleFields.forEach((field, axis) => {
+			if (document.activeElement !== field) field.value = String(Math.round(angles[axis] * 1e6) / 1e6);
+			field.disabled = !editable;
+		});
+		const parts = this.workspace.documents.parts;
+		this.stepComponents.replaceChildren(...step.moves.map(move => {
+			const occurrence = this.occurrence(move.occurrence);
+			const label = occurrence ? occurrenceName(occurrence, parts) : 'Missing component';
+			const distance = Math.hypot(...move.translation);
+			const { row, main } = this.treeRow(label, mircadIcons.body, false, mixed ? `${number.format(distance)} mm` : undefined);
+			row.setAttribute('role', 'listitem');
+			main.title = occurrence ? `Select ${label}` : label;
+			main.disabled = !occurrence;
+			main.onclick = () => this.select(move.occurrence, 'replace');
+			const remove = document.createElement('button');
+			remove.type = 'button';
+			remove.className = 'tree-eye';
+			remove.innerHTML = mircadIcons.remove;
+			remove.title = remove.ariaLabel = `Take ${label} out of ${explodeStepName(step)}`;
+			remove.disabled = !editable;
+			remove.onclick = () => this.edit(assembly => dropExplodeMoves(assembly, [move.occurrence], step.id));
+			row.append(remove);
+			return row;
+		}));
+		const shown = this.liveFactor ?? this.assembly?.explode?.factor ?? 0;
+		const end = (position + 1) / steps.length;
+		this.stepShowButton.disabled = Math.abs(shown - end) < 1e-9;
+		this.stepShowButton.title = `Show the exploded view up to the end of ${explodeStepName(step)}`;
+		this.stepDeleteButton.disabled = !editable;
+		this.workspace.refreshFields();
+	}
+
+	private applyStepOffset(axis: 0 | 1 | 2): void {
+		const step = this.selectedStepEntry();
+		if (!step || !this.available) return;
+		const value = this.workspace.number(this.stepOffsetFields[axis]);
+		if (!Number.isFinite(value)) {
+			this.updateInspector();
+			return;
+		}
+		this.edit(assembly => {
+			const target = assembly.explode?.steps.find(entry => entry.id === step.id);
+			if (target) setStepOffset(target, axis, value);
+		});
+	}
+
+	private applyStepAngles(): void {
+		const step = this.selectedStepEntry();
+		if (!step || !this.available) return;
+		const angles = this.stepAngleFields.map(field => this.workspace.number(field)) as Vec3;
+		if (angles.some(value => !Number.isFinite(value))) {
+			this.updateInspector();
+			return;
+		}
+		const pivot = step.rotation?.pivot ?? this.stepPivot(step);
+		if (!pivot) return;
+		this.edit(assembly => {
+			const target = assembly.explode?.steps.find(entry => entry.id === step.id);
+			if (target) setStepAngles(target, angles, pivot);
+		});
+	}
+
+	/** Where a step that has no turn yet turns its components: their centre as the step starts. */
+	private stepPivot(step: ExplodeStep): Vec3 | undefined {
+		const explode = this.assembly?.explode;
+		const view = this.workspace.view();
+		if (!explode || !view || !this.solution) return;
+		const index = explode.steps.indexOf(step);
+		const before = explodedPoses(this.solution.poses, { ...explode, active: true, factor: index / explode.steps.length });
+		const bounds = view.boundsAt(before, step.moves.map(move => move.occurrence));
+		return bounds.isEmpty() ? undefined : bounds.getCenter(new Vector3()).toArray() as Vec3;
+	}
+
+	/** Slide the exploded view to the end of the selected step. */
+	private showToStep(): void {
+		const steps = this.assembly?.explode?.steps ?? [];
+		const position = steps.findIndex(entry => entry.id === this.selectedStep);
+		if (position < 0) return;
+		const factor = (position + 1) / steps.length;
+		this.liveFactor = undefined;
+		this.workspace.documents.refreshAssembly(assembly => {
+			if (assembly.explode) {
+				assembly.explode.active = true;
+				assembly.explode.factor = factor;
+			}
+		});
+		this.refresh();
+	}
+
 	private deleteSteps(ids: readonly number[]): void {
 		if (!this.available || !ids.length) return;
 		this.edit(assembly => {
@@ -2356,13 +2702,12 @@ export class AssemblyController {
 	// Interference.
 
 	private openInterference(): void {
-		if (!this.active || this.included.length < 2) return;
+		if (!this.active || this.included.length < 2 || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.closeTool(false);
 		this.closeLinkTool(false);
 		this.stopAnimation(false, false);
 		this.setMoving(false);
-		this.setExploded(false, false);
 		this.closeBom(false);
 		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
 		this.interference = {};
@@ -2561,7 +2906,7 @@ export class AssemblyController {
 
 	private startLink(): void {
 		const options = this.linkOptions();
-		if (!this.available || options.length < 2) return;
+		if (!this.available || options.length < 2 || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.closeTool(false);
 		this.stopAnimation(false, false);
@@ -2581,7 +2926,7 @@ export class AssemblyController {
 
 	private editLink(id: number): void {
 		const link = this.assembly?.motionLinks.find(entry => entry.id === id);
-		if (!link || !this.available) return;
+		if (!link || !this.available || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.closeTool(false);
 		this.stopAnimation(false, false);
@@ -2703,7 +3048,7 @@ export class AssemblyController {
 		this.workspace.menu.open({
 			x, y, label: 'Motion Link', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'edit-link', label: 'Edit Motion Link', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.editLink(id) },
+				{ kind: 'action', id: 'edit-link', label: 'Edit Motion Link', icon: mircadIcons.edit, disabled: !editable || this.exploded, title: this.exploded ? explodedReason : undefined, onSelect: () => this.editLink(id) },
 				{ kind: 'separator' },
 				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => {
 					if (this.linkTool?.editing === id) this.closeLinkTool(false);
@@ -2720,7 +3065,7 @@ export class AssemblyController {
 		this.workspace.menu.open({
 			x, y, label: 'Joint', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'edit-joint', label: 'Edit Joint', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.editJoint(id) },
+				{ kind: 'action', id: 'edit-joint', label: 'Edit Joint', icon: mircadIcons.edit, disabled: !editable || this.exploded, title: this.exploded ? explodedReason : undefined, onSelect: () => this.editJoint(id) },
 				{ kind: 'action', id: 'suppress', label: joint.suppressed ? 'Unsuppress' : 'Suppress', icon: joint.suppressed ? mircadIcons.eye : mircadIcons.eyeOff, disabled: !editable, onSelect: () => this.setSuppressed(id, !joint.suppressed) },
 				{ kind: 'separator' },
 				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => {

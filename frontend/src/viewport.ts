@@ -2913,6 +2913,9 @@ export function createViewport(
 			return;
 		}
 		if (sketchTransition) updateTransitionCamera();
+		// An overlay moves what it draws without telling the viewport (an assembly explodes, a
+		// component is dragged), so keep the camera's clip range around it on every frame.
+		else if (overlay && cameraFrame === undefined) ensureCameraClipRange();
 		const renderCamera = activeCamera();
 		const measurement = pickMode === 'measure' ? measureState : undefined;
 		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measureHover);

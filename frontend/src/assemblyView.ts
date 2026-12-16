@@ -1,8 +1,11 @@
 import {
-	Box3, BufferAttribute, BufferGeometry, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineDashedMaterial, LineSegments,
-	Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, type Ray, Raycaster, type Scene, Vector2, Vector3,
+	Box3, BufferAttribute, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
+	Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { frameMatrix, poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import type { DragView } from './assemblyDrag';
@@ -75,8 +78,11 @@ export interface AssemblyViewState {
 	isolated?: ReadonlySet<number>;
 	/** Poses that differ from the saved ones while a component is dragged. */
 	poses?: ReadonlyMap<number, Pose>;
-	/** In an exploded view: where moved components are assembled, for lines from there to where they show. */
-	trails?: ReadonlyMap<number, Pose>;
+	/**
+	 * In an exploded view, for each moved component: where it is assembled, then where each step that
+	 * moved it left it. Its trail runs through them to where it shows.
+	 */
+	trails?: ReadonlyMap<number, readonly Pose[]>;
 }
 
 interface BodyGeometry {
@@ -114,6 +120,32 @@ function applySpec(target: MeshPhysicalMaterial, spec: BodyMaterial): void {
 	target.ior = spec.ior ?? VIEWPORT_STYLES.solidMaterial.ior;
 }
 
+const trailStyle = {
+	color: { light: '#3d6a99', dark: '#8fb6dc' },
+	/** On screen, in CSS pixels. */
+	linewidth: 0.75,
+	dash: 6,
+	gap: 4,
+	dot: 6,
+	opacity: 0.9,
+	/** Where parts are in front of the trail. */
+	hiddenOpacity: 0.22,
+};
+
+/** A round dot with a soft edge, white so a material's colour tints it. */
+function dotTexture(): CanvasTexture | null {
+	if (typeof document === 'undefined') return null;
+	const canvas = document.createElement('canvas');
+	canvas.width = canvas.height = 32;
+	const context = canvas.getContext('2d');
+	if (!context) return null;
+	context.fillStyle = '#ffffff';
+	context.beginPath();
+	context.arc(16, 16, 13, 0, Math.PI * 2);
+	context.fill();
+	return new CanvasTexture(canvas);
+}
+
 /**
  * Draws the assembly in the model viewport: each component shares its part's geometry and sits
  * at its pose. Clicking picks whole components; a transform gizmo moves the selected ones.
@@ -138,7 +170,16 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	};
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
-	const trailMaterial = new LineDashedMaterial({ dashSize: 1.5, gapSize: 1, toneMapped: false });
+	// Trails: dashes of a fixed size on screen, brighter where they show and faint where parts hide them.
+	const trailLine = (opacity: number, depthTest: boolean) => new LineMaterial({
+		linewidth: trailStyle.linewidth, dashed: true, dashSize: trailStyle.dash, gapSize: trailStyle.gap,
+		transparent: true, opacity, depthTest, depthWrite: false, toneMapped: false,
+	});
+	const trailMaterials = { shown: trailLine(trailStyle.opacity, true), hidden: trailLine(trailStyle.hiddenOpacity, false) };
+	const trailStart = new PointsMaterial({
+		map: dotTexture(), size: trailStyle.dot, sizeAttenuation: false, transparent: true, alphaTest: 0.05,
+		depthWrite: false, toneMapped: false,
+	});
 
 	function syncThemeColors(): void {
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
@@ -147,7 +188,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		edgeMaterials.hover.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
 		edgeMaterials.selected.color.set(resolveColor(VIEWPORT_STYLES.body.selected.edgeColor, theme));
-		trailMaterial.color.set(resolveColor({ light: '#4d6b8a', dark: '#9db3c8' }, theme));
+		const trailColor = resolveColor(trailStyle.color, theme);
+		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
 		for (const material of customMaterials.values()) material.dispose();
 		customMaterials.clear();
 	}
@@ -268,31 +310,65 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		context.render();
 	}
 
-	// Trails: dashed lines from where exploded components are assembled to where they show.
-	const trails = new LineSegments(new BufferGeometry(), trailMaterial);
+	// Trails: dashed paths from where exploded components are assembled, through each step that moved
+	// them, to where they show, with a dot where they started.
+	const trailHidden = new LineSegments2(new LineSegmentsGeometry(), trailMaterials.hidden);
+	const trailShown = new LineSegments2(trailHidden.geometry, trailMaterials.shown);
+	const trailStarts = new Points(new BufferGeometry(), trailStart);
+	const trails = new Group();
 	trails.name = 'explode-trails';
-	trails.renderOrder = 10;
+	trailHidden.renderOrder = 9;
+	trailShown.renderOrder = 10;
+	trailStarts.renderOrder = 11;
+	for (const object of [trailHidden, trailShown, trailStarts]) object.frustumCulled = false;
+	trails.add(trailHidden, trailShown, trailStarts);
 	root.add(trails);
+	const trailSphere = new Sphere();
+	// Keep the dashes the same size on screen however near the trails are: scale world lengths to
+	// pixels. The faint pass draws first, so it sets the scale for both.
+	const setResolution = trailHidden.onBeforeRender.bind(trailHidden);
+	trailHidden.onBeforeRender = renderer => {
+		setResolution(renderer);
+		const camera = context.getCamera();
+		const height = trailMaterials.hidden.resolution.y || 1;
+		let worldPerPixel: number;
+		if ((camera as PerspectiveCamera).isPerspectiveCamera) {
+			const perspective = camera as PerspectiveCamera;
+			const depth = Math.max(1e-6, -trailSphere.center.clone().applyMatrix4(perspective.matrixWorldInverse).z);
+			worldPerPixel = (2 * depth * Math.tan((perspective.fov * Math.PI) / 360)) / perspective.zoom / height;
+		} else {
+			const ortho = camera as ViewportCamera & { top: number; bottom: number; zoom: number };
+			worldPerPixel = (ortho.top - ortho.bottom) / ortho.zoom / height;
+		}
+		trailMaterials.shown.dashScale = trailMaterials.hidden.dashScale = 1 / worldPerPixel;
+	};
 
 	function syncTrails(): void {
-		const points: number[] = [];
-		const from = new Vector3(), to = new Vector3();
-		for (const [id, assembled] of state.trails ?? []) {
+		const segments: number[] = [];
+		const starts: number[] = [];
+		for (const [id, path] of state.trails ?? []) {
 			const object = objects.get(id);
-			if (!object?.group.visible || object.geometry.bounds.isEmpty()) continue;
+			if (!object?.group.visible || object.geometry.bounds.isEmpty() || !path.length) continue;
 			const centre = object.geometry.bounds.getCenter(new Vector3());
-			from.copy(centre).applyMatrix4(poseMatrix(assembled));
-			to.copy(centre).applyMatrix4(object.group.matrix);
-			if (from.distanceToSquared(to) < 1e-8) continue;
-			points.push(...from.toArray(), ...to.toArray());
+			const points = [...path.map(pose => centre.clone().applyMatrix4(poseMatrix(pose))), centre.clone().applyMatrix4(object.group.matrix)];
+			let last = points[0];
+			for (const point of points.slice(1)) {
+				if (point.distanceToSquared(last) < 1e-8) continue;
+				segments.push(...last.toArray(), ...point.toArray());
+				last = point;
+			}
+			if (last !== points[0]) starts.push(...points[0].toArray());
 		}
-		const size = bounds().getSize(new Vector3()).length();
-		trailMaterial.dashSize = Math.max(0.2, size / 60);
-		trailMaterial.gapSize = trailMaterial.dashSize * 0.6;
-		trails.geometry.dispose();
-		trails.geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(points, 3));
-		trails.computeLineDistances();
-		trails.visible = points.length > 0;
+		trails.visible = segments.length > 0;
+		if (!trails.visible) return;
+		// A new geometry each time: WebGL keeps the first instance count it saw for a geometry.
+		trailHidden.geometry.dispose();
+		trailHidden.geometry = trailShown.geometry = new LineSegmentsGeometry().setPositions(segments);
+		trailHidden.computeLineDistances();
+		trailShown.computeLineDistances();
+		trailStarts.geometry.dispose();
+		trailStarts.geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(starts, 3));
+		trailSphere.setFromPoints(Array.from({ length: segments.length / 3 }, (_, index) => new Vector3().fromArray(segments, index * 3)));
 	}
 
 	function occurrenceBounds(id: number): Box3 {
@@ -300,6 +376,18 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (!object || object.geometry.bounds.isEmpty()) return new Box3();
 		object.group.updateMatrixWorld(true);
 		return object.geometry.bounds.clone().applyMatrix4(object.group.matrixWorld);
+	}
+
+	/** Bounds of components were they at these poses. */
+	function boundsAt(poses: ReadonlyMap<number, Pose>, ids: Iterable<number>): Box3 {
+		const result = new Box3();
+		for (const id of ids) {
+			const object = objects.get(id);
+			const pose = poses.get(id);
+			if (!object || !pose || object.geometry.bounds.isEmpty()) continue;
+			result.union(object.geometry.bounds.clone().applyMatrix4(poseMatrix(pose)));
+		}
+		return result;
 	}
 
 	function bounds(ids?: Iterable<number>): Box3 {
@@ -694,6 +782,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		setOverlaps,
 		occurrenceBounds,
 		bounds,
+		boundsAt,
 		/** Whether the view handles pointer input: only while the assembly shows. */
 		setActive(next: boolean): void {
 			active = next;

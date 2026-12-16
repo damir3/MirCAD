@@ -338,6 +338,63 @@
                 <button id="assembly-edit-part" class="btn-header" type="button">Edit Part</button>
               </div>
             </form>
+            <form id="assembly-step-settings" class="inspector-card assembly-only" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="explode"></span>
+                <span id="assembly-step-title">Step</span>
+              </h2>
+              <p id="assembly-step-hint" class="mircad-hint"></p>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-x">Move X</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-x" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-y">Move Y</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-y" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-z">Move Z</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-z" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-rx">Rotate X</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-rx" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-ry">Rotate Y</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-ry" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-step-rz">Rotate Z</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-step-rz" class="mircad-field assembly-step-field" type="number" step="any">
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Components</span>
+              </div>
+              <div id="assembly-step-components" class="mircad-tree assembly-step-components" role="list"></div>
+              <div class="mircad-inspector-actions">
+                <button id="assembly-step-show" class="btn-header" type="button">Show to Here</button>
+                <button id="assembly-step-delete" class="btn-header" type="button">Delete Step</button>
+              </div>
+            </form>
             <p id="assembly-settings-hint" class="mircad-hint assembly-only">Select a component to see where it sits.</p>
             <form id="assembly-interference-panel" class="inspector-card assembly-only" hidden>
               <h2 class="inspector-card-title">
@@ -2655,8 +2712,18 @@
       <section id="assembly-explode-bar" class="cad-timeline assembly-motion-bar assembly-only" aria-label="Exploded view" hidden>
         <span class="mircad-icon assembly-explode-bar-icon" data-icon="explode"></span>
         <label class="assembly-explode-label" for="assembly-explode-factor">Explode</label>
-        <input id="assembly-explode-factor" class="mircad-range" type="range" min="0" max="1" step="0.01" value="1">
+        <div class="timeline-transport" role="group" aria-label="Explode steps">
+          <button id="assembly-explode-prev" class="timeline-transport-btn" type="button" data-icon="timelineStart"
+            title="Previous step" aria-label="Previous step"></button>
+          <button id="assembly-explode-play" class="timeline-transport-btn" type="button" data-icon="resume"
+            title="Play" aria-label="Play" aria-pressed="false"></button>
+          <button id="assembly-explode-next" class="timeline-transport-btn" type="button" data-icon="timelineEnd"
+            title="Next step" aria-label="Next step"></button>
+        </div>
+        <input id="assembly-explode-factor" class="mircad-range" type="range" min="0" max="1" step="any" value="1" list="assembly-explode-frames">
+        <datalist id="assembly-explode-frames"></datalist>
         <output id="assembly-explode-value" class="mircad-range-value" for="assembly-explode-factor">100%</output>
+        <button id="assembly-explode-add" class="btn-header assembly-explode-add" type="button" aria-pressed="false" hidden>+ Step</button>
         <span id="assembly-explode-hint" class="assembly-explode-hint">Move selected components (M) to add a step.</span>
       </section>
       <section id="assembly-motion-bar" class="cad-timeline assembly-motion-bar assembly-only" aria-label="Animate a joint" hidden>
