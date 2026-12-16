@@ -354,17 +354,26 @@ mod tests {
 
     /// Samples of the wheel's tooth outlines near `at` at a few heights, in its frame, with the
     /// wheel turned `turn` radians.
+    ///
+    /// Classifying points against a worm's thread is slow, so the samples are sparse: every
+    /// thirty-second point of the outline (about 0.3 mm apart) and its ends, on the teeth the 14 mm
+    /// worm reaches (about ±2.2 pitches) with one to spare, at the middle and near each face. A
+    /// thread out of place still cuts a whole flank, so they still find it.
     fn wheel_points(spec: &GearSpec, at: f64, turn: f64) -> Vec<[f64; 3]> {
         let profile = tooth_profile(&spec.form).unwrap();
-        let mut half = profile.fillet.clone();
-        half.extend(profile.involute.iter().skip(1));
+        let mut outline = profile.fillet.clone();
+        outline.extend(profile.involute.iter().skip(1));
+        let mut half: Vec<_> = outline.iter().step_by(32).copied().collect();
+        if (outline.len() - 1) % 32 != 0 {
+            half.extend(outline.last());
+        }
         let z = f64::from(spec.form.teeth);
         let mut points = Vec::new();
-        for h in [0.2, 0.35, 0.5, 0.65, 0.8].map(|f| f * spec.width) {
+        for h in [0.2, 0.5, 0.8].map(|f| f * spec.width) {
             for i in 0..spec.form.teeth {
                 let a = spec.phase + TAU * f64::from(i) / z + spec.twist_rate() * h + turn;
                 let off = (a - at + PI).rem_euclid(TAU) - PI;
-                if off.abs() > 4.0 * TAU / z {
+                if off.abs() > 3.0 * TAU / z {
                     continue;
                 }
                 for p in &half {
@@ -378,67 +387,109 @@ mod tests {
         points
     }
 
-    /// `body` turned `angle` about its z axis.
-    fn turned(body: &Body, angle: f64) -> Body {
-        let body = body.copy().unwrap();
+    /// How many points of each group, in the worm's frame, are inside `body`, the worm `spec`
+    /// built. Each call to classify points against a thread costs seconds whatever the number
+    /// of points, so every group goes in one call; and only points within the tip cylinder and
+    /// between the ends can be inside, so the rest are left out.
+    fn worm_hits(body: &Body, spec: &GearSpec, groups: &[Vec<[f64; 3]>]) -> Vec<usize> {
+        let GearKind::Worm { diameter, .. } = spec.kind else {
+            unreachable!()
+        };
+        let tip = worm_radii(&spec.form, diameter).tip + 0.05;
+        let mut owners = Vec::new();
+        let mut near = Vec::new();
+        for (group, points) in groups.iter().enumerate() {
+            for p in points {
+                if p[0].hypot(p[1]) <= tip && (-0.05..=spec.width + 0.05).contains(&p[2]) {
+                    owners.push(group);
+                    near.push(*p);
+                }
+            }
+        }
+        let mut hits = vec![0; groups.len()];
+        for (group, hit) in owners.into_iter().zip(inside(body, &near)) {
+            hits[group] += usize::from(hit);
+        }
+        hits
+    }
+
+    /// `p` turned `angle` about the z axis.
+    fn turn_point(p: [f64; 3], angle: f64) -> [f64; 3] {
         let (s, c) = angle.sin_cos();
-        body.transform(&[
-            [c, s, 0.0, 0.0],
-            [-s, c, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-        .unwrap();
-        body
+        [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]]
+    }
+
+    /// A worm with `starts` starts, left-handed when `left`, meshes with its wheel as either
+    /// is placed on the other, and as they turn. One test for each hand, so they build their
+    /// worms side by side.
+    fn worm_and_wheel_mesh_either_way_round(starts: u32, left: bool) {
+        crate::model::enable_kernel_fixes();
+        // Building worm wheels is covered by `worm_and_wheels_mesh_through_the_part`.
+        let mut gear = wheel(30, &worm(starts, 10.0, 1.0, 0.0, left), 6.0);
+        gear.phase = 0.07;
+        // The worm placed on the wheel.
+        let at = 0.4;
+        let mut spec = worm(starts, 10.0, 14.0, 0.0, left);
+        let place = place_worm(&gear, &spec, at).unwrap();
+        spec.phase = place.phase;
+        let body = build(&spec).unwrap();
+        let r2 = gear.form.circles().pitch;
+        // Where they start, and with the wheel turned a quarter pitch: the worm then turns a
+        // quarter of its thread's period, so turning it the wrong way is as far out as can
+        // be (half a pitch would look the same turned either way).
+        let steps = [0.0, 0.25];
+        let mut groups: Vec<Vec<[f64; 3]>> = steps
+            .iter()
+            .map(|step| {
+                // Turning the wheel by `turn` drives the thread along by its pitch arc. The
+                // worm turned by `worm_turn` holds what it held turned back by as much.
+                let turn = step * TAU / 30.0;
+                let worm_turn = -spec.twist_rate() * r2 * turn;
+                wheel_points(&gear, at, turn)
+                    .into_iter()
+                    .map(|p| turn_point(into(&place, p), -worm_turn))
+                    .collect()
+            })
+            .collect();
+        // The wheel placed on the worm, back the other way.
+        let at = -0.8;
+        let mut gear = wheel(30, &spec, 6.0);
+        let place = place_wheel(&spec, &gear, at).unwrap();
+        gear.phase = place.phase;
+        groups.push(
+            wheel_points(&gear, 0.0, 0.0)
+                .into_iter()
+                .map(|p| out_of(&place, p))
+                .collect(),
+        );
+        let hits = worm_hits(&body, &spec, &groups);
+        for (step, hits) in steps.iter().zip(&hits) {
+            assert_eq!(
+                *hits, 0,
+                "{starts} starts, turned {step} pitch: wheel points in the worm"
+            );
+            // And the thread fills the space: points just off the wheel's flanks reach it.
+        }
+        assert_eq!(
+            hits[steps.len()],
+            0,
+            "{starts} starts: wheel placed on the worm cuts it"
+        );
+        // Its axis is at the centre distance, crossing the worm's square.
+        let toward = [at.cos(), at.sin(), 0.0];
+        let centre = out_of(&place, [0.0, 0.0, gear.width / 2.0]);
+        let distance = centre[0] * toward[0] + centre[1] * toward[1];
+        assert!((distance - (5.0 + 15.0)).abs() < 1e-9);
     }
 
     #[test]
-    fn worm_and_wheel_mesh_either_way_round() {
-        crate::model::enable_kernel_fixes();
-        for (starts, left) in [(1, false), (2, true)] {
-            let mut gear = wheel(30, &worm(starts, 10.0, 1.0, 0.0, left), 6.0);
-            gear.phase = 0.07;
-            build(&gear).unwrap();
-            // The worm placed on the wheel.
-            let at = 0.4;
-            let mut spec = worm(starts, 10.0, 14.0, 0.0, left);
-            let place = place_worm(&gear, &spec, at).unwrap();
-            spec.phase = place.phase;
-            let body = build(&spec).unwrap();
-            let r2 = gear.form.circles().pitch;
-            for k in 0..4 {
-                // Turning the wheel by `turn` drives the thread along by its pitch arc.
-                let turn = f64::from(k) * TAU / 30.0 / 4.0;
-                let worm_turn = -spec.twist_rate() * r2 * turn;
-                let moved = turned(&body, worm_turn);
-                let points: Vec<_> = wheel_points(&gear, at, turn)
-                    .into_iter()
-                    .map(|p| into(&place, p))
-                    .collect();
-                let hits = inside(&moved, &points).into_iter().filter(|h| *h).count();
-                assert_eq!(
-                    hits, 0,
-                    "{starts} starts, step {k}: wheel points in the worm"
-                );
-                // And the thread fills the space: points just off the wheel's flanks reach it.
-            }
-            // The wheel placed on the worm, back the other way.
-            let at = -0.8;
-            let mut gear = wheel(30, &spec, 6.0);
-            let place = place_wheel(&spec, &gear, at).unwrap();
-            gear.phase = place.phase;
-            let toward = [at.cos(), at.sin(), 0.0];
-            let points: Vec<_> = wheel_points(&gear, 0.0, 0.0)
-                .into_iter()
-                .map(|p| out_of(&place, p))
-                .collect();
-            let hits = inside(&body, &points).into_iter().filter(|h| *h).count();
-            assert_eq!(hits, 0, "{starts} starts: wheel placed on the worm cuts it");
-            // Its axis is at the centre distance, crossing the worm's square.
-            let centre = out_of(&place, [0.0, 0.0, gear.width / 2.0]);
-            let distance = centre[0] * toward[0] + centre[1] * toward[1];
-            assert!((distance - (5.0 + 15.0)).abs() < 1e-9);
-        }
+    fn single_start_worm_and_wheel_mesh_either_way_round() {
+        worm_and_wheel_mesh_either_way_round(1, false);
+    }
+
+    #[test]
+    fn double_start_left_hand_worm_and_wheel_mesh_either_way_round() {
+        worm_and_wheel_mesh_either_way_round(2, true);
     }
 
     #[test]
