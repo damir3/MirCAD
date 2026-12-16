@@ -1,4 +1,4 @@
-import { isRotation, jointDofs, type Dof, type Joint } from './assembly';
+import { drivable, isRotation, jointDofs, type Dof, type Joint, type MotionLink } from './assembly';
 import type { GearShape } from './primitives';
 import type { Project } from './project';
 
@@ -54,8 +54,11 @@ export function animationSpeed(dof: Dof, range: { from: number; to: number }): n
 	return isRotation(dof) ? 90 : Math.max(1, (range.to - range.from) / 2);
 }
 
-/** A joint's degrees of freedom that motion links do not drive. */
-export function freeDofs(joint: Pick<Joint, 'id' | 'type' | 'axis' | 'suppressed'>, links: readonly { driven: { joint: number; dof: Dof } }[]): Dof[] {
+/**
+ * A joint's degrees of freedom that can be moved: those motion links do not drive, and those that
+ * move what drives them back through the links.
+ */
+export function freeDofs(joint: Pick<Joint, 'id' | 'type' | 'axis' | 'suppressed'>, links: readonly MotionLink[]): Dof[] {
 	if (joint.suppressed) return [];
-	return jointDofs(joint.type, joint.axis).filter(dof => !links.some(link => link.driven.joint === joint.id && link.driven.dof === dof));
+	return jointDofs(joint.type, joint.axis).filter(dof => drivable(links, { joint: joint.id, dof }));
 }

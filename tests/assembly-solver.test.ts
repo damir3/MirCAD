@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, canLink, clampDof, emptyAssembly, identityFrame, jointSuppressed, linkedValues, poseAngles, readAssembly, removeJoints,
+	addOccurrence, addRigidGroup, canLink, chainLimits, clampDof, driveBack, drivable, emptyAssembly, identityFrame, jointSuppressed, linkedValues, poseAngles, readAssembly, removeJoints,
 	removeOccurrences, replacePart, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
 } from '../frontend/src/assembly';
 import { beginComponentDrag } from '../frontend/src/assemblyDrag';
-import { animationRange, animationValue, gearRatio } from '../frontend/src/assemblyMotion';
+import { animationRange, animationValue, freeDofs, gearRatio } from '../frontend/src/assemblyMotion';
 import { settleAssembly, solveAssembly } from '../frontend/src/assemblySolver';
 import type { GearShape } from '../frontend/src/primitives';
 
@@ -366,6 +366,52 @@ test('dragging a component turns or slides its joint, within limits, or moves a 
 	hinge.type = 'revolute';
 	solution = solveAssembly(assembly);
 	assert.equal(begin(arm.id, [5, 0, 10])!.mode, 'rotate', 'its turn is not driven');
+});
+
+test('moving a driven motion moves what drives it, back up the chain of links, within every limit on the way', () => {
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	base.grounded = true;
+	const a = addOccurrence(assembly, 2), b = addOccurrence(assembly, 3), c = addOccurrence(assembly, 4);
+	const drive = joint(assembly, a.id, base.id, 'revolute', { limits: { rz: { min: -90, max: 90 } } });
+	const idler = joint(assembly, b.id, base.id, 'revolute');
+	const rack = joint(assembly, c.id, base.id, 'slider');
+	link(assembly, drive, idler, -2);
+	const slide = link(assembly, idler, rack, 0.5, ['rz', 'tz']);
+	slide.offset = 3;
+	const links = assembly.motionLinks;
+
+	// The rack follows the drive: tz = 0.5 · (−2 · rz) + 3.
+	assert.equal(drivable(links, { joint: rack.id, dof: 'tz' }), true);
+	assert.deepEqual(chainLimits(assembly.joints, links, { joint: rack.id, dof: 'tz' }), { min: -87, max: 93 });
+	assert.deepEqual(chainLimits(assembly.joints, links, { joint: idler.id, dof: 'rz' }), { min: -180, max: 180 });
+	const moved = driveBack(assembly.joints, links, new Map([[rack.id, { tz: 13 }]]), [{ joint: rack.id, dof: 'tz' }]);
+	assert.deepEqual(moved.heads, [{ joint: drive.id, dof: 'rz' }]);
+	assert.equal(moved.values.get(drive.id)!.rz, -10);
+	assert.equal(linkedValues(assembly.joints, links, moved.values).get(rack.id)!.tz, 13);
+	assert.equal(driveBack(assembly.joints, links, new Map([[rack.id, { tz: 500 }]]), [{ joint: rack.id, dof: 'tz' }]).values.get(drive.id)!.rz, -90,
+		'stops at the drive\'s limit');
+	rack.limits = { tz: { max: 10 } };
+	assert.deepEqual(chainLimits(assembly.joints, links, { joint: rack.id, dof: 'tz' }), { min: -87, max: 10 });
+	delete rack.limits;
+	const free = driveBack(assembly.joints, links, new Map([[drive.id, { rz: 20 }]]), [{ joint: drive.id, dof: 'rz' }]);
+	assert.deepEqual(free.heads, [{ joint: drive.id, dof: 'rz' }], 'a free motion moves itself');
+
+	// Animate and drags offer every motion that moves something.
+	assert.deepEqual(freeDofs(rack, links), ['tz']);
+	const frame = (origin: Joint['child']) => ({ frame: origin.frame });
+	const solution = solveAssembly(assembly);
+	const drag = beginComponentDrag({ assembly, solution, frame, occurrence: b.id, grab: [5, 0, 10], viewDirection: [0, 0, -1] })!;
+	assert.equal(drag.joint, idler.id);
+	near([drag.update(ray([0, 5, 100], [0, 0, -1]), view).joint!.values.rz!], [90]);
+	// Held by the drive's limit.
+	near([drag.update(ray([-5, -0.01, 100], [0, 0, -1]), view).joint!.values.rz!], [180]);
+
+	// A link with no ratio cannot turn back.
+	slide.ratio = 0;
+	assert.equal(drivable(links, { joint: rack.id, dof: 'tz' }), false);
+	assert.deepEqual(freeDofs(rack, links), []);
+	assert.deepEqual(driveBack(assembly.joints, links, new Map([[rack.id, { tz: 1 }]]), [{ joint: rack.id, dof: 'tz' }]).heads, []);
 });
 
 const gear = (teeth: number, gearType: GearShape['gearType'] = 'spur') => ({ type: 'gear', gearType, module: 1, teeth } as GearShape);

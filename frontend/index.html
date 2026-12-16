@@ -445,11 +445,14 @@
                 <span id="assembly-joint-title">Joint</span>
               </h2>
               <p id="assembly-joint-hint" class="mircad-hint" role="status"></p>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Components</span>
+                <span class="mircad-profile-picker">
+                  <button id="assembly-joint-components" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-pressed="true">Select</button>
+                </span>
+              </div>
               <div id="assembly-joint-options" hidden>
-                <div class="inspector-param-row">
-                  <span class="inspector-param-label">Components</span>
-                  <span id="assembly-joint-components" class="assembly-part-name"></span>
-                </div>
                 <label class="inspector-param-row" for="assembly-joint-type">
                   <span class="inspector-param-label">Type</span>
                   <select id="assembly-joint-type" class="mircad-field">
@@ -756,8 +759,6 @@
               <div class="mircad-inspector-actions">
                 <button id="assembly-joint-ok" class="btn-header primary" type="submit" disabled>OK</button>
                 <button id="assembly-joint-cancel" class="btn-header" type="button">Cancel</button>
-                <button id="assembly-joint-repick" class="btn-header" type="button" hidden>Pick Again</button>
-                <button id="assembly-joint-delete" class="btn-header" type="button" hidden>Delete</button>
               </div>
             </form>
             <form id="assembly-link-settings" class="inspector-card assembly-only" hidden>

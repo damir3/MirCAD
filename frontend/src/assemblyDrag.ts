@@ -1,6 +1,6 @@
 import { Euler, Matrix4, Plane, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	clampDof, frameMatrix, jointDofs, poseMatrix, matrixPose,
+	chainLimits, clampDof, drivable, frameMatrix, jointDofs, poseMatrix, matrixPose,
 	type Assembly, type Dof, type Joint, type JointAxis, type Pose, type Vec3,
 } from './assembly';
 import type { AssemblySolution, FrameResolver } from './assemblySolver';
@@ -37,17 +37,19 @@ function column(matrix: Matrix4, index: number): Vector3 {
 	return new Vector3().setFromMatrixColumn(matrix, index).normalize();
 }
 
-/** The joint that moves a component when it is dragged: the nearest one towards its root that has a free degree of freedom. */
+/**
+ * The joint that moves a component when it is dragged: the nearest one towards its root with a
+ * degree of freedom that moves, freely or by moving what drives it through motion links.
+ */
 export function dragTarget(
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'motionLinks'>, solution: AssemblySolution, occurrence: number,
 ): { joint: Joint; forward: boolean; dofs: Dof[] } | { root: number } | undefined {
-	const driven = new Set(assembly.motionLinks.map(link => `${link.driven.joint}:${link.driven.dof}`));
 	let current = occurrence;
 	for (let steps = 0; steps <= assembly.occurrences.length; steps++) {
 		const step = solution.via.get(current);
 		if (!step) return assembly.occurrences.find(entry => entry.id === current)?.grounded ? undefined : { root: current };
 		const joint = step.joint === undefined ? undefined : assembly.joints.find(entry => entry.id === step.joint);
-		const dofs = joint ? jointDofs(joint.type, joint.axis).filter(dof => !driven.has(`${joint.id}:${dof}`)) : [];
+		const dofs = joint ? jointDofs(joint.type, joint.axis).filter(dof => drivable(assembly.motionLinks, { joint: joint.id, dof })) : [];
 		if (joint && dofs.length) return { joint, forward: step.forward, dofs };
 		current = step.from;
 	}
@@ -101,8 +103,10 @@ export function beginComponentDrag(input: {
 	const sign = forward ? 1 : -1;
 	const rotations = dofs.filter(dof => dof[0] === 'r');
 	const slides = dofs.filter(dof => dof[0] === 't');
+	// Limits hold through motion links: a driven joint stops where what drives it stops.
+	const limits = Object.fromEntries(dofs.map(dof => [dof, chainLimits(input.assembly.joints, input.assembly.motionLinks, { joint: joint.id, dof })]));
 	const result = (next: Joint['values']): DragResult => {
-		for (const dof of dofs) if (next[dof] !== undefined) next[dof] = clampDof(joint, dof, next[dof]!);
+		for (const dof of dofs) if (next[dof] !== undefined) next[dof] = clampDof({ limits }, dof, next[dof]!);
 		return { joint: { id: joint.id, values: next } };
 	};
 

@@ -244,6 +244,81 @@ export function linkedValues(
 	return values;
 }
 
+/** A degree of freedom on a chain of motion links, and how `ref` follows it: ref = scale · it + shift. */
+interface ChainLink {
+	ref: DofRef;
+	scale: number;
+	shift: number;
+}
+
+/**
+ * The degrees of freedom that drive `ref` through motion links, from `ref` itself to the head of
+ * the chain, the one no link drives. Each says how `ref` follows it.
+ */
+export function linkChain(links: readonly MotionLink[], ref: DofRef): ChainLink[] {
+	const chain: ChainLink[] = [{ ref, scale: 1, shift: 0 }];
+	for (let steps = 0; steps < links.length; steps++) {
+		const { ref: current, scale, shift } = chain[chain.length - 1];
+		const link = links.find(entry => sameDof(entry.driven, current));
+		if (!link || chain.some(entry => sameDof(entry.ref, link.driver))) break;
+		chain.push({ ref: link.driver, scale: scale * link.ratio, shift: scale * link.offset + shift });
+	}
+	return chain;
+}
+
+/** Whether moving `ref` can move what drives it: every link up its chain turns back (its ratio is not 0). */
+export function drivable(links: readonly MotionLink[], ref: DofRef): boolean {
+	const head = linkChain(links, ref).at(-1)!;
+	return Math.abs(head.scale) > 1e-12;
+}
+
+/** Where `ref` may go: within its own limits, and those of each degree of freedom that drives it, in its units. */
+export function chainLimits(
+	joints: readonly Pick<Joint, 'id' | 'limits'>[], links: readonly MotionLink[], ref: DofRef,
+): { min?: number; max?: number } {
+	let min = -Infinity, max = Infinity;
+	for (const { ref: entry, scale, shift } of linkChain(links, ref)) {
+		const limit = joints.find(joint => joint.id === entry.joint)?.limits?.[entry.dof];
+		if (!limit || Math.abs(scale) < 1e-12) continue;
+		const ends = [limit.min, limit.max].map(end => end === undefined ? undefined : scale * end + shift);
+		const [low, high] = scale > 0 ? ends : [ends[1], ends[0]];
+		if (low !== undefined) min = Math.max(min, low);
+		if (high !== undefined) max = Math.min(max, high);
+	}
+	return { ...Number.isFinite(min) ? { min } : {}, ...Number.isFinite(max) ? { max } : {} };
+}
+
+/**
+ * Joint values with each degree of freedom in `moved` standing where `overrides` puts it, by
+ * moving the head of its chain of motion links: what a link drives moves what drives it. Gives
+ * the overrides with the heads' new values, and the heads; a degree of freedom whose chain does
+ * not turn back moves nothing.
+ */
+export function driveBack(
+	joints: readonly Pick<Joint, 'id' | 'values' | 'limits'>[], links: readonly MotionLink[],
+	overrides: ReadonlyMap<number, Joint['values']>, moved: readonly DofRef[],
+): { values: Map<number, Joint['values']>; heads: DofRef[] } {
+	const values = new Map(overrides);
+	const heads: DofRef[] = [];
+	for (const ref of moved) {
+		const chain = linkChain(links, ref);
+		const head = chain.at(-1)!;
+		if (chain.length === 1) {
+			heads.push(ref);
+			continue;
+		}
+		if (Math.abs(head.scale) < 1e-12) continue;
+		const limit = chainLimits(joints, links, ref);
+		const wanted = overrides.get(ref.joint)?.[ref.dof] ?? 0;
+		const value = Math.min(limit.max ?? Infinity, Math.max(limit.min ?? -Infinity, wanted));
+		const joint = joints.find(entry => entry.id === head.ref.joint);
+		if (!joint) continue;
+		values.set(joint.id, { ...values.get(joint.id) ?? joint.values, [head.ref.dof]: (value - head.shift) / head.scale });
+		heads.push(head.ref);
+	}
+	return { values, heads };
+}
+
 /** How far a step has gone at `factor`: the steps play one after another as it goes from 0 to 1. */
 export function stepProgress(factor: number, index: number, count: number): number {
 	return Math.min(1, Math.max(0, factor * count - index));

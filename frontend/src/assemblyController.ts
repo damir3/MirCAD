@@ -1,7 +1,7 @@
 import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, dropExplodeMoves, canLink, clampDof, dofLabel, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
-	isRotation, jointDofs, jointName, jointSuppressed, nextExplodeIndex,
+	addOccurrence, addRigidGroup, anglesRotation, chainLimits, dropExplodeMoves, canLink, clampDof, dofLabel, driveBack, drivable, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
+	isRotation, jointDofs, jointName, jointSuppressed, linkChain, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
 	removeJoints, removeOccurrences, replacePart, rigidGroupName, transformFrame,
 	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type ExplodeStep, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
@@ -81,12 +81,18 @@ interface JointTool {
 	child?: SnapPick;
 	/** The joint as the form sets it, shown in place of the saved one. */
 	draft?: Joint;
+	/** The joint as it was before its points were picked again, to go back to. */
+	previous?: Joint;
+	/** Other joints' degrees of freedom the form moves through motion links, by `dofRefKey`. */
+	driving?: Map<string, { ref: DofRef; value: number }>;
 }
 
 /** A component dragged along its joint, or freely. */
 interface Motion {
 	drag: ComponentDrag;
 	values?: Map<number, Joint['values']>;
+	/** The degrees of freedom the drag sets: the dragged ones, or what drives them through motion links. */
+	heads?: DofRef[];
 	pose?: { id: number; pose: Pose };
 }
 
@@ -136,6 +142,17 @@ interface DofSlot {
 }
 
 const dofRefKey = (ref: DofRef) => `${ref.joint}:${ref.dof}`;
+
+/** Save a degree of freedom's value as a number, in place of any expression it had. */
+function setJointValue(assembly: Assembly, ref: DofRef, value: number): void {
+	const joint = assembly.joints.find(entry => entry.id === ref.joint);
+	if (!joint) return;
+	joint.values[ref.dof] = value;
+	if (joint.expressions) {
+		delete joint.expressions[ref.dof];
+		if (!Object.keys(joint.expressions).length) delete joint.expressions;
+	}
+}
 const offsetKeys = ['ox', 'oy', 'oz'] as const;
 
 const statusText: Partial<Record<JointStatus, string>> = {
@@ -240,7 +257,7 @@ export class AssemblyController {
 	private readonly jointIcon = element('assembly-joint-icon');
 	private readonly jointHint = element('assembly-joint-hint');
 	private readonly jointOptions = element('assembly-joint-options');
-	private readonly jointComponents = element('assembly-joint-components');
+	private readonly jointComponents = button('assembly-joint-components');
 	private readonly jointType = element('assembly-joint-type') as HTMLSelectElement;
 	private readonly jointAxis = element('assembly-joint-axis') as HTMLSelectElement;
 	private readonly jointAxisRow = element('assembly-joint-axis-row');
@@ -251,8 +268,6 @@ export class AssemblyController {
 	private readonly jointStatus = element('assembly-joint-status');
 	private readonly jointOk = button('assembly-joint-ok');
 	private readonly jointCancel = button('assembly-joint-cancel');
-	private readonly jointRepick = button('assembly-joint-repick');
-	private readonly jointDelete = button('assembly-joint-delete');
 	private readonly jointMotion = element('assembly-joint-motion');
 	private readonly dofSlots = Object.fromEntries(dofs.map(dof => [dof, {
 		root: element(`assembly-dof-${dof}`),
@@ -340,12 +355,7 @@ export class AssemblyController {
 			this.commitJoint();
 		};
 		this.jointCancel.onclick = () => this.closeTool();
-		this.jointRepick.onclick = () => this.repick();
-		this.jointDelete.onclick = () => {
-			const id = this.tool?.editing;
-			this.closeTool();
-			if (id !== undefined) this.deleteJoint(id);
-		};
+		this.jointComponents.onclick = () => this.toggleRepick();
 		this.jointType.onchange = () => this.applyJointFields();
 		this.jointAxis.onchange = () => this.applyJointFields();
 		this.jointFlip.onchange = () => this.applyJointFields();
@@ -673,7 +683,10 @@ export class AssemblyController {
 		const assembly = this.working();
 		const motionPose = this.motion?.pose;
 		const poses = this.drag?.poses ?? (motionPose ? new Map([[motionPose.id, motionPose.pose]]) : undefined);
-		this.solution = assembly && solveAssembly(assembly, { frame: origin => this.frameOf(origin), poses, values: this.motion?.values ?? this.animationValues(assembly) });
+		this.solution = assembly && solveAssembly(assembly, {
+			frame: origin => this.frameOf(origin), poses,
+			values: this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
+		});
 		return this.solution;
 	}
 
@@ -904,7 +917,14 @@ export class AssemblyController {
 		const motion = this.motion;
 		if (!motion) return;
 		const result = motion.drag.update(ray, view);
-		if (result.joint) motion.values = new Map([[result.joint.id, result.joint.values]]);
+		const assembly = this.working();
+		if (result.joint && assembly) {
+			// A joint a motion link drives moves what drives it.
+			const moved = motion.drag.dofs.map(dof => ({ joint: result.joint!.id, dof }));
+			const back = driveBack(assembly.joints, assembly.motionLinks, new Map([[result.joint.id, result.joint.values]]), moved);
+			motion.values = back.values;
+			motion.heads = back.heads;
+		}
 		if (result.pose) motion.pose = result.pose;
 		this.updateView();
 		this.updateInspector();
@@ -929,36 +949,58 @@ export class AssemblyController {
 			return;
 		}
 		const shown = new Map(this.solution?.poses ?? []);
-		let rested = false;
+		const settled = this.dragSettled(motion);
+		const rested = settled.rested;
 		this.edit(assembly => {
 			if (motion.pose) {
 				const occurrence = assembly.occurrences.find(entry => entry.id === motion.pose!.id);
 				if (occurrence) occurrence.pose = motion.pose.pose;
 			}
-			for (const [id, values] of motion.values ?? []) {
-				const joint = assembly.joints.find(entry => entry.id === id);
-				if (!joint) continue;
-				for (const dof of motion.drag.dofs) {
-					const rest = joint.limits?.[dof]?.rest;
-					if (rest !== undefined) rested = true;
-					joint.values[dof] = rest ?? values[dof] ?? 0;
-					if (joint.expressions) delete joint.expressions[dof];
-				}
-				if (joint.expressions && !Object.keys(joint.expressions).length) delete joint.expressions;
-			}
+			for (const { ref, value } of settled.values) setJointValue(assembly, ref, value);
 		});
 		if (rested) this.tween = { from: shown, start: performance.now(), frame: 0 };
 		this.refresh();
 	}
 
+	/**
+	 * Where a drag leaves the degrees of freedom it sets. A rest value springs back: the dragged
+	 * joint's, or else that of what it moves through motion links.
+	 */
+	private dragSettled(motion: Motion): { values: { ref: DofRef; value: number }[]; rested: boolean } {
+		const assembly = this.working();
+		const dragged = assembly?.joints.find(entry => entry.id === motion.drag.joint);
+		if (!assembly || !motion.values) return { values: [], rested: false };
+		let values = motion.values, heads = motion.heads ?? [];
+		const rests = dragged ? motion.drag.dofs.filter(dof => dragged.limits?.[dof]?.rest !== undefined) : [];
+		if (dragged && rests.length) {
+			const back = driveBack(assembly.joints, assembly.motionLinks, new Map([...values, [dragged.id, {
+				...values.get(dragged.id) ?? dragged.values, ...Object.fromEntries(rests.map(dof => [dof, dragged.limits![dof]!.rest])),
+			}]]), motion.drag.dofs.map(dof => ({ joint: dragged.id, dof })));
+			values = back.values;
+			heads = back.heads;
+		}
+		let rested = rests.length > 0;
+		const settled = heads.map(ref => {
+			const rest = rests.length ? undefined : assembly.joints.find(entry => entry.id === ref.joint)?.limits?.[ref.dof]?.rest;
+			if (rest !== undefined) rested = true;
+			return { ref, value: rest ?? values.get(ref.joint)?.[ref.dof] ?? 0 };
+		});
+		return { values: settled, rested };
+	}
+
 	// Animate.
 
-	/** The joints' values with the animated one in its place. */
-	private animationValues(assembly: Assembly): Map<number, Joint['values']> | undefined {
+	/** The joints' values with the animated one in its place: one a motion link drives moves what drives it. */
+	private animationDrive(assembly: Assembly): ReturnType<typeof driveBack> | undefined {
 		const animation = this.animation;
 		const joint = animation && assembly.joints.find(entry => entry.id === animation.joint);
 		if (!animation || !joint) return;
-		return new Map([[joint.id, { ...joint.values, [animation.dof]: animation.value }]]);
+		const overrides = new Map([[joint.id, { ...joint.values, [animation.dof]: animation.value }]]);
+		return driveBack(assembly.joints, assembly.motionLinks, overrides, [{ joint: joint.id, dof: animation.dof }]);
+	}
+
+	private animationValues(assembly: Assembly): Map<number, Joint['values']> | undefined {
+		return this.animationDrive(assembly)?.values;
 	}
 
 	/** The degrees of freedom Animate can move: free ones of joints that are not suppressed. */
@@ -973,13 +1015,15 @@ export class AssemblyController {
 
 	private startAnimation(): void {
 		const [joint, dof] = this.animateJoint.value.split(':');
-		const saved = this.working()?.joints.find(entry => entry.id === Number(joint));
-		if (!this.available || !saved || !dofs.includes(dof as Dof) || this.pending() || this.blockedByExplode()) return;
+		const assembly = this.working();
+		const saved = assembly?.joints.find(entry => entry.id === Number(joint));
+		if (!this.available || !assembly || !saved || !dofs.includes(dof as Dof) || this.pending() || this.blockedByExplode()) return;
 		this.closeTool(false);
 		this.closeLinkTool(false);
 		this.setMoving(false);
-		const start = saved.values[dof as Dof] ?? 0;
-		const range = animationRange(saved, dof as Dof, start);
+		// A driven joint starts where its links hold it, and sweeps within what drives it.
+		const start = this.solution?.values.get(saved.id)?.[dof as Dof] ?? saved.values[dof as Dof] ?? 0;
+		const range = animationRange({ limits: { [dof]: chainLimits(assembly.joints, assembly.motionLinks, { joint: saved.id, dof: dof as Dof }) } }, dof as Dof, start);
 		const mode = this.animateMode.value as AnimateMode;
 		const speed = animationSpeed(dof as Dof, range) * Number(this.animateSpeed.value);
 		// Begin where the joint stands when that is inside the range.
@@ -1013,16 +1057,12 @@ export class AssemblyController {
 		const animation = this.animation;
 		if (!animation) return;
 		cancelAnimationFrame(animation.frame);
+		const working = this.working();
+		const drive = working && this.animationDrive(working);
 		this.animation = undefined;
-		if (keep && this.available) {
+		if (keep && this.available && drive) {
 			this.edit(assembly => {
-				const joint = assembly.joints.find(entry => entry.id === animation.joint);
-				if (!joint) return;
-				joint.values[animation.dof] = animation.value;
-				if (joint.expressions) {
-					delete joint.expressions[animation.dof];
-					if (!Object.keys(joint.expressions).length) delete joint.expressions;
-				}
+				for (const ref of drive.heads) setJointValue(assembly, ref, drive.values.get(ref.joint)?.[ref.dof] ?? 0);
 			});
 		}
 		if (refresh) this.refresh();
@@ -1757,6 +1797,7 @@ export class AssemblyController {
 		else delete draft.asBuilt;
 		this.tween = { from: new Map(this.solution?.poses ?? []), start: performance.now(), frame: 0 };
 		tool.draft = draft;
+		tool.previous = undefined;
 		tool.child = undefined;
 		tool.stage = 'edit';
 		view.setSnapping(undefined);
@@ -1781,12 +1822,28 @@ export class AssemblyController {
 		this.refresh();
 	}
 
-	/** Pick the two points again, keeping the type and alignment. */
-	private repick(): void {
+	/**
+	 * The Components button: pick the two points again, keeping the type and alignment; pressed
+	 * again while picking, keep the points the joint had, or start the picks over.
+	 */
+	private toggleRepick(): void {
 		const tool = this.tool;
-		if (!tool?.draft) return;
-		tool.template = tool.draft;
-		tool.draft = undefined;
+		if (!tool) return;
+		if (tool.draft) {
+			tool.previous = tool.draft;
+			tool.template = tool.draft;
+			tool.draft = undefined;
+		} else if (tool.previous) {
+			tool.draft = tool.previous;
+			tool.previous = undefined;
+			tool.child = undefined;
+			tool.stage = 'edit';
+			this.workspace.view()?.setSnapping(undefined);
+			this.lastStatus = '';
+			this.refresh();
+			return;
+		} else if (tool.stage === 'child') return;
+		tool.child = undefined;
 		tool.stage = 'child';
 		this.workspace.view()?.setSnapping({});
 		this.lastStatus = '';
@@ -1807,10 +1864,12 @@ export class AssemblyController {
 		const draft = tool?.draft;
 		if (!tool || !draft || !this.available) return;
 		const saved = this.assembly?.joints.find(joint => joint.id === draft.id);
+		const driving = [...tool.driving?.values() ?? []];
 		this.tool = undefined;
 		this.workspace.view()?.setSnapping(undefined);
-		if (!saved || JSON.stringify(saved) !== JSON.stringify(draft)) {
+		if (!saved || JSON.stringify(saved) !== JSON.stringify(draft) || driving.length) {
 			this.edit(assembly => {
+				for (const { ref, value } of driving) setJointValue(assembly, ref, value);
 				const index = assembly.joints.findIndex(joint => joint.id === draft.id);
 				if (index >= 0) {
 					assembly.joints[index] = draft;
@@ -1840,7 +1899,6 @@ export class AssemblyController {
 				: tool.kind === 'asBuilt' ? 'The components stay where they are.' : 'The first component moves so the two points meet.';
 		this.jointOptions.hidden = !draft;
 		if (draft) {
-			this.jointComponents.textContent = `${this.componentLabel(draft.child.occurrence)} → ${this.componentLabel(draft.parent.occurrence)}`;
 			this.jointType.value = draft.type;
 			this.jointAxis.value = draft.axis;
 			this.jointAxisRow.hidden = !jointUsesAxis(draft.type);
@@ -1857,9 +1915,20 @@ export class AssemblyController {
 		this.jointStatus.textContent = warning ?? '';
 		this.jointStatus.toggleAttribute('data-error', state === 'conflict');
 		this.jointOk.disabled = !draft || !this.workspace.documents.canEdit;
-		this.jointRepick.hidden = !draft;
-		this.jointDelete.hidden = tool.editing === undefined;
+		this.updateJointComponents(tool);
 		this.workspace.refreshFields();
+	}
+
+	/** The Components button: the two components, or what is being picked. */
+	private updateJointComponents(tool: JointTool): void {
+		const button = this.jointComponents;
+		const child = tool.draft?.child.occurrence ?? tool.child?.occurrence;
+		const parent = tool.draft?.parent.occurrence;
+		button.textContent = child === undefined ? 'Select' : `${this.componentLabel(child)} → ${parent === undefined ? 'Select' : this.componentLabel(parent)}`;
+		button.classList.toggle('empty', child === undefined);
+		button.setAttribute('aria-pressed', String(!tool.draft));
+		button.title = tool.draft ? 'Pick the points again' : tool.previous ? 'Keep the points the joint had' : '';
+		button.setAttribute('aria-label', tool.draft ? `Components: ${button.textContent}. Pick the points again.` : 'Select components');
 	}
 
 	/** Keep a field's expression with the joint, or drop it when the field holds a number. */
@@ -1905,9 +1974,43 @@ export class AssemblyController {
 		this.updateInspector();
 	}
 
-	/** Whether a motion link drives this degree of freedom. */
-	private driven(joint: number, dof: Dof): boolean {
-		return Boolean(this.working()?.motionLinks.some(link => link.driven.joint === joint && link.driven.dof === dof));
+	/** Whether a motion link drives this degree of freedom, and whether moving it moves what drives it. */
+	private driven(joint: number, dof: Dof): { driven: boolean; locked: boolean } {
+		const links = this.working()?.motionLinks ?? [];
+		const driven = links.some(link => link.driven.joint === joint && link.driven.dof === dof);
+		return { driven, locked: driven && !drivable(links, { joint, dof }) };
+	}
+
+	/** The values of the joints the joint form moves through motion links. */
+	private drivingValues(assembly: Assembly): Map<number, Joint['values']> | undefined {
+		const driving = this.tool?.driving;
+		if (!driving?.size) return;
+		const values = new Map<number, Joint['values']>();
+		for (const { ref, value } of driving.values()) {
+			const joint = assembly.joints.find(entry => entry.id === ref.joint);
+			if (joint) values.set(joint.id, { ...values.get(joint.id) ?? joint.values, [ref.dof]: value });
+		}
+		return values;
+	}
+
+	/**
+	 * Set a degree of freedom of the joint being edited that a motion link drives, by moving what
+	 * drives it. Whether it is one.
+	 */
+	private driveDof(draft: Joint, dof: Dof, value: number): boolean {
+		const tool = this.tool;
+		const assembly = this.working();
+		const ref = { joint: draft.id, dof };
+		if (!tool || !assembly || linkChain(assembly.motionLinks, ref).length === 1) return false;
+		const overrides = new Map(this.drivingValues(assembly));
+		overrides.set(draft.id, { ...draft.values, [dof]: value });
+		const back = driveBack(assembly.joints, assembly.motionLinks, overrides, [ref]);
+		for (const head of back.heads) {
+			const next = back.values.get(head.joint)?.[head.dof] ?? 0;
+			if (head.joint === draft.id) draft.values[head.dof] = next;
+			else (tool.driving ??= new Map()).set(dofRefKey(head), { ref: head, value: next });
+		}
+		return true;
 	}
 
 	private updateDofSlots(draft: Joint): void {
@@ -1920,17 +2023,19 @@ export class AssemblyController {
 			if (slot.root.hidden) continue;
 			const value = this.solution?.values.get(draft.id)?.[dof] ?? shown.values[dof] ?? 0;
 			const limit = draft.limits?.[dof];
-			const driven = this.driven(draft.id, dof);
+			const { driven, locked } = this.driven(draft.id, dof);
 			if (document.activeElement !== slot.value) slot.value.value = draft.expressions?.[dof] ?? String(round(value));
-			slot.value.disabled = driven;
-			slot.value.title = driven ? 'A motion link drives this.' : '';
+			slot.value.disabled = locked;
+			slot.value.title = locked ? 'A motion link drives this.' : driven ? 'A motion link drives this: changing it moves what drives it.' : '';
+			// A driven slider stops where what drives it stops.
+			const bounds = driven ? chainLimits(this.working()?.joints ?? [], this.working()?.motionLinks ?? [], { joint: draft.id, dof }) : limit;
 			const span = isRotation(dof) ? 180 : 50;
-			const min = limit?.min ?? Math.min(-span, Math.floor(value));
-			const max = limit?.max ?? Math.max(span, Math.ceil(value));
+			const min = bounds?.min ?? Math.min(-span, Math.floor(value));
+			const max = bounds?.max ?? Math.max(span, Math.ceil(value));
 			slot.range.min = String(min);
 			slot.range.max = String(max);
 			slot.range.value = String(value);
-			slot.range.disabled = driven;
+			slot.range.disabled = locked;
 			const limited = limit?.min !== undefined || limit?.max !== undefined;
 			slot.limited.checked = limited;
 			slot.limits.hidden = !limited;
@@ -1947,6 +2052,10 @@ export class AssemblyController {
 		if (!draft) return;
 		const value = this.workspace.number(this.dofSlots[dof].value);
 		if (!Number.isFinite(value)) return;
+		if (this.driveDof(draft, dof, value)) {
+			this.updateJointPreview();
+			return;
+		}
 		draft.values[dof] = clampDof(draft, dof, value);
 		this.setExpression(draft, dof, this.dofSlots[dof].value);
 		this.updateJointPreview();
@@ -1956,6 +2065,10 @@ export class AssemblyController {
 		const draft = this.tool?.draft;
 		if (!draft) return;
 		const slot = this.dofSlots[dof];
+		if (this.driveDof(draft, dof, Number(slot.range.value))) {
+			this.updateJointPreview();
+			return;
+		}
 		draft.values[dof] = clampDof(draft, dof, Number(slot.range.value));
 		slot.value.value = String(round(draft.values[dof]!));
 		if (draft.expressions) {
