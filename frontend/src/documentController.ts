@@ -1,6 +1,6 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
-import { parameterGraph } from './parameters';
+import { parameterGraph, type ProjectParameter } from './parameters';
 import type { ImportedStep } from './modelProtocol';
 import { stepDocument } from './stepDocument';
 import {
@@ -129,8 +129,9 @@ export class DocumentController {
 		return this.history.checkpoint(this.current, sketch, this.documentParts(), this.assemblyState);
 	}
 
-	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, record?: HistoryEntry,
-		assembly = this.assemblyState, mode?: WorkspaceMode): void {
+	/** Open a part. `assembly` is the document's assembly after, none when it has no assembly. */
+	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, assembly: Assembly | undefined,
+		record?: HistoryEntry, mode?: WorkspaceMode): void {
 		this.workspace.closeInteractions();
 		const request = this.nextRequest();
 		this.pending = { source, request, project, parts, assembly, mode, record };
@@ -172,24 +173,30 @@ export class DocumentController {
 		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
 		const current = this.current;
 		try {
-			const imported = stepExtension.test(file.name);
-			const document = imported
-				? await this.readStepDocument(file)
-				: await readDocumentFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
+			const { document, name, imported } = await this.readFile(file);
 			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
 			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
-			let parts = document.parts;
-			if (document.legacy) {
-				// A file with a single part names that part after itself.
-				const name = fileBaseName(file.name, imported ? stepExtension : documentExtension).trim().slice(0, partNameLimit);
-				if (name) parts = parts.map(part => ({ ...part, name }));
-			}
+			// A file with a single part names that part after itself.
+			const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
 			const part = activePartRecord({ ...document, parts });
 			this.beginOpen(partProject(part, document.parameters), { fileName: file.name, scene: part.scene, imported: imported || undefined },
-				{ parts, activePart: document.activePart }, undefined, document.assembly, document.mode);
+				{ parts, activePart: document.activePart }, document.assembly, undefined, document.mode);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
+	}
+
+	/**
+	 * Read a MirCAD or STEP file as a document. `name` is set for a file of a single part from
+	 * before parts, or a STEP part: that part is named after the file.
+	 */
+	async readFile(file: File): Promise<{ document: MircadDocumentFile; name?: string; imported: boolean }> {
+		const imported = stepExtension.test(file.name);
+		const document = imported
+			? await this.readStepDocument(file)
+			: await readDocumentFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
+		const name = document.legacy ? fileBaseName(file.name, imported ? stepExtension : documentExtension).trim().slice(0, partNameLimit) : '';
+		return { document, imported, ...name ? { name } : {} };
 	}
 
 	private async readStepDocument(file: File): Promise<MircadDocumentFile> {
@@ -242,7 +249,7 @@ export class DocumentController {
 		const restore = { direction, entry, current };
 		const source: OpenSource = parts.activePart === this.activeId ? { restore }
 			: { restore, partChanged: true, scene: parts.parts.find(part => part.id === parts.activePart)?.scene };
-		this.beginOpen(structuredClone(entry.project), source, parts, undefined, assembly);
+		this.beginOpen(structuredClone(entry.project), source, parts, assembly);
 	}
 
 	/** Whether parts and the assembly can change now. */
@@ -295,7 +302,7 @@ export class DocumentController {
 		if (!target) return false;
 		this.workspace.commitMaterialHistory();
 		const parts = this.storeActivePart(this.workspace.captureScene());
-		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene }, { parts, activePart: id });
+		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene }, { parts, activePart: id }, this.assemblyState);
 		return true;
 	}
 
@@ -327,6 +334,24 @@ export class DocumentController {
 		this.history.record(before);
 		this.workspace.changed();
 		return ids;
+	}
+
+	/**
+	 * Take in what inserting a file made: the document's parameters with the file's added, the parts
+	 * with the file's after them, and the assembly with its components. One undoable step.
+	 */
+	insertDocument(parameters: ProjectParameter[], parts: readonly PartRecord[], assembly: Assembly): boolean {
+		if (!this.canEditParts()) return false;
+		const before = this.checkpoint(this.workspace.selectedSketch());
+		if (JSON.stringify(parameters) !== JSON.stringify(this.current.parameters)) {
+			this.current.parameters = parameters;
+			this.parameterValues = parameterGraph(parameters).values;
+		}
+		this.storedParts = parts;
+		this.assemblyState = assembly;
+		this.history.record(before);
+		this.workspace.changed();
+		return true;
 	}
 
 	renamePart(id: number, name: string): boolean {
@@ -372,7 +397,7 @@ export class DocumentController {
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		const target = parts[Math.min(index, parts.length - 1)];
 		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene },
-			{ parts, activePart: target.id }, before, assembly);
+			{ parts, activePart: target.id }, assembly, before);
 		return true;
 	}
 

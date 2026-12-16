@@ -1,0 +1,167 @@
+import { emptyAssembly, nextJointIndex, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
+import { mapSketchExpressions, renameExpression, type Expressions, type ProjectParameter } from './parameters';
+import type { Project } from './project';
+
+/** The document a file is inserted into: its parameters, parts and assembly. */
+export interface InsertTarget {
+	parameters: readonly ProjectParameter[];
+	parts: readonly PartRecord[];
+	assembly?: Readonly<Assembly>;
+}
+
+/** The document after inserting a file, and what came in. */
+export interface Insertion {
+	parameters: ProjectParameter[];
+	parts: PartRecord[];
+	assembly: Assembly;
+	/** The new parts' ids, in the file's order. */
+	newParts: number[];
+	/** The new components' ids. */
+	components: number[];
+	/** The file's parameters that came in under another name, as `[from, to]`. */
+	renamed: [string, string][];
+	/** The file's parameters that were added, under their names here. */
+	added: string[];
+}
+
+function renameAll(expressions: Expressions | undefined, renames: ReadonlyMap<string, string>): Expressions | undefined {
+	return expressions && Object.fromEntries(Object.entries(expressions).map(([field, expression]) => [field, renameExpression(expression, renames)]));
+}
+
+/** A part's project with its expressions using the parameters' names here. */
+function renamedProject(project: Project, renames: ReadonlyMap<string, string>): Project {
+	const copy = structuredClone(project);
+	if (!renames.size) return copy;
+	for (const feature of copy.features) {
+		if (feature.expressions) feature.expressions = renameAll(feature.expressions, renames);
+	}
+	for (const section of copy.sections ?? []) {
+		if (section.expressions) section.expressions = renameAll(section.expressions, renames);
+	}
+	for (const sketch of copy.sketches) {
+		sketch.snapshot = mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames));
+	}
+	return copy;
+}
+
+/**
+ * Bring a file's parameters in. A parameter with the same name and expression is shared; one whose
+ * name is taken by a different parameter comes in under a new name. That can change the expressions
+ * of others that use it, so they are compared again until nothing changes.
+ */
+function mergeParameters(target: readonly ProjectParameter[], source: readonly ProjectParameter[]) {
+	const existing = new Map(target.map(parameter => [parameter.name, parameter]));
+	const taken = new Set([...target, ...source].map(parameter => parameter.name));
+	const renames = new Map<string, string>();
+	const freeName = (name: string) => {
+		let index = 2;
+		while (taken.has(`${name}_${index}`)) index++;
+		taken.add(`${name}_${index}`);
+		return `${name}_${index}`;
+	};
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const parameter of source) {
+			const here = existing.get(parameter.name);
+			if (!here || renames.has(parameter.name) || here.expression === renameExpression(parameter.expression, renames)) continue;
+			renames.set(parameter.name, freeName(parameter.name));
+			changed = true;
+		}
+	}
+	const added = source.flatMap(parameter => {
+		if (existing.has(parameter.name) && !renames.has(parameter.name)) return [];
+		return [{ ...structuredClone(parameter), name: renames.get(parameter.name) ?? parameter.name, expression: renameExpression(parameter.expression, renames) }];
+	});
+	return { parameters: [...structuredClone([...target]), ...added], renames, added };
+}
+
+/**
+ * Insert a document into another: its parts come in after the others, under names not yet taken,
+ * and its assembly's components, joints, rigid groups and motion links join this assembly. A file
+ * with no assembly places each of its parts once, where it was modelled. Exploded views stay behind.
+ *
+ * The file's grounded components stay grounded only when this assembly has no components yet;
+ * otherwise what comes in is free, to be moved into place. `name` names the part of a single-part
+ * file, which is how files from before parts, and STEP parts, are named.
+ */
+export function insertDocument(target: InsertTarget, source: MircadDocument, options: { name?: string } = {}): Insertion {
+	const { parameters, renames, added } = mergeParameters(target.parameters, source.parameters);
+	const parts = [...target.parts];
+	const partIds = new Map<number, number>();
+	for (const part of source.parts) {
+		const id = nextPartId(parts);
+		const wanted = source.parts.length === 1 && options.name?.trim() ? partName(options.name) : part.name;
+		const name = parts.some(entry => entry.name === wanted) ? copyPartName(parts, wanted) : wanted;
+		parts.push(partRecord(id, name, renamedProject(part.project, renames), part.scene));
+		partIds.set(part.id, id);
+	}
+
+	const assembly: Assembly = structuredClone(target.assembly ?? emptyAssembly()) as Assembly;
+	const keepGrounded = !assembly.occurrences.length;
+	const from = source.assembly?.occurrences.length ? source.assembly : undefined;
+	const occurrenceIds = new Map<number, number>();
+	const sourceOccurrences: Occurrence[] = from
+		? from.occurrences.filter(occurrence => partIds.has(occurrence.part))
+		: source.parts.map((part, index) => ({ id: -1 - index, part: part.id, index: 1, pose: { position: [0, 0, 0], rotation: [0, 0, 0, 1] }, grounded: index === 0 }));
+	for (const occurrence of sourceOccurrences) {
+		const id = assembly.nextId++;
+		occurrenceIds.set(occurrence.id, id);
+		const copy: Occurrence = { ...structuredClone(occurrence), id, part: partIds.get(occurrence.part)! };
+		if (!keepGrounded || !occurrence.grounded) delete copy.grounded;
+		assembly.occurrences.push(copy);
+	}
+
+	if (from) {
+		const jointIds = new Map<number, number>();
+		const jointBase = nextJointIndex(assembly) - 1;
+		for (const joint of from.joints) {
+			const child = occurrenceIds.get(joint.child.occurrence), parent = occurrenceIds.get(joint.parent.occurrence);
+			if (child === undefined || parent === undefined) continue;
+			const id = assembly.nextId++;
+			jointIds.set(joint.id, id);
+			const copy: Joint = {
+				...structuredClone(joint), id, index: joint.index + jointBase,
+				child: { ...structuredClone(joint.child), occurrence: child },
+				parent: { ...structuredClone(joint.parent), occurrence: parent },
+			};
+			if (copy.expressions) copy.expressions = renameAll(copy.expressions, renames) as Joint['expressions'];
+			assembly.joints.push(copy);
+		}
+		const groupBase = assembly.rigidGroups.reduce((max, group) => Math.max(max, group.index), 0);
+		for (const group of from.rigidGroups) {
+			const members = group.members.flatMap(member => {
+				const occurrence = occurrenceIds.get(member.occurrence);
+				return occurrence === undefined ? [] : [{ occurrence, pose: structuredClone(member.pose) }];
+			});
+			if (members.length < 2) continue;
+			assembly.rigidGroups.push({ ...structuredClone(group), id: assembly.nextId++, index: group.index + groupBase, members });
+		}
+		const linkBase = assembly.motionLinks.reduce((max, link) => Math.max(max, link.index), 0);
+		for (const link of from.motionLinks) {
+			const driver = jointIds.get(link.driver.joint), driven = jointIds.get(link.driven.joint);
+			if (driver === undefined || driven === undefined) continue;
+			assembly.motionLinks.push({
+				...structuredClone(link), id: assembly.nextId++, index: link.index + linkBase,
+				driver: { ...link.driver, joint: driver }, driven: { ...link.driven, joint: driven },
+			});
+		}
+	}
+
+	return {
+		parameters, parts, assembly,
+		newParts: [...partIds.values()],
+		components: [...occurrenceIds.values()],
+		renamed: [...renames],
+		added: added.map(parameter => parameter.name),
+	};
+}
+
+/** Move components by `delta`, as when what was inserted is set down beside the rest. */
+export function moveComponents(assembly: Assembly, ids: readonly number[], delta: Vec3): void {
+	const moved = new Set(ids);
+	for (const occurrence of assembly.occurrences) {
+		if (!moved.has(occurrence.id)) continue;
+		occurrence.pose.position = occurrence.pose.position.map((value, axis) => value + delta[axis]) as Vec3;
+	}
+}

@@ -4,7 +4,7 @@ import type { DisplayBody, ModelStep, SketchPlane } from './modelProtocol';
 import { datumFrame } from './modelInputs';
 import { prepareModelSteps } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
-import { parameterGraph } from './parameters';
+import { parameterGraph, usedParameters } from './parameters';
 import type { Project } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
@@ -44,6 +44,12 @@ function markerSlot(entries: readonly { id: number }[], marker: TimelineMarker):
 	return index >= 0 && index < entries.length - 1 ? index + 1 : entries.length;
 }
 
+/** The part as a build reads it: without names and appearance, and with only the parameters it uses. */
+function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMaterials'> {
+	const { bodyNames: _names, bodyMaterials: _materials, parameters, ...data } = project;
+	return { ...data, parameters: usedParameters(data, parameters) };
+}
+
 /** What joints can attach to besides the bodies: construction items before the marker and the planes they may stand on. */
 function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes'> {
 	const entries = resolveTimelineEntries(project);
@@ -69,10 +75,12 @@ export class PartBuildService {
 
 	constructor(private readonly context: PartBuildContext) {}
 
-	/** What a build depends on: names and appearance do not change the solids. */
+	/**
+	 * What a build depends on: names and appearance do not change the solids, and of the document's
+	 * parameters only those the part uses count, so changing another part's parameter keeps this build.
+	 */
 	key(project: Project, marker: TimelineMarker): string {
-		const { bodyNames: _names, bodyMaterials: _materials, ...data } = project;
-		return contentKey([data, marker ?? (marker === null ? null : 'end')]);
+		return contentKey([buildInputs(project), marker ?? (marker === null ? null : 'end')]);
 	}
 
 	cached(key: string): Promise<PartBuild> | undefined {
@@ -87,7 +95,7 @@ export class PartBuildService {
 			this.cache.set(key, cached);
 			return cached;
 		}
-		const copy = structuredClone(project);
+		const copy = structuredClone({ ...project, ...buildInputs(project) });
 		const result = this.queue.then(() => this.run(copy, marker)).catch((error: unknown) => {
 			this.cache.delete(key);
 			return { bodies: [], failure: error instanceof Error ? error.message : String(error) };

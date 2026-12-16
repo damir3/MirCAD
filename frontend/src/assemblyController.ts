@@ -10,6 +10,7 @@ import {
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
+import { insertDocument, moveComponents } from './documentInsert';
 import {
 	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
 } from './assemblyInterference';
@@ -33,7 +34,7 @@ import type { Project } from './project';
 export interface AssemblyWorkspace {
 	documents: Pick<DocumentController,
 		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'
-		| 'parameterValues'>;
+		| 'parameterValues' | 'readFile' | 'insertDocument'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
 	activeMarker(): TimelineMarker;
@@ -205,6 +206,9 @@ export class AssemblyController {
 	private readonly editPartButton = button('assembly-edit-part');
 	private readonly insertButton = button('assembly-insert');
 	private readonly newPartButton = button('assembly-new-part');
+	private readonly insertFileButton = button('assembly-insert-file');
+	private readonly insertFileInput = element('assembly-insert-file-input') as HTMLInputElement;
+	private insertingFile = false;
 	private readonly moveButton = button('assembly-move');
 	private readonly groundButton = button('assembly-ground');
 	private readonly jointButton = button('assembly-joint');
@@ -286,6 +290,12 @@ export class AssemblyController {
 	constructor(private readonly workspace: AssemblyWorkspace) {
 		this.insertButton.onclick = () => this.openInsertMenu(this.insertButton);
 		this.newPartButton.onclick = () => this.newPart();
+		this.insertFileButton.onclick = () => this.insertFileInput.click();
+		this.insertFileInput.onchange = () => {
+			const file = this.insertFileInput.files?.[0];
+			this.insertFileInput.value = '';
+			if (file) void this.insertFile(file);
+		};
 		this.moveButton.onclick = () => this.setMoving(!this.moving);
 		this.groundButton.onclick = () => this.toggleGround([...this.selected]);
 		this.jointButton.onclick = () => this.tool?.kind === 'joint' && !this.tool.editing ? this.closeTool() : this.startJoint('joint');
@@ -1028,6 +1038,7 @@ export class AssemblyController {
 		const editable = this.workspace.documents.canEdit;
 		this.insertButton.disabled = !editable;
 		this.newPartButton.disabled = !editable;
+		this.insertFileButton.disabled = !editable || this.insertingFile;
 		this.moveButton.disabled = !editable || !this.occurrences.length;
 		this.groundButton.disabled = !editable || !this.selected.size;
 		const allGrounded = this.selected.size > 0 && [...this.selected].every(id => this.occurrence(id)?.grounded);
@@ -1256,10 +1267,14 @@ export class AssemblyController {
 			anchorEl: anchor,
 			label: 'Insert Part',
 			focusFirst: true,
-			items: this.workspace.documents.parts.map(part => ({
-				kind: 'action', id: `insert-${part.id}`, label: part.name, icon: mircadIcons.body,
-				onSelect: () => void this.insert(part.id),
-			})),
+			items: [
+				...this.workspace.documents.parts.map(part => ({
+					kind: 'action' as const, id: `insert-${part.id}`, label: part.name, icon: mircadIcons.body,
+					onSelect: () => void this.insert(part.id),
+				})),
+				{ kind: 'separator' as const },
+				{ kind: 'action' as const, id: 'insert-file', label: 'From File…', icon: mircadIcons.insertFile, disabled: this.insertingFile, onSelect: () => this.insertFileInput.click() },
+			],
 		});
 	}
 
@@ -1289,6 +1304,75 @@ export class AssemblyController {
 		this.lastStatus = '';
 		this.refresh();
 		return id;
+	}
+
+	/**
+	 * Insert a MirCAD or STEP file: its parts join the document and its components the assembly,
+	 * set down to the right of what is already there.
+	 */
+	async insertFile(file: File): Promise<void> {
+		if (!this.available || this.insertingFile) return;
+		this.insertingFile = true;
+		this.updateToolbar();
+		try {
+			const { documents } = this.workspace;
+			const read = await documents.readFile(file);
+			if (!this.available) return;
+			const options = read.name ? { name: read.name } : {};
+			const target = () => ({ parameters: documents.project.parameters, parts: documents.parts, assembly: documents.assembly });
+			let insertion = insertDocument(target(), read.document, options);
+			if (!insertion.components.length) {
+				this.workspace.show(`${file.name} has no parts to insert.`, true);
+				return;
+			}
+			let delta: Vec3 | undefined;
+			const view = this.workspace.view();
+			if (this.occurrences.length && view && !view.bounds().isEmpty()) {
+				this.workspace.show(`Building ${insertion.newParts.length === 1 ? 'the part' : `${insertion.newParts.length} parts`}…`);
+				const bounds = new Box3();
+				const builds = new Map<number, Box3>();
+				for (const id of insertion.newParts) {
+					const part = insertion.parts.find(entry => entry.id === id)!;
+					const project = { ...part.project, parameters: insertion.parameters };
+					const marker = part.scene?.timelineMarkerAfterId;
+					builds.set(id, boundsOf(await this.workspace.builds.build(project, marker, this.workspace.builds.key(project, marker))));
+				}
+				if (!this.available) return;
+				for (const id of insertion.components) {
+					const occurrence = insertion.assembly.occurrences.find(entry => entry.id === id)!;
+					const part = builds.get(occurrence.part);
+					if (part && !part.isEmpty()) bounds.union(part.clone().applyMatrix4(poseMatrix(occurrence.pose)));
+				}
+				const now = view.bounds();
+				if (!bounds.isEmpty() && !now.isEmpty()) {
+					const gap = Math.max(5, now.getSize(new Vector3()).length() * 0.05);
+					delta = [now.max.x + gap - bounds.min.x, 0, 0];
+				}
+			}
+			// The document may have changed while the parts were built: insert into it as it is now.
+			insertion = insertDocument(target(), read.document, options);
+			if (delta) moveComponents(insertion.assembly, insertion.components, delta);
+			if (!documents.insertDocument(insertion.parameters, insertion.parts, insertion.assembly)) return;
+			this.selected.clear();
+			for (const id of insertion.components) this.selected.add(id);
+			const what = `${insertion.components.length} ${insertion.components.length === 1 ? 'component' : 'components'}`;
+			const renamed = insertion.renamed.length
+				? ` Parameters renamed: ${insertion.renamed.map(([from, to]) => `${from} → ${to}`).join(', ')}.` : '';
+			this.lastStatus = '';
+			this.refresh();
+			// Say what came in once its parts are built, so the build status does not cover it.
+			const built = await Promise.all(insertion.newParts.map(id => {
+				const source = this.partSource(id);
+				return source && this.workspace.builds.build(source.project, source.marker, source.key);
+			}));
+			await new Promise(resolve => setTimeout(resolve));
+			if (this.active && built.every(build => build && !build.failure)) this.workspace.show(`Inserted ${what} from ${file.name}.${renamed}`);
+		} catch (error) {
+			this.workspace.show(error instanceof Error ? error.message : String(error), true);
+		} finally {
+			this.insertingFile = false;
+			this.updateToolbar();
+		}
 	}
 
 	private async newPart(): Promise<void> {

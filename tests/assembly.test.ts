@@ -162,3 +162,35 @@ test('a part builds to its timeline marker, once per content', async () => {
 	assert.deepEqual(await builds.build({ ...project, features: [] }, undefined), { bodies: [] });
 	assert.equal(built.length, 2, 'An empty part needs no build');
 });
+
+test('a part build depends only on the parameters the part uses', async () => {
+	const { PartBuildService } = await import('../frontend/src/partBuildService');
+	const { usedParameters } = await import('../frontend/src/parameters');
+	const parameters = [
+		{ name: 'w', expression: '40' },
+		{ name: 'h', expression: 'w / 4' },
+		{ name: 'depth', expression: 'h + 1' },
+		{ name: 'other', expression: '7' },
+		{ name: 'unused', expression: 'other * 2' },
+	];
+	const feature: Feature = { ...box(1), expressions: { 'primitive-height': 'depth * 2' } };
+	const sketch = { id: 2, snapshot: { constraints: [{ expression: 'other' }] } };
+	assert.deepEqual(usedParameters({ features: [feature] }, parameters).map(entry => entry.name), ['w', 'h', 'depth'],
+		'A parameter counts through the parameters that use it');
+	assert.deepEqual(usedParameters({ sketches: [sketch] }, parameters).map(entry => entry.name), ['other']);
+	assert.deepEqual(usedParameters({ features: [box(1)] }, parameters), []);
+
+	const builds = new PartBuildService({
+		resolveSketches: async () => [],
+		solveProjection: async () => assert.fail(),
+		worker: { buildPart: async () => ({ bodies: [] }), pointSource: async () => assert.fail(), projectFace: async () => assert.fail(), bodyIds: async () => assert.fail() },
+	});
+	const project = { ...emptyProject(), features: [feature], parameters };
+	const key = builds.key(project, undefined);
+	const change = (name: string, expression: string) =>
+		builds.key({ ...project, parameters: parameters.map(entry => entry.name === name ? { ...entry, expression } : entry) }, undefined);
+	assert.equal(change('other', '8'), key, 'A parameter the part does not use keeps its build');
+	assert.equal(builds.key({ ...project, parameters: [...parameters, { name: 'extra', expression: '1' }] }, undefined), key);
+	assert.notEqual(change('w', '60'), key, 'A parameter the part uses through another rebuilds it');
+	assert.notEqual(change('depth', '3'), key);
+});

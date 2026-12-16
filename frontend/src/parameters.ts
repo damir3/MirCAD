@@ -70,6 +70,40 @@ export function parameterGraph(parameters: readonly ProjectParameter[]) {
 	return graph;
 }
 
+/** Longer strings are data, such as an imported file, not expressions. */
+const longestExpression = 4096;
+
+/**
+ * The parameters `value` may use, directly or through the expressions of other parameters, in their
+ * order. Every word of every string in it counts, so this may name more than it uses but never fewer.
+ */
+export function usedParameters(value: unknown, parameters: readonly ProjectParameter[]): ProjectParameter[] {
+	if (!parameters.length) return [];
+	const byName = new Map(parameters.map(parameter => [parameter.name, parameter]));
+	const used = new Set<string>();
+	const pending: string[] = [];
+	const mention = (text: string) => {
+		for (const name of text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
+			if (byName.has(name) && !used.has(name)) {
+				used.add(name);
+				pending.push(name);
+			}
+		}
+	};
+	const visit = (entry: unknown): void => {
+		if (typeof entry === 'string') {
+			if (entry.length <= longestExpression) mention(entry);
+		} else if (Array.isArray(entry)) {
+			for (const item of entry) visit(item);
+		} else if (entry !== null && typeof entry === 'object' && !ArrayBuffer.isView(entry) && !(entry instanceof ArrayBuffer)) {
+			for (const item of Object.values(entry)) visit(item);
+		}
+	};
+	visit(value);
+	while (pending.length) mention(byName.get(pending.pop()!)!.expression);
+	return parameters.filter(parameter => used.has(parameter.name));
+}
+
 export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }

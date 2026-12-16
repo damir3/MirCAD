@@ -14,6 +14,7 @@ import check from './assets/icons/check.svg?raw';
 import chevronDown from './assets/icons/chevron-down.svg?raw';
 import duplicate from './assets/icons/duplicate.svg?raw';
 import ground from './assets/icons/ground.svg?raw';
+import insertFile from './assets/icons/insert-file.svg?raw';
 import insertPart from './assets/icons/insert-part.svg?raw';
 import joint from './assets/icons/joint.svg?raw';
 import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
@@ -93,6 +94,7 @@ export const mircadIcons = {
 	chevronDown,
 	duplicate,
 	ground,
+	insertFile,
 	insertPart,
 	joint,
 	asBuiltJoint,
