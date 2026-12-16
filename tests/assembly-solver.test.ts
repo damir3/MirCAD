@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, canLink, clampDof, emptyAssembly, identityFrame, linkedValues, poseAngles, readAssembly, removeJoints,
+	addOccurrence, addRigidGroup, canLink, clampDof, emptyAssembly, identityFrame, jointSuppressed, linkedValues, poseAngles, readAssembly, removeJoints,
 	removeOccurrences, type Assembly, type Frame, type Joint, type JointType, type MotionLink, type Pose,
 } from '../frontend/src/assembly';
 import { beginComponentDrag } from '../frontend/src/assemblyDrag';
@@ -151,6 +151,45 @@ test('rigid groups move together and lose removed members', () => {
 	assert.equal(assembly.rigidGroups.length, 0, 'A group of one is gone');
 	assert.equal(assembly.joints.length, 0, 'Joints go with their components');
 	assert.equal(group.index, 1);
+});
+
+test('a suppressed component is left out with its joints and stays where it was saved', () => {
+	const assembly = emptyAssembly();
+	const base = addOccurrence(assembly, 1);
+	const arm = addOccurrence(assembly, 2, at(50));
+	const hand = addOccurrence(assembly, 3, at(80, 5));
+	const shoulder = joint(assembly, arm.id, base.id);
+	const wrist = joint(assembly, hand.id, arm.id);
+	const a = addOccurrence(assembly, 4, at(10));
+	const b = addOccurrence(assembly, 4, at(20));
+	const c = addOccurrence(assembly, 4, at(30));
+	addRigidGroup(assembly, [a.id, b.id, c.id]);
+	settleAssembly(assembly, solveAssembly(assembly));
+	const settled = structuredClone(hand.pose);
+
+	arm.suppressed = true;
+	b.suppressed = true;
+	assert.ok(jointSuppressed(shoulder, assembly.occurrences) && jointSuppressed(wrist, assembly.occurrences));
+	const solution = solveAssembly(assembly, { poses: new Map([[a.id, at(110)]]) });
+	assert.equal(solution.joints.get(shoulder.id), 'suppressed');
+	assert.equal(solution.joints.get(wrist.id), 'suppressed', 'Both joints of the suppressed component go with it');
+	assert.equal(solution.roots.get(arm.id), arm.id);
+	assert.equal(solution.roots.get(hand.id), hand.id, 'What the component held is free and stays where it was');
+	near(solution.poses.get(hand.id)!.position, settled.position);
+	assert.ok(!solution.fixed.has(hand.id));
+	near(solution.poses.get(c.id)!.position, [130, 0, 0], 1e-6);
+	near(solution.poses.get(b.id)!.position, [20, 0, 0], 1e-6);
+	assert.equal(solution.roots.get(b.id), b.id, 'A suppressed member leaves its rigid group');
+
+	delete arm.suppressed;
+	delete b.suppressed;
+	assert.ok(!jointSuppressed(shoulder, assembly.occurrences));
+	assert.equal(solveAssembly(assembly).joints.get(wrist.id), 'ok', 'Unsuppressed, its joints come back');
+
+	arm.suppressed = true;
+	const read = readAssembly(JSON.parse(JSON.stringify(assembly)), new Set([1, 2, 3, 4]));
+	assert.equal(read.occurrences.find(entry => entry.id === arm.id)?.suppressed, true, 'Suppression is saved');
+	assert.equal(read.occurrences.find(entry => entry.id === hand.id)?.suppressed, undefined);
 });
 
 test('joints and rigid groups are saved and checked when read', () => {

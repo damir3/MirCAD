@@ -1,7 +1,7 @@
 import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, dofLabel, dofs, dofUnit, explodedPoses, explodeStepName, identityPose,
-	isRotation, jointDofs, jointName, nextExplodeIndex,
+	isRotation, jointDofs, jointName, jointSuppressed, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
 	removeJoints, removeOccurrences, rigidGroupName, transformFrame,
 	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
@@ -143,6 +143,12 @@ const statusText: Partial<Record<JointStatus, string>> = {
 	conflict: 'This joint does not fit with the other joints and grounded components. Unground a component or change a joint.',
 };
 const tweenTime = 280;
+
+/** What to tell about a joint's state; a joint suppressed with one of its components says so. */
+function jointWarning(joint: Pick<Joint, 'suppressed'>, state: JointStatus | undefined): string | undefined {
+	return state === 'suppressed' ? joint.suppressed ? undefined : 'A component of this joint is suppressed, so the joint is too. Unsuppress the component to use it.'
+		: state && statusText[state];
+}
 
 function boundsOf(build: PartBuild): Box3 {
 	const bounds = new Box3();
@@ -463,6 +469,16 @@ export class AssemblyController {
 		return this.workspace.documents.assembly?.occurrences ?? [];
 	}
 
+	/** The components that take part: all but the suppressed ones. */
+	private get included(): readonly Occurrence[] {
+		return this.occurrences.filter(entry => !entry.suppressed);
+	}
+
+	/** The components that show now: included, not hidden, and isolated when some are. */
+	private shown(): Occurrence[] {
+		return this.included.filter(entry => !entry.hidden && (!this.isolated || this.isolated.has(entry.id)));
+	}
+
 	private occurrence(id: number): Occurrence | undefined {
 		return this.occurrences.find(entry => entry.id === id);
 	}
@@ -515,7 +531,7 @@ export class AssemblyController {
 			|| (this.linkTool.editing !== undefined && !this.assembly?.motionLinks.some(link => link.id === this.linkTool!.editing)))) this.closeLinkTool(false);
 		if (this.animation && !joints.has(this.animation.joint)) this.stopAnimation(false, false);
 		if (this.selectedStep !== undefined && !this.assembly?.explode?.steps.some(step => step.id === this.selectedStep)) this.selectedStep = undefined;
-		const used = new Set(this.occurrences.map(entry => entry.part));
+		const used = new Set(this.included.map(entry => entry.part));
 		for (const part of [...this.partStates.keys()]) if (!used.has(part)) this.partStates.delete(part);
 		for (const part of used) {
 			const source = this.partSource(part);
@@ -692,7 +708,7 @@ export class AssemblyController {
 			}
 			trails = new Map([...assembled].filter(([id]) => explode.steps.some(step => step.moves.some(move => move.occurrence === id)) || draft?.ids.includes(id)));
 		}
-		view.update({ parts: this.viewParts(), occurrences: this.occurrences, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
+		view.update({ parts: this.viewParts(), occurrences: this.included, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
 		view.setMarkers(this.markers());
 		if (solution) this.saveSolved(solution);
 		if (this.fitPending && !this.pending()) {
@@ -775,7 +791,8 @@ export class AssemblyController {
 		const roots = new Set<number>();
 		for (const id of this.selected) {
 			const root = solution?.roots.get(id) ?? id;
-			if (!solution?.fixed.has(id) && !this.occurrence(id)?.grounded) roots.add(root);
+			const occurrence = this.occurrence(id);
+			if (occurrence && !occurrence.suppressed && !solution?.fixed.has(id) && !occurrence.grounded) roots.add(root);
 		}
 		return [...roots].flatMap(id => this.occurrence(id) ?? []);
 	}
@@ -912,7 +929,7 @@ export class AssemblyController {
 		const assembly = this.assembly;
 		if (!assembly) return [];
 		return assembly.joints.flatMap(joint => {
-			const free = freeDofs(joint, assembly.motionLinks);
+			const free = jointSuppressed(joint, assembly.occurrences) ? [] : freeDofs(joint, assembly.motionLinks);
 			return free.map(dof => ({ ref: { joint: joint.id, dof }, label: free.length > 1 ? `${jointName(joint)} · ${dofLabel(dof)}` : jointName(joint) }));
 		});
 	}
@@ -1045,7 +1062,7 @@ export class AssemblyController {
 		this.groundButton.setAttribute('aria-pressed', String(allGrounded));
 		this.groundButton.title = allGrounded ? 'Unground (G)' : 'Ground (G)';
 		this.groundButton.setAttribute('aria-label', allGrounded ? 'Unground' : 'Ground');
-		const joinable = editable && this.occurrences.length > 1;
+		const joinable = editable && this.included.length > 1;
 		this.jointButton.disabled = !joinable;
 		this.asBuiltButton.disabled = !joinable;
 		this.jointButton.setAttribute('aria-pressed', String(this.tool?.kind === 'joint' && this.tool.editing === undefined));
@@ -1054,13 +1071,13 @@ export class AssemblyController {
 		this.linkButton.disabled = !editable || this.linkOptions().length < 2;
 		this.linkButton.setAttribute('aria-pressed', String(Boolean(this.linkTool) && this.linkTool?.editing === undefined));
 		if (this.linkTool && !editable) this.closeLinkTool(false);
-		this.interferenceButton.disabled = this.occurrences.length < 2;
-		this.bomButton.disabled = !this.occurrences.length;
+		this.interferenceButton.disabled = this.included.length < 2;
+		this.bomButton.disabled = !this.included.length;
 		this.workspace.exportChanged();
 		this.bomButton.setAttribute('aria-pressed', String(this.bomOpen));
 		this.explodeButton.disabled = !this.occurrences.length;
 		this.explodeButton.setAttribute('aria-pressed', String(this.exploded));
-		this.autoExplodeButton.disabled = !editable || this.occurrences.length < 2;
+		this.autoExplodeButton.disabled = !editable || this.included.length < 2;
 		this.updateExplodeBar();
 		this.interferenceButton.setAttribute('aria-pressed', String(Boolean(this.interference)));
 		this.updateMotionBar();
@@ -1119,10 +1136,11 @@ export class AssemblyController {
 		const selected = this.shownSelection();
 		this.components.replaceChildren(...this.occurrences.map(occurrence => {
 			const name = occurrenceName(occurrence, parts);
-			const failure = this.partStates.get(occurrence.part)?.build?.failure;
-			const meta = failure ? 'Build failed' : occurrence.grounded ? 'Grounded' : undefined;
+			const failure = occurrence.suppressed ? undefined : this.partStates.get(occurrence.part)?.build?.failure;
+			const meta = occurrence.suppressed ? 'Suppressed' : failure ? 'Build failed' : occurrence.grounded ? 'Grounded' : undefined;
 			const { row, main } = this.treeRow(name, occurrence.grounded ? mircadIcons.ground : mircadIcons.body, selected.has(occurrence.id), meta);
 			row.dataset.occurrence = String(occurrence.id);
+			row.toggleAttribute('data-suppressed', Boolean(occurrence.suppressed));
 			row.toggleAttribute('data-hidden', Boolean(occurrence.hidden) || Boolean(this.isolated && !this.isolated.has(occurrence.id)));
 			main.title = failure ? `${name}: ${failure}` : name;
 			main.onclick = event => this.select(occurrence.id, event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace');
@@ -1157,13 +1175,14 @@ export class AssemblyController {
 		this.jointList.replaceChildren(
 			...joints.map(joint => {
 				const state = this.solution?.joints.get(joint.id);
-				const meta = state === 'lost' ? 'Lost reference' : state === 'conflict' ? 'Conflict' : jointTypeLabels[joint.type];
+				const meta = state === 'lost' ? 'Lost reference' : state === 'conflict' ? 'Conflict'
+					: state === 'suppressed' && !joint.suppressed ? 'Suppressed' : jointTypeLabels[joint.type];
 				const editing = this.tool?.editing === joint.id;
 				const { row, main } = this.treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, editing, meta);
 				row.dataset.joint = String(joint.id);
 				row.toggleAttribute('data-blocked', state === 'lost' || state === 'conflict');
-				row.toggleAttribute('data-suppressed', Boolean(joint.suppressed));
-				const warning = state && statusText[state];
+				row.toggleAttribute('data-suppressed', Boolean(joint.suppressed) || state === 'suppressed');
+				const warning = jointWarning(joint, state);
 				main.title = `${name(joint.child.occurrence)} → ${name(joint.parent.occurrence)}${warning ? `\n${warning}` : ''}`;
 				main.onclick = () => this.editJoint(joint.id);
 				return row;
@@ -1228,9 +1247,10 @@ export class AssemblyController {
 		this.grounded.checked = Boolean(occurrence.grounded);
 		this.grounded.disabled = !this.workspace.documents.canEdit;
 		this.editPartButton.disabled = !this.workspace.documents.canEdit;
-		const failure = this.partStates.get(occurrence.part)?.build?.failure;
-		this.componentStatus.hidden = !failure && !occurrence.grounded && !placed;
-		this.componentStatus.textContent = failure ?? (occurrence.grounded ? 'Grounded components stay where they are.'
+		const failure = occurrence.suppressed ? undefined : this.partStates.get(occurrence.part)?.build?.failure;
+		this.componentStatus.hidden = !occurrence.suppressed && !failure && !occurrence.grounded && !placed;
+		this.componentStatus.textContent = occurrence.suppressed ? 'Suppressed: left out of the assembly with its joints. Unsuppress it from its menu.'
+			: failure ?? (occurrence.grounded ? 'Grounded components stay where they are.'
 			: this.solution?.fixed.has(occurrence.id) ? 'Joints hold this component to a grounded one.'
 				: 'Joints place this component. Move the component they start from.');
 		this.workspace.refreshFields();
@@ -1408,6 +1428,25 @@ export class AssemblyController {
 		});
 	}
 
+	/** Leave components out of the assembly, or bring them back. Their joints follow. */
+	private setComponentsSuppressed(ids: number[], suppressed: boolean): void {
+		if (!this.available || !ids.length) return;
+		this.edit(assembly => {
+			for (const occurrence of assembly.occurrences) {
+				if (!ids.includes(occurrence.id)) continue;
+				if (suppressed) occurrence.suppressed = true;
+				else delete occurrence.suppressed;
+			}
+		});
+		if (suppressed && this.isolated) for (const id of ids) this.isolated.delete(id);
+		this.setMoving(this.moving);
+		this.lastStatus = '';
+		this.refresh();
+		const count = ids.length === 1 ? 'the component' : `${ids.length} components`;
+		// The status the refresh settled on stays current, so this message shows until it changes.
+		this.workspace.show(suppressed ? `Suppressed ${count}: left out of the assembly with ${ids.length === 1 ? 'its' : 'their'} joints.` : `Unsuppressed ${count}.`);
+	}
+
 	private toggleIsolate(ids: number[]): void {
 		this.isolated = this.isolated ? undefined : new Set(ids);
 		this.refresh();
@@ -1441,6 +1480,7 @@ export class AssemblyController {
 		const several = ids.length > 1;
 		const grounded = ids.every(id => this.occurrence(id)?.grounded);
 		const hidden = ids.every(id => this.occurrence(id)?.hidden);
+		const suppressed = ids.every(id => this.occurrence(id)?.suppressed);
 		const editable = this.available;
 		const items: ContextMenuEntry[] = [];
 		if (occurrence) {
@@ -1454,6 +1494,11 @@ export class AssemblyController {
 			{ kind: 'action', id: 'ground', label: grounded ? 'Unground' : 'Ground', icon: mircadIcons.ground, shortcut: 'G', disabled: !editable, onSelect: () => this.toggleGround(ids) },
 			{ kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff, disabled: !editable, onSelect: () => this.setHidden(ids, !hidden) },
 			{ kind: 'action', id: 'isolate', label: this.isolated ? 'Show All' : 'Isolate', icon: mircadIcons.eye, onSelect: () => this.toggleIsolate(ids) },
+			{
+				kind: 'action', id: 'suppress', label: suppressed ? 'Unsuppress' : 'Suppress', icon: suppressed ? mircadIcons.eye : mircadIcons.eyeOff,
+				title: suppressed ? undefined : 'Leave out of the assembly: not built, solved, checked, listed or exported',
+				disabled: !editable, onSelect: () => this.setComponentsSuppressed(ids, !suppressed),
+			},
 		);
 		if (occurrence) {
 			items.push({ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, shortcut: 'F2', disabled: !editable, onSelect: () => this.startRename(occurrence.id) });
@@ -1696,7 +1741,7 @@ export class AssemblyController {
 			this.updateDofSlots(draft);
 		}
 		const state = draft && this.solution?.joints.get(draft.id);
-		const warning = state && statusText[state];
+		const warning = draft && jointWarning(draft, state);
 		this.jointStatus.hidden = !warning;
 		this.jointStatus.textContent = warning ?? '';
 		this.jointStatus.toggleAttribute('data-error', state === 'conflict');
@@ -1900,7 +1945,7 @@ export class AssemblyController {
 	private usedParts(): { id: number; name: string; build: PartBuild; bodies: number[] }[] | undefined {
 		if (this.pending()) return;
 		const parts = this.workspace.documents.parts;
-		return [...new Set(this.occurrences.map(entry => entry.part))].flatMap(id => {
+		return [...new Set(this.included.map(entry => entry.part))].flatMap(id => {
 			const build = this.partStates.get(id)?.build;
 			if (!build) return [];
 			return [{ id, name: parts.find(part => part.id === id)?.name ?? 'Part', build, bodies: build.bodies.map(body => body.id) }];
@@ -1908,7 +1953,7 @@ export class AssemblyController {
 	}
 
 	private openBom(): void {
-		if (!this.active || !this.occurrences.length) return;
+		if (!this.active || !this.included.length) return;
 		this.finishRename(true);
 		this.closeTool(false);
 		this.closeLinkTool(false);
@@ -1949,7 +1994,7 @@ export class AssemblyController {
 				return [body, volume === undefined ? null : volume];
 			})),
 		}));
-		return bom(this.occurrences, parts);
+		return bom(this.included, parts);
 	}
 
 	private updateBom(): void {
@@ -2001,7 +2046,7 @@ export class AssemblyController {
 
 	/** Whether the assembly can be exported now. */
 	get canExport(): boolean {
-		return this.active && this.occurrences.some(entry => !entry.hidden) && !this.pending() && !this.exporting;
+		return this.active && this.included.some(entry => !entry.hidden) && !this.pending() && !this.exporting;
 	}
 
 	exportItems(): ContextMenuEntry[] {
@@ -2038,7 +2083,7 @@ export class AssemblyController {
 		const names = this.workspace.documents.parts;
 		const components = this.occurrences.flatMap(occurrence => {
 			const part = partIndex.get(occurrence.part);
-			if (part === undefined || occurrence.hidden) return [];
+			if (part === undefined || occurrence.hidden || occurrence.suppressed) return [];
 			const pose = solution.poses.get(occurrence.id) ?? occurrence.pose;
 			return [{ part, name: occurrenceName(occurrence, names), pose: poseMatrix(pose).elements.slice() }];
 		});
@@ -2101,7 +2146,7 @@ export class AssemblyController {
 	/** Components a gizmo drag moves in the exploded view: the selected ones, grounded or held by joints too, once every step shows. */
 	private explodable(): Occurrence[] {
 		if ((this.liveFactor ?? this.assembly?.explode?.factor ?? 1) < 1) return [];
-		return [...this.selected].flatMap(id => this.occurrence(id) ?? []);
+		return [...this.selected].flatMap(id => this.occurrence(id) ?? []).filter(entry => !entry.suppressed);
 	}
 
 	/** A gizmo drag in the exploded view previews a step and adds it when it ends. */
@@ -2143,7 +2188,7 @@ export class AssemblyController {
 		if (!this.available || !solution || this.pending()) return;
 		this.closeTool(false);
 		this.closeInterference(false);
-		const shown = this.occurrences.filter(entry => !entry.hidden && (!this.isolated || this.isolated.has(entry.id)));
+		const shown = this.shown();
 		const selected = shown.filter(entry => this.selected.has(entry.id));
 		const ids = (selected.length > 1 ? selected : shown.filter(entry => !entry.grounded)).map(entry => entry.id);
 		const bounds = new Map<number, Box3>();
@@ -2254,7 +2299,7 @@ export class AssemblyController {
 	// Interference.
 
 	private openInterference(): void {
-		if (!this.active || this.occurrences.length < 2) return;
+		if (!this.active || this.included.length < 2) return;
 		this.finishRename(true);
 		this.closeTool(false);
 		this.closeLinkTool(false);
@@ -2279,8 +2324,7 @@ export class AssemblyController {
 
 	/** The components a check covers: the shown ones, or the selected ones among them. */
 	private interferenceScopeIds(): number[] {
-		const shown = this.occurrences.filter(entry => !entry.hidden && (!this.isolated || this.isolated.has(entry.id)));
-		const ids = shown.map(entry => entry.id);
+		const ids = this.shown().map(entry => entry.id);
 		return this.interferenceScope.value === 'selected' ? ids.filter(id => this.selected.has(id)) : ids;
 	}
 
@@ -2440,8 +2484,9 @@ export class AssemblyController {
 
 	/** Every degree of freedom a link can use: those of joints that are not suppressed. */
 	private linkOptions(): { ref: DofRef; label: string }[] {
+		const occurrences = this.occurrences;
 		return (this.assembly?.joints ?? []).flatMap(joint => {
-			if (joint.suppressed) return [];
+			if (jointSuppressed(joint, occurrences)) return [];
 			const motions = jointDofs(joint.type, joint.axis);
 			return motions.map(dof => ({ ref: { joint: joint.id, dof }, label: `${jointName(joint)} · ${dofLabel(dof)}` }));
 		});

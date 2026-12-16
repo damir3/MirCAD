@@ -22,6 +22,8 @@ export interface Occurrence {
 	pose: Pose;
 	grounded?: boolean;
 	hidden?: boolean;
+	/** Left out of the assembly: not built, shown, solved, checked, listed or exported. Its joints are suppressed with it. */
+	suppressed?: boolean;
 }
 
 /** A joint coordinate system in part coordinates: an origin and two unit axes at right angles. */
@@ -314,6 +316,12 @@ export function addRigidGroup(assembly: Assembly, ids: readonly number[]): Rigid
 	return group;
 }
 
+/** Whether a joint is left out: suppressed itself, or one of its components is. */
+export function jointSuppressed(joint: Pick<Joint, 'child' | 'parent' | 'suppressed'>, occurrences: readonly Pick<Occurrence, 'id' | 'suppressed'>[]): boolean {
+	return Boolean(joint.suppressed) || occurrences.some(occurrence => occurrence.suppressed
+		&& (occurrence.id === joint.child.occurrence || occurrence.id === joint.parent.occurrence));
+}
+
 /** Remove components with the joints that use them; rigid groups lose them as members. */
 export function removeOccurrences(assembly: Assembly, ids: Iterable<number>): void {
 	const removed = new Set(ids);
@@ -448,6 +456,7 @@ export function readAssembly(value: unknown, parts: ReadonlySet<number>): Assemb
 		}
 		if (entry.grounded === true) occurrence.grounded = true;
 		if (entry.hidden === true) occurrence.hidden = true;
+		if (entry.suppressed === true) occurrence.suppressed = true;
 		return occurrence;
 	});
 	const joints = data.joints === undefined ? [] : list(data.joints).map(value => readJoint(value, ids));

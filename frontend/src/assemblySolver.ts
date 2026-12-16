@@ -86,7 +86,8 @@ function sameMatrix(a: Matrix4, b: Matrix4): boolean {
 /**
  * Place every component. Grounded components and the root of each free group keep their own pose
  * (or the one in `poses`); the rest follow through joints and rigid groups, breadth first. A joint
- * that closes a loop and does not fit is a conflict.
+ * that closes a loop and does not fit is a conflict. A suppressed component stays where it was saved,
+ * held by nothing: its joints are suppressed and it leaves its rigid groups.
  */
 export function solveAssembly(
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'> & Partial<Pick<Assembly, 'motionLinks'>>,
@@ -105,7 +106,7 @@ export function solveAssembly(
 
 	for (const joint of assembly.joints) {
 		const { child, parent } = joint;
-		if (joint.suppressed) {
+		if (joint.suppressed || occurrences.get(child.occurrence)?.suppressed || occurrences.get(parent.occurrence)?.suppressed) {
 			joints.set(joint.id, 'suppressed');
 			continue;
 		}
@@ -119,7 +120,7 @@ export function solveAssembly(
 		children.add(child.occurrence);
 	}
 	for (const group of assembly.rigidGroups) {
-		const [first, ...rest] = group.members.filter(member => occurrences.has(member.occurrence));
+		const [first, ...rest] = group.members.filter(member => occurrences.has(member.occurrence) && !occurrences.get(member.occurrence)!.suppressed);
 		if (!first) continue;
 		const base = poseMatrix(first.pose).invert();
 		for (const member of rest) link(first.occurrence, member.occurrence, base.clone().multiply(poseMatrix(member.pose)));
