@@ -65,7 +65,8 @@ fn distance(a: &Body, b: &Body) -> Result<f64, String> {
     Ok(closest.distance)
 }
 
-fn placed(body: &Body, pose: &Pose) -> Result<Body, String> {
+/// A copy of `body` moved by `pose`.
+pub(crate) fn placed(body: &Body, pose: &Pose) -> Result<Body, String> {
     let copy = body.copy().map_err(at("Copy body"))?;
     copy.transform(pose).map_err(at("Place body"))?;
     Ok(copy)

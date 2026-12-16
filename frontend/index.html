@@ -101,6 +101,10 @@
             <div class="toolbar-grid">
               <button id="assembly-interference" class="tool-btn" type="button" data-icon="interference"
                 title="Interference (I)" aria-label="Interference" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
+              <button id="assembly-measure" class="tool-btn" type="button" data-icon="measure"
+                title="Measure" aria-label="Measure" aria-pressed="false" disabled></button>
+              <button id="assembly-section" class="tool-btn" type="button" data-icon="section"
+                title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider assembly-only"></div>
@@ -418,25 +422,6 @@
               <div class="mircad-inspector-actions">
                 <button id="assembly-interference-run" class="btn-header primary" type="submit">Compute</button>
                 <button id="assembly-interference-close" class="btn-header" type="button">Close</button>
-              </div>
-            </form>
-            <form id="assembly-bom-panel" class="inspector-card assembly-only" hidden>
-              <h2 class="inspector-card-title">
-                <span class="mircad-icon" data-icon="bom"></span>
-                <span>Bill of Materials</span>
-              </h2>
-              <p id="assembly-bom-status" class="mircad-hint" role="status"></p>
-              <div class="assembly-bom-scroll">
-                <table id="assembly-bom-table" class="assembly-bom-table">
-                  <thead>
-                    <tr><th scope="col">Part</th><th scope="col">Qty</th><th scope="col">Volume</th><th scope="col"><span class="visually-hidden">Appearance</span></th></tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-              <div class="mircad-inspector-actions">
-                <button id="assembly-bom-csv" class="btn-header primary" type="submit">Download CSV</button>
-                <button id="assembly-bom-close" class="btn-header" type="button">Close</button>
               </div>
             </form>
             <form id="assembly-joint-settings" class="inspector-card assembly-only" hidden>
@@ -761,6 +746,104 @@
                 <button id="assembly-joint-cancel" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
+            <form id="assembly-section-settings" class="inspector-card assembly-only" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="section"></span>
+                <span>Section Analysis</span>
+              </h2>
+              <p class="mircad-hint">Drag the arrow or angle handles in 3D, or enter values below.</p>
+              <label class="inspector-param-row" for="assembly-section-plane">
+                <span class="inspector-param-label">Plane</span>
+                <select id="assembly-section-plane" class="mircad-field">
+                  <option value="XY">XY plane</option>
+                  <option value="XZ" selected>XZ plane</option>
+                  <option value="YZ">YZ plane</option>
+                </select>
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-section-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-section-distance" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-section-angle-1">Angle 1</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-section-angle-1" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="assembly-section-angle-2">Angle 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="assembly-section-angle-2" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="assembly-section-flip">
+                <span class="inspector-param-label">Flip</span>
+                <input id="assembly-section-flip" type="checkbox">
+              </label>
+              <label class="inspector-param-row" for="assembly-section-show-hatch">
+                <span class="inspector-param-label">Show Hatch</span>
+                <input id="assembly-section-show-hatch" type="checkbox" checked>
+              </label>
+              <label class="inspector-param-row" for="assembly-section-show-plane">
+                <span class="inspector-param-label">Show Plane</span>
+                <input id="assembly-section-show-plane" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="assembly-section-close" class="btn-header primary" type="submit">Close</button>
+                <button id="assembly-section-reset" class="btn-header" type="button">Reset</button>
+              </div>
+            </form>
+            <section id="assembly-measure-settings" class="inspector-card assembly-only" aria-labelledby="assembly-measure-title" hidden>
+              <h2 id="assembly-measure-title" class="inspector-card-title">
+                <span class="mircad-icon" data-icon="measure"></span>Measure
+              </h2>
+              <label class="inspector-param-row" for="assembly-measure-filter">
+                <span class="inspector-param-label">Selection Filter</span>
+                <select id="assembly-measure-filter" class="mircad-field">
+                  <option value="auto">Auto</option>
+                  <option value="vertex">Vertex</option>
+                  <option value="edge">Edge</option>
+                  <option value="face">Face</option>
+                  <option value="body">Body</option>
+                </select>
+              </label>
+              <div class="mircad-measure-selection">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Selection 1</span>
+                  <span class="mircad-profile-picker">
+                    <button id="assembly-measure-pick-0" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="true">Select</button>
+                    <button id="assembly-measure-clear-0" class="mircad-clear-btn" type="button" title="Clear Selection 1" aria-label="Clear Selection 1" hidden>&times;</button>
+                  </span>
+                </div>
+                <div id="assembly-measure-item-0" class="mircad-measure-values"></div>
+              </div>
+              <div class="mircad-measure-selection">
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Selection 2</span>
+                  <span class="mircad-profile-picker">
+                    <button id="assembly-measure-pick-1" class="mircad-pick-btn mircad-profile-status empty" type="button" aria-pressed="false">Select</button>
+                    <button id="assembly-measure-clear-1" class="mircad-clear-btn" type="button" title="Clear Selection 2" aria-label="Clear Selection 2" hidden>&times;</button>
+                  </span>
+                </div>
+                <div id="assembly-measure-item-1" class="mircad-measure-values"></div>
+              </div>
+              <div id="assembly-measure-results" class="mircad-measure-values mircad-measure-results" aria-label="Results" hidden></div>
+              <label id="assembly-measure-xyz-row" class="inspector-param-row" for="assembly-measure-xyz" hidden>
+                <span class="inspector-param-label">XYZ Delta</span>
+                <input id="assembly-measure-xyz" type="checkbox">
+              </label>
+              <p id="assembly-measure-status" class="mircad-hint" role="status"></p>
+              <p id="assembly-measure-copy-status" class="mircad-hint" role="status"></p>
+              <div class="mircad-inspector-actions">
+                <button id="assembly-measure-close" class="btn-header primary" type="button">Close</button>
+                <button id="assembly-measure-clear" class="btn-header" type="button" disabled>Clear</button>
+              </div>
+            </section>
             <form id="assembly-link-settings" class="inspector-card assembly-only" hidden>
               <h2 class="inspector-card-title">
                 <span class="mircad-icon" data-icon="motionLink"></span>
@@ -2750,6 +2833,27 @@
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>
+  <dialog id="assembly-bom-dialog" class="mircad-dialog assembly-bom-dialog" aria-labelledby="assembly-bom-title" aria-describedby="assembly-bom-status">
+    <form id="assembly-bom-panel" class="mircad-dialog-content" method="dialog">
+      <h2 id="assembly-bom-title" class="mircad-dialog-title">Bill of Materials</h2>
+      <p id="assembly-bom-status" class="mircad-dialog-message" role="status"></p>
+      <div class="assembly-bom-scroll">
+        <table id="assembly-bom-table" class="assembly-bom-table">
+          <thead>
+            <tr>
+              <th scope="col">Item</th><th scope="col">Part</th><th scope="col">Qty</th><th scope="col">Bodies</th>
+              <th scope="col">Volume</th><th scope="col">Total Volume</th><th scope="col">Appearance</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="mircad-dialog-actions">
+        <button id="assembly-bom-close" class="btn-header" type="button">Close</button>
+        <button id="assembly-bom-csv" class="btn-header primary" type="submit">Download CSV</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

@@ -834,6 +834,7 @@ try {
 		dragStart: input => assembly?.dragStart(input) ?? false,
 		dragMove: (ray, view) => assembly?.dragMove(ray, view),
 		dragEnd: commit => assembly?.dragEnd(commit),
+		measurePick: target => assembly?.measurePick(target),
 	});
 } catch {
 	notice.textContent = 'WebGL 2 is unavailable.';
@@ -1022,6 +1023,7 @@ assembly = new AssemblyController({
 	refreshFields: () => featureValueControls.refresh(),
 	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
 	measureBodies: records => modelWorker.assemblyVolumes(records),
+	measurePlaced: (records, placements, picks) => modelWorker.measureAssembly(records, placements, picks),
 	exportAssembly: (format, spec) => modelWorker.exportAssembly(format, spec),
 	exportChanged: syncExportAction,
 	download,

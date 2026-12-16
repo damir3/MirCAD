@@ -1,7 +1,7 @@
-import { button, element, input, select } from './dom';
-import type { MeasureAnnotation, MeasureDistance, MeasureFilter, MeasurePick, MeasureReport, MeasureTarget, MeasureUnit } from './measureProtocol';
-import { measureValue } from './measureProtocol';
-import { sameEdge, type BodyPick, type Point3 } from './modelProtocol';
+import { button } from './dom';
+import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtocol';
+import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
+import { sameEdge, type BodyPick } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -10,17 +10,6 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
-type Slot = 0 | 1;
-type Metric = {
-	id: string;
-	label: string;
-	value: string;
-	annotation?: MeasureAnnotation;
-	distance?: MeasureDistance;
-};
-
-const slots = [0, 1] as const;
-const axes = ['X', 'Y', 'Z'] as const;
 
 function sameTarget(a: MeasureTarget | undefined, b: MeasureTarget | undefined): boolean {
 	if (!a || !b || a.kind !== b.kind) return a === b;
@@ -34,51 +23,38 @@ function sameTarget(a: MeasureTarget | undefined, b: MeasureTarget | undefined):
 
 export class MeasureController {
 	readonly toolButton = button('measure-tool');
-	readonly panel = element('measure-settings');
-	private readonly filter = select('measure-filter');
-	private readonly xyz = input('measure-xyz');
-	private readonly xyzRow = element('measure-xyz-row');
-	private readonly clearButton = button('measure-clear');
-	private readonly closeButton = button('measure-close');
-	private readonly status = element('measure-status');
-	private readonly copyStatus = element('measure-copy-status');
-	private readonly results = element('measure-results');
-	private readonly selections = slots.map(slot => ({
-		pick: button(`measure-pick-${slot}`),
-		clear: button(`measure-clear-${slot}`),
-		metrics: element(`measure-item-${slot}`),
-	}));
+	private readonly view: MeasurePanel;
 	private targets: [MeasureTarget?, MeasureTarget?] = [];
 	private activeSlot: Slot = 0;
 	private requestKey: string | undefined;
 	private request = 0;
 	private report: MeasureReport | undefined;
 	private message = '';
-	private metricId: string | undefined;
 
 	constructor(private readonly workspace: Workspace) {
 		this.toolButton.onclick = () => this.active ? this.close() : this.open();
-		this.closeButton.onclick = () => this.close();
-		this.clearButton.onclick = () => {
-			this.targets = [];
-			this.activeSlot = 0;
-			this.refresh();
-			this.selections[0].pick.focus();
-		};
-		this.filter.onchange = () => this.render();
-		this.xyz.onchange = () => this.render();
-		for (const slot of slots) {
-			this.selections[slot].pick.onclick = () => {
+		this.view = new MeasurePanel('measure', {
+			close: () => this.close(),
+			clear: () => {
+				this.targets = [];
+				this.activeSlot = 0;
+				this.refresh();
+			},
+			changed: () => this.render(),
+			pickSlot: slot => {
 				this.activeSlot = slot;
 				this.render();
-			};
-			this.selections[slot].clear.onclick = () => {
+			},
+			clearSlot: slot => {
 				this.targets[slot] = undefined;
 				this.activeSlot = slot;
 				this.refresh();
-				this.selections[slot].pick.focus();
-			};
-		}
+			},
+		});
+	}
+
+	get panel(): HTMLElement {
+		return this.view.panel;
 	}
 
 	private get active(): boolean {
@@ -161,7 +137,7 @@ export class MeasureController {
 				this.requestKey = undefined;
 				this.targets = [];
 				this.report = undefined;
-				this.metricId = undefined;
+				this.view.reset();
 			}
 			this.workspace.view?.setMeasure(undefined);
 			return;
@@ -191,8 +167,7 @@ export class MeasureController {
 		const request = ++this.request;
 		const revision = model.revision;
 		this.report = undefined;
-		this.metricId = undefined;
-		this.copyStatus.textContent = '';
+		this.view.reset();
 		this.message = awaitingModel ? 'The current model is unavailable for measurement.' : picks.length ? 'Measuring…' : '';
 		this.render();
 		if (awaitingModel || !picks.length) return;
@@ -218,125 +193,23 @@ export class MeasureController {
 
 	private render(): void {
 		if (!this.active) return;
-		const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.measureMetric : undefined;
-		const items: Metric[][] = [];
-		const markers: Point3[] = [];
-		let index = 0;
-		for (const slot of slots) {
-			const target = this.targets[slot];
-			const controls = this.selections[slot];
-			controls.pick.textContent = target ? this.name(target) : 'Select';
-			controls.pick.title = controls.pick.textContent;
-			controls.pick.classList.toggle('empty', !target);
-			controls.pick.setAttribute('aria-pressed', String(this.activeSlot === slot));
-			controls.pick.setAttribute('aria-label', `Selection ${slot + 1}: ${controls.pick.textContent}`);
-			controls.clear.hidden = !target;
-			const item = target ? this.report?.items[index++] : undefined;
-			const values: Metric[] = [];
-			items.push(values);
-			if (!item) continue;
-			const bodyAnchor = target?.kind === 'body' ? this.workspace.view?.bodyCenter(target.body) : undefined;
-			const point = item.anchor ?? bodyAnchor;
-			const add = (id: string, label: string, value: number | null, unit?: MeasureUnit, display: Partial<MeasureAnnotation> = {}) => {
-				if (value === null) return;
-				const text = measureValue(value, unit);
-				values.push({ id: `${slot}-${id}`, label, value: text, annotation: { label: text, point, ...display } });
-			};
-			if (item.position) {
-				const position = item.position;
-				markers.push(position);
-				axes.forEach((axis, i) => add(axis, axis, position[i]));
-			}
-			add('length', 'Length', item.length, undefined, { line: item.span ?? undefined });
-			add('area', 'Area', item.area === null ? null : item.area / 100, 'cm²');
-			if (item.outerPerimeter) {
-				add('perimeter', 'Outer Perimeter', item.outerPerimeter.length, 'mm', { point: item.outerPerimeter.anchor ?? point });
-			}
-			for (const [i, loop] of item.innerPerimeters.entries()) {
-				const label = item.innerPerimeters.length === 1 ? 'Inner Perimeter' : `Inner Perimeter ${i + 1}`;
-				add(`perimeter-${i}`, label, loop.length, 'mm', { point: loop.anchor ?? point });
-			}
-			if (item.radius !== null && item.radial) {
-				const [center, rim] = item.radial;
-				const other: Point3 = [2 * center[0] - rim[0], 2 * center[1] - rim[1], 2 * center[2] - rim[2]];
-				add('diameter', 'Diameter', item.radius * 2, 'mm', { label: 'Ø' + measureValue(item.radius * 2), line: [other, rim], direct: true });
-				add('radius', 'Radius', item.radius, 'mm', { label: 'R' + measureValue(item.radius), line: item.radial, direct: true });
-			}
-			if (item.arcAngle) add('arc', 'Arc Angle', item.arcAngle.value, '°', { angle: item.arcAngle });
-			add('volume', 'Volume', item.volume === null ? null : item.volume / 1000, 'cm³');
-		}
-		const results: Metric[] = [];
-		const addDistance = (id: string, label: string, distance: MeasureDistance | null | undefined) => {
-			if (!distance) return;
-			const value = measureValue(distance.value);
-			results.push({ id, label, value, distance, annotation: { label: value, line: [distance.from, distance.to] } });
+		const view = (target: MeasureTarget | undefined): MeasureSlotView | undefined => target && {
+			name: this.name(target),
+			body: target.kind === 'body',
+			anchor: target.kind === 'body' ? this.workspace.view?.bodyCenter(target.body) : undefined,
 		};
-		addDistance('minimum', 'Minimum Distance', this.report?.minimum);
-		const centerKind = this.report?.centerKind;
-		addDistance('center', centerKind === 'axes' ? 'Axis to Axis' : centerKind === 'axisCenter' ? 'Center to Axis' : 'Center to Center', this.report?.centerDistance);
-		if (this.report?.angle) {
-			const angle = this.report.angle;
-			const value = measureValue(angle.value, '°');
-			results.push({ id: 'angle', label: 'Angle', value, annotation: { label: value, angle } });
-		}
-		const all = [...results, ...items.flat()];
-		const active = all.find(row => row.id === this.metricId) ?? all[0];
-		const distance = active?.distance;
-		const annotation = active?.annotation;
-		this.xyzRow.hidden = !results.some(row => row.distance);
-		if (distance) {
-			axes.forEach((axis, i) => results.push({
-				id: `delta-${axis}`, label: `Δ${axis}`, value: measureValue(distance.to[i] - distance.from[i]),
-			}));
-		}
-		this.renderRows(this.results, results, active);
-		this.results.hidden = !results.length;
-		for (const slot of slots) this.renderRows(this.selections[slot].metrics, items[slot], active);
-		if (focused) this.panel.querySelector<HTMLElement>(`[data-measure-metric="${focused}"]`)?.focus({ preventScroll: true });
-		this.clearButton.disabled = !this.targets.some(Boolean);
-		this.status.textContent = this.message || (!this.targets.some(Boolean)
-			? 'Select geometry in the model or a body in the tree.'
-			: this.targets.filter(Boolean).length === 1 && !this.targets.some(target => target?.kind === 'body')
-				? 'Select a second object to compare.' : '');
-		this.workspace.view?.setMeasure({
-			filter: this.filter.value as MeasureFilter,
-			targets: this.targets.filter((target): target is MeasureTarget => Boolean(target)),
-			annotation: annotation && { ...annotation, axes: this.xyz.checked && distance ? [distance.from, distance.to] : undefined },
-			markers,
+		const shown = this.view.render({
+			slots: [view(this.targets[0]), view(this.targets[1])],
+			activeSlot: this.activeSlot,
+			report: this.report,
+			message: this.message,
+			emptyHint: 'Select geometry in the model or a body in the tree.',
 		});
-	}
-
-	private renderRows(host: HTMLElement, rows: readonly Metric[], active: Metric | undefined): void {
-		host.replaceChildren(...rows.map(metric => {
-			const row = document.createElement('div');
-			row.className = 'inspector-param-row';
-			const label = document.createElement('span');
-			label.className = 'inspector-param-label';
-			label.textContent = metric.label;
-			const value = document.createElement('button');
-			value.type = 'button';
-			value.className = 'mircad-measure-value';
-			value.dataset.measureMetric = metric.id;
-			value.textContent = metric.value;
-			value.title = 'Copy value';
-			value.setAttribute('aria-label', `Copy ${metric.label}: ${metric.value}`);
-			if (metric.annotation) value.setAttribute('aria-pressed', String(active === metric));
-			value.onclick = () => {
-				if (metric.annotation && active !== metric) {
-					this.metricId = metric.id;
-					this.render();
-				}
-				if (!navigator.clipboard) {
-					this.copyStatus.textContent = 'Clipboard unavailable.';
-					return;
-				}
-				void navigator.clipboard.writeText(metric.value).then(
-					() => { if (this.active) this.copyStatus.textContent = `Copied ${metric.value}`; },
-					() => { if (this.active) this.copyStatus.textContent = 'Clipboard unavailable.'; },
-				);
-			};
-			row.append(label, value);
-			return row;
-		}));
+		this.workspace.view?.setMeasure({
+			filter: this.view.filterValue,
+			targets: this.targets.filter((target): target is MeasureTarget => Boolean(target)),
+			annotation: shown.annotation,
+			markers: shown.markers,
+		});
 	}
 }

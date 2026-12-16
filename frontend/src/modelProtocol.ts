@@ -1,7 +1,7 @@
 import type { BodyPointReference, SurfacePoint } from './construction';
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
-import type { MeasurePick, MeasureReport } from './measureProtocol';
+import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 import type { Coordinates, FaceKey, NamedCircle, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
@@ -1424,6 +1424,7 @@ export type ModelRequest =
 	| { type: 'import-step'; request: number; contents: string }
 	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
+	| { type: 'assembly-measure'; request: number; records: Uint8Array[]; placements: MeasurePlacement[]; picks: PlacedMeasurePick[] }
 	| { type: 'body-records'; request: number; revision: number; bodies: number[] }
 	| { type: 'build-part'; request: number; steps: ModelStep[] }
 	| { type: 'interference'; request: number; records: Uint8Array[]; pairs: InterferencePair[] }

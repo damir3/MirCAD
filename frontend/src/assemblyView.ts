@@ -1,14 +1,17 @@
 import {
 	Box3, BufferAttribute, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
-	Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
+	type Material, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, type Plane, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { sectionClipPlane, type ResolvedSection } from './section';
+import type { SectionRenderBody } from './sectionRenderer';
 import { frameMatrix, poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import type { DragView } from './assemblyDrag';
+import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMeasureTarget, type PlacedMesh } from './assemblyMeasureLayer';
 import type { ViewportCamera } from './camera';
 import { faceSnaps, partSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
@@ -43,6 +46,8 @@ export interface AssemblyViewCallbacks {
 	dragMove?(ray: Ray, view: DragView): void;
 	/** The drag ended: `commit` is false when the pointer did not move, or the drag was cancelled. */
 	dragEnd?(commit: boolean): void;
+	/** A click on what Measure measures. */
+	measurePick?(target: AssemblyMeasureTarget): void;
 }
 
 /** A joint snap under the pointer. */
@@ -307,6 +312,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (hovered !== undefined && !objects.get(hovered)?.group.visible) hovered = undefined;
 		root.updateMatrixWorld(true);
 		syncTrails();
+		measure.sync();
 		context.render();
 	}
 
@@ -371,6 +377,14 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		trailSphere.setFromPoints(Array.from({ length: segments.length / 3 }, (_, index) => new Vector3().fromArray(segments, index * 3)));
 	}
 
+	/** Where a shown component stands as it shows, exploded or not. */
+	function occurrenceMatrix(id: number): Matrix4 | undefined {
+		const object = objects.get(id);
+		if (!object?.group.visible) return;
+		object.group.updateMatrixWorld(true);
+		return object.group.matrixWorld.clone();
+	}
+
 	function occurrenceBounds(id: number): Box3 {
 		const object = objects.get(id);
 		if (!object || object.geometry.bounds.isEmpty()) return new Box3();
@@ -405,12 +419,76 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (!ndc) return;
 		raycaster.setFromCamera(ndc, context.getCamera());
 		const targets = [...objects].filter(([id, object]) => id !== exclude && object.group.visible).flatMap(([, object]) => object.surfaces);
-		return raycaster.intersectObjects(targets, false)[0];
+		return raycaster.intersectObjects(targets, false).find(hit => kept(hit.point));
+	}
+
+	// Section Analysis.
+	let section: ResolvedSection | undefined;
+	let clipPlanes: Plane[] | null = null;
+
+	/** Whether a point is on the side of the section the view keeps. */
+	function kept(point: Vector3): boolean {
+		return !clipPlanes || clipPlanes.every(plane => plane.distanceToPoint(point) >= -1e-6);
+	}
+
+	/** Cut everything the view draws by the section's plane, and nothing once it is gone. */
+	function syncClipping(): void {
+		root.traverse(object => {
+			const material = (object as Mesh).material as Material | Material[] | undefined;
+			if (!material) return;
+			for (const entry of Array.isArray(material) ? material : [material]) {
+				if (entry.clippingPlanes !== clipPlanes) entry.clippingPlanes = clipPlanes;
+			}
+		});
+	}
+
+	function setSection(next: ResolvedSection | undefined): void {
+		section = next;
+		clipPlanes = next ? [sectionClipPlane(next)] : null;
+		syncClipping();
+		context.render();
+	}
+
+	/** The cut, and every shown body to cap where it is cut. */
+	function sectionCut(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined {
+		if (!section) return;
+		const bodies: SectionRenderBody[] = [];
+		let id = 0;
+		for (const object of objects.values()) {
+			if (!object.group.visible) continue;
+			const materials = state.parts.get(object.part)?.materials;
+			object.surfaces.forEach((surface, index) => {
+				surface.updateMatrixWorld(true);
+				bodies.push({ id: id++, mesh: surface, material: materials?.[object.geometry.bodies[index].id], boundingBox: surface.geometry.boundingBox ?? undefined });
+			});
+		}
+		return { sections: [section], bodies };
 	}
 
 	function pickAt(x: number, y: number): number | undefined {
 		return hitAt(x, y)?.object.userData.occurrence as number | undefined;
 	}
+
+	/** Every shown body of every shown component, where it stands. */
+	function* placedMeshes(): Iterable<PlacedMesh> {
+		for (const [occurrence, object] of objects) {
+			if (!object.group.visible) continue;
+			const build = state.parts.get(object.part)?.build;
+			for (const [index, body] of object.geometry.bodies.entries()) {
+				const mesh = build?.bodies.find(entry => entry.id === body.id)?.mesh;
+				if (mesh) yield { occurrence, body: body.id, mesh, matrix: object.group.matrixWorld, sphere: object.surfaces[index]?.geometry.boundingSphere ?? null };
+			}
+		}
+	}
+
+	const measure = createAssemblyMeasureLayer({
+		host: context.host, canvas: context.canvas, getCamera: context.getCamera, pointerNdc: context.pointerNdc,
+		hitAt: (x, y) => hitAt(x, y), meshes: placedMeshes, kept,
+	});
+	measure.setTheme(theme);
+	root.add(measure.root);
+	const measuring = () => measure.active();
+	const measureRadius = (event: PointerEvent) => event.pointerType === 'touch' ? 17 : 9;
 
 	// Joint snaps: the snap on the face under the pointer nearest to it on screen.
 	let snapping: { exclude?: number } | undefined;
@@ -591,9 +669,12 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	let hoverFrame = 0;
 	let hoverPoint: { x: number; y: number } | undefined;
 
+	let measureHovered = false;
+
 	function syncCursor(): void {
 		if (!active) return;
-		context.canvas.style.cursor = gizmo.isDragging() || componentDrag?.moved ? 'grabbing' : gizmo.isActive() ? 'grab' : hovered !== undefined ? 'pointer' : '';
+		context.canvas.style.cursor = gizmo.isDragging() || componentDrag?.moved ? 'grabbing' : gizmo.isActive() ? 'grab'
+			: hovered !== undefined || measureHovered ? 'pointer' : '';
 	}
 
 	function setHovered(id: number | undefined): void {
@@ -611,6 +692,13 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
 			if (!active || !hoverPoint || gizmo.isDragging() || componentDrag) return;
+			if (measuring()) {
+				const hit = measure.pickAt(hoverPoint.x, hoverPoint.y, 9);
+				measureHovered = Boolean(hit);
+				syncCursor();
+				if (measure.setHover(hit)) context.render();
+				return;
+			}
 			if (snapping) {
 				snapHover = snapAt(hoverPoint.x, hoverPoint.y);
 				context.canvas.title = snapHover?.label ?? '';
@@ -644,7 +732,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const pickMode = (event: MouseEvent): AssemblyPickMode => event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
 
 	context.host.addEventListener('pointerdown', event => {
-		if (!active || snapping || componentDrag || !event.isPrimary || event.button !== 0 || event.target !== context.canvas) return;
+		if (!active || snapping || measuring() || componentDrag || !event.isPrimary || event.button !== 0 || event.target !== context.canvas) return;
 		if (event.shiftKey || event.metaKey || event.ctrlKey || gizmo.isDragging() || !callbacks.dragStart) return;
 		const hit = hitAt(event.clientX, event.clientY);
 		if (!hit) return;
@@ -714,6 +802,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (!active || gizmo.isDragging() || componentDrag) return;
 		hoverPoint = undefined;
 		setHovered(undefined);
+		measureHovered = false;
+		if (measure.setHover(undefined)) context.render();
 		if (snapHover) {
 			snapHover = undefined;
 			syncMarkers();
@@ -746,13 +836,18 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			if (pick) callbacks.snap?.(pick);
 			return;
 		}
+		if (measuring()) {
+			const pick = measure.pickAt(event.clientX, event.clientY, measureRadius(event));
+			if (pick) callbacks.measurePick?.(pick.target);
+			return;
+		}
 		const mode = pickMode(event);
 		const id = pickAt(event.clientX, event.clientY);
 		if (id !== undefined || mode === 'replace') callbacks.pick(id, mode);
 	});
 
 	context.canvas.addEventListener('dblclick', event => {
-		if (!active || snapping) return;
+		if (!active || snapping || measuring()) return;
 		const id = pickAt(event.clientX, event.clientY);
 		if (id !== undefined) callbacks.open?.(id);
 	});
@@ -764,11 +859,16 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		beforeRender: () => {
 			gizmo.sync();
 			scaleMarkers();
+			measure.beforeRender();
+			// Materials swap with highlights and some are cached: cut whatever draws this frame, or nothing.
+			syncClipping();
 		},
+		sections: sectionCut,
 		setTheme: next => {
 			theme = next;
 			syncThemeColors();
 			gizmo.setTheme(next);
+			measure.setTheme(next);
 			for (const id of objects.keys()) paint(id);
 		},
 	};
@@ -780,7 +880,17 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		setSnapping,
 		setMarkers,
 		setOverlaps,
+		/** Measure picks in the view while set; undefined ends it. */
+		setMeasure(next: AssemblyMeasureState | undefined): void {
+			measure.setState(next);
+			if (!next) measureHovered = false;
+			syncCursor();
+			context.render();
+		},
 		occurrenceBounds,
+		occurrenceMatrix,
+		/** Cut the view by a section plane; undefined shows it whole. */
+		setSection,
 		bounds,
 		boundsAt,
 		/** Whether the view handles pointer input: only while the assembly shows. */
@@ -794,6 +904,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				hovered = undefined;
 				snapping = undefined;
 				snapHover = undefined;
+				measure.setState(undefined);
+				measureHovered = false;
 				markers = [];
 				syncMarkers();
 				setOverlaps([]);

@@ -69,6 +69,8 @@ export interface ViewportOverlay {
 	fitBounds?(): Box3;
 	beforeRender?(): void;
 	setTheme?(theme: Theme): void;
+	/** Section cuts the overlay shows: the planes, and the bodies to cap where they are cut. */
+	sections?(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined;
 }
 
 export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
@@ -3092,6 +3094,8 @@ export function createViewport(
 			}
 		}
 		const overlaid: Object3D[] = [];
+		const overlayCut = overlay?.sections?.();
+		gtao.setClippingPlanes(overlay ? overlayCut?.sections.map(section => sectionClipPlane(section)) ?? [] : activeClipPlanes);
 		if (overlay) {
 			overlay.beforeRender?.();
 			for (const child of scene.children) {
@@ -3108,6 +3112,10 @@ export function createViewport(
 			gtao.prepareFrame(renderer, scene, renderCamera, sceneExtent(), width);
 			renderer.render(scene, renderCamera);
 			if (!overlay) renderActiveSections(renderCamera);
+			else if (overlayCut?.sections.length) {
+				sectionRenderer.render(renderer, renderCamera, overlayCut.sections, overlayCut.bodies, overlay.bounds(), theme,
+					renderWidth || host.clientWidth || 1, renderHeight || host.clientHeight || 1);
+			}
 			const prevAutoClear = renderer.autoClear;
 			renderer.autoClear = false;
 			try {

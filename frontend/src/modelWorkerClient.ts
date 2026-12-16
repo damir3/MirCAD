@@ -1,7 +1,7 @@
 import type {
 	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceKey, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
 } from './modelProtocol';
-import type { MeasurePick, MeasureReport } from './measureProtocol';
+import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
 type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
 
@@ -248,6 +248,15 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.measurements.set(request, { resolve, reject });
 			this.worker.postMessage({ type: 'measure', request, revision, picks } satisfies ModelRequest);
+		});
+	}
+
+	/** Measure bodies of an assembly where their components stand: `records` the bodies, `placements` where each stands. */
+	measureAssembly(records: Uint8Array[], placements: MeasurePlacement[], picks: PlacedMeasurePick[]): Promise<MeasureReport> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.measurements.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'assembly-measure', request, records, placements, picks } satisfies ModelRequest);
 		});
 	}
 

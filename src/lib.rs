@@ -1101,6 +1101,37 @@ mod browser {
                 .map_err(js_error)
         }
 
+        /// Measure bodies where their components stand: `placements` a JSON list of
+        /// `{ body, pose }`, each a body's index and 16 numbers placing it as
+        /// [`AssemblyBodies::overlap`] takes them; `picks` JSON `PlacedPick`s naming the
+        /// placements by index. The report as JSON.
+        pub fn measure(&self, placements: &str, picks: &str) -> Result<String, JsError> {
+            #[derive(serde::Deserialize)]
+            struct Placement {
+                body: u32,
+                pose: Vec<f64>,
+            }
+            let placements: Vec<Placement> = serde_json::from_str(placements)
+                .map_err(model::at("Read Measure placements"))
+                .map_err(js_error)?;
+            let picks: Vec<crate::measure::PlacedPick> = serde_json::from_str(picks)
+                .map_err(model::at("Read Measure selection"))
+                .map_err(js_error)?;
+            let bodies = placements
+                .iter()
+                .map(|placement| {
+                    let pose = crate::pose(&placement.pose)?;
+                    let body = self.body(placement.body).map_err(|_| "Unknown body".to_string())?;
+                    crate::interference::placed(body, &pose)
+                })
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(js_error)?;
+            let report = crate::measure::measure_placed(&bodies, &picks).map_err(js_error)?;
+            serde_json::to_string(&report)
+                .map_err(model::at("Write measurement"))
+                .map_err(js_error)
+        }
+
         /// STEP text for the assembly a JSON `AssemblySpec` describes.
         pub fn step(&self, spec: &str) -> Result<String, JsError> {
             let spec: crate::AssemblySpec = serde_json::from_str(spec)

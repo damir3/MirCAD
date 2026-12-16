@@ -2571,7 +2571,9 @@
 
 .mircad-measure-values:empty,
 #measure-status:empty,
-#measure-copy-status:empty {
+#measure-copy-status:empty,
+#assembly-measure-status:empty,
+#assembly-measure-copy-status:empty {
   display: none;
 }
 
@@ -2790,46 +2792,78 @@
   box-shadow: 0 1px 4px color-mix(in srgb, var(--cad-blue) 15%, transparent);
 }
 
+.assembly-bom-dialog {
+  width: 720px;
+}
+
 .assembly-bom-scroll {
-  margin: 4px 0 8px;
-  max-height: 280px;
+  max-height: min(480px, calc(100dvh - 200px));
   overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
 }
 
 .assembly-bom-table {
   width: 100%;
-  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
-
-.assembly-bom-table th:nth-child(2) { width: 30px; }
-.assembly-bom-table th:nth-child(3) { width: 78px; }
-.assembly-bom-table th:nth-child(4) { width: 20px; }
 
 .assembly-bom-table th,
 .assembly-bom-table td {
-  padding: 4px 3px;
-  overflow: hidden;
-  border-bottom: 1px solid var(--cad-border, rgb(127 127 127 / 20%));
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-color);
   text-align: left;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.assembly-bom-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.assembly-bom-table tbody tr:hover {
+  background: color-mix(in srgb, var(--cad-blue) 6%, transparent);
 }
 
 .assembly-bom-table th {
   position: sticky;
   top: 0;
-  background: var(--cad-panel, var(--surface, #fff));
+  z-index: 1;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
-.assembly-bom-table td:nth-child(2),
+/* The part's name takes what the other columns leave, and is cut short only when it must be. */
+.assembly-bom-table td:nth-child(2) {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assembly-bom-table td:nth-child(1),
 .assembly-bom-table td:nth-child(3),
-.assembly-bom-table th:nth-child(2),
-.assembly-bom-table th:nth-child(3) {
+.assembly-bom-table td:nth-child(4),
+.assembly-bom-table td:nth-child(5),
+.assembly-bom-table td:nth-child(6),
+.assembly-bom-table th:nth-child(1),
+.assembly-bom-table th:nth-child(3),
+.assembly-bom-table th:nth-child(4),
+.assembly-bom-table th:nth-child(5),
+.assembly-bom-table th:nth-child(6) {
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.assembly-bom-table td:nth-child(1) {
+  color: var(--text-secondary);
+}
+
+.assembly-bom-appearance {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .assembly-bom-swatch {

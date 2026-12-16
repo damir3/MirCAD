@@ -354,6 +354,21 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'assembly-measure') {
+		let bodies: AssemblyBodies | undefined;
+		try {
+			await (initialization ??= init());
+			bodies = new AssemblyBodies();
+			for (const record of data.records) bodies.add(record);
+			const report = JSON.parse(bodies.measure(JSON.stringify(data.placements), JSON.stringify(data.picks))) as MeasureReport;
+			send({ type: 'measure', request: data.request, report });
+		} catch (error) {
+			send({ type: 'measure-error', request: data.request, message: error instanceof Error ? error.message : String(error) });
+		} finally {
+			bodies?.free();
+		}
+		return;
+	}
 	if (data.type === 'measure') {
 		let empty: Model | undefined;
 		try {

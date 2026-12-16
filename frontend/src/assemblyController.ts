@@ -25,8 +25,12 @@ import { controlExpression } from './featureParameters';
 import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
 import type { AssemblyExportFormat, AssemblyExportSpec, InterferencePair, InterferenceResult } from './modelProtocol';
+import { AssemblyMeasure } from './assemblyMeasure';
+import type { AssemblyMeasureTarget } from './assemblyMeasureLayer';
+import { AssemblySection } from './assemblySection';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
+import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import type { PartRecord } from './mircadDocument';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
 import type { Project } from './project';
@@ -52,6 +56,8 @@ export interface AssemblyWorkspace {
 	checkInterference(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void }): Promise<InterferenceResult[]>;
 	/** Each body's volume in mm³, null where it could not be measured. */
 	measureBodies(records: Uint8Array[]): Promise<(number | null)[]>;
+	/** Measure bodies where components stand, as Measure does. */
+	measurePlaced(records: Uint8Array[], placements: MeasurePlacement[], picks: PlacedMeasurePick[]): Promise<MeasureReport>;
 	exportAssembly(format: AssemblyExportFormat, spec: AssemblyExportSpec): Promise<string | ArrayBuffer>;
 	/** Whether the assembly can be exported changed. */
 	exportChanged(): void;
@@ -307,6 +313,11 @@ export class AssemblyController {
 	private readonly interferenceRun = button('assembly-interference-run');
 	private readonly interferenceClose = button('assembly-interference-close');
 	private readonly bomButton = button('assembly-bom');
+	private readonly measureButton = button('assembly-measure');
+	private readonly measureTool: AssemblyMeasure;
+	private readonly sectionButton = button('assembly-section');
+	private readonly sectionTool: AssemblySection;
+	private readonly bomDialog = element('assembly-bom-dialog') as HTMLDialogElement;
 	private readonly bomPanel = element('assembly-bom-panel') as HTMLFormElement;
 	private readonly bomStatus = element('assembly-bom-status');
 	private readonly bomTable = element('assembly-bom-table') as HTMLTableElement;
@@ -409,11 +420,40 @@ export class AssemblyController {
 		this.interferenceTouching.onchange = () => this.filterInterference();
 		this.interferenceScope.onchange = () => this.updateInterference();
 		this.bomButton.onclick = () => this.bomOpen ? this.closeBom() : this.openBom();
+		this.measureTool = new AssemblyMeasure('assembly-measure', {
+			shown: () => new Map(this.shown().map(entry => [entry.id, entry])),
+			build: part => {
+				const state = this.partStates.get(part);
+				return state?.build && { build: state.build, done: Boolean(state.done) };
+			},
+			matrix: id => this.workspace.view()?.occurrenceMatrix(id),
+			componentName: id => {
+				const occurrence = this.occurrence(id);
+				return occurrence ? occurrenceName(occurrence, this.workspace.documents.parts) : 'Component';
+			},
+			bodyName: (part, body) => (this.partStates.get(part)?.build?.bodies.length ?? 0) > 1 ? this.bodyName(part, body) : undefined,
+			measure: (records, placements, picks) => this.workspace.measurePlaced(records, placements, picks),
+			setView: state => this.workspace.view()?.setMeasure(state),
+		}, () => this.closeMeasure());
+		this.measureButton.onclick = () => this.measureTool.active ? this.closeMeasure() : this.openMeasure();
+		this.sectionTool = new AssemblySection({
+			bounds: () => this.workspace.view()?.bounds() ?? new Box3(),
+			changed: () => this.showSection(),
+			number: field => this.workspace.number(field),
+			refreshFields: () => this.workspace.refreshFields(),
+			close: () => this.closeSection(),
+		});
+		this.sectionButton.onclick = () => this.sectionTool.active ? this.closeSection() : this.openSection();
 		this.bomClose.onclick = () => this.closeBom();
 		this.bomPanel.onsubmit = event => {
 			event.preventDefault();
 			this.downloadBom();
 		};
+		// Escape, or a click on the backdrop, closes it.
+		this.bomDialog.addEventListener('close', () => this.closeBom());
+		this.bomDialog.addEventListener('click', event => {
+			if (event.target === this.bomDialog) this.closeBom();
+		});
 		this.explodeButton.onclick = () => this.setExploded(!this.exploded);
 		this.autoExplodeButton.onclick = () => this.autoExplode();
 		this.explodeFactor.addEventListener('input', () => {
@@ -494,6 +534,8 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		this.cancelFactor();
 		this.liveFactor = undefined;
 		this.explodeDraft = undefined;
@@ -754,6 +796,7 @@ export class AssemblyController {
 		}
 		view.update({ parts: this.viewParts(), occurrences: this.included, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
 		view.setMarkers(this.markers());
+		if (this.measureTool.active && !this.measureTool.panel.hidden) this.measureTool.refresh();
 		if (solution) this.saveSolved(solution);
 		if (this.fitPending && !this.pending()) {
 			this.fitPending = false;
@@ -844,6 +887,10 @@ export class AssemblyController {
 	private updateGizmo(): void {
 		const view = this.workspace.view();
 		if (!view || this.drag || this.explodeDraft) return;
+		if (this.sectionTool.active) {
+			view.setGizmo(this.sectionTool.gizmo());
+			return;
+		}
 		const movable = this.moving && this.available && !this.tool ? this.exploded ? this.explodable() : this.movable() : [];
 		const bounds = view.bounds(!movable.length ? [] : this.exploded ? movable.map(entry => entry.id) : this.selected);
 		if (!movable.length || bounds.isEmpty()) {
@@ -869,6 +916,10 @@ export class AssemblyController {
 	transform({ translation, rotation }: { translation: Vec3; rotation: Vec3 }, commit: boolean): void {
 		const view = this.workspace.view();
 		if (!view || !this.active) return;
+		if (this.sectionTool.active) {
+			this.sectionTool.drag({ translation, rotation });
+			return;
+		}
 		if (this.exploded) {
 			this.explodeTransform(translation, rotation, commit);
 			return;
@@ -1099,7 +1150,11 @@ export class AssemblyController {
 
 	private setMoving(next: boolean): void {
 		if (next && !this.available) return;
-		if (next) this.closeTool(false);
+		if (next) {
+			this.closeTool(false);
+			this.closeMeasure(false);
+			this.closeSection(false);
+		}
 		this.moving = next;
 		this.moveButton.setAttribute('aria-pressed', String(next));
 		if (next && this.exploded) {
@@ -1162,6 +1217,10 @@ export class AssemblyController {
 		if (this.linkTool && !editable) this.closeLinkTool(false);
 		this.interferenceButton.disabled = this.included.length < 2 || exploded;
 		this.bomButton.disabled = !this.included.length;
+		this.measureButton.disabled = !this.included.length;
+		this.measureButton.setAttribute('aria-pressed', String(this.measureTool.active));
+		this.sectionButton.disabled = !this.included.length;
+		this.sectionButton.setAttribute('aria-pressed', String(this.sectionTool.active));
 		this.workspace.exportChanged();
 		this.bomButton.setAttribute('aria-pressed', String(this.bomOpen));
 		this.explodeButton.disabled = !this.occurrences.length;
@@ -1301,11 +1360,13 @@ export class AssemblyController {
 		const tool = this.tool;
 		this.jointForm.hidden = !tool;
 		this.linkForm.hidden = !this.linkTool;
-		this.interferencePanel.hidden = Boolean(tool || this.linkTool) || !this.interference;
-		this.bomPanel.hidden = Boolean(tool || this.linkTool || this.interference) || !this.bomOpen;
+		const measuring = this.measureTool.active || this.sectionTool.active;
+		this.measureTool.panel.hidden = Boolean(tool || this.linkTool) || !this.measureTool.active;
+		this.sectionTool.form.hidden = Boolean(tool || this.linkTool) || !this.sectionTool.active;
+		this.interferencePanel.hidden = Boolean(tool || this.linkTool || measuring) || !this.interference;
 		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
-		this.stepForm.hidden = Boolean(tool || this.linkTool || this.interference || this.bomOpen) || !step;
-		if (tool || this.linkTool || this.interference || this.bomOpen || step) {
+		this.stepForm.hidden = Boolean(tool || this.linkTool || measuring || this.interference) || !step;
+		if (tool || this.linkTool || measuring || this.interference || step) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
 			if (step && !this.stepForm.hidden) {
@@ -1314,8 +1375,9 @@ export class AssemblyController {
 			}
 			if (tool) this.updateJointForm(tool);
 			else if (this.linkTool) this.updateLinkForm(this.linkTool);
+			else if (this.measureTool.active) this.measureTool.refresh();
+			else if (measuring) return;
 			else if (this.interference) this.updateInterference();
-			else this.updateBom();
 			return;
 		}
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
@@ -1758,6 +1820,8 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -1813,6 +1877,8 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.closeInterference(false);
 		this.closeBom(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		this.setMoving(false);
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -2176,21 +2242,23 @@ export class AssemblyController {
 		});
 	}
 
+	/** The BOM opens in a window over the assembly; tools stay as they are. */
 	private openBom(): void {
-		if (!this.active || !this.included.length) return;
+		if (!this.active || !this.included.length || this.bomOpen) return;
 		this.finishRename(true);
-		this.closeTool(false);
-		this.closeLinkTool(false);
-		this.closeInterference(false);
 		this.bomOpen = true;
-		this.refresh();
+		this.bomDialog.showModal();
+		this.bomClose.focus();
+		this.updateBom();
+		this.updateToolbar();
 		void this.measureBom();
 	}
 
 	private closeBom(refresh = true): void {
 		if (!this.bomOpen) return;
 		this.bomOpen = false;
-		if (refresh) this.refresh();
+		if (this.bomDialog.open) this.bomDialog.close();
+		if (refresh) this.updateToolbar();
 	}
 
 	/** Measure the bodies the BOM lists that have not been measured. */
@@ -2222,7 +2290,7 @@ export class AssemblyController {
 	}
 
 	private updateBom(): void {
-		if (!this.bomOpen || this.bomPanel.hidden) return;
+		if (!this.bomOpen) return;
 		const pending = this.pending();
 		const rows = pending ? [] : this.bomRows();
 		const measuring = this.usedParts()?.some(part => part.bodies.some(body => {
@@ -2232,17 +2300,19 @@ export class AssemblyController {
 		const total = rows.reduce((sum, row) => sum + row.quantity, 0);
 		this.bomStatus.textContent = pending ? `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`
 			: `${rows.length} ${rows.length === 1 ? 'part' : 'parts'}, ${total} ${total === 1 ? 'component' : 'components'}${measuring ? '. Measuring…' : '.'}`;
-		const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 		const body = this.bomTable.tBodies[0];
 		body.replaceChildren(...rows.map(row => {
 			const tr = document.createElement('tr');
-			const cells = [row.name, String(row.quantity), row.volume === undefined ? '—' : `${number.format(row.volume)} mm³`];
+			// Shown in cm³, as Measure shows it; the CSV keeps mm³.
+			const volume = (value: number | undefined) => value === undefined ? '—' : measureValue(value / 1000, 'cm³');
+			const cells = [String(row.item), row.name, String(row.quantity), String(row.bodies), volume(row.volume),
+				volume(row.volume === undefined ? undefined : row.volume * row.quantity)];
 			for (const text of cells) {
 				const td = document.createElement('td');
 				td.textContent = text;
 				tr.append(td);
 			}
-			tr.children[0].setAttribute('title', `${row.name}: ${row.bodies} ${row.bodies === 1 ? 'body' : 'bodies'}`);
+			tr.children[1].setAttribute('title', row.name);
 			const appearance = document.createElement('td');
 			const materials = this.partMaterials(row.part);
 			const colors = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]?.color));
@@ -2250,10 +2320,13 @@ export class AssemblyController {
 			swatch.className = 'assembly-bom-swatch';
 			if (colors.size === 1 && [...colors][0]) swatch.style.background = [...colors][0]!;
 			else swatch.dataset.appearance = row.appearance === 'Mixed' ? 'mixed' : 'default';
-			swatch.setAttribute('role', 'img');
-			swatch.setAttribute('aria-label', row.appearance);
-			appearance.append(swatch);
-			appearance.title = row.appearance;
+			swatch.setAttribute('aria-hidden', 'true');
+			const name = document.createElement('span');
+			name.textContent = row.appearance;
+			const cell = document.createElement('span');
+			cell.className = 'assembly-bom-appearance';
+			cell.append(swatch, name);
+			appearance.append(cell);
 			tr.append(appearance);
 			return tr;
 		}));
@@ -2812,6 +2885,65 @@ export class AssemblyController {
 		});
 	}
 
+	// Measure.
+
+	private openMeasure(): void {
+		if (!this.active || !this.included.length) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.closeLinkTool(false);
+		this.closeInterference(false);
+		this.closeBom(false);
+		this.closeSection(false);
+		this.setMoving(false);
+		this.lastStatus = '';
+		this.measureTool.start([...this.selected]);
+		this.refresh();
+	}
+
+	private closeMeasure(refresh = true): void {
+		if (!this.measureTool.active) return;
+		this.measureTool.stop();
+		if (refresh) this.refresh();
+	}
+
+	/** A click on geometry while Measure is open. */
+	measurePick(target: AssemblyMeasureTarget): void {
+		this.measureTool.pick(target);
+	}
+
+	// Section Analysis.
+
+	private openSection(): void {
+		if (!this.active || !this.included.length) return;
+		this.finishRename(true);
+		this.closeTool(false);
+		this.closeLinkTool(false);
+		this.closeInterference(false);
+		this.closeBom(false);
+		this.closeMeasure(false);
+		this.setMoving(false);
+		this.lastStatus = '';
+		this.sectionTool.start();
+		this.refresh();
+	}
+
+	private closeSection(refresh = true): void {
+		if (!this.sectionTool.active) return;
+		this.sectionTool.stop();
+		this.workspace.view()?.setSection(undefined);
+		this.workspace.view()?.setGizmo(undefined);
+		if (refresh) this.refresh();
+	}
+
+	/** Show the cut and its handles. */
+	private showSection(): void {
+		const view = this.workspace.view();
+		if (!view || !this.sectionTool.active) return;
+		view.setSection(this.sectionTool.resolved());
+		view.setGizmo(this.sectionTool.gizmo());
+	}
+
 	// Interference.
 
 	private openInterference(): void {
@@ -2822,6 +2954,8 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.setMoving(false);
 		this.closeBom(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
 		this.interference = {};
 		this.refresh();
@@ -3024,6 +3158,8 @@ export class AssemblyController {
 		this.closeTool(false);
 		this.stopAnimation(false, false);
 		this.setMoving(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		const assembly = this.assembly!;
 		const taken = new Set(assembly.motionLinks.map(link => dofRefKey(link.driven)));
 		const driver = options[0].ref;
@@ -3044,6 +3180,8 @@ export class AssemblyController {
 		this.closeTool(false);
 		this.stopAnimation(false, false);
 		this.setMoving(false);
+		this.closeMeasure(false);
+		this.closeSection(false);
 		this.linkTool = { editing: id, draft: structuredClone(link) };
 		this.lastStatus = '';
 		this.refresh();
@@ -3200,7 +3338,7 @@ export class AssemblyController {
 
 	private keydown(event: KeyboardEvent): void {
 		const { documents } = this.workspace;
-		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.workspace.menu.isOpen || documents.isSaving) return;
+		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.bomDialog.open || this.workspace.menu.isOpen || documents.isSaving) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
 		if (event.ctrlKey || event.metaKey) {
 			if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
@@ -3218,6 +3356,8 @@ export class AssemblyController {
 			case 'Escape':
 				if (this.animation) this.stopAnimation(false);
 				else if (this.linkTool) this.closeLinkTool();
+				else if (this.measureTool.active && !this.tool) this.closeMeasure();
+				else if (this.sectionTool.active && !this.tool) this.closeSection();
 				else if (this.interference && !this.tool) this.closeInterference();
 				else if (this.bomOpen && !this.tool && !this.linkTool) this.closeBom();
 				else if (this.tool) this.closeTool();

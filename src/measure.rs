@@ -1,14 +1,13 @@
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
-use solidcore_ops::{MembersClosest, Order};
+use solidcore_ops::{Body as SolidBody, MembersClosest, Order};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep, Curve, Edge, Frame, Surface};
 
 use crate::model::at;
 use crate::timeline::{
-    BodyId, EdgeKey, FaceKey, ModelBody, Part, cross, dot, straight_edge_points, surface_plane,
-    unit,
+    BodyId, EdgeKey, FaceKey, Part, cross, dot, straight_edge_points, surface_plane, unit,
 };
 
 const ACCURACY: f64 = 1e-8;
@@ -108,11 +107,24 @@ pub(crate) struct Report {
     angle: Option<Angle>,
 }
 
+/// A body of an assembly, as the measured selection names it: a body already placed where its
+/// component stands, and a face or edge by its index in the body's record.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum PlacedPick {
+    Body { body: usize },
+    Face { body: usize, face: usize },
+    Edge { body: usize, edge: usize },
+    Vertex { body: usize, edge: usize, end: bool },
+    Point { point: Vec3 },
+}
+
 enum Geometry<'a> {
-    Body(&'a ModelBody),
+    Body(&'a SolidBody),
     Point(Vec3),
     Member {
-        body: &'a ModelBody,
+        body: &'a SolidBody,
         record: Brep,
         order: Order,
         member: Member,
@@ -125,15 +137,17 @@ enum Member {
     Edge(usize),
 }
 
+fn point(point: Vec3) -> Result<Geometry<'static>, String> {
+    [point.x, point.y, point.z]
+        .iter()
+        .all(|number| number.is_finite())
+        .then_some(Geometry::Point(point))
+        .ok_or_else(|| "Invalid measurement point.".into())
+}
+
 fn resolve<'a>(part: Option<&'a Part>, pick: &Pick) -> Result<Geometry<'a>, String> {
     let body_id = match pick {
-        Pick::Point { point } => {
-            return [point.x, point.y, point.z]
-                .iter()
-                .all(|number| number.is_finite())
-                .then_some(Geometry::Point(*point))
-                .ok_or_else(|| "Invalid measurement point.".into());
-        }
+        Pick::Point { point: at } => return point(*at),
         Pick::Body { body }
         | Pick::Face { body, .. }
         | Pick::Edge { body, .. }
@@ -142,26 +156,24 @@ fn resolve<'a>(part: Option<&'a Part>, pick: &Pick) -> Result<Geometry<'a>, Stri
     let body = part
         .ok_or("The selected body is unavailable.")?
         .body(body_id)?;
+    let model = body;
+    let body = &model.solid.body;
     if matches!(pick, Pick::Body { .. }) {
         return Ok(Geometry::Body(body));
     }
 
-    let (record, order) = body
-        .solid
-        .body
-        .to_record()
-        .map_err(at("Read Measure geometry"))?;
+    let (record, order) = body.to_record().map_err(at("Read Measure geometry"))?;
     let missing = || "The selected geometry is unavailable. Select it again.".to_string();
     let member = match pick {
         Pick::Face { face, .. } => {
-            let index = body
+            let index = model
                 .face_keys()
                 .iter()
                 .position(|key| key.as_ref() == Some(face));
             Member::Face(index.ok_or_else(missing)?)
         }
         Pick::Edge { edge, .. } | Pick::Vertex { edge, .. } => {
-            let index = body
+            let index = model
                 .edge_keys(&record)
                 .iter()
                 .position(|key| key.as_ref() == Some(edge))
@@ -175,6 +187,43 @@ fn resolve<'a>(part: Option<&'a Part>, pick: &Pick) -> Result<Geometry<'a>, Stri
             Member::Edge(index)
         }
         Pick::Point { .. } | Pick::Body { .. } => unreachable!(),
+    };
+    Ok(Geometry::Member {
+        body,
+        record,
+        order,
+        member,
+    })
+}
+
+/// A placed body's member by its index in the body's record.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn resolve_placed<'a>(bodies: &'a [SolidBody], pick: &PlacedPick) -> Result<Geometry<'a>, String> {
+    let index = match pick {
+        PlacedPick::Point { point: at } => return point(*at),
+        PlacedPick::Body { body }
+        | PlacedPick::Face { body, .. }
+        | PlacedPick::Edge { body, .. }
+        | PlacedPick::Vertex { body, .. } => *body,
+    };
+    let body = bodies
+        .get(index)
+        .ok_or("The selected body is unavailable.")?;
+    if matches!(pick, PlacedPick::Body { .. }) {
+        return Ok(Geometry::Body(body));
+    }
+    let (record, order) = body.to_record().map_err(at("Read Measure geometry"))?;
+    let missing = || "The selected geometry is unavailable. Select it again.".to_string();
+    let member = match *pick {
+        PlacedPick::Face { face, .. } if face < record.faces.len() => Member::Face(face),
+        PlacedPick::Edge { edge, .. } if edge < record.edges.len() => Member::Edge(edge),
+        PlacedPick::Vertex { edge, end, .. } if edge < record.edges.len() => {
+            let vertex = record.edges[edge].vertices[usize::from(end)];
+            return Ok(Geometry::Point(
+                record.vertices[vertex as usize].point.into(),
+            ));
+        }
+        _ => return Err(missing()),
     };
     Ok(Geometry::Member {
         body,
@@ -245,7 +294,7 @@ impl Geometry<'_> {
                 ..Item::default()
             },
             Self::Body(body) => Item {
-                volume: Some(body.solid.volume()?),
+                volume: Some(body.volume(1e-8).map_err(at("Measure volume"))?),
                 ..Item::default()
             },
             Self::Member {
@@ -254,7 +303,7 @@ impl Geometry<'_> {
                 order,
                 member,
             } => {
-                let solid = &body.solid.body;
+                let solid = *body;
                 match *member {
                     Member::Edge(index) => {
                         let edge = &record.edges[index];
@@ -401,8 +450,6 @@ fn minimum(a: &Geometry<'_>, b: &Geometry<'_>) -> Result<Option<Distance>, Strin
         ) => {
             let (faces, edges) = member.indices();
             let result = body
-                .solid
-                .body
                 .closest_to_point(order, faces, edges, (*point).into())
                 .map_err(at("Measure point distance"))?;
             Ok(result.map(|value| Distance::witnesses(value, matches!(b, Geometry::Point(_)))))
@@ -421,8 +468,7 @@ fn minimum(a: &Geometry<'_>, b: &Geometry<'_>) -> Result<Option<Distance>, Strin
                 ..
             },
         ) => {
-            let first = &first.solid.body;
-            let second = &second.solid.body;
+            let (first, second) = (*first, *second);
             match (*first_member, *second_member) {
                 (Member::Face(a), Member::Face(b)) => first
                     .closest_faces(first_order, &[a], second, second_order, &[b])
@@ -534,6 +580,23 @@ pub(crate) fn measure(part: Option<&Part>, picks: &[Pick]) -> Result<Report, Str
         .iter()
         .map(|pick| resolve(part, pick))
         .collect::<Result<_, _>>()?;
+    report(&geometries)
+}
+
+/// [`measure`] for an assembly: `bodies` stand where their components do.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn measure_placed(bodies: &[SolidBody], picks: &[PlacedPick]) -> Result<Report, String> {
+    if picks.len() > 2 {
+        return Err("Select up to two objects.".into());
+    }
+    let geometries: Vec<_> = picks
+        .iter()
+        .map(|pick| resolve_placed(bodies, pick))
+        .collect::<Result<_, _>>()?;
+    report(&geometries)
+}
+
+fn report(geometries: &[Geometry<'_>]) -> Result<Report, String> {
     let rounds: Vec<_> = geometries.iter().map(Geometry::round).collect();
     let mut report = Report {
         items: geometries
@@ -543,7 +606,7 @@ pub(crate) fn measure(part: Option<&Part>, picks: &[Pick]) -> Result<Report, Str
             .collect::<Result<_, _>>()?,
         ..Report::default()
     };
-    if let [a, b] = geometries.as_slice() {
+    if let [a, b] = geometries {
         // If a particular pair cannot be solved, keep the independent measurements available.
         report.minimum = minimum(a, b).ok().flatten();
         let anchor = report
@@ -727,5 +790,70 @@ mod tests {
         near(result.minimum.unwrap().value, 6.0);
         near(result.center_distance.unwrap().value, 10.0);
         assert_eq!(result.center_kind, Some("axes"));
+    }
+
+    /// An assembly's body comes from its native record and is placed by its component: its
+    /// faces and edges keep their record indices, and measure where the component stands.
+    #[test]
+    fn placed_bodies_keep_their_record_indices_and_measure_where_they_stand() {
+        let part = Part::build(vec![primitive(
+            1,
+            [0.0; 3],
+            serde_json::json!({ "type": "cylinder", "diameter": 10, "height": 20 }),
+        )])
+        .unwrap();
+        let body = part.body(1).unwrap();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        let saved = solidcore_record::native::decode(
+            &crate::step_import::encode_record(record.clone()).unwrap(),
+        )
+        .unwrap();
+        let (read, _) = SolidBody::from_record(&saved.solid, true).unwrap();
+        // Turned a quarter about Z and moved: x' = −y + 30, y' = x + 40.
+        let pose = [
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [30.0, 40.0, 0.0, 1.0],
+        ];
+        let identity = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let bodies = [
+            crate::interference::placed(&read, &identity).unwrap(),
+            crate::interference::placed(&read, &pose).unwrap(),
+        ];
+
+        let side = record
+            .faces
+            .iter()
+            .position(|face| matches!(face.surface, Surface::Cylinder { .. }))
+            .unwrap();
+        let key = body.face_keys()[side].clone().unwrap();
+        let model = measure(Some(&part), &[Pick::Face { body: 1, face: key }]).unwrap();
+        let placed = measure_placed(&bodies, &[PlacedPick::Face { body: 1, face: side }]).unwrap();
+        near(placed.items[0].area.unwrap(), model.items[0].area.unwrap());
+        near(placed.items[0].radius.unwrap(), 5.0);
+
+        let vertex = |body| PlacedPick::Vertex { body, edge: 0, end: false };
+        let at = measure_placed(&bodies, &[vertex(0), vertex(1)]).unwrap();
+        let [a, b] = [0, 1].map(|index| at.items[index].position.unwrap());
+        near(b.x, -a.y + 30.0);
+        near(b.y, a.x + 40.0);
+        near(b.z, a.z);
+        assert!(at.minimum.is_some());
+
+        let sides = measure_placed(
+            &bodies,
+            &[PlacedPick::Face { body: 0, face: side }, PlacedPick::Face { body: 1, face: side }],
+        )
+        .unwrap();
+        // Axes 50 mm apart, each side 5 mm out from its axis.
+        near(sides.center_distance.unwrap().value, 50.0);
+        near(sides.minimum.unwrap().value, 40.0);
+        assert!(measure_placed(&bodies, &[PlacedPick::Face { body: 0, face: 99 }]).is_err());
     }
 }
