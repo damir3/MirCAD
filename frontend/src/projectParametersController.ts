@@ -114,6 +114,7 @@ export class ProjectParametersController {
 			|| [...this.workspace.documents.parameterValues].some(([name, value]) => values.get(name) !== value);
 		this.workspace.documents.project.parameters = parameters;
 		if (valuesChanged) this.workspace.documents.parameterValues = values;
+		this.workspace.documents.renameParameters(renames);
 		this.workspace.history.record(before);
 		if (activeSketch) {
 			this.workspace.sketchSession.resumeEdit(activeSketch, valuesChanged || solved.some(({ id }) => id === activeSketch.id));

@@ -1,5 +1,6 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
+import { renameDocumentParameters } from './documentInsert';
 import { parameterGraph, type ProjectParameter } from './parameters';
 import type { ImportedStep } from './modelProtocol';
 import { stepDocument } from './stepDocument';
@@ -352,6 +353,19 @@ export class DocumentController {
 		this.history.record(before);
 		this.workspace.changed();
 		return true;
+	}
+
+	/**
+	 * Rename parameters in the parts besides the active one, whose project the caller renames, and in
+	 * the assembly's joints. Part of the caller's undo step: it takes the checkpoint and records it.
+	 */
+	renameParameters(renames: ReadonlyMap<string, string>): void {
+		if (!renames.size) return;
+		const others = this.storedParts.filter(part => part.id !== this.activeId);
+		const renamed = renameDocumentParameters(others, this.assemblyState, renames);
+		const byId = new Map(renamed.parts.map(part => [part.id, part]));
+		this.storedParts = this.storedParts.map(part => byId.get(part.id) ?? part);
+		this.assemblyState = renamed.assembly;
 	}
 
 	renamePart(id: number, name: string): boolean {

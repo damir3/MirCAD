@@ -1,6 +1,6 @@
 import { emptyAssembly, nextJointIndex, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
-import { mapSketchExpressions, renameExpression, type Expressions, type ProjectParameter } from './parameters';
+import { mapSketchExpressions, renameExpression, usedParameters, type Expressions, type ProjectParameter } from './parameters';
 import type { Project } from './project';
 
 /** The document a file is inserted into: its parameters, parts and assembly. */
@@ -27,6 +27,27 @@ export interface Insertion {
 
 function renameAll(expressions: Expressions | undefined, renames: ReadonlyMap<string, string>): Expressions | undefined {
 	return expressions && Object.fromEntries(Object.entries(expressions).map(([field, expression]) => [field, renameExpression(expression, renames)]));
+}
+
+/**
+ * Rename parameters through the parts and the assembly's joints. Parts and the assembly that use
+ * none of the renamed parameters are kept as they are; the others are new copies.
+ */
+export function renameDocumentParameters(parts: readonly PartRecord[], assembly: Assembly | undefined, renames: ReadonlyMap<string, string>) {
+	const mentions = (value: unknown) => usedParameters(value, [...renames.keys()].map(name => ({ name, expression: '' }))).length > 0;
+	const renamedParts = parts.map(part => {
+		const { features, sections, sketches } = part.project;
+		return renames.size && mentions({ features, sections, sketches })
+			? partRecord(part.id, part.name, renamedProject(part.project, renames), part.scene) : part;
+	});
+	let renamedAssembly = assembly;
+	if (assembly && renames.size && mentions(assembly.joints.map(joint => joint.expressions))) {
+		renamedAssembly = structuredClone(assembly);
+		for (const joint of renamedAssembly.joints) {
+			if (joint.expressions) joint.expressions = renameAll(joint.expressions, renames) as Joint['expressions'];
+		}
+	}
+	return { parts: renamedParts, assembly: renamedAssembly };
 }
 
 /** A part's project with its expressions using the parameters' names here. */

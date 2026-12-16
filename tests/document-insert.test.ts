@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addOccurrence, emptyAssembly, type Assembly, type Joint } from '../frontend/src/assembly';
 import { DocumentController } from '../frontend/src/documentController';
-import { insertDocument, moveComponents } from '../frontend/src/documentInsert';
+import { insertDocument, moveComponents, renameDocumentParameters } from '../frontend/src/documentInsert';
 import { emptyDocument, partRecord, type MircadDocument } from '../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type Project } from '../frontend/src/project';
 import { writeDocumentFile } from '../frontend/src/projectFile';
@@ -175,4 +175,47 @@ test('opening a file without an assembly leaves none of the one before', async (
 	documents.completeOpen(requests.at(-1)!.request, []);
 	assert.deepEqual(documents.parts.map(part => part.name), ['Plate']);
 	assert.equal(documents.assembly, undefined);
+});
+
+test('renaming a parameter reaches every part and the assembly’s joints, as one undo step', () => {
+	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
+	const documents = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
+		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
+		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		confirmReplace: async () => 'discard', captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
+		selectedSketch: () => undefined, changed: noop, opened: noop, created: noop, show: noop,
+	}, () => requests.length + 1, request => requests.push(request), async () => assert.fail(), async () => assert.fail());
+	const source = emptyAssembly();
+	const lid = addOccurrence(source, 1);
+	const plain = addOccurrence(source, 2);
+	source.joints.push(joint(source.nextId++, 1, plain.id, lid.id, { expressions: { rz: 'w * 10', ox: 'width' } }));
+	const insertion = insertDocument(
+		{ parameters: documents.project.parameters, parts: documents.parts, assembly: documents.assembly },
+		{
+			parameters: [{ name: 'w', expression: '4' }, { name: 'width', expression: '7' }],
+			parts: [partRecord(1, 'Lid', project([box(1, 'w + width')], 'w * 2')), partRecord(2, 'Plain', project([box(1, 'width')]))],
+			activePart: 1, assembly: source,
+		},
+	);
+	assert.ok(documents.insertDocument(insertion.parameters, insertion.parts, insertion.assembly));
+	const plainBefore = documents.parts.find(part => part.name === 'Plain')!;
+
+	const before = documents.checkpoint(undefined);
+	documents.project.parameters = [{ name: 'wide', expression: '4' }, { name: 'width', expression: '7' }];
+	documents.renameParameters(new Map([['w', 'wide']]));
+	documents.history.record(before);
+	const lidPart = documents.parts.find(part => part.name === 'Lid')!;
+	assert.deepEqual(lidPart.project.features[0].expressions, { length: 'wide + width' }, 'A whole name is renamed, not part of a longer one');
+	assert.deepEqual((lidPart.project.sketches[0].snapshot as { constraints: { expression: string }[] }).constraints[0].expression, 'wide * 2');
+	assert.equal(documents.parts.find(part => part.name === 'Plain'), plainBefore, 'A part that does not use the parameter is kept as it is');
+	assert.deepEqual(documents.assembly?.joints[0].expressions, { rz: 'wide * 10', ox: 'width' });
+
+	documents.restore('undo', undefined);
+	if (documents.isOpening) documents.completeOpen(requests.at(-1)!.request, []);
+	assert.deepEqual(documents.parts.find(part => part.name === 'Lid')!.project.features[0].expressions, { length: 'w + width' });
+	assert.deepEqual(documents.assembly?.joints[0].expressions, { rz: 'w * 10', ox: 'width' });
+
+	const untouched = renameDocumentParameters(documents.parts, documents.assembly, new Map([['other', 'else']]));
+	assert.ok(untouched.parts.every((part, index) => part === documents.parts[index]));
+	assert.equal(untouched.assembly, documents.assembly, 'Nothing changes when no expression uses the parameter');
 });
