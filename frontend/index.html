@@ -67,6 +67,8 @@
             <div class="toolbar-grid">
               <button id="assembly-move" class="tool-btn" type="button" data-icon="move"
                 title="Move (M)" aria-label="Move" aria-keyshortcuts="M" aria-pressed="false" disabled></button>
+              <button id="assembly-align" class="tool-btn" type="button" data-icon="align"
+                title="Align (A)" aria-label="Align" aria-keyshortcuts="A" aria-pressed="false" disabled></button>
               <button id="assembly-ground" class="tool-btn" type="button" data-icon="ground"
                 title="Ground (G)" aria-label="Ground" aria-keyshortcuts="G" aria-pressed="false" disabled></button>
             </div>
@@ -446,7 +448,7 @@
                 </span>
               </div>
               <div id="assembly-joint-options" hidden>
-                <label class="inspector-param-row" for="assembly-joint-type">
+                <label id="assembly-joint-type-row" class="inspector-param-row" for="assembly-joint-type">
                   <span class="inspector-param-label">Type</span>
                   <select id="assembly-joint-type" class="mircad-field">
                     <option value="rigid">Rigid</option>
@@ -497,6 +499,10 @@
                 <label class="inspector-param-row" for="assembly-joint-flip">
                   <span class="inspector-param-label">Flip</span>
                   <input id="assembly-joint-flip" type="checkbox">
+                </label>
+                <label id="assembly-align-joint-row" class="inspector-param-row" for="assembly-align-joint" hidden>
+                  <span class="inspector-param-label">Create joint</span>
+                  <input id="assembly-align-joint" type="checkbox">
                 </label>
                 <div id="assembly-joint-motion">
                   <h3 class="assembly-subtitle">Motion</h3>

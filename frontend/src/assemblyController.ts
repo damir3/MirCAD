@@ -7,6 +7,7 @@ import {
 	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type ExplodeStep, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
+import { alignedPose, alignGroup, applyAlign } from './assemblyAlign';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
@@ -76,9 +77,13 @@ interface PartState {
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
-/** The Joint and As-built Joint tools: pick a point on the moving component, then on the other, then adjust. */
+/**
+ * The Joint, As-built Joint and Align tools: pick a point on the moving component, then on the
+ * other, then adjust. Align keeps its alignment in a rigid draft joint that only joins the
+ * components when Create joint is on.
+ */
 interface JointTool {
-	kind: 'joint' | 'asBuilt';
+	kind: 'joint' | 'asBuilt' | 'align';
 	stage: 'child' | 'parent' | 'edit';
 	/** The saved joint this changes; a new joint while undefined. */
 	editing?: number;
@@ -91,6 +96,10 @@ interface JointTool {
 	previous?: Joint;
 	/** Other joints' degrees of freedom the form moves through motion links, by `dofRefKey`. */
 	driving?: Map<string, { ref: DofRef; value: number }>;
+	/** Align: the root of the group that moves, its pose before, and the snaps' frames in world coordinates. */
+	align?: { root: number; members: ReadonlySet<number>; pose: Pose; from: Frame; to: Frame };
+	/** Align: whether OK also joins the components with the draft joint. */
+	createJoint?: boolean;
 }
 
 /** A component dragged along its joint, or freely. */
@@ -253,6 +262,7 @@ export class AssemblyController {
 	private insertingFile = false;
 	private readonly moveButton = button('assembly-move');
 	private readonly groundButton = button('assembly-ground');
+	private readonly alignButton = button('assembly-align');
 	private readonly jointButton = button('assembly-joint');
 	private readonly asBuiltButton = button('assembly-as-built');
 	private readonly rigidGroupButton = button('assembly-rigid-group');
@@ -275,6 +285,9 @@ export class AssemblyController {
 	private readonly jointOk = button('assembly-joint-ok');
 	private readonly jointCancel = button('assembly-joint-cancel');
 	private readonly jointMotion = element('assembly-joint-motion');
+	private readonly jointTypeRow = element('assembly-joint-type-row');
+	private readonly alignJointRow = element('assembly-align-joint-row');
+	private readonly alignJoint = input('assembly-align-joint');
 	private readonly dofSlots = Object.fromEntries(dofs.map(dof => [dof, {
 		root: element(`assembly-dof-${dof}`),
 		value: input(`assembly-dof-${dof}-value`),
@@ -358,6 +371,11 @@ export class AssemblyController {
 		};
 		this.moveButton.onclick = () => this.setMoving(!this.moving);
 		this.groundButton.onclick = () => this.toggleGround([...this.selected]);
+		this.alignButton.onclick = () => this.tool?.kind === 'align' ? this.closeTool() : this.startJoint('align');
+		this.alignJoint.onchange = () => {
+			if (this.tool) this.tool.createJoint = this.alignJoint.checked;
+			this.updateJointPreview();
+		};
 		this.jointButton.onclick = () => this.tool?.kind === 'joint' && !this.tool.editing ? this.closeTool() : this.startJoint('joint');
 		this.asBuiltButton.onclick = () => this.tool?.kind === 'asBuilt' && !this.tool.editing ? this.closeTool() : this.startJoint('asBuilt');
 		this.rigidGroupButton.onclick = () => this.createRigidGroup([...this.selected]);
@@ -713,7 +731,8 @@ export class AssemblyController {
 	private working(): Assembly | undefined {
 		const assembly = this.assembly;
 		if (!assembly) return;
-		const draft = this.tool?.draft;
+		// Align's draft only keeps the alignment: the group moves by its root's pose.
+		const draft = this.tool?.kind === 'align' ? undefined : this.tool?.draft;
 		const joints = assembly.joints.filter(joint => joint.id !== draft?.id).map(joint => this.evaluated(joint));
 		if (draft) joints.push(this.evaluated(draft));
 		const link = this.linkTool?.draft;
@@ -723,13 +742,21 @@ export class AssemblyController {
 
 	private solve(): AssemblySolution | undefined {
 		const assembly = this.working();
-		const motionPose = this.motion?.pose;
+		const motionPose = this.motion?.pose ?? this.alignPose();
 		const poses = this.drag?.poses ?? (motionPose ? new Map([[motionPose.id, motionPose.pose]]) : undefined);
 		this.solution = assembly && solveAssembly(assembly, {
 			frame: origin => this.frameOf(origin), poses,
 			values: this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
 		});
 		return this.solution;
+	}
+
+	/** Where Align puts the root of the group it moves, once both snaps are picked. */
+	private alignPose(): { id: number; pose: Pose } | undefined {
+		const tool = this.tool;
+		if (tool?.kind !== 'align' || !tool.align || !tool.draft) return;
+		const { root, pose, from, to } = tool.align;
+		return { id: root, pose: alignedPose(pose, from, to, this.evaluated(tool.draft)) };
 	}
 
 	/** Where a component shows now. */
@@ -1207,7 +1234,9 @@ export class AssemblyController {
 		const joinable = editable && this.included.length > 1 && !exploded;
 		this.jointButton.disabled = !joinable;
 		this.asBuiltButton.disabled = !joinable;
-		for (const button of [this.jointButton, this.asBuiltButton, this.rigidGroupButton, this.linkButton, this.interferenceButton]) blockTitle(button, exploded);
+		this.alignButton.disabled = !joinable;
+		this.alignButton.setAttribute('aria-pressed', String(this.tool?.kind === 'align'));
+		for (const button of [this.alignButton, this.jointButton, this.asBuiltButton, this.rigidGroupButton, this.linkButton, this.interferenceButton]) blockTitle(button, exploded);
 		this.moveButton.title = exploded ? 'Move: change the explode step shown (M)' : 'Move (M)';
 		this.jointButton.setAttribute('aria-pressed', String(this.tool?.kind === 'joint' && this.tool.editing === undefined));
 		this.asBuiltButton.setAttribute('aria-pressed', String(this.tool?.kind === 'asBuilt' && this.tool.editing === undefined));
@@ -1794,6 +1823,11 @@ export class AssemblyController {
 	private toolPrompt(): string | undefined {
 		const tool = this.tool;
 		if (!tool) return;
+		if (tool.kind === 'align') {
+			return tool.stage === 'child' ? 'Align: pick the point to move from, on the component that moves.'
+				: tool.stage === 'parent' ? 'Align: pick the point to align to, on another component.'
+					: 'Align: flip, turn or offset the components, then press OK.';
+		}
 		const name = tool.kind === 'asBuilt' ? 'As-built Joint' : 'Joint';
 		if (tool.stage === 'child') {
 			return tool.kind === 'asBuilt'
@@ -1838,15 +1872,32 @@ export class AssemblyController {
 		const view = this.workspace.view();
 		if (!tool || !assembly || !view || !this.available) return;
 		if (tool.stage === 'child') {
+			let exclude: ReadonlySet<number> = new Set([pick.occurrence]);
+			if (tool.kind === 'align') {
+				const group = this.solution && alignGroup(assembly, this.solution, pick.occurrence);
+				if (!group || typeof group === 'string') {
+					this.workspace.show(group === 'grounded'
+						? 'Grounded components do not move. Unground it first, or pick another component.'
+						: 'Joints hold this component to a grounded one. Pick another component.');
+					return;
+				}
+				exclude = group.members;
+			}
 			tool.child = pick;
 			tool.stage = 'parent';
-			view.setSnapping({ exclude: pick.occurrence });
+			view.setSnapping({ exclude });
 			this.lastStatus = '';
 			this.refresh();
 			return;
 		}
 		if (tool.stage !== 'parent' || !tool.child || pick.occurrence === tool.child.occurrence) return;
 		const picked = tool.child;
+		if (tool.kind === 'align') {
+			const group = this.solution && alignGroup(assembly, this.solution, picked.occurrence);
+			const root = group && typeof group !== 'string' ? this.occurrence(group.root) : undefined;
+			if (!group || typeof group === 'string' || !root || group.members.has(pick.occurrence)) return;
+			tool.align = { root: root.id, members: group.members, pose: root.pose, from: picked.world, to: pick.world };
+		}
 		const child: JointOrigin = { occurrence: picked.occurrence, snap: picked.snap, frame: picked.frame };
 		const parentPose = this.shownPose(pick.occurrence);
 		if (!parentPose) return;
@@ -1859,6 +1910,7 @@ export class AssemblyController {
 			: { id: assembly.nextId, index: nextJointIndex(assembly), type: 'rigid', axis: 'z', offset: [0, 0, 0], angle: 0, values: {}, child, parent };
 		if (tool.kind === 'asBuilt') draft.asBuilt = true;
 		else delete draft.asBuilt;
+		if (tool.kind === 'align') draft.type = 'rigid';
 		this.tween = { from: new Map(this.solution?.poses ?? []), start: performance.now(), frame: 0 };
 		tool.draft = draft;
 		tool.previous = undefined;
@@ -1929,6 +1981,10 @@ export class AssemblyController {
 		const tool = this.tool;
 		const draft = tool?.draft;
 		if (!tool || !draft || !this.available) return;
+		if (tool.kind === 'align') {
+			this.commitAlign(tool, draft);
+			return;
+		}
 		const saved = this.assembly?.joints.find(joint => joint.id === draft.id);
 		const driving = [...tool.driving?.values() ?? []];
 		this.tool = undefined;
@@ -1951,12 +2007,36 @@ export class AssemblyController {
 		if (!saved) this.workspace.show(`${jointName(draft)} joins ${this.componentLabel(draft.child.occurrence)} to ${this.componentLabel(draft.parent.occurrence)}.`);
 	}
 
+	/** Move the group where Align shows it, joined to the To component when Create joint is on. */
+	private commitAlign(tool: JointTool, draft: Joint): void {
+		const placed = this.alignPose();
+		if (!placed) return;
+		this.tool = undefined;
+		this.workspace.view()?.setSnapping(undefined);
+		let joint: Joint | undefined;
+		this.edit(assembly => {
+			joint = applyAlign(assembly, placed.id, placed.pose, tool.createJoint ? draft : undefined);
+		});
+		this.lastStatus = '';
+		this.refresh();
+		const from = this.componentLabel(draft.child.occurrence), to = this.componentLabel(draft.parent.occurrence);
+		this.workspace.show(joint ? `${jointName(joint)} joins ${from} to ${to} where Align put it.` : `${from} is aligned to ${to}.`);
+	}
+
 	private updateJointForm(tool: JointTool): void {
 		const draft = tool.draft;
 		const shown = draft ?? tool.template;
-		this.jointTitle.textContent = tool.editing !== undefined && shown ? `Edit ${jointName(shown)}` : tool.kind === 'asBuilt' ? 'As-built Joint' : 'Joint';
-		this.jointIcon.innerHTML = tool.kind === 'asBuilt' ? mircadIcons.asBuiltJoint : mircadIcons.joint;
-		this.jointHint.textContent = tool.stage === 'child'
+		const align = tool.kind === 'align';
+		this.jointTitle.textContent = align ? 'Align' : tool.editing !== undefined && shown ? `Edit ${jointName(shown)}` : tool.kind === 'asBuilt' ? 'As-built Joint' : 'Joint';
+		this.jointIcon.innerHTML = align ? mircadIcons.align : tool.kind === 'asBuilt' ? mircadIcons.asBuiltJoint : mircadIcons.joint;
+		this.jointTypeRow.hidden = align;
+		this.alignJointRow.hidden = !align;
+		this.alignJoint.checked = Boolean(tool.createJoint);
+		this.jointHint.textContent = align
+			? tool.stage === 'child' ? 'Pick the point to move from: a face centre, a round face\'s axis, or a point on an edge. Its component moves with everything joined to it.'
+				: tool.stage === 'parent' ? 'Pick the point to align to, on another component.'
+					: tool.createJoint ? 'OK moves the components and joins them with a rigid joint.' : 'OK moves the components; no joint holds them.'
+			: tool.stage === 'child'
 			? tool.kind === 'asBuilt'
 				? 'Pick the joint origin on the component that moves: a face centre, a round face\'s axis, or a point on an edge.'
 				: 'Pick a point on the component that moves: a face centre, a round face\'s axis, or a point on an edge.'
@@ -1967,7 +2047,7 @@ export class AssemblyController {
 		if (draft) {
 			this.jointType.value = draft.type;
 			this.jointAxis.value = draft.axis;
-			this.jointAxisRow.hidden = !jointUsesAxis(draft.type);
+			this.jointAxisRow.hidden = align || !jointUsesAxis(draft.type);
 			const values = { ox: draft.offset[0], oy: draft.offset[1], oz: draft.offset[2], angle: draft.angle };
 			for (const [key, field] of Object.entries(this.jointFields)) {
 				if (document.activeElement !== field) field.value = draft.expressions?.[key as JointExpressionKey] ?? String(round(values[key as keyof typeof values]));
@@ -1975,8 +2055,8 @@ export class AssemblyController {
 			this.jointFlip.checked = Boolean(draft.flip);
 			this.updateDofSlots(draft);
 		}
-		const state = draft && this.solution?.joints.get(draft.id);
-		const warning = draft && jointWarning(draft, state);
+		const state = draft && !align ? this.solution?.joints.get(draft.id) : undefined;
+		const warning = draft && !align ? jointWarning(draft, state) : undefined;
 		this.jointStatus.hidden = !warning;
 		this.jointStatus.textContent = warning ?? '';
 		this.jointStatus.toggleAttribute('data-error', state === 'conflict');
@@ -3397,7 +3477,8 @@ export class AssemblyController {
 					break;
 				}
 				if (event.shiftKey) return;
-				if (event.code === 'KeyM') this.setMoving(!this.moving);
+				if (event.code === 'KeyA') this.tool?.kind === 'align' ? this.closeTool() : this.startJoint('align');
+				else if (event.code === 'KeyM') this.setMoving(!this.moving);
 				else if (event.code === 'KeyI') this.interference ? this.closeInterference() : this.openInterference();
 				else if (event.code === 'KeyE') this.setExploded(!this.exploded);
 				else if (event.code === 'KeyB') this.bomOpen ? this.closeBom() : this.openBom();

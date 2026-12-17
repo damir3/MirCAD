@@ -409,11 +409,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	}
 
 	const raycaster = new Raycaster();
-	function hitAt(x: number, y: number, exclude?: number): Intersection | undefined {
+	function hitAt(x: number, y: number, exclude?: ReadonlySet<number>): Intersection | undefined {
 		const ndc = context.pointerNdc(x, y);
 		if (!ndc) return;
 		raycaster.setFromCamera(ndc, context.getCamera());
-		const targets = [...objects].filter(([id, object]) => id !== exclude && object.group.visible).flatMap(([, object]) => object.surfaces);
+		const targets = [...objects].filter(([id, object]) => !exclude?.has(id) && object.group.visible).flatMap(([, object]) => object.surfaces);
 		return raycaster.intersectObjects(targets, false).find(hit => kept(hit.point));
 	}
 
@@ -486,7 +486,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const measureRadius = (event: PointerEvent) => event.pointerType === 'touch' ? 17 : 9;
 
 	// Joint snaps: the snap on the face under the pointer nearest to it on screen.
-	let snapping: { exclude?: number } | undefined;
+	/** While a tool picks snaps; it never offers ones on the excluded components. */
+	let snapping: { exclude?: ReadonlySet<number> } | undefined;
 	let snapHover: SnapPick | undefined;
 	const projected = new Vector3();
 
@@ -495,7 +496,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		if (!snapping) return [];
 		return [...objects].flatMap(([occurrence, object]) => {
 			const build = state.parts.get(object.part)?.build;
-			if (occurrence === snapping?.exclude || !object.group.visible || !build) return [];
+			if (snapping?.exclude?.has(occurrence) || !object.group.visible || !build) return [];
 			return partSnaps(build).map(entry => ({
 				occurrence, snap: entry.snap, label: entry.label, frame: entry.frame, world: transformFrame(entry.frame, object.group.matrixWorld),
 			}));
@@ -545,7 +546,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		return { occurrence, snap: { kind: 'point', reference: best.reference }, frame: best.frame, world: transformFrame(best.frame, object.group.matrixWorld) };
 	}
 
-	function setSnapping(next: { exclude?: number } | undefined): void {
+	function setSnapping(next: { exclude?: ReadonlySet<number> } | undefined): void {
 		snapping = next;
 		snapHover = undefined;
 		context.canvas.title = '';
