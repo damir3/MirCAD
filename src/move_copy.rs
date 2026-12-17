@@ -12,6 +12,8 @@ use crate::timeline::{BodyId, FacePick};
 const MAX_TRANSLATION: f64 = 1e6;
 const MAX_ANGLE_DEG: f64 = 36_000.0;
 const MOTION_EPS: f64 = 1e-9;
+/// How far from orthonormal a given rotation may be.
+const RIGID_TOLERANCE: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +37,11 @@ pub struct MoveStep {
     pub rotation: [f64; 3],
     #[serde(default)]
     pub create_copy: bool,
+    /// A rigid motion given whole, as the 16 numbers of a column-major 4×4 matrix (Three.js
+    /// `Matrix4.elements`). When set, `pivot`, `translation` and `rotation` are ignored, and a
+    /// motion that leaves the bodies in place is allowed: Align finds them already aligned.
+    #[serde(default)]
+    pub matrix: Option<[f64; 16]>,
 }
 
 fn finite3(v: [f64; 3]) -> bool {
@@ -101,6 +108,52 @@ pub(crate) fn compose_rotation(rotation_deg: [f64; 3]) -> Result<([f64; 3], f64)
         }
     }
     Ok((axis, angle))
+}
+
+/// The kernel matrix of a column-major 4×4 matrix: a column of the frontend's is a row of the
+/// kernel's, which moves row vectors (see [`apply_point`]). Rejects anything but a rotation and a
+/// translation within range.
+pub(crate) fn rigid_matrix(elements: &[f64; 16]) -> Result<Matrix, String> {
+    const NOT_RIGID: &str = "Align transform is not a rigid motion.";
+    if !elements.iter().all(|v| v.is_finite()) {
+        return Err(NOT_RIGID.into());
+    }
+    let mut matrix: Matrix = [[0.0; 4]; 4];
+    for (index, row) in matrix.iter_mut().enumerate() {
+        row.copy_from_slice(&elements[index * 4..index * 4 + 4]);
+    }
+    if matrix[3][..3].iter().any(|v| v.abs() > MAX_TRANSLATION) {
+        return Err("Move distances must be finite and within range.".into());
+    }
+    if !affine::is_rigid(&matrix, RIGID_TOLERANCE, RIGID_TOLERANCE)
+        || affine::linear_determinant(&matrix) <= 0.0
+    {
+        return Err(NOT_RIGID.into());
+    }
+    Ok(matrix)
+}
+
+/// Whether a matrix leaves every point where it is.
+pub(crate) fn is_identity(matrix: &Matrix) -> bool {
+    matrix.iter().enumerate().all(|(i, row)| {
+        row.iter()
+            .enumerate()
+            .all(|(j, v)| (v - if i == j { 1.0 } else { 0.0 }).abs() < MOTION_EPS)
+    })
+}
+
+/// The motion of a body move step, and whether it moves anything.
+pub(crate) fn step_motion(step: &MoveStep) -> Result<(Matrix, bool), String> {
+    if let Some(elements) = &step.matrix {
+        let matrix = rigid_matrix(elements)?;
+        let moving = !is_identity(&matrix);
+        return Ok((matrix, moving));
+    }
+    let moving = has_motion(step.translation, step.rotation);
+    if !moving && !step.create_copy {
+        return Err("Enter a non-zero move distance or rotation angle.".into());
+    }
+    Ok((transform_matrix(step.pivot, step.translation, step.rotation)?, moving))
 }
 
 /// Build the rigid transform matrix (rotate about `pivot` by X -> Y -> Z, then translate).

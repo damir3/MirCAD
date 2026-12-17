@@ -38,8 +38,8 @@ use crate::mirror::{self as mirror_tool, MirrorPlane, MirrorStep, mirror_body_ge
 use crate::mirror::MirrorOperation;
 use crate::model::{Solid, at, write_step};
 use crate::move_copy::{
-    self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, has_motion,
-    move_body_geometry, transform_matrix,
+    self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, move_body_geometry,
+    step_motion,
 };
 #[cfg(test)]
 use crate::pattern as pattern_tool;
@@ -851,11 +851,7 @@ impl Part {
         if !step.bodies.iter().all(|id| seen.insert(*id)) {
             return Err("A body can only be selected once.".into());
         }
-        let moving = has_motion(step.translation, step.rotation);
-        if !moving && !step.create_copy {
-            return Err("Enter a non-zero move distance or rotation angle.".into());
-        }
-        let matrix = transform_matrix(step.pivot, step.translation, step.rotation)?;
+        let (matrix, moving) = step_motion(step)?;
         let mut results = Vec::with_capacity(step.bodies.len());
         for (index, &body_id) in step.bodies.iter().enumerate() {
             let source = self.body(body_id)?;
@@ -1697,6 +1693,9 @@ impl Part {
         }
         if step.create_copy {
             return Err("Copy is only supported when moving bodies.".into());
+        }
+        if step.matrix.is_some() {
+            return Err("A move matrix only applies to bodies.".into());
         }
         if step.faces.is_empty() {
             return Err("Select faces to move.".into());
@@ -11829,6 +11828,7 @@ mod tests {
                 translation: [100.0, 0.0, 5.0],
                 rotation: [0.0, 0.0, 90.0],
                 create_copy: false,
+                matrix: None,
             }),
         ])
         .unwrap();
@@ -11853,6 +11853,7 @@ mod tests {
                 translation: [30.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
                 create_copy: true,
+                matrix: None,
             }),
         ])
         .unwrap();
@@ -11873,6 +11874,109 @@ mod tests {
         assert!(copied.face_projection(&dup_face_key).is_ok());
         let orig_face_key = orig.faces.iter().flatten().next().unwrap().key.clone();
         assert!(copied.face_projection(&orig_face_key).is_ok());
+    }
+
+    #[test]
+    fn move_body_by_rigid_matrix_keeps_names_and_allows_no_motion() {
+        let base_extrude = || {
+            Step::Extrusion(ExtrusionStep {
+                id: 1,
+                support: None,
+                plane: None,
+                profile: Some(Region2 {
+                    outer: Loop2 {
+                        segs: vec![
+                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 20.0) },
+                            Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
+                            Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                        ],
+                    },
+                    holes: vec![],
+                }),
+                profiles: vec![],
+                faces: vec![],
+                depth: 10.0,
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
+                operation: Operation::New,
+                target: None,
+                reverse: false,
+                sides: vec![],
+                circular_sides: vec![],
+            })
+        };
+        let step = |object: MoveObject, matrix: [f64; 16], create_copy: bool| {
+            Step::Move(MoveStep {
+                id: 2,
+                object,
+                bodies: if object == MoveObject::Bodies { vec![1] } else { vec![] },
+                faces: vec![],
+                pivot: [0.0; 3],
+                translation: [0.0; 3],
+                rotation: [0.0; 3],
+                create_copy,
+                matrix: Some(matrix),
+            })
+        };
+        let build = |object: MoveObject, matrix: [f64; 16], create_copy: bool| {
+            Part::build(vec![base_extrude(), step(object, matrix, create_copy)])
+        };
+        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        // Three.js Matrix4.elements of a turn of 90° about Z, then a move by (100, 0, 5): the same
+        // motion as the Move tool's pivot, translation and rotation in the test above.
+        let turn = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0, 0.0, 5.0, 1.0];
+
+        let moved = build(MoveObject::Bodies, turn, false).unwrap();
+        let body = moved.body(1).unwrap();
+        let (min, max) = body.solid.body.bounds().unwrap();
+        assert!((min[0] - 80.0).abs() < 1e-6 && (max[0] - 100.0).abs() < 1e-6);
+        assert!((min[1] - 0.0).abs() < 1e-6 && (max[1] - 10.0).abs() < 1e-6);
+        assert!((min[2] - 5.0).abs() < 1e-6 && (max[2] - 15.0).abs() < 1e-6);
+        assert!(
+            body.faces.iter().flatten().all(|face| face.key.feature == 1),
+            "a moved body keeps its face names"
+        );
+
+        // Already aligned: the body stays where it is, with its names.
+        let still = build(MoveObject::Bodies, identity, false).unwrap();
+        let (min, max) = still.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!(min.iter().all(|v| v.abs() < 1e-9));
+        assert!((max[0] - 10.0).abs() < 1e-9 && (max[1] - 20.0).abs() < 1e-9 && (max[2] - 10.0).abs() < 1e-9);
+        assert!(still.body(1).unwrap().faces.iter().flatten().all(|face| face.key.feature == 1));
+
+        let copied = build(MoveObject::Bodies, turn, true).unwrap();
+        assert_eq!(copied.bodies.len(), 2);
+        let (min, _) = copied.body(1).unwrap().solid.body.bounds().unwrap();
+        assert!(min[0].abs() < 1e-9, "the original stays");
+        let copy = copied.body(2).unwrap();
+        assert!(copy.faces.iter().flatten().all(|face| face.key.feature == 2));
+        let (min, _) = copy.solid.body.bounds().unwrap();
+        assert!((min[0] - 80.0).abs() < 1e-6);
+
+        let refused = |matrix: [f64; 16], object: MoveObject| match build(object, matrix, false) {
+            Ok(_) => panic!("{matrix:?} should be refused"),
+            Err(error) => error,
+        };
+        let mut scaled = identity;
+        scaled[0] = 2.0;
+        assert!(refused(scaled, MoveObject::Bodies).contains("not a rigid motion"));
+        let mut mirrored = identity;
+        mirrored[0] = -1.0;
+        assert!(refused(mirrored, MoveObject::Bodies).contains("not a rigid motion"));
+        let mut sheared = identity;
+        sheared[4] = 0.5;
+        assert!(refused(sheared, MoveObject::Bodies).contains("not a rigid motion"));
+        let mut projective = identity;
+        projective[3] = 0.1;
+        assert!(refused(projective, MoveObject::Bodies).contains("not a rigid motion"));
+        let mut broken = identity;
+        broken[5] = f64::NAN;
+        assert!(refused(broken, MoveObject::Bodies).contains("not a rigid motion"));
+        let mut far = identity;
+        far[12] = 2e6;
+        assert!(refused(far, MoveObject::Bodies).contains("within range"));
+        assert!(refused(identity, MoveObject::Faces).contains("only applies to bodies"));
     }
 
     #[test]
@@ -11954,6 +12058,7 @@ mod tests {
                 translation: [0.0, 0.0, 2.0],
                 rotation: [45.0, 0.0, 0.0],
                 create_copy: false,
+                matrix: None,
             }),
         ])
         .unwrap();

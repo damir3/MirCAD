@@ -1,5 +1,6 @@
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
+import { snapFrame } from './snapFrames';
 import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
@@ -156,7 +157,9 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	if (faces.length !== 1) return {};
 	const mesh = readMesh(part, source.body, []);
 	const triangles = Array.from(mesh.faces).flatMap((index, triangle) => index === faces[0] ? [triangle * 3] : []);
-	return { sample: resolveBodyPoint(source, mesh, triangles, { ...body, axis: body.faceAxes[faces[0]], center: body.roundCenters?.[faces[0]] }) };
+	const sample = resolveBodyPoint(source, mesh, triangles, { ...body, axis: body.faceAxes[faces[0]], center: body.roundCenters?.[faces[0]] });
+	if (!source.snapFrame || !sample) return { sample };
+	return { sample, snap: snapFrame({ ...body, mesh }, faces[0], triangles, source, sample.point, sample.normal) };
 }
 
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {

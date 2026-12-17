@@ -709,7 +709,7 @@ function unit(value: unknown): Vec3 {
 	return vector.map(entry => entry / length) as Vec3;
 }
 
-function readFrame(value: unknown): Frame {
+export function readFrame(value: unknown): Frame {
 	const data = object(value);
 	const frame = { origin: [...finiteTuple(data.origin, 3)] as Vec3, x: unit(data.x), z: unit(data.z) };
 	if (Math.abs(new Vector3(...frame.x).dot(new Vector3(...frame.z))) > 1e-6) throw new Error('Invalid joint frame.');

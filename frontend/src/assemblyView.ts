@@ -9,10 +9,11 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { sectionClipPlane, type ResolvedSection } from './section';
 import type { SectionRenderBody } from './sectionRenderer';
-import { frameMatrix, poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
+import { poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import type { DragView } from './assemblyDrag';
 import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMeasureTarget, type PlacedMesh } from './assemblyMeasureLayer';
 import type { ViewportCamera } from './camera';
+import { createFrameMarkers, type FrameMarker } from './frameMarkers';
 import { faceSnaps, partSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
 import type { ModelMesh } from './modelProtocol';
@@ -62,13 +63,7 @@ export interface SnapPick {
 	world: Frame;
 }
 
-export type MarkerTone = 'hover' | 'picked' | 'joint' | 'option';
-
-export interface FrameMarker {
-	/** In assembly coordinates. */
-	frame: Frame;
-	tone: MarkerTone;
-}
+export type { FrameMarker, MarkerTone } from './frameMarkers';
 
 export interface AssemblyPartView {
 	build: PartBuild;
@@ -558,62 +553,16 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		syncMarkers();
 	}
 
-	// Joint frame markers: a ring in the frame's XY plane, a Z arrow and an X tick, a fixed size on screen.
-	const markerRoot = new Group();
-	markerRoot.name = 'joint-markers';
-	root.add(markerRoot);
-	const markerGeometry = (() => {
-		const points: number[] = [];
-		const segments = 40;
-		for (let index = 0; index < segments; index++) {
-			const a = (index / segments) * Math.PI * 2, b = ((index + 1) / segments) * Math.PI * 2;
-			points.push(Math.cos(a), Math.sin(a), 0, Math.cos(b), Math.sin(b), 0);
-		}
-		points.push(0, 0, 0, 0, 0, 2.2, 0, 0, 2.2, 0.35, 0, 1.7, 0, 0, 2.2, -0.35, 0, 1.7, 1, 0, 0, 1.6, 0, 0, -0.25, 0, 0, 0.25, 0, 0, 0, -0.25, 0, 0, 0.25, 0);
-		return new BufferGeometry().setAttribute('position', new Float32BufferAttribute(points, 3));
-	})();
-	const markerColors: Record<MarkerTone, string> = { hover: '#1e88e5', picked: '#f57c00', joint: '#f57c00', option: '#6a1b9a' };
-	const markerMaterials = Object.fromEntries(Object.entries(markerColors).map(([tone, color]) => [
-		tone, new LineBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity: tone === 'option' ? 0.8 : 1, toneMapped: false }),
-	])) as Record<MarkerTone, LineBasicMaterial>;
+	// Joint frame markers, a fixed size on screen.
+	const frameMarkers = createFrameMarkers({ getCamera: context.getCamera, canvas: context.canvas });
+	frameMarkers.root.name = 'joint-markers';
+	root.add(frameMarkers.root);
 	let markers: FrameMarker[] = [];
-	const markerPixels = 12;
 
 	function syncMarkers(): void {
 		const options = partOptions().map(option => ({ frame: option.world, tone: 'option' as const }));
-		const shown = [...options, ...markers, ...snapHover ? [{ frame: snapHover.world, tone: 'hover' as const }] : []];
-		while (markerRoot.children.length > shown.length) markerRoot.remove(markerRoot.children.at(-1)!);
-		shown.forEach((marker, index) => {
-			let line = markerRoot.children[index] as LineSegments<BufferGeometry, LineBasicMaterial> | undefined;
-			if (!line) {
-				line = new LineSegments(markerGeometry, markerMaterials.hover);
-				line.matrixAutoUpdate = false;
-				line.renderOrder = 1000;
-				markerRoot.add(line);
-			}
-			line.material = markerMaterials[marker.tone];
-			line.userData.frame = frameMatrix(marker.frame);
-		});
-		scaleMarkers();
+		frameMarkers.set([...options, ...markers, ...snapHover ? [{ frame: snapHover.world, tone: 'hover' as const }] : []]);
 		context.render();
-	}
-
-	function scaleMarkers(): void {
-		if (!markerRoot.children.length) return;
-		const camera = context.getCamera();
-		const height = Math.max(1, context.canvas.clientHeight);
-		const position = new Vector3();
-		for (const line of markerRoot.children) {
-			const frame = line.userData.frame as Matrix4;
-			position.setFromMatrixPosition(frame);
-			const perPixel = camera instanceof PerspectiveCamera
-				? 2 * position.distanceTo(camera.position) * Math.tan((camera.fov * Math.PI) / 360) / height
-				: (camera.top - camera.bottom) / camera.zoom / height;
-			const scale = perPixel * ((line as LineSegments).material === markerMaterials.option ? markerPixels * 0.7 : markerPixels);
-			line.matrix.copy(frame).multiply(new Matrix4().makeScale(scale, scale, scale));
-			line.matrixWorldNeedsUpdate = true;
-		}
-		markerRoot.updateMatrixWorld(true);
 	}
 
 	function setMarkers(next: FrameMarker[]): void {
@@ -858,7 +807,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		fitBounds: () => overlapFocus?.clone() ?? bounds(state.selected),
 		beforeRender: () => {
 			gizmo.sync();
-			scaleMarkers();
+			frameMarkers.scale();
 			measure.beforeRender();
 			// Materials swap with highlights and some are cached: cut whatever draws this frame, or nothing.
 			syncClipping();

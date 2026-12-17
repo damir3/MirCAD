@@ -1,3 +1,4 @@
+import type { Frame } from './assembly';
 import type { BodyPointReference, SurfacePoint } from './construction';
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
@@ -649,6 +650,11 @@ export interface MoveStep {
 	translation: Point3;
 	rotation: Point3;
 	createCopy: boolean;
+	/**
+	 * A rigid motion given whole: the 16 numbers of `Matrix4.elements`. When set, the kernel ignores
+	 * `pivot`, `translation` and `rotation`, and allows a motion that leaves the bodies in place.
+	 */
+	matrix?: number[];
 }
 
 export function validMoveVector(values: Point3, maxAbs: number): boolean {
@@ -1389,11 +1395,20 @@ export interface DisplaySketch {
 	constructionEdges: readonly string[];
 }
 
-export type PointSource = BodyPointReference
+export type PointSource = (BodyPointReference & {
+	/** Also give the snap's frame, as joints and Align see it. */
+	snapFrame?: true;
+})
 	| ({ kind: 'edge' } & EdgePick)
 	| { kind: 'faceAxis'; face: FaceKey; boundary?: string }
 	| { kind: 'face'; face: FaceKey; includeCenter?: boolean };
-export type PointSourceResult = { axis?: [Point3, Point3]; sample?: Pick<SurfacePoint, 'point' | 'normal'>; frame?: SketchPlane };
+export type PointSourceResult = {
+	axis?: [Point3, Point3];
+	sample?: Pick<SurfacePoint, 'point' | 'normal'>;
+	frame?: SketchPlane;
+	/** The snap's frame, when a body point source asked for it. */
+	snap?: Frame;
+};
 export type ExportFormat = 'step' | 'stl' | '3mf';
 
 /** Two bodies to check, by their index in the request's records, each placed by a column-major 4×4 matrix. */
