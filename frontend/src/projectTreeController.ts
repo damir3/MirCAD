@@ -13,7 +13,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'chooseSketch' | 'combine' | 'confirmDialog' | 'construction' | 'currentId' | 'deleteProjectItems' | 'documents'
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
-	| 'removeToolController' | 'scaleToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
+	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedSketch' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
 	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds'
@@ -247,6 +247,7 @@ export class ProjectTreeController {
 		if (this.workspace.tool === 'mirror') this.workspace.mirrorToolController.syncMirror();
 		if (this.workspace.tool === 'splitBody') this.workspace.splitBodyToolController.syncSplitBody();
 		if (this.workspace.tool === 'scale') this.workspace.scaleToolController.syncScale();
+		if (this.workspace.tool === 'align') this.workspace.alignToolController.syncAlign();
 		if (this.workspace.tool === 'pattern') this.workspace.patternToolController.syncPattern(false);
 		if (this.workspace.tool === 'circularPattern') this.workspace.circularPatternToolController.syncCircularPattern(false);
 		if (this.workspace.tool === 'pathPattern') this.workspace.pathPatternToolController.syncPathPattern(false);
@@ -765,6 +766,7 @@ export class ProjectTreeController {
 				const target = this.workspace.tool === 'shell' ? this.workspace.shellToolController.shellTarget : this.workspace.combine.selection?.target;
 				const selected = body.id === target || toolBody
 					|| (this.workspace.tool === 'scale' && Boolean(this.workspace.scaleToolController.scaleEdit?.bodies.includes(body.id)))
+					|| (this.workspace.tool === 'align' && Boolean(this.workspace.alignToolController.alignEdit?.bodies.includes(body.id)))
 					|| (this.workspace.tool === 'splitBody' && Boolean(this.workspace.splitBodyToolController.splitEdit?.bodies.includes(body.id)))
 					|| (this.workspace.removeToolController.removeEdit?.selection ?? this.workspace.sceneSelection).some(pick => pick.body === body.id);
 				const { item, main } = this.treeItem(name, 'body', selected);

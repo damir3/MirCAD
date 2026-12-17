@@ -37,6 +37,7 @@ import { CellGridController } from './cellGridController';
 import { ThreadController } from './threadController';
 import { MoveController } from './moveController';
 import { ScaleController } from './scaleController';
+import { AlignController } from './alignController';
 import { RectangularPatternController } from './rectangularPatternController';
 import { CircularPatternController } from './circularPatternController';
 import { PathPatternController } from './pathPatternController';
@@ -574,6 +575,7 @@ const workspace: WorkspaceBindings = {
 	get modelWorker() { return modelWorker; },
 	get moveToolController() { return moveToolController; },
 	get scaleToolController() { return scaleToolController; },
+	get alignToolController() { return alignToolController; },
 	get sections() { return sections; },
 	get measurements() { return measurements; },
 	get newId() { return newId; },
@@ -744,6 +746,7 @@ const circularPatternToolController = new CircularPatternController(workspace);
 const pathPatternToolController = new PathPatternController(workspace);
 const moveToolController = new MoveController(workspace);
 const scaleToolController = new ScaleController(workspace);
+const alignToolController = new AlignController(workspace);
 const inspector = new InspectorView({
 	documentActions: [fileMenu, editMenu, parametersButton],
 	reattach,
@@ -823,6 +826,7 @@ try {
 		target => void holeToolController.pick(target),
 		(pick, point, addOnly) => threadToolController.pick(pick, point, addOnly),
 		target => measurements.pick(target),
+		candidate => alignToolController.pickSnap(candidate),
 	);
 	assemblyView = createAssemblyView(view.overlayContext(), {
 		pick: (id, mode) => assembly?.select(id, mode),
@@ -1159,6 +1163,7 @@ const escapeTool: Partial<Record<WorkspaceTool, () => void>> = {
 	remove: () => removeToolController.removeCancel.click(),
 	move: () => moveToolController.cancelPickOrMove(),
 	scale: () => scaleToolController.cancelPickOrScale(),
+	align: () => alignToolController.cancelPickOrAlign(),
 };
 
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
@@ -1198,7 +1203,7 @@ bindWorkspaceKeyboard({
 	resetSelection,
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
-		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool],
+		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
 		['KeyH', holeToolController.toolButton], ['KeyI', measurements.toolButton],
 	]),
 	escapeBeforeEditing,
@@ -1220,6 +1225,7 @@ bindWorkspaceKeyboard({
 		pathPattern: { available: () => !pathPatternToolController.applyButton.disabled, run: () => pathPatternToolController.applyPathPattern() },
 		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
 		scale: { available: () => !scaleToolController.scaleButton.disabled, run: () => scaleToolController.applyScale() },
+		align: { available: () => !alignToolController.alignButton.disabled, run: () => alignToolController.applyAlign() },
 		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
 		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },
 		combine: { available: () => combine.canApply, run: () => combine.apply() },

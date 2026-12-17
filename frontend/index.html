@@ -178,6 +178,8 @@
                 title="Split" aria-label="Split" aria-pressed="false" disabled></button>
               <button id="move-tool" class="tool-btn" type="button" data-icon="move"
                 title="Move / Copy (M)" aria-label="Move / Copy" aria-keyshortcuts="M" aria-pressed="false"></button>
+              <button id="align-tool" class="tool-btn" type="button" data-icon="align"
+                title="Align (A)" aria-label="Align" aria-keyshortcuts="A" aria-pressed="false" disabled></button>
               <button id="scale-tool" class="tool-btn" type="button" data-icon="scale"
                 title="Scale" aria-label="Scale" aria-pressed="false" disabled></button>
               <button id="remove-tool" class="tool-btn" type="button" data-icon="remove"
@@ -2167,6 +2169,83 @@
               <div class="mircad-inspector-actions">
                 <button id="move" class="btn-header primary" type="submit" disabled>OK</button>
                 <button id="cancel-move" class="btn-header" type="button">Cancel</button>
+              </div>
+            </form>
+            <form id="align-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="align"></span>Align</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Objects</span>
+                <span class="mircad-profile-picker">
+                  <button id="align-pick-objects" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select bodies to align" aria-pressed="false">Select bodies</button>
+                  <button id="align-clear-objects" class="mircad-clear-btn" type="button"
+                    title="Clear Objects" aria-label="Clear Align Objects" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">From</span>
+                <span class="mircad-profile-picker">
+                  <button id="align-pick-from" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select the snap to move from" aria-pressed="false">Select snap</button>
+                  <button id="align-clear-from" class="mircad-clear-btn" type="button"
+                    title="Clear From" aria-label="Clear Align From" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">To</span>
+                <span class="mircad-profile-picker">
+                  <button id="align-pick-to" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select the snap to align to" aria-pressed="false">Select snap</button>
+                  <button id="align-clear-to" class="mircad-clear-btn" type="button"
+                    title="Clear To" aria-label="Clear Align To" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="align-flip">
+                <span class="inspector-param-label">Flip</span>
+                <input id="align-flip" type="checkbox">
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="align-angle">Angle</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="align-angle" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Turn</span>
+                <div class="mircad-segmented" role="group" aria-label="Turn by a quarter">
+                  <button id="align-turn-left" class="mircad-seg-btn" type="button" title="Turn −90°">−90°</button>
+                  <button id="align-turn-right" class="mircad-seg-btn" type="button" title="Turn +90°">+90°</button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="align-ox">Offset X</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="align-ox" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="align-oy">Offset Y</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="align-oy" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="align-oz">Offset Z</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="align-oz" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="align-copy">
+                <span class="inspector-param-label">Create Copy</span>
+                <input id="align-copy" type="checkbox">
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="align" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="cancel-align" class="btn-header" type="button">Cancel</button>
               </div>
             </form>
             <form id="scale-settings" class="inspector-card" hidden>

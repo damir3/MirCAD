@@ -8,7 +8,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'pathPatternToolController' | 'threadToolController'
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
-	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
+	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
 	| 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
@@ -76,6 +76,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'pathPattern') return this.workspace.pathPatternToolController.pathEdit?.feature?.id;
 		if (this.workspace.tool === 'move') return this.workspace.moveToolController.moveEdit?.feature?.id;
 		if (this.workspace.tool === 'scale') return this.workspace.scaleToolController.scaleEdit?.feature?.id;
+		if (this.workspace.tool === 'align') return this.workspace.alignToolController.alignEdit?.feature?.id;
 		if (this.workspace.tool === 'remove') return this.workspace.removeToolController.removeEdit?.feature?.id;
 		if (this.workspace.tool === 'combine') return this.workspace.combine.selection?.feature?.id;
 		if (this.workspace.tool === 'splitBody') return this.workspace.splitBodyToolController.splitEdit?.feature?.id;
@@ -105,6 +106,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'path_pattern') return this.workspace.tool === 'pathPattern' && this.workspace.pathPatternToolController.pathEdit?.feature === feature;
 		if (feature.kind === 'move') return this.workspace.tool === 'move' && this.workspace.moveToolController.moveEdit?.feature === feature;
 		if (feature.kind === 'scale') return this.workspace.tool === 'scale' && this.workspace.scaleToolController.scaleEdit?.feature === feature;
+		if (feature.kind === 'align') return this.workspace.tool === 'align' && this.workspace.alignToolController.alignEdit?.feature === feature;
 		if (feature.kind === 'remove') return this.workspace.tool === 'remove' && this.workspace.removeToolController.removeEdit?.feature === feature;
 		if (feature.kind === 'combine') return this.workspace.tool === 'combine' && this.workspace.combine.selection?.feature === feature;
 		if (feature.kind === 'split_body') return this.workspace.tool === 'splitBody' && this.workspace.splitBodyToolController.splitEdit?.feature === feature;
@@ -161,8 +163,7 @@ export class FeatureEditingController {
 		} else if (feature.kind === 'scale') {
 			this.workspace.scaleToolController.beginScale(feature);
 		} else if (feature.kind === 'align') {
-			// The Align tool that edits it comes in phase 3; until then the feature only rebuilds.
-			return;
+			this.workspace.alignToolController.beginAlign(feature);
 		} else if (feature.kind === 'remove') {
 			this.workspace.removeToolController.beginRemove(feature);
 		} else if (feature.kind === 'combine') {

@@ -1,4 +1,5 @@
 import { sameFace } from './modelInputs';
+import { constructionFrame } from './snapFrames';
 import { constructionDependents, constructionModes, constructionPickMode } from './construction';
 import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from './modelProtocol';
 import { sameEdge } from './modelProtocol';
@@ -9,7 +10,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -185,6 +186,19 @@ export class ModelSelectionController {
 				}
 			}
 		}
+		if (this.tool === 'align' && this.workspace.alignToolController.alignEdit) {
+			const edit = this.workspace.alignToolController.alignEdit;
+			if (target.kind === 'body') {
+				this.workspace.alignToolController.pickBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction' && (edit.pickSlot === 'from' || edit.pickSlot === 'to')) {
+				const geometry = this.workspace.construction.constructionResolver().item(target.id)?.geometry;
+				const frame = geometry && constructionFrame(geometry);
+				if (frame) this.workspace.alignToolController.pickSnap({ snap: { kind: 'construction', id: target.id }, frame });
+				return;
+			}
+		}
 		if (this.tool === 'scale' && this.workspace.scaleToolController.scaleEdit) {
 			if (target.kind === 'body') {
 				this.workspace.scaleToolController.pickScaleBody(target.id);
@@ -334,6 +348,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'scale') {
 			if (target?.kind === 'face') this.workspace.scaleToolController.pickScaleBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'align') {
+			if (target?.kind === 'face') this.workspace.alignToolController.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'remove') {

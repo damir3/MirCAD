@@ -26,6 +26,7 @@ import type { CellGridController } from './cellGridController';
 import type { ThreadController } from './threadController';
 import type { MoveController } from './moveController';
 import type { ScaleController } from './scaleController';
+import type { AlignController } from './alignController';
 import type { RectangularPatternController } from './rectangularPatternController';
 import type { CircularPatternController } from './circularPatternController';
 import type { PathPatternController } from './pathPatternController';
@@ -112,6 +113,7 @@ export interface WorkspaceBindings {
 	readonly modelWorker: ModelWorkerClient;
 	readonly moveToolController: MoveController;
 	readonly scaleToolController: ScaleController;
+	readonly alignToolController: AlignController;
 	readonly sections: SectionController;
 	readonly measurements: MeasureController;
 	readonly newId: () => number;
@@ -204,7 +206,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

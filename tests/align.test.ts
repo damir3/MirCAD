@@ -4,6 +4,8 @@ import test from 'node:test';
 import { Matrix4, Vector3 } from 'three';
 import init, { rebuild_part } from '../web/pkg/mircad_kernel.js';
 import { alignMatrix, alignSnapLabel, fixedSnapFrame, readAlignment, readAlignSide, readAlignSnap, type AlignPointReference, type AlignSnap } from '../frontend/src/align';
+import { partialAlign, quarterTurn } from '../frontend/src/alignController';
+import { faceCandidate, nearestCandidate, snapOnBodies, type AlignCandidate } from '../frontend/src/alignSnapPicker';
 import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { bodyIdsBefore, emptyProject, planDeletion, readProject, type AlignFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
@@ -336,4 +338,53 @@ test('Align is blocked when its From or To geometry is gone', async () => {
 	assert.equal(unmoved.blocked.size, 0);
 	near((unmoved.steps[1] as MoveStep).matrix!, new Matrix4().elements, 1e-12);
 	near(zRange(buildBodies(unmoved.steps)[0]), zRange(buildBodies([box()])[0]), 1e-9);
+});
+
+test('the Align tool glides the From frame straight onto its place and turns by quarters', () => {
+	const from: Frame = { origin: [10, 0, 0], x: [1, 0, 0], z: [0, 0, 1] };
+	const to: Frame = { origin: [0, 20, 5], x: [0, 1, 0], z: [1, 0, 0] };
+	const matrix = alignMatrix(from, to, { offset: [0, 0, 0], angle: 0 });
+	near(partialAlign(matrix, from, 0).elements, new Matrix4().elements, 1e-12);
+	near(partialAlign(matrix, from, 1).elements, matrix.elements, 1e-12);
+	// Half way, the From origin is half way along the straight line between the two origins.
+	near(new Vector3(...from.origin).applyMatrix4(partialAlign(matrix, from, 0.5)).toArray(), [5, 10, 2.5], 1e-9);
+
+	assert.equal(quarterTurn(0, 1), 90);
+	assert.equal(quarterTurn(90, 1), 180);
+	assert.equal(quarterTurn(180, 1), -90);
+	assert.equal(quarterTurn(-90, -1), 180);
+	assert.equal(quarterTurn(45, -1), -45);
+	assert.equal(quarterTurn(Number.NaN, 1), 90);
+});
+
+test('the Align snap under the pointer is the nearest on screen, and To skips the moving bodies', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	// Looking straight down: a point's screen position is its X and -Y, ten pixels to the millimetre.
+	const toScreen = ([x, y]: readonly number[]) => ({ x: x * 10, y: -y * 10 });
+	const candidates: AlignCandidate[] = [
+		{ snap: { kind: 'origin' }, frame: { origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] } },
+		{ snap: { kind: 'construction', id: 4 }, frame: { origin: [3, 0, 0], x: [1, 0, 0], z: [0, 0, 1] } },
+	];
+	assert.equal(nearestCandidate(candidates, toScreen, { x: 25, y: 0 }, 12)?.snap.kind, 'construction');
+	assert.equal(nearestCandidate(candidates, toScreen, { x: 4, y: 3 }, 12)?.snap.kind, 'origin');
+	assert.equal(nearestCandidate(candidates, toScreen, { x: 100, y: 100 }, 12), undefined);
+
+	const [body] = buildBodies([box()]);
+	const top = body.faceAxes.findIndex(axis => axis?.planar && axis.direction[2] > 0.5);
+	const zTop = Math.max(...Array.from(body.mesh.positions).filter((_, index) => index % 3 === 2));
+	const center = referenceFrame(body, { kind: 'faceCenter', body: body.id, face: body.faceKeys[top]! })!;
+	const centerScreen = toScreen(center.origin);
+	const picked = faceCandidate({ bodies: [body] }, body.id, top, toScreen, { x: centerScreen.x + 1, y: centerScreen.y })!;
+	assert.equal(picked.snap.kind === 'point' && picked.snap.reference.kind, 'faceCenter');
+	near(picked.frame.origin, [center.origin[0], center.origin[1], zTop], 1e-6);
+	// Near a corner, the corner's vertex wins over the face centre.
+	const xs = Array.from(body.mesh.positions).filter((_, index) => index % 3 === 0);
+	const ys = Array.from(body.mesh.positions).filter((_, index) => index % 3 === 1);
+	const corner = toScreen([Math.max(...xs), Math.max(...ys)]);
+	const vertex = faceCandidate({ bodies: [body] }, body.id, top, toScreen, { x: corner.x - 2, y: corner.y + 2 })!;
+	assert.ok(vertex.snap.kind === 'point' && vertex.snap.reference.kind === 'edgePoint' && vertex.snap.reference.at !== 'midpoint');
+
+	assert.equal(snapOnBodies(picked.snap, [body.id]), true);
+	assert.equal(snapOnBodies(picked.snap, [body.id + 1]), false);
+	assert.equal(snapOnBodies({ kind: 'origin' }, [body.id]), false);
 });

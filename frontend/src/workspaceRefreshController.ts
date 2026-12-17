@@ -10,7 +10,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
-	| 'scaleToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
+	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
 	| 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
@@ -58,6 +58,7 @@ export class WorkspaceRefreshController {
 		const removing = this.workspace.tool === 'remove';
 		const moving = this.workspace.tool === 'move';
 		const scaling = this.workspace.tool === 'scale';
+		const aligning = this.workspace.tool === 'align';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
 		if (!constructing) this.workspace.construction.constructionDraft = undefined;
 		if (!sectioning) this.workspace.sections.sectionDraft = undefined;
@@ -106,6 +107,8 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.moveToolController.moveTool, panel: this.workspace.moveToolController.moveSettings, active: moving, available },
 				{ button: this.workspace.scaleToolController.scaleTool, panel: this.workspace.scaleToolController.scaleSettings, active: scaling,
 					available: available && (scaling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+				{ button: this.workspace.alignToolController.alignTool, panel: this.workspace.alignToolController.alignSettings, active: aligning,
+					available: available && (aligning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.removeToolController.removeTool, panel: this.workspace.removeToolController.removeSettings, active: removing,
 					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
 				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
@@ -175,6 +178,8 @@ export class WorkspaceRefreshController {
 						? this.workspace.moveToolController.moveEdit.bodies.map(body => ({ body }))
 						: scaling && this.workspace.scaleToolController.scaleEdit
 							? this.workspace.scaleToolController.scaleEdit.bodies.map(body => ({ body }))
+						: aligning && this.workspace.alignToolController.alignEdit
+							? this.workspace.alignToolController.alignEdit.bodies.map(body => ({ body }))
 						: this.workspace.sceneSelection;
 		this.workspace.view?.setSelection(picks, sketchId, pickMode, pickMode === 'select' ? this.workspace.selectedRegions : undefined,
 			pickMode === 'select' ? this.workspace.selectedSketchLine : undefined);
@@ -200,6 +205,7 @@ export class WorkspaceRefreshController {
 		this.workspace.pathPatternToolController.syncPathPattern();
 		this.workspace.moveToolController.syncMove();
 		this.workspace.scaleToolController.syncScale();
+		this.workspace.alignToolController.syncAlign();
 		this.workspace.featureValueControls.refresh();
 		this.workspace.bodyMaterials.syncBodyMaterialPanel();
 		this.workspace.construction.refreshConstruction();
@@ -261,6 +267,10 @@ export class WorkspaceRefreshController {
 				return edit?.object === 'faces' ? 'moveFace' : 'moveBody';
 			}
 			case 'cellGrid': return this.workspace.cellGridToolController.pickingAnchor ? 'cellGridPoint' : 'cellGrid';
+			case 'align': {
+				const slot = this.workspace.alignToolController.alignEdit?.pickSlot;
+				return slot === 'from' || slot === 'to' ? 'alignSnap' : slot === 'bodies' ? 'alignBody' : 'align';
+			}
 			case 'scale': {
 				const edit = this.workspace.scaleToolController.scaleEdit;
 				if (edit?.pickSlot === 'point') return 'scalePoint';

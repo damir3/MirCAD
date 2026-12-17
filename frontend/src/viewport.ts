@@ -3,6 +3,11 @@ import { datumFrame, sameFace } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { bodyPointReference, bodySnapPoints, profileMeshCenter, resolveBodyPoint, resolveSketchPoint, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import { createMeasureOverlay } from './measureOverlay';
+import { alignSnapFrame, alignSnapLabel, type AlignFrameSources } from './align';
+import { faceCandidate, nearestCandidate, type AlignCandidate } from './alignSnapPicker';
+import { identityFrame } from './assembly';
+import { createFrameMarkers, type FrameMarker } from './frameMarkers';
+import { planeFrame, referenceFrame, type MeshBody } from './snapFrames';
 import type { MeasureAnnotation, MeasureFilter, MeasureTarget } from './measureProtocol';
 import {
 	AgXToneMapping, Box3, type Object3D, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
@@ -73,7 +78,7 @@ export interface ViewportOverlay {
 	sections?(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined;
 }
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -253,6 +258,7 @@ export function createViewport(
 	onHolePick?: (target: HoleViewportPick) => void,
 	onThreadPick?: (pick: BodyPick, point: Point3, addOnly: boolean) => void,
 	onMeasurePick?: (target: MeasureTarget) => void,
+	onAlignSnap?: (candidate: AlignCandidate) => void,
 ) {
 	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [] };
 	let holeFace: BodyPick | undefined;
@@ -715,9 +721,9 @@ export function createViewport(
 		| { kind: 'pending'; request: PatternGhostRequest; ghosts: PatternGhosts }
 		| { kind: 'meshes'; hiddenBodies: number[]; meshes: ReturnType<typeof makeSolidPreview>[] }
 		| undefined;
-	const isTransformPreviewMode = (mode = pickMode) => mode === 'moveBody' || mode === 'movePoint' || mode === 'scaleBody' || mode === 'scalePoint';
+	const isTransformPreviewMode = (mode = pickMode) => mode === 'moveBody' || mode === 'movePoint' || mode === 'scaleBody' || mode === 'scalePoint' || mode === 'align' || mode === 'alignBody' || mode === 'alignSnap';
 	const isTransformPointMode = (mode = pickMode) => mode === 'movePoint' || mode === 'scalePoint' || mode === 'cellGridPoint';
-	const isTransformBodyMode = (mode = pickMode) => mode === 'moveBody' || mode === 'scaleBody';
+	const isTransformBodyMode = (mode = pickMode) => mode === 'moveBody' || mode === 'scaleBody' || mode === 'alignBody';
 
 	let moveBodyPreview: {
 		bodies: number[];
@@ -730,6 +736,11 @@ export function createViewport(
 	let hoveredMovePreview = false;
 	let movePointOverlay: { origin?: Point3; target?: Point3 } = {};
 	let movePointHover: ScenePointPick | undefined;
+	let alignState: { exclude: ReadonlySet<number>; sources: AlignFrameSources } | undefined;
+	let alignHover: { candidate: AlignCandidate; face?: BodyPick } | undefined;
+	let alignMarkers: readonly FrameMarker[] = [];
+	/** The shown bodies with their meshes, for the snaps on their faces. */
+	let snapBodies: DisplayBody[] = [];
 	const profileIdleMaterial = new MeshBasicMaterial({
 		side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.profiles.idle.opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -934,6 +945,9 @@ export function createViewport(
 	let hoverFrame = 0;
 
 	const gizmoScene = new Scene();
+	const alignFrameMarkers = createFrameMarkers({ getCamera: () => activeCamera(), canvas: renderer.domElement });
+	alignFrameMarkers.root.name = 'align-markers';
+	gizmoScene.add(alignFrameMarkers.root);
 	const extrudeGizmo = createExtrudeGizmo(host, scene, getCamera, controls, {
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
@@ -1072,7 +1086,7 @@ export function createViewport(
 	}
 
 	function syncOriginAxesVisibility(): void {
-		originAxes.visible = (pickMode === 'construction' && constructionMode === 'axis')
+		originAxes.visible = pickMode === 'alignSnap' || (pickMode === 'construction' && constructionMode === 'axis')
 			|| ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternOriginAxesVisible);
 		if (!originAxes.visible) hoveredOriginAxis = undefined;
 	}
@@ -1111,7 +1125,8 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
+			|| (pickMode === 'alignSnap' && alignHover !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
 			|| (pickMode === 'thread' && hovered !== undefined)
@@ -1957,6 +1972,67 @@ export function createViewport(
 		preferFace, constructionPoints: true, requireBodyRef: true, allowSurface: true, allowOrigin: true, previous: movePointHover?.repick,
 	});
 
+	/**
+	 * The Align snap under the pointer. Points near it come first: the origin, sketch points and
+	 * construction items; then the snap on the face under it nearest the pointer; then the origin's
+	 * planes and axes. Snaps on the excluded bodies are never offered.
+	 */
+	function pickAlignAt(x: number, y: number, radius: number): { candidate: AlignCandidate; face?: BodyPick } | undefined {
+		const state = alignState;
+		if (!state) return;
+		const rect = renderer.domElement.getBoundingClientRect();
+		const cursor = { x: x - rect.left, y: y - rect.top };
+		const toScreen = (point: Point3) => constructionGizmo.toScreen(point);
+		const label = pickOriginPlaneAt(x, y, true);
+		if (label) return { candidate: { snap: { kind: 'datum', axis: label }, frame: alignSnapFrame({ kind: 'datum', axis: label }, {})! } };
+		const axisLabel = pickOriginAxisAt(x, y, radius, true);
+		if (axisLabel) return { candidate: { snap: { kind: 'globalAxis', axis: axisLabel }, frame: alignSnapFrame({ kind: 'globalAxis', axis: axisLabel }, {})! } };
+		const points: AlignCandidate[] = [{ snap: { kind: 'origin' }, frame: identityFrame() }];
+		for (const view of sketches.values()) {
+			if (!view.group.visible) continue;
+			const frame = planeFrame(view.data.plane);
+			for (const sample of view.snapPoints) {
+				const reference = sample.reference;
+				if (reference?.kind !== 'sketchPoint' || isPointClipped(tempClipPoint.set(...sample.point))) continue;
+				points.push({ snap: { kind: 'sketchPoint', id: view.data.id, sample: reference.sample }, frame: { ...frame, origin: [...sample.point] } });
+			}
+		}
+		const point = nearestCandidate(points, toScreen, cursor, radius);
+		if (point) return { candidate: point };
+		for (const kind of ['point', 'axis', 'plane'] as const) {
+			const id = constructionGizmo.pick(x, y, kind, excludedConstruction, radius);
+			if (id === undefined) continue;
+			const snap = { kind: 'construction', id } as const;
+			const frame = alignSnapFrame(snap, state.sources);
+			if (frame) return { candidate: { snap, frame } };
+		}
+		const hit = pickSurfaceAt(x, y);
+		if (hit && hit.pick.face !== undefined && !hit.movedPreview) {
+			if (state.exclude.has(hit.pick.body)) return;
+			const candidate = faceCandidate({ bodies: snapBodies }, hit.pick.body, hit.pick.face, toScreen, cursor);
+			return candidate && { candidate, face: hit.pick };
+		}
+		const plane = pickOriginPlaneAt(x, y);
+		if (plane) return { candidate: { snap: { kind: 'datum', axis: plane }, frame: alignSnapFrame({ kind: 'datum', axis: plane }, {})! } };
+		const axis = pickOriginAxisAt(x, y, radius);
+		if (axis) return { candidate: { snap: { kind: 'globalAxis', axis }, frame: alignSnapFrame({ kind: 'globalAxis', axis }, {})! } };
+	}
+
+	function syncAlignMarkers(): void {
+		alignFrameMarkers.set([...alignMarkers, ...alignHover ? [{ frame: alignHover.candidate.frame, tone: 'hover' as const }] : []]);
+		renderer.domElement.title = alignHover ? alignSnapLabel(alignHover.candidate.snap) : '';
+	}
+
+	/** Start or stop offering Align snaps, and show the snaps already picked. */
+	function setAlignState(next: { exclude: ReadonlySet<number>; sources: AlignFrameSources } | undefined, markers: readonly FrameMarker[] = []): void {
+		alignState = next;
+		alignMarkers = markers;
+		if (!next) alignHover = undefined;
+		syncAlignMarkers();
+		syncCursor();
+		render();
+	}
+
 	function pickConstructionSketch(x: number, y: number, radius: number, bodyPoint: Vector3 | undefined, bodyDepthTolerance: number) {
 		const ndc = pointerNdc(x, y);
 		if (!ndc) return;
@@ -2475,6 +2551,15 @@ export function createViewport(
 				hovered = pickAt(x, y);
 				if (hovered?.face === undefined || isPlanarFace(hovered)) hovered = undefined;
 				hoveredPlane = hoveredProfile = hoveredEdge = undefined;
+			} else if (pickMode === 'align') {
+				hovered = hoveredPlane = hoveredProfile = undefined;
+			} else if (pickMode === 'alignSnap') {
+				alignHover = pickAlignAt(x, y, 12);
+				hovered = alignHover?.face;
+				hoveredPlane = alignHover?.candidate.snap.kind === 'datum' ? alignHover.candidate.snap.axis : undefined;
+				hoveredOriginAxis = alignHover?.candidate.snap.kind === 'globalAxis' ? alignHover.candidate.snap.axis : undefined;
+				hoveredProfile = undefined;
+				syncAlignMarkers();
 			} else if (isTransformPointMode()) {
 				movePointHover = pickMovePointAt(x, y, altKey, 12);
 				hoveredPlane = undefined;
@@ -2791,7 +2876,12 @@ export function createViewport(
 			} else if (pickMode === 'axis') {
 				const hit = pickAxisAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 18 : 10, event.altKey);
 				if (hit) onAxisPick(hit.target);
-			} else if (pickMode === 'combine' || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody' || pickMode === 'scaleBody') {
+			} else if (pickMode === 'align') {
+				// Both snaps are picked: the inspector picks again.
+			} else if (pickMode === 'alignSnap') {
+				const hit = pickAlignAt(event.clientX, event.clientY, event.pointerType === 'touch' ? 18 : 12);
+				if (hit) onAlignSnap?.(hit.candidate);
+			} else if (pickMode === 'combine' || pickMode === 'mirror' || pickMode === 'splitBody' || pickMode === 'patternBody' || pickMode === 'scaleBody' || pickMode === 'alignBody') {
 				const pick = pickAt(event.clientX, event.clientY);
 				if (pick) onSelect({ kind: 'face', pick });
 			} else if (pickMode === 'patternFace' || pickMode === 'mirrorFace') {
@@ -3119,6 +3209,7 @@ export function createViewport(
 			const prevAutoClear = renderer.autoClear;
 			renderer.autoClear = false;
 			try {
+				alignFrameMarkers.scale();
 				renderer.render(gizmoScene, renderCamera);
 			} finally {
 				renderer.autoClear = prevAutoClear;
@@ -3833,6 +3924,8 @@ export function createViewport(
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
+		const kept = new Map(snapBodies.map(body => [body.id, body.mesh]));
+		snapBodies = bodies.map(body => body.mesh ? body : { ...body, mesh: kept.get(body.id) });
 		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys, threads } of bodies) {
 			if (!mesh) continue;
 			const geometry = new BufferGeometry();
@@ -4081,8 +4174,12 @@ export function createViewport(
 		}
 		if (mode === 'axis' || pickMode === 'axis' || (mode !== pickMode && (hoveredBody() !== undefined || mode === 'remove' || pickMode === 'remove'))) hovered = undefined;
 		pickMode = mode;
-		originPlanes.visible = mode === 'sketch' || mode === 'draftPlane' || mode === 'mirrorPlane' || mode === 'splitTool' || mode === 'sectionPlane' || (mode === 'construction' && (constructionMode === 'plane' || constructionMode === 'midplane'));
-		if (mode !== 'sketch' && mode !== 'construction' && mode !== 'draftPlane' && mode !== 'mirrorPlane' && mode !== 'splitTool' && mode !== 'sectionPlane') hoveredPlane = undefined;
+		originPlanes.visible = mode === 'alignSnap' || mode === 'sketch' || mode === 'draftPlane' || mode === 'mirrorPlane' || mode === 'splitTool' || mode === 'sectionPlane' || (mode === 'construction' && (constructionMode === 'plane' || constructionMode === 'midplane'));
+		if (mode !== 'sketch' && mode !== 'construction' && mode !== 'draftPlane' && mode !== 'mirrorPlane' && mode !== 'splitTool' && mode !== 'sectionPlane' && mode !== 'alignSnap') hoveredPlane = undefined;
+		if (mode !== 'alignSnap' && alignHover) {
+			alignHover = undefined;
+			syncAlignMarkers();
+		}
 		syncOriginAxesVisibility();
 		if (hoveredSketchPlane !== undefined && mode !== 'sketch') {
 			hoveredSketchPlane = undefined;
@@ -4189,7 +4286,9 @@ export function createViewport(
 
 	function setMoveBodyPreview(preview?: {
 		bodies: readonly number[];
-		pivot: Point3;
+		pivot?: Point3;
+		/** The whole motion, in place of pivot, translation, rotation and scale. */
+		matrix?: Matrix4;
 		translation?: Point3;
 		rotation?: Point3;
 		scale?: Point3;
@@ -4200,13 +4299,13 @@ export function createViewport(
 			moveBodyPreview = undefined;
 		}
 		if (preview && preview.bodies.length) {
-			const [px, py, pz] = preview.pivot;
+			const [px, py, pz] = preview.pivot ?? [0, 0, 0];
 			const [tx, ty, tz] = preview.translation ?? [0, 0, 0];
 			const [rx, ry, rz] = preview.rotation ?? [0, 0, 0];
 			const [sx, sy, sz] = preview.scale ?? [1, 1, 1];
 			const createCopy = Boolean(preview.createCopy);
 			const rad = Math.PI / 180;
-			const matrix = new Matrix4()
+			const matrix = preview.matrix?.clone() ?? new Matrix4()
 				.makeTranslation(px + tx, py + ty, pz + tz)
 				.multiply(new Matrix4().makeRotationFromEuler(new Euler(rx * rad, ry * rad, rz * rad, 'ZYX')))
 				.multiply(new Matrix4().makeScale(sx, sy, sz))
@@ -5005,7 +5104,7 @@ export function createViewport(
 		syncGizmoSelectedPoints();
 		constructionGizmo.setItems(items);
 		constructionGizmo.setPreview(preview?.geometry, preview?.handles ?? [], onDrag);
-		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && (mode === 'plane' || mode === 'midplane'));
+		originPlanes.visible = pickMode === 'alignSnap' || pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && (mode === 'plane' || mode === 'midplane'));
 		syncOriginAxesVisibility();
 		if (updateSelection) {
 			syncOriginPlaneStyles();
@@ -5060,6 +5159,21 @@ export function createViewport(
 			model.faceCenters.set(face, triangleCenter(triangles())?.toArray());
 		}
 		return model.faceCenters.get(face);
+	}
+
+	/** Where Align's sources find shown geometry: a body snap's frame and a sketch's plane. */
+	function alignSources(): Pick<AlignFrameSources, 'body' | 'sketchPoint'> {
+		return {
+			body: reference => {
+				const body = snapBodies.find(entry => entry.id === reference.body);
+				return body?.mesh ? referenceFrame(body as MeshBody, reference) : undefined;
+			},
+			sketchPoint: ({ id, sample }) => {
+				const view = sketches.get(id);
+				const point = view?.snapPoints.find(entry => entry.reference?.kind === 'sketchPoint' && entry.reference.sample === sample)?.point;
+				return view && point && { point: [...point], plane: view.data.plane };
+			},
+		};
 	}
 
 	function sketchCenter(id: number, region?: number): Point3 | undefined {
@@ -5159,5 +5273,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }
