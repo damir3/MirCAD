@@ -56,6 +56,7 @@ import revolve from './assets/icons/revolve.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
+import align from './assets/icons/align.svg?raw';
 import scale from './assets/icons/scale.svg?raw';
 import section from './assets/icons/section.svg?raw';
 import measure from './assets/icons/measure.svg?raw';
@@ -132,6 +133,7 @@ export const mircadIcons = {
 	circularPattern,
 	pathPattern,
 	move,
+	align,
 	scale,
 	section,
 	measure,

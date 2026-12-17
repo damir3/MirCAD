@@ -1,4 +1,5 @@
 import { constructionModes, type ConstructionItem, type ConstructionKind } from './construction';
+import { alignSnapLabel } from './align';
 import { resolveFeature } from './featureParameters';
 import { holeDiameter } from './holeParameters';
 import { threadEntryForWall } from './threadCatalog';
@@ -11,7 +12,7 @@ import type { SketchState } from './sketchProtocol';
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
-	| 'circularPattern' | 'pathPattern' | 'move' | 'scale' | 'remove' | 'combine' | 'body'
+	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
 
 export interface TimelineItemPresentation {
@@ -103,6 +104,10 @@ export function describeFeature(
 		if (maxRot >= 1e-6) parts.push(`${context.number.format(maxRot)}°`);
 		if (feature.createCopy) parts.push('Copy');
 		detail = parts.join(' · ') || undefined;
+	} else if (feature.kind === 'align') {
+		icon = 'align';
+		const parts = [alignSnapLabel(feature.from.snap), alignSnapLabel(feature.to.snap)].join(' → ');
+		detail = feature.createCopy ? `${parts} · Copy` : parts;
 	} else if (feature.kind === 'scale') {
 		icon = 'scale';
 		detail = feature.scaleType === 'per_axis'

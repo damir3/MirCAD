@@ -2,6 +2,7 @@ import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPip
 import type { CellGridCellKey, CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
+import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
 import type { StepImportStep, ThreadReference } from './modelProtocol';
@@ -180,6 +181,17 @@ export type MoveFeature = MoveStep & {
 	name?: string;
 	suppressed?: boolean;
 };
+/** Bodies moved so the From frame sits on the To frame; both resolve again on every rebuild. */
+export type AlignFeature = Alignment & {
+	kind: 'align';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	bodies: number[];
+	from: AlignSide;
+	to: AlignSide;
+	createCopy: boolean;
+};
 export type ScaleFeature = ScaleStep & { name?: string; suppressed?: boolean; pointReference?: PointReference };
 export type MirrorFeature = Omit<MirrorStep, 'plane'> & {
 	plane: MirrorPlane | { kind: 'construction'; id: number };
@@ -229,7 +241,7 @@ export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean }
 export type StepImportFeature = StepImportStep & { name?: string; suppressed?: boolean };
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
 
 export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid'
@@ -329,6 +341,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			const createsBody = feature.kind === 'step_import' || cellGridCreatesBody(feature)
 				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
+				|| (feature.kind === 'align' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -347,7 +360,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 					? (feature.kind === 'remove' ? feature.selection : feature.faces).some(pick => missing(pick.body))
 					: feature.kind === 'move'
 						? (feature.object === 'bodies' ? feature.bodies.some(missing) : feature.faces.some(face => missing(face.body)))
-							: feature.kind === 'scale'
+							: feature.kind === 'scale' || feature.kind === 'align'
 								? feature.bodies.some(missing)
 							: feature.kind === 'split_body'
 								? feature.bodies.some(missing)
@@ -421,7 +434,8 @@ export class FeatureChain {
 			case 'thread': return feature.faces.map(pick => pick.body);
 			case 'remove': return feature.selection.map(pick => pick.body);
 			case 'move': return feature.object === 'bodies' ? feature.bodies : feature.faces.map(pick => pick.body);
-			case 'scale': return feature.bodies;
+			case 'scale':
+			case 'align': return feature.bodies;
 			case 'split_body': return [
 				...feature.bodies,
 				...(feature.tool.kind === 'face' ? [feature.tool.body] : []),
@@ -464,7 +478,8 @@ export class FeatureChain {
 		let outputs: number[];
 		switch (feature.kind) {
 			case 'step_import': outputs = []; break;
-			case 'move': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
+			case 'move':
+			case 'align': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
 			case 'split_body': outputs = feature.bodies; break;
 			case 'mirror':
@@ -514,7 +529,7 @@ export class FeatureChain {
 			const missing = feature.faces.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
 		}
-		if (feature.kind === 'scale') {
+		if (feature.kind === 'scale' || feature.kind === 'align') {
 			const missing = feature.bodies.find(id => !this.bodies.has(id));
 			return missing !== undefined ? `Target ${defaultBodyName(missing)} is unavailable.` : undefined;
 		}
@@ -610,6 +625,8 @@ export class FeatureChain {
 			if (!feature.keepTools) for (const id of feature.tools) this.bodies.delete(id);
 		} else if (feature.kind === 'move') {
 			if (feature.object === 'bodies' && feature.createCopy) this.bodies.add(feature.id);
+		} else if (feature.kind === 'align') {
+			if (feature.createCopy) this.bodies.add(feature.id);
 		} else if (feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'
 			|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern') {
 			if (feature.object === 'bodies' && feature.operation === 'new') this.bodies.add(feature.id);
@@ -677,7 +694,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'move') {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
-	if (feature.kind === 'scale') return [];
+	if (feature.kind === 'scale' || feature.kind === 'align') return [];
 	if (feature.kind === 'split_body') {
 		const tool = feature.tool;
 		if (tool.kind === 'face') return [tool.face];
@@ -757,6 +774,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 			: feature.moveType === 'point_to_position' ? [feature.originAnchor] : [feature.pivotAnchor];
 		return anchors.flatMap(anchor => anchor ? [anchor.reference] : []);
 	}
+	if (feature.kind === 'align') return [feature.from, feature.to].flatMap(side => alignSnapReferences(side.snap));
 	if (feature.kind === 'mirror' && feature.plane.kind === 'construction') return [feature.plane];
 	if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
 		return [{ kind: 'construction', id: feature.tool.id }];
@@ -1464,6 +1482,42 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			}
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), selection, suppressed };
+		}
+		if (kind === 'align') {
+			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to align.');
+			const alignBodies = feature.bodies.map(body);
+			if (new Set(alignBodies).size !== alignBodies.length) throw new Error('Duplicate Align body.');
+			const createCopy = feature.createCopy ?? false;
+			if (typeof createCopy !== 'boolean') throw new Error('Invalid create copy setting.');
+			const readSide = (value: unknown): AlignSide => {
+				const side = readAlignSide(value);
+				const { snap } = side;
+				if (snap.kind === 'construction' && !construction.some(entry => entry.id === snap.id)) {
+					throw new Error('Invalid Align construction dependency.');
+				}
+				if (snap.kind === 'point') {
+					readFace(snap.reference.face);
+					if (snap.reference.kind === 'edgePoint') readEdge(snap.reference.edge);
+					body(snap.reference.body);
+				}
+				if (snap.kind === 'sketchPoint') {
+					const sketch = sketches.find(entry => entry.id === snap.id);
+					if (!sketch || (sketch.support && !priorFeatures.has(sketch.support.feature))) throw new Error('Invalid Align sketch dependency.');
+				}
+				return side;
+			};
+			const from = readSide(feature.from);
+			const to = readSide(feature.to);
+			const alignment = readAlignment(feature);
+			priorFeatures.add(featureId);
+			if (createCopy) {
+				priorBodies.add(featureId);
+				priorSplitFeatures.add(featureId);
+			}
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}),
+				bodies: alignBodies, from, to, createCopy, ...alignment, suppressed,
+			};
 		}
 		if (kind === 'move') {
 			const moveObject = feature.object;

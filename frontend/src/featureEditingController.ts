@@ -160,6 +160,9 @@ export class FeatureEditingController {
 			this.workspace.moveToolController.beginMove(feature);
 		} else if (feature.kind === 'scale') {
 			this.workspace.scaleToolController.beginScale(feature);
+		} else if (feature.kind === 'align') {
+			// The Align tool that edits it comes in phase 3; until then the feature only rebuilds.
+			return;
 		} else if (feature.kind === 'remove') {
 			this.workspace.removeToolController.beginRemove(feature);
 		} else if (feature.kind === 'combine') {

@@ -343,6 +343,7 @@ export class TimelineBarController {
 			case 'circular_pattern': return this.workspace.circularPatternToolController.missingReference;
 			case 'path_pattern': return this.workspace.pathPatternToolController.missingReference;
 			case 'move': return this.workspace.moveToolController.missingMoveFace;
+			case 'align': return undefined;
 			default: return this.workspace.edgeTools.missingFilletEdge;
 		}
 	}

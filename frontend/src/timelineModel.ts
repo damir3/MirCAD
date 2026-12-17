@@ -295,6 +295,8 @@ export function resolveFeatureHoverGeometry(
 				? feature.faces.map(face => face.body)
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
+					: feature.kind === 'align'
+						? (feature.createCopy ? [feature.id] : feature.bodies)
 					: feature.kind === 'scale' || feature.kind === 'split_body'
 						? feature.bodies
 						: feature.kind === 'mirror' || feature.kind === 'rectangular_pattern'

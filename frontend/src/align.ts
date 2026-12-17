@@ -1,10 +1,10 @@
 import { Matrix4, Vector3 } from 'three';
 import { frameMatrix, identityFrame, readFrame, type Frame, type Joint } from './assembly';
 import { jointAlignment } from './assemblySolver';
-import { readPointReference, type BodyPointReference } from './construction';
+import { readPointReference, type BodyPointReference, type ConstructionGeometry, type PointReference } from './construction';
 import { datumFrame } from './modelInputs';
-import { globalAxisDirection, type DatumAxis, type GlobalAxis } from './modelProtocol';
-import { perpendicular, planeFrame } from './snapFrames';
+import { globalAxisDirection, type DatumAxis, type GlobalAxis, type Point3, type SketchPlane } from './modelProtocol';
+import { constructionFrame, perpendicular, planeFrame } from './snapFrames';
 
 /** A body snap Align can use: a face's centre, a round face's axis, or a point on an edge. */
 export type AlignPointReference = Extract<BodyPointReference, { kind: 'faceCenter' | 'faceAxisCenter' | 'edgePoint' }>;
@@ -28,9 +28,6 @@ export interface AlignSide {
 /** How the From frame sits on the To frame, as a joint's child frame sits on its parent's. */
 export type Alignment = Pick<Joint, 'offset' | 'angle' | 'flip'>;
 
-/** The fields Align takes as expressions of the document's parameters. */
-export type AlignExpressionKey = 'angle' | 'ox' | 'oy' | 'oz';
-
 export const maxAlignOffset = 1e6;
 export const maxAlignAngle = 36_000;
 
@@ -49,6 +46,38 @@ export function fixedSnapFrame(snap: AlignSnap): Frame | undefined {
 	if (snap.kind !== 'globalAxis') return;
 	const z = new Vector3(...globalAxisDirection(snap.axis));
 	return { origin: [0, 0, 0], x: perpendicular(z).toArray(), z: z.toArray() };
+}
+
+/** Where the planner and the tool find the geometry a snap stands on. */
+export interface AlignFrameSources {
+	/** The frame the worker made for a body snap, on the bodies as they stand before the feature. */
+	body?(reference: AlignPointReference): Frame | undefined;
+	construction?(id: number): ConstructionGeometry | undefined;
+	sketchPoint?(snap: Extract<AlignSnap, { kind: 'sketchPoint' }>): { point: Point3; plane: SketchPlane } | undefined;
+}
+
+/** A snap's frame as its geometry stands now, or undefined when that geometry is gone. */
+export function alignSnapFrame(snap: AlignSnap, sources: AlignFrameSources): Frame | undefined {
+	switch (snap.kind) {
+		case 'point': return sources.body?.(snap.reference);
+		case 'construction': {
+			const geometry = sources.construction?.(snap.id);
+			return geometry && constructionFrame(geometry);
+		}
+		case 'sketchPoint': {
+			const found = sources.sketchPoint?.(snap);
+			return found && { ...planeFrame(found.plane), origin: [found.point[0], found.point[1], found.point[2]] };
+		}
+		default: return fixedSnapFrame(snap);
+	}
+}
+
+/** The point references a snap resolves through: none for the origin, its axes and planes. */
+export function alignSnapReferences(snap: AlignSnap): PointReference[] {
+	if (snap.kind === 'construction') return [{ kind: 'construction', id: snap.id }];
+	if (snap.kind === 'point') return [snap.reference];
+	if (snap.kind === 'sketchPoint') return [{ kind: 'sketchPoint', id: snap.id, sample: snap.sample }];
+	return [];
 }
 
 export interface AlignSnapNames {

@@ -1,6 +1,7 @@
 import { cellGridHasCorners, cellGridSettingsError } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
+import { maxAlignAngle, maxAlignOffset } from './align';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
 import { threadError } from './threadParameters';
@@ -146,6 +147,22 @@ function featureInputs(feature: Feature): NumericInput[] {
 				...(type === 'point_to_position' ? vector('translation', 'p', feature.originPoint ?? feature.pivot)
 					: type === 'rotate' ? [] : vector('translation', 'd')),
 				...(type === 'free' || type === 'rotate' ? vector('rotation', 'r') : []),
+			];
+		}
+		case 'align': {
+			const align = feature;
+			return [
+				scalar('align-angle', align, 'angle', -maxAlignAngle, maxAlignAngle),
+				...(['x', 'y', 'z'] as const).map((axis, index): NumericInput => ({
+					id: `align-o${axis}`,
+					assign: value => {
+						const offset: [number, number, number] = [...align.offset];
+						offset[index] = value;
+						align.offset = offset;
+					},
+					min: -maxAlignOffset,
+					max: maxAlignOffset,
+				})),
 			];
 		}
 		case 'scale':

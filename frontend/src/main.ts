@@ -416,6 +416,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'path_pattern') return `Pattern on Path ${index + 1}`;
 	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
 	if (feature.kind === 'scale') return `Scale ${index + 1}`;
+	if (feature.kind === 'align') return `Align ${index + 1}`;
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;

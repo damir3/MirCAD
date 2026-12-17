@@ -132,6 +132,8 @@ export class WorkspaceViewport {
 				? feature.faces.map(face => face.body)
 				: feature.kind === 'move'
 					? (feature.object === 'bodies' ? (feature.createCopy ? [feature.id] : feature.bodies) : feature.faces.map(face => face.body))
+					: feature.kind === 'align'
+						? (feature.createCopy ? [feature.id] : feature.bodies)
 					: feature.kind === 'scale'
 						? feature.bodies
 					: feature.kind === 'split_body'

@@ -1,10 +1,10 @@
-import { Vector3 } from 'three';
+import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
 import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
-import type { CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
+import type { AlignFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -67,6 +67,15 @@ export function draftStep(feature: DraftFeature): DraftStep {
 export function moveStep(feature: MoveFeature): MoveStep {
 	const { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy } = feature;
 	return { kind, id, object, bodies: moveBodies, faces, pivot, translation, rotation, createCopy };
+}
+
+/** Align runs as a whole-body move by the matrix its frames resolved to on this rebuild. */
+export function alignStep(feature: AlignFeature, matrix: Matrix4): MoveStep {
+	return {
+		kind: 'move', id: feature.id, object: 'bodies', bodies: feature.bodies, faces: [],
+		pivot: [0, 0, 0], translation: [0, 0, 0], rotation: [0, 0, 0], createCopy: feature.createCopy,
+		matrix: [...matrix.elements],
+	};
 }
 
 export function movePointDelta(anchor: PointAnchor | undefined, resolve: (reference: PointReference) => Point3 | undefined): Point3 | undefined {

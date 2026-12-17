@@ -1,3 +1,4 @@
+import { alignMatrix, alignSnapFrame, type AlignSnap } from './align';
 import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
 import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
@@ -7,7 +8,7 @@ import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
+import { alignStep, circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project } from './project';
@@ -122,13 +123,15 @@ export async function prepareModelSteps(
 				|| input.kind === 'face' || input.kind === 'faceAxis' || input.kind === 'edge') {
 				const key = JSON.stringify(input);
 				if (bodySources.has(key)) continue;
-				const source = feature.kind === 'mirror' && input.kind === 'face' ? { ...input, includeCenter: true } : input;
+				const source = feature.kind === 'mirror' && input.kind === 'face' ? { ...input, includeCenter: true }
+					: feature.kind === 'align' && (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter')
+						? { ...input, snapFrame: true as const } : input;
 				const result = await context.pointSource(source, steps);
 				if (!context.isCurrent()) return;
 				bodySources.set(key, result);
 			}
 		}
-		return resolveConstruction(project.construction, {
+		const resolver = resolveConstruction(project.construction, {
 			datum: axis => datumFrame({ axis, offset: 0 }),
 			sketch: id => sketches.get(id)?.plane,
 			face: face => bodySources.get(JSON.stringify({ kind: 'face', face }))?.frame,
@@ -165,6 +168,11 @@ export async function prepareModelSteps(
 				}
 				if (area > 0) return [x / area, y / area, z / area];
 			},
+		});
+		return Object.assign(resolver, {
+			/** The frame the worker made for a body snap; set only when the feature asked for it. */
+			bodySnap: (reference: PointReference) => bodySources.get(JSON.stringify(reference))?.snap,
+			sketchPlane: (id: number) => sketches.get(id)?.plane,
 		});
 	}
 	features: for (const saved of targetFeatures) {
@@ -242,8 +250,44 @@ export async function prepareModelSteps(
 			if (!context.isCurrent()) return;
 			continue;
 		}
+		if (feature.kind === 'align') {
+			let lost: 'From' | 'To' | undefined = 'From';
+			let step;
+			try {
+				const resolver = points.length ? await pointResolver(feature) : undefined;
+				if (!context.isCurrent() || (points.length && !resolver)) return;
+				const frame = (snap: AlignSnap) => alignSnapFrame(snap, {
+					body: reference => resolver?.bodySnap(reference),
+					construction: id => resolver?.item(id)?.geometry,
+					sketchPoint: ({ id, sample }) => {
+						const plane = resolver?.sketchPlane(id);
+						const point = resolver?.resolvePoint({ kind: 'sketchPoint', id, sample })?.point;
+						return plane && point && { plane, point: point.toArray() };
+					},
+				});
+				const from = frame(feature.from.snap);
+				if (from) lost = 'To';
+				const to = from && frame(feature.to.snap);
+				if (from && to) {
+					lost = undefined;
+					step = alignStep(feature, alignMatrix(from, to, feature));
+				}
+			} catch {
+				if (!context.isCurrent()) return;
+			}
+			if (!step) {
+				block(feature, `The Align ${lost ?? 'From'} geometry is unavailable. Select it again.`);
+				if (!validateGeometry) chain.block(feature);
+				continue;
+			}
+			steps.push(step);
+			await acceptFeature(feature, feature.createCopy && feature.bodies.length > 1);
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
 		if (points.length) {
-			let located: Exclude<Feature, { kind: 'hole' | 'thread' }> | undefined;
+			let located: Exclude<Feature, { kind: 'hole' | 'thread' | 'align' }> | undefined;
 			try {
 				const resolver = await pointResolver(feature);
 				if (!context.isCurrent() || !resolver) return;

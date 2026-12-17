@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Matrix4, Vector3 } from 'three';
 import init, { rebuild_part } from '../web/pkg/mircad_kernel.js';
-import { alignMatrix, alignSnapLabel, fixedSnapFrame, readAlignment, readAlignSide, readAlignSnap, type AlignSnap } from '../frontend/src/align';
+import { alignMatrix, alignSnapLabel, fixedSnapFrame, readAlignment, readAlignSide, readAlignSnap, type AlignPointReference, type AlignSnap } from '../frontend/src/align';
+import { featureInputIds, resolveFeature } from '../frontend/src/featureParameters';
+import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
+import { bodyIdsBefore, emptyProject, planDeletion, readProject, type AlignFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
 import { frameMatrix, transformFrame, type Frame, type Vec3 } from '../frontend/src/assembly';
 import { jointTransform } from '../frontend/src/assemblySolver';
 import { faceSnaps } from '../frontend/src/jointSnaps';
-import type { BodySummary, DisplayBody, ModelMesh } from '../frontend/src/modelProtocol';
+import type { BodySummary, DisplayBody, ModelMesh, ModelStep, MoveStep, PointSource, PointSourceResult } from '../frontend/src/modelProtocol';
 import { constructionFrame, referenceFrame, type MeshBody } from '../frontend/src/snapFrames';
 
 const near = (actual: readonly number[], expected: readonly number[], tolerance = 1e-6) =>
@@ -193,4 +196,144 @@ test('a move step with a matrix moves bodies as Three.js moves points, and may l
 	const [still] = buildBodies([cylinder, move(new Matrix4().elements)]);
 	near(referenceFrame(still, reference)!.origin, center.origin, 1e-9);
 	assert.equal(buildBodies([cylinder, move(matrix.elements, true)]).length, 2);
+});
+
+const box = (height = 5): PrimitiveFeature => ({
+	kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
+	point: [0, 0, 0], shape: { type: 'box', length: 20, width: 10, height }, operation: 'new', target: null,
+});
+
+/** The box's top face as the kernel names it, and its frame. */
+function boxTop(height = 5): { reference: AlignPointReference; frame: Frame } {
+	const [body] = buildBodies([box(height)]);
+	const top = body.faceAxes.findIndex(axis => axis?.planar && axis.direction[2] > 0.5);
+	const reference: AlignPointReference = { kind: 'faceCenter', body: body.id, face: body.faceKeys[top]! };
+	return { reference, frame: referenceFrame(body, reference)! };
+}
+
+function alignFeature(reference: AlignPointReference, from: Frame, extra: Partial<AlignFeature> = {}): AlignFeature {
+	return {
+		kind: 'align', id: 2, bodies: [1], createCopy: false, offset: [0, 0, 0], angle: 0,
+		from: { snap: { kind: 'point', reference }, frame: from },
+		to: { snap: { kind: 'datum', axis: 'XY' }, frame: { origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] } },
+		...extra,
+	};
+}
+
+function project(...features: Project['features']): Project {
+	const result = emptyProject();
+	result.features.push(...features);
+	return result;
+}
+
+/** Body point sources as the model worker answers them, through the same snap frames. */
+async function pointSource(source: PointSource, steps: readonly ModelStep[]): Promise<PointSourceResult> {
+	assert.ok('snapFrame' in source && source.snapFrame, 'Align asks for snap frames');
+	const reference = source as AlignPointReference;
+	const body = buildBodies([...steps]).find(entry => entry.id === reference.body);
+	return { snap: body && referenceFrame(body, reference) };
+}
+
+async function plan(input: Project, parameters = new Map<string, number>()) {
+	const steps: ModelStep[] = [];
+	const unexpected = async () => assert.fail('Unexpected geometry query');
+	const result = await prepareModelSteps({
+		project: input, targetFeatures: input.features, steps, splitBodies: new Map(), applied: new Map(), reusableSteps: [],
+	}, {
+		parameters: () => parameters, sketchStates: new Map(), setSketchState: () => {}, isCurrent: () => true, preparing: () => {},
+		solveProjection: unexpected, projectFace: unexpected, pointSource,
+		bodyIds: async built => buildBodies([...built]).map(body => body.id),
+	});
+	return { steps, blocked: result?.blocked ?? new Map<number, string>() };
+}
+
+function zRange(body: MeshBody): [number, number] {
+	const z = Array.from(body.mesh.positions).filter((_, index) => index % 3 === 2);
+	return [Math.min(...z), Math.max(...z)];
+}
+
+test('Align features read back, check their references and take Angle and Offset as expressions', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const { reference, frame } = boxTop();
+	const feature = alignFeature(reference, frame, { angle: 30, offset: [1, 2, 3], flip: true, expressions: { 'align-oz': 'lift' } });
+	const document = project(box(), feature);
+	const reread = readProject(JSON.stringify(document));
+	assert.deepEqual(JSON.parse(JSON.stringify(reread.features[1])), feature);
+
+	assert.deepEqual(featureInputIds(feature), ['align-angle', 'align-ox', 'align-oy', 'align-oz']);
+	const resolved = resolveFeature(feature, new Map([['lift', 7]]));
+	assert.equal(resolved.error, undefined);
+	assert.deepEqual(resolved.feature.kind === 'align' && resolved.feature.offset, [1, 2, 7]);
+	assert.match(resolveFeature(feature, new Map([['lift', 2e6]])).error ?? '', /at most/);
+
+	const bad = (extra: Record<string, unknown>) => () => readProject(JSON.stringify(project(box(), { ...feature, ...extra } as AlignFeature)));
+	assert.throws(bad({ bodies: [] }), /at least one body/);
+	assert.throws(bad({ bodies: [1, 1] }), /Duplicate Align body/);
+	assert.throws(bad({ bodies: [5] }));
+	assert.throws(bad({ to: { ...feature.to, snap: { kind: 'construction', id: 9 } } }), /construction/);
+	assert.throws(bad({ from: { ...feature.from, snap: { kind: 'point', reference: { ...reference, face: { feature: 3, role: reference.face.role } } } } }));
+	assert.throws(bad({ angle: 1e5 }), /angle/);
+
+	// A copy is a body of its own that later features can use; deleting the box takes Align with it.
+	const copy = alignFeature(reference, frame, { createCopy: true });
+	assert.deepEqual(bodyIdsBefore(project(box(), copy), 2, new Map()).sort(), [1, 2]);
+	assert.deepEqual([...planDeletion(project(box(), copy), { kind: 'feature', id: 1 }, new Map())!.features].sort(), [1, 2]);
+	assert.equal(planDeletion(project(box(), copy), { kind: 'body', id: 2 }, new Map())!.features.has(2), true);
+});
+
+test('Align plans a move by the matrix its frames resolve to, and follows the box when it grows', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const { reference, frame } = boxTop();
+	const feature = alignFeature(reference, frame);
+	const { steps, blocked } = await plan(project(box(), feature));
+	assert.equal(blocked.size, 0);
+	const step = steps[1] as MoveStep;
+	assert.equal(step.kind, 'move');
+	assert.deepEqual([step.object, step.bodies, step.createCopy], ['bodies', [1], false]);
+	assert.equal(step.matrix?.length, 16);
+	// The top face meets the XY plane, so the box stands upside down on it.
+	const [placed] = buildBodies(steps);
+	near(zRange(placed), [0, 5], 1e-6);
+
+	// The saved frames are only a record: a taller box is aligned by where its top is now.
+	const taller = await plan(project(box(8), feature));
+	assert.notDeepEqual((taller.steps[1] as MoveStep).matrix, step.matrix);
+	near(zRange(buildBodies(taller.steps)[0]), [0, 8], 1e-6);
+
+	// Flip keeps the axes together, so the box hangs under the plane; Offset and Angle move it on To's axes.
+	const flipped = await plan(project(box(), { ...feature, flip: true, offset: [0, 0, -2], angle: 90 }));
+	const [hanging] = buildBodies(flipped.steps);
+	near(zRange(hanging), [-7, -2], 1e-6);
+	const xs = Array.from(hanging.mesh.positions).filter((_, index) => index % 3 === 0);
+	near([Math.max(...xs) - Math.min(...xs)], [10], 1e-6);
+
+	// Offset as an expression of the document's parameters.
+	const lifted = await plan(project(box(), { ...feature, expressions: { 'align-oz': 'lift' } }), new Map([['lift', 4]]));
+	near(zRange(buildBodies(lifted.steps)[0]), [4, 9], 1e-6);
+
+	const copied = await plan(project(box(), { ...feature, createCopy: true }));
+	assert.equal(buildBodies(copied.steps).length, 2);
+});
+
+test('Align is blocked when its From or To geometry is gone', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const { reference, frame } = boxTop();
+	const lostFrom = alignFeature({ ...reference, face: { feature: 1, role: 'gone' } }, frame);
+	const from = await plan(project(box(), lostFrom));
+	assert.equal(from.blocked.get(2), 'The Align From geometry is unavailable. Select it again.');
+	assert.equal(from.steps.length, 1);
+
+	const lostTo = alignFeature(reference, frame, { to: { snap: { kind: 'construction', id: 9 }, frame } });
+	const to = await plan(project(box(), lostTo));
+	assert.equal(to.blocked.get(2), 'The Align To geometry is unavailable. Select it again.');
+
+	// Both ends on fixed geometry need no body at all, and an Align that changes nothing still builds.
+	const still = alignFeature(reference, frame, {
+		from: { snap: { kind: 'origin' }, frame: { origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] } }, flip: true,
+		to: { snap: { kind: 'origin' }, frame: { origin: [0, 0, 0], x: [1, 0, 0], z: [0, 0, 1] } },
+	});
+	const unmoved = await plan(project(box(), still));
+	assert.equal(unmoved.blocked.size, 0);
+	near((unmoved.steps[1] as MoveStep).matrix!, new Matrix4().elements, 1e-12);
+	near(zRange(buildBodies(unmoved.steps)[0]), zRange(buildBodies([box()])[0]), 1e-9);
 });
