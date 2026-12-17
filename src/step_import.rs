@@ -329,11 +329,13 @@ fn frame(value: &Frame) -> Result<Matrix4, String> {
     }
 }
 
+mod trims;
+
 struct KernelTrims;
 
 impl Trims for KernelTrims {
     fn trims(&self, face: &TrimFace<'_>) -> Result<Vec<Vec<Curve2>>, String> {
-        let loops = face
+        let mut loops = face
             .loops
             .iter()
             .map(|edges| {
@@ -353,13 +355,20 @@ impl Trims for KernelTrims {
                     .collect()
             })
             .collect::<Vec<_>>();
-        pcurves_within(
-            face.nurbs.unwrap_or(face.surface),
-            &loops,
-            face.tolerance,
-            Some(face.domain),
-        )
-        .map_err(|error| error.to_string())
+        let surface = face.nurbs.unwrap_or(face.surface);
+        let domain = Some(face.domain);
+        let result = pcurves_within(surface, &loops, face.tolerance, domain);
+        if matches!(result, Err(solidcore_ops::pcurve::Error::Failed(_)))
+            && let Some(fitted) = trims::fit_missing(face)
+        {
+            for usage in loops.iter_mut().flatten() {
+                usage.given = usage.given.or(fitted[usage.edge as usize].as_ref());
+            }
+            // Let the kernel align and close the loops, including the original exact trims.
+            return pcurves_within(surface, &loops, face.tolerance, domain)
+                .map_err(|error| error.to_string());
+        }
+        result.map_err(|error| error.to_string())
     }
 }
 
@@ -370,6 +379,29 @@ mod tests {
 
     use super::*;
     use crate::primitive::{PrimitiveShape, build};
+
+    const HALF_CAP: &str = include_str!("../tests/assets/half-cap.step");
+
+    #[test]
+    fn imports_a_spherical_cap_with_a_non_axial_circular_rim() {
+        // Half of a radius-5 spherical cap above z = 4, with the sphere's axis along X.
+        // Its semicircular rim has no closed-form trim on the sphere's NURBS form.
+        let bodies = read_step(HALF_CAP).unwrap();
+        assert_eq!(bodies.len(), 1);
+        let (body, _) = Body::from_record(&bodies[0].record, false).unwrap();
+        assert!(body.is_manifold_solid().unwrap());
+        let expected = 7.0 * std::f64::consts::PI / 3.0;
+        assert!((body.volume(1e-8).unwrap() - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rejects_a_circular_rim_off_the_sphere() {
+        let gap = HALF_CAP.replace(
+            "SPHERICAL_SURFACE('',#8,5.)",
+            "SPHERICAL_SURFACE('',#8,5.01)",
+        );
+        assert!(read_step(&gap).is_err());
+    }
 
     #[test]
     fn native_body_keeps_f64_bits_including_signed_zero() {
