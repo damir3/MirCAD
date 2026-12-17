@@ -7,6 +7,18 @@ import { planDeletion } from './project';
 import { type ContextMenuEntry } from './contextMenu';
 import { button, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
+import { alignSnapLabel, fixedSnapFrame, type AlignSnap } from './align';
+
+/** The origin items Align can snap to, in the order Fusion's browser lists them. */
+const originSnaps: { snap: AlignSnap; icon: ConstructionKind }[] = [
+	{ snap: { kind: 'origin' }, icon: 'point' },
+	{ snap: { kind: 'datum', axis: 'YZ' }, icon: 'plane' },
+	{ snap: { kind: 'datum', axis: 'XZ' }, icon: 'plane' },
+	{ snap: { kind: 'datum', axis: 'XY' }, icon: 'plane' },
+	{ snap: { kind: 'globalAxis', axis: 'X' }, icon: 'axis' },
+	{ snap: { kind: 'globalAxis', axis: 'Y' }, icon: 'axis' },
+	{ snap: { kind: 'globalAxis', axis: 'Z' }, icon: 'axis' },
+];
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyMaterials' | 'bodyName'
@@ -37,6 +49,8 @@ export class ProjectTreeController {
 	private readonly sketchVisibility = button('sketch-visibility');
 	private readonly constructionVisibility = button('construction-visibility');
 	private readonly analysisVisibility = button('analysis-visibility');
+	private readonly originTree = element('origin-tree');
+	private readonly originTreeSection = element('origin-tree-section');
 	private readonly constructionTree = element('construction-tree');
 	private readonly constructionTreeSection = element('construction-tree-section');
 	private readonly analysisTree = element('analysis-tree');
@@ -174,6 +188,36 @@ export class ProjectTreeController {
 		eye.onclick = () => this.toggleVisibilityItem(kind, id);
 		wrapper.append(row, eye);
 		return wrapper;
+	}
+
+	/**
+	 * The origin, its axes and planes, offered while Align picks From or To. They stay out of the
+	 * viewport, where they would cover the model, as other CADs keep them in their browser tree.
+	 */
+	private updateOriginTree(): void {
+		const edit = this.workspace.tool === 'align' ? this.workspace.alignToolController.alignEdit : undefined;
+		const slot = edit?.pickSlot === 'from' || edit?.pickSlot === 'to' ? edit.pickSlot : undefined;
+		this.originTreeSection.hidden = !slot;
+		if (!slot) {
+			this.originTree.replaceChildren();
+			return;
+		}
+		const picked = JSON.stringify(edit?.[slot]?.snap);
+		this.originTree.replaceChildren(...originSnaps.map(({ snap, icon }) => {
+			const label = alignSnapLabel(snap);
+			const frame = fixedSnapFrame(snap)!;
+			const { item, main } = this.treeItem(label, icon, JSON.stringify(snap) === picked);
+			main.dataset.origin = label;
+			main.title = label;
+			main.onclick = () => {
+				// The tree is drawn again, so the row never sees the pointer leave.
+				this.workspace.view?.showAlignHover(undefined);
+				this.workspace.alignToolController.pickSnap({ snap, frame });
+			};
+			main.onmouseenter = () => this.workspace.view?.showAlignHover({ snap, frame });
+			main.onmouseleave = () => this.workspace.view?.showAlignHover(undefined);
+			return item;
+		}));
 	}
 
 	private updateConstructionTree(): void {
@@ -756,6 +800,7 @@ export class ProjectTreeController {
 		const selectionEnd = this.activeRename?.input.selectionEnd ?? null;
 		this.updatingTree = true;
 		try {
+			this.updateOriginTree();
 			this.bodyTreeSection.hidden = !this.workspace.modelBuild.bodies.length;
 			this.sketchTreeSection.hidden = !this.workspace.documents.project.sketches.length;
 			this.setEye(this.bodyVisibility, 'bodies', this.workspace.visibility.bodies.group);

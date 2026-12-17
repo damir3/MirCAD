@@ -2415,9 +2415,10 @@
   stroke-width: 3;
 }
 
-.mircad-move-vector {
+/* Inside the axis overlay, so it must beat `.mircad-revolve-axis line`; hole axes stay axes. */
+.mircad-revolve-axis .mircad-move-vector:not(.mircad-hole-axis) {
   stroke: var(--cad-blue);
-  stroke-width: 2;
+  stroke-width: 1.5;
   stroke-dasharray: 6 4;
 }
 
