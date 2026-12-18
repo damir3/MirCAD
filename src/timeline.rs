@@ -586,6 +586,8 @@ pub(crate) const MISSING_PATTERN_REFERENCE: &str =
 pub(crate) struct MirrorResult {
     pub(crate) updated: Vec<ModelBody>,
     pub(crate) created: Vec<ModelBody>,
+    /// For each created body, the body it was copied or cut from, so it can keep that body's look.
+    pub(crate) sources: Vec<(BodyId, BodyId)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -950,6 +952,7 @@ impl Part {
         match operation {
             Operation::New => Ok(MirrorResult {
                 updated: Vec::new(),
+                sources: copies.iter().map(|(source, body)| (body.id, *source)).collect(),
                 created: copies.into_iter().map(|(_, body)| body).collect(),
             }),
             Operation::Join => {
@@ -1021,6 +1024,7 @@ impl Part {
                 Ok(MirrorResult {
                     updated: updated.into_values().collect(),
                     created: Vec::new(),
+                    sources: Vec::new(),
                 })
             }
             Operation::Cut | Operation::Intersect => {
@@ -1090,6 +1094,7 @@ impl Part {
                 }
                 let mut updated = Vec::new();
                 let mut created = Vec::new();
+                let mut sources = Vec::new();
                 let mut next_split_index = 1usize;
                 for (target_id, tool_indices) in tools_by_target {
                     let target = self.body(target_id)?;
@@ -1113,11 +1118,16 @@ impl Part {
                         for mut extra in pieces {
                             extra.id = split_body_id(target.id, step_id, next_split_index);
                             next_split_index += 1;
+                            sources.push((extra.id, target.id));
                             created.push(extra);
                         }
                     }
                 }
-                Ok(MirrorResult { updated, created })
+                Ok(MirrorResult {
+                    updated,
+                    created,
+                    sources,
+                })
             }
         }
     }
@@ -1339,6 +1349,7 @@ impl Part {
                 Ok(MirrorResult {
                     updated,
                     created: Vec::new(),
+                    sources: Vec::new(),
                 })
             }
             PatternObject::Features => {
@@ -1393,6 +1404,7 @@ impl Part {
                     return Err(MISSING_PATTERN_REFERENCE.into());
                 }
                 let mut created = Vec::new();
+                let mut sources = Vec::new();
                 if !whole_bodies.is_empty() {
                     let body_result = self.apply_body_pattern_transforms(
                         step_id,
@@ -1403,11 +1415,16 @@ impl Part {
                     )?;
                     updated.extend(body_result.updated);
                     created.extend(body_result.created);
+                    sources.extend(body_result.sources);
                 }
                 if updated.is_empty() && created.is_empty() {
                     return Err(MISSING_PATTERN_REFERENCE.into());
                 }
-                Ok(MirrorResult { updated, created })
+                Ok(MirrorResult {
+                    updated,
+                    created,
+                    sources,
+                })
             }
         }
     }
@@ -2265,6 +2282,7 @@ impl Part {
                             .unwrap();
                         *target = replaced;
                     }
+                    self.split_sources.extend(result.sources);
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
@@ -2286,6 +2304,7 @@ impl Part {
                             .unwrap();
                         *target = replaced;
                     }
+                    self.split_sources.extend(result.sources);
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
@@ -2305,6 +2324,7 @@ impl Part {
                             .unwrap();
                         *target = replaced;
                     }
+                    self.split_sources.extend(result.sources);
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
@@ -2324,6 +2344,7 @@ impl Part {
                             .unwrap();
                         *target = replaced;
                     }
+                    self.split_sources.extend(result.sources);
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
@@ -12748,6 +12769,8 @@ mod tests {
         assert!((orig.solid.volume().unwrap() - copy.solid.volume().unwrap()).abs() < 1e-3);
         assert!(copy.solid.mesh().is_ok());
         assert!(copy.face_keys().iter().all(|key| key.is_some()));
+        // The copy remembers its source, so it keeps that body's material.
+        assert_eq!(part.split_sources.get(&2), Some(&1));
     }
 
     #[test]
@@ -13075,6 +13098,9 @@ mod tests {
             .unwrap();
         assert!((c1.0[0] - 20.0).abs() < 1e-4);
         assert!((c2.0[0] - 40.0).abs() < 1e-4);
+        // Every copy remembers its source, so it keeps that body's material.
+        assert_eq!(part.split_sources.get(&2), Some(&1));
+        assert_eq!(part.split_sources.get(&split_body_id(2, 2, 1)), Some(&1));
 
         // 2D symmetric pattern (3 x 2 = 6 total, 5 copies) with one copy suppressed -> 4 copies + 1 original = 5 bodies.
         let base2 = new_solid(1, rectangle(0.0, 0.0, 5.0, 5.0), 5.0);

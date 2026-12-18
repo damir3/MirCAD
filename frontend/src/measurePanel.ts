@@ -143,8 +143,8 @@ export class MeasurePanel {
 			if (item.radius !== null && item.radial) {
 				const [center, rim] = item.radial;
 				const other: Point3 = [2 * center[0] - rim[0], 2 * center[1] - rim[1], 2 * center[2] - rim[2]];
-				add('diameter', 'Diameter', item.radius * 2, 'mm', { label: 'Ø' + measureValue(item.radius * 2), line: [other, rim], direct: true });
-				add('radius', 'Radius', item.radius, 'mm', { label: 'R' + measureValue(item.radius), line: item.radial, direct: true });
+				add('diameter', 'Diameter', item.radius * 2, 'mm', { label: 'Ø' + measureValue(item.radius * 2), line: [other, rim] });
+				add('radius', 'Radius', item.radius, 'mm', { label: 'R' + measureValue(item.radius), line: item.radial });
 			}
 			if (item.arcAngle) add('arc', 'Arc Angle', item.arcAngle.value, '°', { angle: item.arcAngle });
 			add('volume', 'Volume', item.volume === null ? null : item.volume / 1000, 'cm³');

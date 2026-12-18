@@ -68,7 +68,6 @@ export interface MeasureAnnotation {
 	label: string;
 	point?: Point3;
 	line?: readonly [Point3, Point3];
-	direct?: boolean;
 	angle?: MeasureAngle;
 	axes?: readonly [Point3, Point3];
 }
