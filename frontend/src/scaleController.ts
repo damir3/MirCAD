@@ -129,15 +129,6 @@ export class ScaleController {
 		this.workspace.updateInspector();
 	}
 
-	cancelPickOrScale(): void {
-		if (this.scaleEdit && this.scaleEdit.pickSlot === 'point') {
-			this.scaleEdit.pickSlot = 'bodies';
-			this.workspace.updateInspector(false);
-		} else {
-			this.cancelScale();
-		}
-	}
-
 	private defaultPoint(bodies: readonly number[]): Point3 | undefined {
 		const first = bodies[0];
 		return first !== undefined ? this.workspace.view?.bodyBottomCenter(first) : undefined;

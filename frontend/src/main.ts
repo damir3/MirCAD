@@ -1,6 +1,6 @@
 import './style.css';
 import { roundCoord } from './modelInputs';
-import { bindWorkspaceKeyboard } from './workspaceKeyboard';
+import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
 import { WorkspaceViewport } from './workspaceViewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 import { ModelSelectionController } from './modelSelectionController';
@@ -1047,8 +1047,7 @@ function closeModelTool(): boolean {
 	timelineBar.closeInteractions();
 	treeContextMenu.close(false);
 	projectTree.finishInlineRename(true, false);
-	const tool = selection.tool;
-	if (tool !== 'select') (escapeBeforeEditing[tool] ?? escapeTool[tool] ?? resetSelection)();
+	if (!cancelModelTool() && selection.tool !== 'select') resetSelection();
 	return selection.tool === 'select' && featureEditingController.editingFeatureId() === undefined;
 }
 
@@ -1136,37 +1135,9 @@ new SidebarSplitter(modelSidebar, sidebarTreePane, sidebarSplitter);
 
 workspaceViewport.connect();
 
-type WorkspaceTool = typeof selection.tool;
 function resetSelection(): void {
 	selection.chooseSketch(selection.currentId);
 }
-const escapeBeforeEditing: Partial<Record<WorkspaceTool, () => void>> = {
-	construct: () => construction.cancelConstruction(),
-	section: () => sections.cancelSection(),
-	measure: () => measurements.close(),
-	primitive: () => primitives.cancelPrimitive(),
-	combine: () => combine.cancel(),
-};
-const escapeTool: Partial<Record<WorkspaceTool, () => void>> = {
-	fillet: () => button('cancel-fillet').click(),
-	chamfer: () => button('cancel-chamfer').click(),
-	pull: () => button('cancel-pull').click(),
-	shell: () => button('cancel-shell').click(),
-	draft: () => button('cancel-draft').click(),
-	mirror: () => mirrorToolController.cancelMirror(),
-	splitBody: () => splitBodyToolController.cancelSplitBody(),
-	hole: () => holeToolController.cancel(),
-	cellGrid: () => cellGridToolController.cancel(),
-	thread: () => threadToolController.cancel(),
-	pattern: () => patternToolController.cancelPattern(),
-	circularPattern: () => circularPatternToolController.cancelCircularPattern(),
-	pathPattern: () => pathPatternToolController.cancelPathPattern(),
-	remove: () => removeToolController.removeCancel.click(),
-	move: () => moveToolController.cancelPickOrMove(),
-	scale: () => scaleToolController.cancelPickOrScale(),
-	align: () => alignToolController.cancelPickOrAlign(),
-};
-
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
 	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || treeContextMenu.isOpen;
 
@@ -1210,34 +1181,6 @@ bindWorkspaceKeyboard({
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
 		['KeyI', measurements.toolButton],
 	]),
-	escapeBeforeEditing,
-	escape: escapeTool,
-	apply: {
-		construct: { available: () => !construction.constructionApply.disabled, run: () => construction.applyConstruction() },
-		section: { available: () => !sections.sectionApply.disabled, run: () => sections.applySection() },
-		fillet: { available: () => !edgeTools.fillet.disabled, run: () => edgeTools.applyFillet() },
-		chamfer: { available: () => !edgeTools.chamfer.disabled, run: () => edgeTools.applyChamfer() },
-		pull: { available: () => !pullToolController.pullButton.disabled, run: () => pullToolController.applyPull() },
-		draft: { available: () => !draftToolController.draftButton.disabled, run: () => draftToolController.applyDraft() },
-		mirror: { available: () => !mirrorToolController.mirrorButton.disabled, run: () => mirrorToolController.applyMirror() },
-		splitBody: { available: () => !splitBodyToolController.applyButton.disabled, run: () => splitBodyToolController.applySplitBody() },
-		hole: { available: () => !holeToolController.applyButton.disabled, run: () => holeToolController.apply() },
-		cellGrid: { available: () => !cellGridToolController.applyButton.disabled, run: () => cellGridToolController.apply() },
-		thread: { available: () => !threadToolController.applyButton.disabled, run: () => threadToolController.apply() },
-		pattern: { available: () => !patternToolController.patternButton.disabled, run: () => patternToolController.applyPattern() },
-		circularPattern: { available: () => !circularPatternToolController.applyButton.disabled, run: () => circularPatternToolController.applyCircularPattern() },
-		pathPattern: { available: () => !pathPatternToolController.applyButton.disabled, run: () => pathPatternToolController.applyPathPattern() },
-		move: { available: () => !moveToolController.moveButton.disabled, run: () => moveToolController.applyMove() },
-		scale: { available: () => !scaleToolController.scaleButton.disabled, run: () => scaleToolController.applyScale() },
-		align: { available: () => !alignToolController.alignButton.disabled, run: () => alignToolController.applyAlign() },
-		remove: { available: () => !removeToolController.removeApply.disabled, run: () => void removeToolController.applyRemove() },
-		shell: { available: () => !shellToolController.shellButton.disabled, run: () => shellToolController.applyShell() },
-		combine: { available: () => combine.canApply, run: () => combine.apply() },
-		revolve: { available: () => !revolution.revolve.disabled, run: () => revolution.applyRevolve() },
-		loft: { available: () => !lofting.loftButton.disabled, run: () => lofting.applyLoft() },
-		sweep: { available: () => !sweeping.sweepButton.disabled, run: () => sweeping.applySweep() },
-		extrude: { available: () => profiles.profileSelection.length > 0 && !extrusion.extrude.disabled, run: () => extrusion.applyExtrusion(), triggerButton: extrusion.extrudeTool },
-	},
 });
 
 parametersButton.onclick = documentCommands.parameters;

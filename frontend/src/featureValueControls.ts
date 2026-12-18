@@ -139,16 +139,17 @@ export function createFeatureValueControls(
 			if (event.isComposing || original === undefined) return;
 			switch (event.key) {
 				case 'Enter': {
-					event.preventDefault();
-					event.stopPropagation();
 					const result = evaluate(field);
-					if (result.value === undefined) render(result);
-					else close(false, true);
+					if (result.value === undefined) {
+						event.preventDefault();
+						render(result);
+					} else {
+						// Let the same Enter reach the inspector's OK handler.
+						close(false, true);
+					}
 					break;
 				}
 				case 'Escape':
-					event.preventDefault();
-					event.stopPropagation();
 					close(true, true);
 					break;
 			}

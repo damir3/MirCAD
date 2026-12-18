@@ -140,21 +140,6 @@ export class AlignController {
 		this.workspace.updateInspector();
 	}
 
-	/** Esc steps back: from picking To to picking From, and from there out of the tool. */
-	cancelPickOrAlign(): void {
-		const edit = this.alignEdit;
-		if (edit?.pickSlot === 'to' && edit.from && !edit.to) {
-			edit.from = undefined;
-			edit.pickSlot = 'from';
-			this.workspace.updateInspector(false);
-		} else if (edit && (edit.pickSlot === 'bodies' || (edit.pickSlot && edit.from && edit.to))) {
-			edit.pickSlot = this.restingSlot(edit);
-			this.workspace.updateInspector(false);
-		} else {
-			this.cancelAlign();
-		}
-	}
-
 	private baseReady(): boolean {
 		if (this.workspace.tool !== 'align' || this.workspace.documents.isOpening) return false;
 		if (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence) return false;

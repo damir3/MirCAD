@@ -1,3 +1,4 @@
+import { handleToolKey } from './workspaceKeyboard';
 import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, anglesRotation, chainLimits, dropExplodeMoves, canLink, clampDof, dofLabel, driveBack, drivable, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
@@ -3643,6 +3644,7 @@ export class AssemblyController {
 	private keydown(event: KeyboardEvent): void {
 		const { documents } = this.workspace;
 		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.bomDialog.open || this.workspace.menu.isOpen || documents.isSaving) return;
+		if (handleToolKey(event, 'assembly')) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
 		if (!event.ctrlKey && !event.metaKey && !event.altKey && this.treeKeydown(event)) {
 			event.preventDefault();
@@ -3671,11 +3673,6 @@ export class AssemblyController {
 				else if (this.tool) this.closeTool();
 				else if (this.moving) this.setMoving(false);
 				else this.select(undefined, 'replace');
-				break;
-			case 'Enter':
-				if (this.linkTool) this.commitLink();
-				else if (this.tool?.draft) this.commitJoint();
-				else return;
 				break;
 			case 'Delete':
 			case 'Backspace': {

@@ -4,10 +4,34 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Tool = WorkspaceBindings['tool'];
 type ToolActions<T> = Partial<Record<Tool, T>>;
 
-interface ApplyAction {
-	available(): boolean;
-	run(): void;
-	triggerButton?: HTMLButtonElement;
+type WorkspaceMode = 'model' | 'assembly';
+
+function toolButton(mode: WorkspaceMode, key: 'Enter' | 'Escape'): HTMLButtonElement | null {
+	const scope = mode === 'assembly' ? '.assembly-only' : ':not(.assembly-only)';
+	const action = key === 'Escape' ? 'button[data-tool-cancel]' : '.mircad-inspector-actions > button.primary';
+	return document.querySelector<HTMLButtonElement>(`.inspector-card${scope}:not([hidden]) ${action}`);
+}
+
+export function cancelModelTool(): boolean {
+	const cancel = toolButton('model', 'Escape');
+	if (!cancel) return false;
+	cancel.click();
+	return true;
+}
+
+// Use the same buttons as the inspector, including while editing a tool parameter.
+export function handleToolKey(event: KeyboardEvent, mode: WorkspaceMode): boolean {
+	if (event.key !== 'Enter' && event.key !== 'Escape') return false;
+	if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+	const button = toolButton(mode, event.key);
+	if (!button) return false;
+	const target = event.target;
+	if (target instanceof Element && target.closest('input, select, textarea, [contenteditable]')
+		&& !button.closest('.inspector-card')?.contains(target)) return false;
+
+	event.preventDefault();
+	if (!event.repeat && !button.disabled) button.click();
+	return true;
 }
 
 type DocumentCommand = 'new' | 'open' | 'import' | 'save' | 'saveAs' | 'export' | 'parameters';
@@ -40,9 +64,6 @@ interface KeyboardActions {
 	toggleHidden(): boolean;
 	resetSelection(): void;
 	shortcuts: ReadonlyMap<string, HTMLButtonElement>;
-	escapeBeforeEditing: ToolActions<() => void>;
-	escape: ToolActions<() => void>;
-	apply: ToolActions<ApplyAction>;
 }
 
 export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
@@ -54,18 +75,12 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			if (!event.repeat && !actions.documentBlocked()) actions.documentCommands[command]();
 			return;
 		}
-		if (actions.blocked()) return;
+		if (actions.blocked() || handleToolKey(event, 'model')) return;
 		if (event.altKey) {
 			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
 				const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code);
 				if (digit && actions.modeShortcuts[actions.tool()]?.(Number(digit[1]) - 1)) event.preventDefault();
 			}
-			return;
-		}
-		const escape = event.key === 'Escape' && !actions.opening() ? actions.escapeBeforeEditing[actions.tool()] : undefined;
-		if (escape) {
-			event.preventDefault();
-			escape();
 			return;
 		}
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
@@ -97,13 +112,6 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			}
 		}
 		if (event.code === 'KeyZ') actions.fit();
-		if (event.key === 'Escape') (actions.escape[actions.tool()] ?? actions.resetSelection)();
-		if (event.key === 'Enter') {
-			const apply = actions.apply[actions.tool()];
-			if (apply?.available() && (!(event.target instanceof HTMLButtonElement) || event.target === apply.triggerButton)) {
-				event.preventDefault();
-				apply.run();
-			}
-		}
+		if (event.key === 'Escape' && !event.repeat && !event.isComposing && !actions.opening()) actions.resetSelection();
 	});
 }

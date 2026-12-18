@@ -145,13 +145,11 @@ export class CellGridController {
 		button('cell-grid-preset-name-save').onclick = () => void this.savePreset();
 		button('cell-grid-preset-name-cancel').onclick = () => this.namePreset(false);
 		this.presetName.addEventListener('keydown', event => {
-			// Enter saves the preset, not the grid; Escape leaves the name.
+			// Enter saves the preset. Escape bubbles to the tool Cancel button.
 			if (event.key === 'Enter') {
 				event.preventDefault();
 				void this.savePreset();
 			} else if (event.key === 'Escape') {
-				event.preventDefault();
-				event.stopPropagation();
 				this.namePreset(false);
 			}
 		});

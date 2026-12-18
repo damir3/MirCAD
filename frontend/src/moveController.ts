@@ -195,15 +195,6 @@ export class MoveController {
 		this.syncMove(commit);
 	}
 
-	cancelPickOrMove(): void {
-		if (this.moveEdit && this.moveEdit.pickSlot !== 'selection') {
-			this.moveEdit.pickSlot = 'selection';
-			this.workspace.updateInspector();
-		} else {
-			button('cancel-move').click();
-		}
-	}
-
 	beginMove(feature?: MoveFeature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'move' && this.moveEdit?.feature === feature)) return;
 		let object: MoveObject = feature?.object ?? 'bodies';
