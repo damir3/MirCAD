@@ -21,6 +21,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
+import { OutlinedLineSegments, type OutlinedLineStyle } from './outlinedLines';
 import { applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
@@ -764,16 +765,9 @@ export function createViewport(
 	const hoverEdgeLine = makeEdgeHighlight(VIEWPORT_STYLES.edges.hover, VIEWPORT_STYLES.renderOrder.hoverEdges);
 	const selectedEdgeLine = makeEdgeHighlight(VIEWPORT_STYLES.edges.selected, VIEWPORT_STYLES.renderOrder.selectedEdges);
 
-	function makeEdgeHighlight(
-		style: { linewidth: number; opacity: number; depthTest: boolean; alphaToCoverage: boolean },
-		renderOrder: number,
-	): LineSegments2 {
-		const material = highlightOutlineMaterial(style.linewidth, style.opacity);
-		material.depthTest = style.depthTest;
-		material.alphaToCoverage = style.alphaToCoverage;
-		const line = new LineSegments2(new LineSegmentsGeometry(), material);
+	function makeEdgeHighlight(style: OutlinedLineStyle, renderOrder: number): OutlinedLineSegments {
+		const line = new OutlinedLineSegments(style, renderOrder, VIEWPORT_STYLES.renderOrder.edgeOutlines);
 		line.visible = false;
-		line.renderOrder = renderOrder;
 		scene.add(line);
 		return line;
 	}
@@ -1456,7 +1450,7 @@ export function createViewport(
 	}
 
 	function paintEdges(
-		line: LineSegments2,
+		line: OutlinedLineSegments,
 		picks: readonly EdgePick[],
 		extraChain: readonly { body: number; indices: number[] }[] = [],
 		polylines: readonly (readonly Point3[])[] = [],
@@ -1478,20 +1472,16 @@ export function createViewport(
 				positions.push(...poly[i - 1], ...poly[i]);
 			}
 		}
-		line.visible = positions.length > 0;
-		if (!line.visible) return;
-		line.geometry.dispose();
-		line.geometry = new LineSegmentsGeometry();
-		line.geometry.setPositions(positions);
+		line.setPositions(positions);
 	}
 
 	function syncEdgeHighlights(): void {
 		const active = pickMode === 'select' || pickMode === 'edge';
 		const sweeping = pickMode === 'sweep' || pickMode === 'sweepPath';
 		const patternPathActive = isPatternMode() && (sweepEdges.length > 0 || sweepEdgeChain.length > 0 || sweepSketchCurves.length > 0);
-		selectedEdgeLine.material.opacity = pickMode === 'edge'
+		selectedEdgeLine.setOpacity(pickMode === 'edge'
 			? VIEWPORT_STYLES.edges.selected.edgeToolOpacity
-			: VIEWPORT_STYLES.edges.selected.opacity;
+			: VIEWPORT_STYLES.edges.selected.opacity);
 		const selections = pickMode === 'measure' ? measureEdges : pickMode === 'construction'
 			? constructionSelection?.edges ?? []
 			: (sweeping || patternPathActive) ? sweepEdges
@@ -3333,7 +3323,9 @@ export function createViewport(
 			faceOutlineMaterial,
 			draftNeutralOutline,
 			hoverEdgeLine.material,
+			hoverEdgeLine.outline.material,
 			selectedEdgeLine.material,
+			selectedEdgeLine.outline.material,
 			edgeToolPreviewEdgeMaterial,
 			splitSeamEdgeMaterial,
 			revolvePreview.material,
@@ -5040,8 +5032,9 @@ export function createViewport(
 		draftNeutralOutline.color.set(neutralOutline);
 		draftPlaneFill.material.color.set(neutral);
 		draftPlaneOutline.material.color.set(neutralOutline);
-		hoverEdgeLine.material.color.set(resolveColor(VIEWPORT_STYLES.edges.hover.color, theme));
-		selectedEdgeLine.material.color.set(resolveColor(VIEWPORT_STYLES.edges.selected.color, theme));
+		const edgeOutline = resolveColor(VIEWPORT_STYLES.edges.outline.color, theme);
+		hoverEdgeLine.setColors(resolveColor(VIEWPORT_STYLES.edges.hover.color, theme), edgeOutline);
+		selectedEdgeLine.setColors(resolveColor(VIEWPORT_STYLES.edges.selected.color, theme), edgeOutline);
 		edgeToolPreviewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.edgeTool.edgeColor, theme));
 		splitSeamEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.splitSeam.color, theme));
 		profileIdleMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.idle.color, theme));

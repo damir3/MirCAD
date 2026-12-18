@@ -1,12 +1,10 @@
 import { BufferAttribute, BufferGeometry, Group, type Intersection, type Matrix4, Mesh, MeshBasicMaterial, Sphere, Vector2, Vector3 } from 'three';
-import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
-import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { type ViewportCamera, worldPerPixelAt } from './camera';
 import { createMeasureOverlay } from './measureOverlay';
 import type { MeasureAnnotation, MeasureFilter } from './measureProtocol';
 import type { ModelMesh, Point3 } from './modelProtocol';
+import { OutlinedLineSegments } from './outlinedLines';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
 /** What Measure picks in an assembly: a component's body, or a face, edge or edge end of it by its index in the body's record. */
@@ -86,20 +84,15 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		transparent: true, opacity, depthWrite: false, toneMapped: false,
 		polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
 	});
-	const edgeMaterial = (style: { linewidth: number; opacity: number; depthTest: boolean }) => new LineMaterial({
-		linewidth: style.linewidth, opacity: style.opacity, transparent: true, depthWrite: false, depthTest: style.depthTest, toneMapped: false,
-	});
 	const layers = {
 		hoverFaces: new Mesh(new BufferGeometry(), faceMaterial(VIEWPORT_STYLES.faces.hover.opacity)),
 		selectedFaces: new Mesh(new BufferGeometry(), faceMaterial(VIEWPORT_STYLES.faces.selected.opacity)),
-		hoverEdges: new LineSegments2(new LineSegmentsGeometry(), edgeMaterial(VIEWPORT_STYLES.edges.hover)),
-		selectedEdges: new LineSegments2(new LineSegmentsGeometry(), edgeMaterial(VIEWPORT_STYLES.edges.selected)),
+		hoverEdges: new OutlinedLineSegments(VIEWPORT_STYLES.edges.hover, VIEWPORT_STYLES.renderOrder.hoverEdges, VIEWPORT_STYLES.renderOrder.edgeOutlines),
+		selectedEdges: new OutlinedLineSegments(VIEWPORT_STYLES.edges.selected, VIEWPORT_STYLES.renderOrder.selectedEdges, VIEWPORT_STYLES.renderOrder.edgeOutlines),
 	};
 	layers.hoverFaces.renderOrder = layers.selectedFaces.renderOrder = VIEWPORT_STYLES.renderOrder.faceOverlay;
-	layers.selectedEdges.renderOrder = VIEWPORT_STYLES.renderOrder.selectedEdges;
-	layers.hoverEdges.renderOrder = VIEWPORT_STYLES.renderOrder.hoverEdges;
 	for (const layer of Object.values(layers)) {
-		layer.frustumCulled = false;
+		layer.traverse(part => part.frustumCulled = false);
 		layer.visible = false;
 		root.add(layer);
 	}
@@ -108,8 +101,9 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		const face = resolveColor(VIEWPORT_STYLES.faces.color, theme);
 		layers.hoverFaces.material.color.set(face);
 		layers.selectedFaces.material.color.set(face);
-		layers.hoverEdges.material.color.set(resolveColor(VIEWPORT_STYLES.edges.hover.color, theme));
-		layers.selectedEdges.material.color.set(resolveColor(VIEWPORT_STYLES.edges.selected.color, theme));
+		const edgeOutline = resolveColor(VIEWPORT_STYLES.edges.outline.color, theme);
+		layers.hoverEdges.setColors(resolveColor(VIEWPORT_STYLES.edges.hover.color, theme), edgeOutline);
+		layers.selectedEdges.setColors(resolveColor(VIEWPORT_STYLES.edges.selected.color, theme), edgeOutline);
 	}
 
 	function placed(target: AssemblyMeasureTarget): PlacedMesh | undefined {
@@ -139,7 +133,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		if (mesh.visible) mesh.geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
 	}
 
-	function paintEdges(line: LineSegments2, targets: readonly AssemblyMeasureTarget[]): void {
+	function paintEdges(line: OutlinedLineSegments, targets: readonly AssemblyMeasureTarget[]): void {
 		const positions: number[] = [];
 		for (const target of targets) {
 			if (target.kind !== 'edge') continue;
@@ -148,10 +142,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 			const points = edgePoints(entry.mesh, target.edge).map(entry_ => entry_.applyMatrix4(entry.matrix));
 			for (let index = 1; index < points.length; index++) positions.push(...points[index - 1].toArray(), ...points[index].toArray());
 		}
-		line.visible = positions.length > 0;
-		line.geometry.dispose();
-		line.geometry = new LineSegmentsGeometry();
-		if (line.visible) line.geometry.setPositions(positions);
+		line.setPositions(positions);
 	}
 
 	function sync(): void {

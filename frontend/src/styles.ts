@@ -128,20 +128,28 @@ export const VIEWPORT_STYLES = {
 		},
 	},
 
+	/** Hovered and selected edges: a colour line down the middle of an outline one, to show on any face. */
 	edges: {
+		outline: {
+			color: { light: '#000000', dark: '#ffffff' },
+			/** Of the outline showing along both sides together, out of the whole `linewidth`. */
+			widthPx: 1,
+		},
 		hover: {
-			color: { light: '#005bd6', dark: (t: Theme) => t.canvas.selected },
+			color: '#38bdf8',
 			opacity: 1,
+			/** The whole width, the outline included. */
 			linewidth: 3,
 			depthTest: false,
 			alphaToCoverage: false,
 		},
 		selected: {
-			color: { light: '#0039ad', dark: (t: Theme) => t.canvas.selected },
+			color: '#0ea5e9',
 			opacity: 1,
 			/** Opacity of selected edges while Fillet or Chamfer tools are active. */
 			edgeToolOpacity: 0.4,
-			linewidth: 3,
+			/** The whole width, the outline included. */
+			linewidth: 3.5,
 			depthTest: false,
 			alphaToCoverage: false,
 		},
@@ -281,6 +289,8 @@ export const VIEWPORT_STYLES = {
 		previewEdges: 7,
 		sketchPrimitives: 9,
 		sketchPrimitivesSelected: 10,
+		/** The outlines of hovered and selected edges, under the colour of both. */
+		edgeOutlines: 11,
 		selectedEdges: 12,
 		hoverEdges: 13,
 		gizmoPlane: 78,
