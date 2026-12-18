@@ -242,6 +242,7 @@ test('document shortcuts use Ctrl or Cmd and reserve Shift for Save As', () => {
 		const shortcut = (code: string, options = {}) => documentShortcut({ code, ...modifier, ...options } as KeyboardEvent);
 		assert.equal(shortcut('KeyN'), 'new');
 		assert.equal(shortcut('KeyO'), 'open');
+		assert.equal(shortcut('KeyI'), 'import');
 		assert.equal(shortcut('KeyS'), 'save');
 		assert.equal(shortcut('KeyS', { shiftKey: true }), 'saveAs');
 		assert.equal(shortcut('KeyE'), 'export');

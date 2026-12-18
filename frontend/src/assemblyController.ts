@@ -1753,6 +1753,18 @@ export class AssemblyController {
 		this.setGrounded(ids, !ids.every(id => this.occurrence(id)?.grounded));
 	}
 
+	/** Whether every selected component is hidden, or undefined when none is selected or it cannot change. */
+	get selectionHidden(): boolean | undefined {
+		const ids = [...this.selected];
+		return this.available && ids.length ? ids.every(id => this.occurrence(id)?.hidden) : undefined;
+	}
+
+	/** Hides the selected components, or shows them when all are hidden. */
+	toggleSelectionHidden(): void {
+		const hidden = this.selectionHidden;
+		if (hidden !== undefined) this.setHidden([...this.selected], !hidden);
+	}
+
 	private setHidden(ids: number[], hidden: boolean): void {
 		if (!this.available || !ids.length) return;
 		this.edit(assembly => {
@@ -1828,7 +1840,7 @@ export class AssemblyController {
 		items.push(
 			{ kind: 'action', id: 'move', label: 'Move', icon: mircadIcons.move, shortcut: 'M', disabled: !editable, onSelect: () => this.setMoving(true) },
 			{ kind: 'action', id: 'ground', label: grounded ? 'Unground' : 'Ground', icon: mircadIcons.ground, shortcut: 'G', disabled: !editable, onSelect: () => this.toggleGround(ids) },
-			{ kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff, disabled: !editable, onSelect: () => this.setHidden(ids, !hidden) },
+			{ kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff, shortcut: 'H', disabled: !editable, onSelect: () => this.setHidden(ids, !hidden) },
 			{ kind: 'action', id: 'isolate', label: this.isolated ? 'Show All' : 'Isolate', icon: mircadIcons.eye, onSelect: () => this.toggleIsolate(ids) },
 			{
 				kind: 'action', id: 'suppress', label: suppressed ? 'Unsuppress' : 'Suppress', icon: suppressed ? mircadIcons.eye : mircadIcons.eyeOff,
@@ -3688,6 +3700,7 @@ export class AssemblyController {
 				else if (event.code === 'KeyE') this.setExploded(!this.exploded);
 				else if (event.code === 'KeyB') this.bomOpen ? this.closeBom() : this.openBom();
 				else if (event.code === 'KeyG') this.toggleGround(ids);
+				else if (event.code === 'KeyH') this.toggleSelectionHidden();
 				else if (event.code === 'KeyZ') this.workspace.fit();
 				else return;
 		}

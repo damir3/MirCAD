@@ -520,6 +520,23 @@ export class ProjectTreeController {
 		this.workspace.updateVisibility();
 	}
 
+	/**
+	 * Whether every selected item that has an eye is hidden, or undefined when none of the selected
+	 * items can be hidden. Edit ▸ Hide/Show and H use it.
+	 */
+	selectionHidden(): boolean | undefined {
+		const states = this.selectedItems().map(item => this.itemHidden(item)).filter((state): state is boolean => state !== undefined);
+		return states.length ? states.every(Boolean) : undefined;
+	}
+
+	/** Hides the selected items, or shows them when all are hidden. False when none can be hidden. */
+	toggleSelectionHidden(): boolean {
+		const hidden = this.selectionHidden();
+		if (hidden === undefined || this.workspace.documents.isOpening) return false;
+		this.setItemsHidden(this.selectedItems(), !hidden);
+		return true;
+	}
+
 	/** The items an action on `target` works on: the whole selection when it holds the target. */
 	private actionItems(target: ProjectItem): ProjectItem[] {
 		const selected = this.selectedItems();

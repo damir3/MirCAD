@@ -1176,7 +1176,7 @@ const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchS
 const documentCommands = {
 	new: () => void documents.create(),
 	open: () => fileInput.click(),
-	import: () => importInput.click(),
+	import: () => { if (canImport()) importInput.click(); },
 	save: () => void documents.save(),
 	saveAs: () => void documents.save(true),
 	export: showExportFormats,
@@ -1205,11 +1205,12 @@ bindWorkspaceKeyboard({
 	rename: () => workspace.startInlineRename(),
 	treeKeydown: event => timelineBar.handleKeydown(event) || projectTree.handleTreeKeydown(event),
 	fit: () => workspaceViewport.fit(),
+	toggleHidden: () => projectTree.toggleSelectionHidden(),
 	resetSelection,
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
-		['KeyH', holeToolController.toolButton], ['KeyI', measurements.toolButton],
+		['KeyI', measurements.toolButton],
 	]),
 	escapeBeforeEditing,
 	escape: escapeTool,
@@ -1304,7 +1305,7 @@ fileMenu.onclick = () => {
 	showHeaderMenu(fileMenu, 'File', [
 		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
 		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
-		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, disabled: !canImport(), onSelect: documentCommands.import },
+		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'), disabled: !canImport(), onSelect: documentCommands.import },
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), disabled: saveDisabled, onSelect: documentCommands.save },
 		{ kind: 'action', id: 'save-as', label: 'Save As…', shortcut: shortcut('S', true), disabled: saveDisabled, onSelect: documentCommands.saveAs },
@@ -1318,8 +1319,21 @@ editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
 	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), disabled: !canRestore('undo'), onSelect: () => restoreHistory('undo') },
 	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), disabled: !canRestore('redo'), onSelect: () => restoreHistory('redo') },
 	{ kind: 'separator' },
+	hideSelectionItem(),
+	{ kind: 'separator' },
 	{ kind: 'action', id: 'parameters', label: 'Parameters…', icon: ICONS.parameters, shortcut: shortcut('P'), onSelect: documentCommands.parameters },
 ]);
+
+/** Edit ▸ Hide or Show: the selected browser items in Model, the selected components in Assembly. */
+function hideSelectionItem(): ContextMenuEntry {
+	const hidden = shownMode === 'assembly' ? assembly?.selectionHidden : projectTree.selectionHidden();
+	return {
+		kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff,
+		shortcut: 'H', disabled: hidden === undefined || documents.isOpening,
+		title: hidden === undefined ? 'Select items to hide or show' : undefined,
+		onSelect: () => shownMode === 'assembly' ? assembly?.toggleSelectionHidden() : projectTree.toggleSelectionHidden(),
+	};
+}
 
 viewMenu.onclick = () => showHeaderMenu(viewMenu, 'View', workspaceViewport.viewItems(
 	() => gridVisible,

@@ -76,7 +76,7 @@ export function selectionMenu(
 			id: 'hide',
 			label: `Hide ${noun}`,
 			icon: mircadIcons.eyeOff,
-			shortcut: 'Space',
+			shortcut: 'H',
 			disabled: !states.includes(false),
 			onSelect: () => host.setHidden(items, true),
 		},

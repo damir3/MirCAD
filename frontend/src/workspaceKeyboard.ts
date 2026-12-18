@@ -10,7 +10,7 @@ interface ApplyAction {
 	triggerButton?: HTMLButtonElement;
 }
 
-type DocumentCommand = 'new' | 'open' | 'save' | 'saveAs' | 'export' | 'parameters';
+type DocumentCommand = 'new' | 'open' | 'import' | 'save' | 'saveAs' | 'export' | 'parameters';
 
 export function documentShortcut(event: KeyboardEvent): DocumentCommand | undefined {
 	if (event.altKey || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
@@ -18,6 +18,7 @@ export function documentShortcut(event: KeyboardEvent): DocumentCommand | undefi
 	switch (event.code) {
 		case 'KeyN': return 'new';
 		case 'KeyO': return 'open';
+		case 'KeyI': return 'import';
 		case 'KeyS': return 'save';
 		case 'KeyE': return 'export';
 		case 'KeyP': return 'parameters';
@@ -35,6 +36,8 @@ interface KeyboardActions {
 	rename(): void;
 	treeKeydown(event: KeyboardEvent): boolean;
 	fit(): void;
+	/** H: hides or shows the selection; false when nothing selected can be hidden. */
+	toggleHidden(): boolean;
 	resetSelection(): void;
 	shortcuts: ReadonlyMap<string, HTMLButtonElement>;
 	escapeBeforeEditing: ToolActions<() => void>;
@@ -82,6 +85,10 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 		const extendsTree = /^(ArrowUp|ArrowDown|Home|End)$/.test(event.key);
 		if ((!event.shiftKey || event.key === 'F10' || extendsTree) && actions.treeKeydown(event)) return;
 		if (!event.shiftKey && !event.isComposing && !event.repeat) {
+			if (event.code === 'KeyH' && actions.toggleHidden()) {
+				event.preventDefault();
+				return;
+			}
 			const shortcut = actions.shortcuts.get(event.code);
 			if (shortcut && !shortcut.disabled) {
 				event.preventDefault();
