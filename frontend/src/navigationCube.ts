@@ -50,10 +50,9 @@ export function createNavigationCube(
 	const svg = svgElement('svg', { width: WIDTH, height: HEIGHT, viewBox: `0 0 ${WIDTH} ${HEIGHT}` });
 	overlay.append(svg);
 
-	const home = navigationButton('Home view', 'mircad-navigation-home', () => fitToView(HOME_DIRECTION));
-	const homeIcon = svgElement('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
-	homeIcon.append(svgElement('path', { d: 'M2 7.5 8 2l6 5.5M4 6v7h3V9.5h2V13h3V6' }));
-	home.append(homeIcon);
+	const homeView = () => fitToView(HOME_DIRECTION);
+	const home = navigationButton('Home view', 'mircad-navigation-home', homeView);
+	home.innerHTML = mircadIcons.home;
 	const fit = navigationButton('Fit to View', 'mircad-navigation-fit', () => fitToView());
 	fit.title = 'Fit to View (Z)';
 	fit.setAttribute('aria-keyshortcuts', 'Z');
@@ -239,5 +238,5 @@ export function createNavigationCube(
 		}
 	}
 
-	return { render, setVisible: (visible: boolean) => { overlay.hidden = !visible; } };
+	return { render, homeView, setVisible: (visible: boolean) => { overlay.hidden = !visible; } };
 }

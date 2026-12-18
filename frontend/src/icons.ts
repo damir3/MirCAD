@@ -72,6 +72,7 @@ import timelineStart from './assets/icons/timeline-start.svg?raw';
 
 import circularPattern from '../../vendor/svg-sketcher/src/assets/icons/circular-pattern.svg?raw';
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
+import home from './assets/icons/home.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
 import github from '../../vendor/svg-sketcher/src/assets/icons/github.svg?raw';
 import mirror from '../../vendor/svg-sketcher/src/assets/icons/mirror.svg?raw';
@@ -156,6 +157,7 @@ export const mircadIcons = {
 	timelineEnd,
 	timelineMarker,
 	export: exportStep,
+	home,
 	fit,
 	projectionOrtho,
 	projectionPerspective,

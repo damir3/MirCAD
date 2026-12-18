@@ -426,6 +426,7 @@ export function createViewport(
 	const controls = new OrbitControls<ViewportCamera>(camera, renderer.domElement);
 	controls.minZoom = 1e-4;
 	controls.maxZoom = 1e4;
+	let navigationCubeVisible = true;
 	const navigationCube = createNavigationCube(host, orientCamera, rotateFromNavigationCube, onFit);
 	const constructionGizmo = createConstructionGizmo(host, getCamera, controls);
 	const measureOverlay = createMeasureOverlay(host);
@@ -2981,12 +2982,18 @@ export function createViewport(
 		}
 	}
 
+	function setNavigationCubeVisible(visible: boolean): void {
+		navigationCubeVisible = visible;
+		navigationCube.setVisible(navigationCubeVisible && !sketchView);
+		if (navigationCubeVisible) render();
+	}
+
 	function setSketchView(next: typeof sketchView): void {
 		if (next === sketchView) return;
 		const entering = next && !sketchView;
 		cancelSketchTransition(false);
 		sketchView = next;
-		navigationCube.setVisible(!next);
+		navigationCube.setVisible(navigationCubeVisible && !next);
 		if (entering) clearHover();
 		render();
 	}
@@ -3011,7 +3018,7 @@ export function createViewport(
 		const measurement = pickMode === 'measure' ? measureState : undefined;
 		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measureHover);
 		const renderTarget = sketchTransition ? transitionTarget : controls.target;
-		navigationCube.render(renderCamera);
+		if (navigationCubeVisible) navigationCube.render(renderCamera);
 		grid.render(renderCamera, renderTarget, width, height, primitivePlane);
 		syncOriginPlanes();
 		syncOriginAxes();
@@ -3529,7 +3536,7 @@ export function createViewport(
 		cancelSketchTransition(false);
 		cancelCameraAnimation();
 		sketchView = undefined;
-		navigationCube.setVisible(true);
+		navigationCube.setVisible(navigationCubeVisible);
 		clearHover();
 		const rect = hostRect();
 		if (!rect.width || !rect.height) {
@@ -5287,5 +5294,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

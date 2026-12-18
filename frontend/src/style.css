@@ -2021,14 +2021,6 @@
   height: 15px;
 }
 
-.mircad-navigation-home svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .mircad-sketch-underlay {
   position: fixed;
   inset: auto;

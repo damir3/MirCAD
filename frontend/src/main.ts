@@ -133,7 +133,6 @@ let requestId = 0;
 const nextRequest = () => ++requestId;
 const modelWorker = new ModelWorkerClient(new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' }), nextRequest);
 const sketchEditor = new SketchEditorClient(frame, nextRequest);
-let gridVisible = true;
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const documents: DocumentController = new DocumentController({ download, pickProjectFile }, {
 	editorReady: () => sketchSession.isReady,
@@ -854,7 +853,7 @@ sketchEditor.connect(data => {
 		case 'sketcher:ready':
 			sketchSession.ready(Boolean(data.curves));
 			sketchEditor.send({ type: 'mircad:theme', themeId: getTheme().id });
-			sketchEditor.send({ type: 'mircad:grid', visible: gridVisible });
+			sketchEditor.send({ type: 'mircad:grid', visible: workspaceViewport.isGridVisible() });
 			workspaceRefresh.updateInspector();
 			show('Ready.');
 			break;
@@ -873,8 +872,7 @@ sketchEditor.connect(data => {
 			break;
 		}
 		case 'sketcher:grid':
-			gridVisible = data.visible;
-			view?.setGridVisible(data.visible);
+			workspaceViewport.setGridVisible(data.visible);
 			break;
 		case 'sketcher:state':
 			sketchSession.receiveState(data);
@@ -1283,12 +1281,7 @@ function hideSelectionItem(): ContextMenuEntry {
 }
 
 viewMenu.onclick = () => showHeaderMenu(viewMenu, 'View', workspaceViewport.viewItems(
-	() => gridVisible,
-	() => {
-		gridVisible = !gridVisible;
-		view?.setGridVisible(gridVisible);
-		sketchEditor.send({ type: 'mircad:grid', visible: gridVisible });
-	},
+	visible => sketchEditor.send({ type: 'mircad:grid', visible }),
 ));
 
 function canExport(): boolean {

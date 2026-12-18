@@ -11,9 +11,32 @@ import type { SketchState } from './sketchProtocol';
 import type { SketchSession } from './sketchSession';
 import type { createViewport } from './viewport';
 
+const gridStorageKey = 'mircad:grid';
 const aoStorageKey = 'mircad:ao';
+const navigationCubeStorageKey = 'mircad:navigationCube';
+const perspectiveStorageKey = 'mircad:perspectiveCamera';
+
+function loadViewSetting(key: string, fallback = true): boolean {
+	try {
+		const value = localStorage.getItem(key);
+		if (value === '1' || value === 'true') return true;
+		if (value === '0' || value === 'false') return false;
+	} catch {
+		// Use the default when storage is unavailable.
+	}
+	return fallback;
+}
+
+function saveViewSetting(key: string, enabled: boolean): void {
+	try {
+		localStorage.setItem(key, enabled ? '1' : '0');
+	} catch {
+		// Keep the setting for this session when storage is unavailable.
+	}
+}
 
 export class WorkspaceViewport {
+	private gridVisible = loadViewSetting(gridStorageKey);
 	private readonly regions = new WeakMap<SketchState, DisplayRegion[]>();
 	constructor(
 		private readonly viewport: () => ReturnType<typeof createViewport> | undefined,
@@ -27,12 +50,10 @@ export class WorkspaceViewport {
 
 	connect(): void {
 		const view = this.viewport();
-		try {
-			const savedAo = localStorage.getItem(aoStorageKey);
-			if (savedAo === '0' || savedAo === 'false') view?.setAmbientOcclusion(false);
-		} catch {
-			// Keep default enabled state.
-		}
+		if (!this.gridVisible) view?.setGridVisible(false);
+		if (!loadViewSetting(navigationCubeStorageKey)) view?.setNavigationCubeVisible(false);
+		if (!loadViewSetting(aoStorageKey)) view?.setAmbientOcclusion(false);
+		if (loadViewSetting(perspectiveStorageKey, false)) view?.setProjection('perspective');
 		onThemeChange(() => this.updateTheme());
 		this.updateTheme();
 	}
@@ -76,13 +97,40 @@ export class WorkspaceViewport {
 		view.updateSketches(drawings);
 	}
 
-	viewItems(gridVisible: () => boolean, toggleGrid: () => void): ContextMenuEntry[] {
+	isGridVisible(): boolean {
+		return this.gridVisible;
+	}
+
+	setGridVisible(visible: boolean): void {
+		this.gridVisible = visible;
+		this.viewport()?.setGridVisible(visible);
+		saveViewSetting(gridStorageKey, visible);
+	}
+
+	viewItems(sendGrid: (visible: boolean) => void): ContextMenuEntry[] {
 		const view = this.viewport();
 		const next = getNextTheme();
 		return [
+			{ kind: 'action', id: 'home-view', label: 'Home View', icon: mircadIcons.home, disabled: !view, onSelect: () => view?.homeView() },
 			{ kind: 'action', id: 'fit-view', label: 'Fit to View', shortcut: 'Z', icon: ICONS.fitView, disabled: !view, onSelect: () => this.fit() },
 			{ kind: 'separator' },
-			{ kind: 'action', id: 'grid-toggle', label: 'Grid', checked: gridVisible, onSelect: toggleGrid },
+			{
+				kind: 'action', id: 'navigation-cube-toggle', label: 'Navigation Cube', disabled: !view,
+				checked: () => view?.isNavigationCubeVisible() ?? false,
+				onSelect: () => {
+					if (!view) return;
+					const visible = !view.isNavigationCubeVisible();
+					view.setNavigationCubeVisible(visible);
+					saveViewSetting(navigationCubeStorageKey, visible);
+				},
+			},
+			{
+				kind: 'action', id: 'grid-toggle', label: 'Grid', checked: () => this.gridVisible,
+				onSelect: () => {
+					this.setGridVisible(!this.gridVisible);
+					sendGrid(this.gridVisible);
+				},
+			},
 			{
 				kind: 'action', id: 'ambient-occlusion', label: 'Ambient Occlusion', disabled: !view,
 				checked: () => view?.getAmbientOcclusion() ?? false,
@@ -90,17 +138,18 @@ export class WorkspaceViewport {
 					if (!view) return;
 					const enabled = !view.getAmbientOcclusion();
 					view.setAmbientOcclusion(enabled);
-					try {
-						localStorage.setItem(aoStorageKey, enabled ? '1' : '0');
-					} catch {
-						// Ignore storage restrictions.
-					}
+					saveViewSetting(aoStorageKey, enabled);
 				},
 			},
 			{
 				kind: 'action', id: 'projection', label: 'Perspective Camera', disabled: !view,
 				checked: () => view?.getProjection() === 'perspective',
-				onSelect: () => view?.setProjection(view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic'),
+				onSelect: () => {
+					if (!view) return;
+					const next = view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic';
+					view.setProjection(next);
+					if (view.getProjection() === next) saveViewSetting(perspectiveStorageKey, next === 'perspective');
+				},
 			},
 			{ kind: 'separator' },
 			{
