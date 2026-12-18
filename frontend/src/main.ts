@@ -1,4 +1,5 @@
 import './style.css';
+import { createInspectorPopup } from './inspectorPopup';
 import { roundCoord } from './modelInputs';
 import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
 import { WorkspaceViewport } from './workspaceViewport';
@@ -828,6 +829,7 @@ try {
 		(pick, point, addOnly) => threadToolController.pick(pick, point, addOnly),
 		target => measurements.pick(target),
 		candidate => alignToolController.pickSnap(candidate),
+		createInspectorPopup(() => selection.tool, () => documents.parameterValues),
 	);
 	assemblyView = createAssemblyView(view.overlayContext(), {
 		pick: (id, mode) => assembly?.select(id, mode),

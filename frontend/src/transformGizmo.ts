@@ -16,6 +16,7 @@ export type TransformTarget =
 	| { kind: 'plane'; plane: TransformPlane };
 
 export interface TransformGizmoState {
+	placePopup?: (host: HTMLElement, origin: Vector2 | undefined) => void;
 	/** 3D world center where the gizmo sits. */
 	origin: Point3;
 	/** Optional orthonormal frame axes (defaults to world X, Y, Z). */
@@ -497,6 +498,7 @@ export function createTransformGizmo(
 		readBasis();
 
 		const originScreen = projectPoint(tempOrigin, width, height);
+		state.placePopup?.(host, originScreen);
 		if (!originScreen) {
 			root3D.visible = false;
 			svg.style.display = 'none';

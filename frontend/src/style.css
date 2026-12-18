@@ -2222,6 +2222,10 @@
   fill: var(--gizmo-intersect-soft, var(--cad-amber-soft));
 }
 
+.has-gizmo-popup .mircad-gizmo-pill {
+  display: none;
+}
+
 .mircad-gizmo-pill rect {
   fill: var(--gizmo-pill-fill, var(--bg-surface));
   fill-opacity: var(--gizmo-pill-fill-opacity, 0.92);

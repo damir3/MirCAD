@@ -1,3 +1,4 @@
+import { createToolPopup } from './toolPopup';
 import { modelPreviewKey } from './modelStepEncoding';
 import { roundCoord } from './modelInputs';
 import { button, input, segmented, select, element } from './dom';
@@ -117,6 +118,8 @@ export class PrimitiveController {
 	private primitivePreviewReady = false;
 	private primitivePreviewTimer: number | undefined;
 	private primitivePreviewInFlight = false;
+	readonly primitivePopup: ReturnType<typeof createToolPopup>;
+	private confirmPopupRequest?: number;
 	private primitivePreviewWanted: Extract<ModelRequest, { type: 'primitive-preview' }> | undefined;
 	private pipeSelectionActive = false;
 	private pipeChainKey = '';
@@ -181,6 +184,11 @@ export class PrimitiveController {
 		this.primitivePipeType.onchange = syncInput;
 		this.primitiveOperation.onchange = syncInput;
 		button('primitive-cancel').onclick = this.cancelPrimitive.bind(this);
+		this.primitivePopup = createToolPopup(() => workspace.documents.parameterValues, () => {
+			// Typing and immediately pressing Enter can precede the debounced preview.
+			if (this.primitivePreviewWanted) this.confirmPopupRequest = this.primitivePreviewWanted.request;
+			else this.primitiveApply.click();
+		}, () => button('primitive-cancel').click());
 		button('primitive-profile').onclick = () => {
 			if (!this.primitiveDraft) return;
 			this.primitiveDraft.pickingProfile = true;
@@ -661,6 +669,7 @@ export class PrimitiveController {
 		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key === this.primitivePreviewKey) return;
 		this.primitivePreviewKey = key;
+		this.confirmPopupRequest = undefined;
 		this.primitivePreviewReady = false;
 		window.clearTimeout(this.primitivePreviewTimer);
 		this.primitivePreviewTimer = undefined;
@@ -680,6 +689,7 @@ export class PrimitiveController {
 	syncPrimitive(): void {
 		const draft = this.primitiveDraft;
 		if (!draft || this.workspace.documents.isOpening) {
+			this.primitivePopup.hide();
 			this.requestPrimitivePreview();
 			if (this.pipeSelectionActive && this.workspace.tool !== 'sweep') this.workspace.view?.setSweepSelection([], [], [], [], []);
 			this.pipeSelectionActive = false;
@@ -716,6 +726,13 @@ export class PrimitiveController {
 		if (positionUnit) positionUnit.textContent = partnerShape?.gearType === 'rack' ? 'mm' : '°';
 		const active = activeDimensions(draft.kind, this.primitiveCoilType.value as CoilType, this.primitivePipeType.value as PipeType,
 			this.primitiveGearType.value as GearType, mated, { bore: this.boreType(), partner: partnerShape?.gearType, pitch: this.pitchType() });
+		if (!isPipe && !isGear && plane && draft.point && !draft.pickingPoint && !draft.pickingProfile && !draft.pending
+			&& this.primitivePlacementPoint(draft, plane)) {
+			this.primitivePopup.sync(active.map(key => {
+				const [label, unit] = primitiveDimensions[key];
+				return { id: dimensionId(key), label, unit };
+			}));
+		} else this.primitivePopup.hide();
 		element('primitive-gear-pitch-type-row').hidden = !isGear || mated;
 		element('primitive-gear-standard-row').hidden = !isGear;
 		if (isGear) {
@@ -881,6 +898,10 @@ export class PrimitiveController {
 			this.primitiveDraft.previewError = data.failure;
 			this.workspace.view?.setPrimitivePreview(data.mesh, wanted.step.operation);
 			this.syncPrimitive();
+			if (this.confirmPopupRequest === data.request && this.primitivePopup.isOpen()) {
+				this.confirmPopupRequest = undefined;
+				this.primitiveApply.click();
+			}
 		}
 		this.dispatchPrimitivePreview();
 	}

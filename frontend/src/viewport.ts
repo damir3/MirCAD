@@ -1,3 +1,4 @@
+import type { InspectorPopup, PopupTool } from './inspectorPopup';
 import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
 import { datumFrame, sameFace } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
@@ -260,7 +261,9 @@ export function createViewport(
 	onThreadPick?: (pick: BodyPick, point: Point3, addOnly: boolean) => void,
 	onMeasurePick?: (target: MeasureTarget) => void,
 	onAlignSnap?: (candidate: AlignCandidate) => void,
+	inspectorPopup?: InspectorPopup,
 ) {
+	const popupOrigins: Partial<Record<PopupTool, Point3>> = {};
 	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [] };
 	let holeFace: BodyPick | undefined;
 	let holeEdges: readonly EdgePick[] = [];
@@ -3023,6 +3026,7 @@ export function createViewport(
 		circularPatternGizmo.sync();
 		pathPatternGizmo.sync();
 		for (const { gizmo } of shellArrows) gizmo.sync();
+		inspectorPopup?.schedule(host, popupOrigins, constructionGizmo.toScreen);
 		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis' || heldPreviews.has('revolve'))
 			&& !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
 		const showDraftPlane = activeFaceTool() === 'draft' && draftNeutralPlane !== undefined;
@@ -4234,7 +4238,9 @@ export function createViewport(
 
 	function setExtrudeGizmo(state: ExtrudeGizmoState | undefined): void {
 		extrudeGizmo.setState(state);
-		if (state) transformGizmo.setState(extrudeGizmo.distanceHandle(1));
+		const handle = extrudeGizmo.distanceHandle(1);
+		popupOrigins.extrude = handle?.origin;
+		if (state) transformGizmo.setState(handle);
 		extrudeDistance2Gizmo.setState(extrudeGizmo.distanceHandle(2));
 		syncSelection();
 		syncCursor();
@@ -4253,6 +4259,7 @@ export function createViewport(
 
 	function setRevolveGizmo(state: RevolveGizmoState | undefined): void {
 		revolveGizmo.setState(state);
+		popupOrigins.revolve = revolveGizmo.center();
 		syncRevolvePreviewColor();
 		syncCursor();
 		render();
@@ -4260,24 +4267,28 @@ export function createViewport(
 
 	function setChamferGizmo(state: ChamferGizmoState | undefined): void {
 		chamferGizmo.setState(state);
+		popupOrigins.chamfer = state?.frame.origin;
 		syncCursor();
 		render();
 	}
 
 	function setFilletGizmo(state: FilletGizmoState | undefined): void {
 		filletGizmo.setState(state);
+		popupOrigins.fillet = state?.frame.origin;
 		syncCursor();
 		render();
 	}
 
 	function setPullGizmo(state: PullGizmoState | undefined): void {
 		pullGizmo.setState(state);
+		popupOrigins.pull = state?.frame.origin;
 		syncCursor();
 		render();
 	}
 
 	function setTransformGizmo(state: TransformGizmoState | undefined): void {
 		transformGizmo.setState(state);
+		popupOrigins.move = state?.origin;
 		syncCursor();
 		render();
 	}
@@ -4339,11 +4350,14 @@ export function createViewport(
 
 	function setMovePointOverlay(origin?: Point3, target?: Point3): void {
 		movePointOverlay = { origin, target };
+		popupOrigins.align = target;
+		popupOrigins.scale = origin;
 		render();
 	}
 
 	function setDraftState(gizmo: DraftGizmoState | undefined, faces: readonly BodyPick[], face: BodyPick | undefined, plane: SketchPlane | undefined): void {
 		draftGizmo.setState(gizmo);
+		popupOrigins.draft = gizmo?.frame.origin;
 		faceToolFaces.draft = faces;
 		draftNeutralFace = face;
 		draftNeutralPlane = plane;
@@ -4381,6 +4395,7 @@ export function createViewport(
 
 	function setShellGizmos(states: Partial<Record<ShellSide, PullGizmoState>>): void {
 		for (const { side, gizmo } of shellArrows) gizmo.setState(states[side]);
+		popupOrigins.shell = (states.inside ?? states.outside)?.frame.origin;
 		syncCursor();
 		render();
 	}

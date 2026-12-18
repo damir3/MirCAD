@@ -1057,5 +1057,6 @@ export function createRevolveGizmo(
 		isDragging: () => Boolean(drag),
 		hasPreview: () => previewGroup.visible,
 		getState: () => state,
+		center: () => basis?.center.toArray(),
 	};
 }

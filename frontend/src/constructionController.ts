@@ -15,7 +15,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
 	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
-	| 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
+	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
 	| 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
@@ -248,6 +248,7 @@ export class ConstructionController {
 			const reference = primitive.point.kind === 'reference';
 			this.workspace.view?.setTransformGizmo({
 				origin: placementPoint,
+				placePopup: this.workspace.primitives.primitivePopup.place,
 				axes: { x: placementPlane.x_dir, y: placementPlane.y_dir, z: planeNormal(placementPlane).toArray() },
 				translation: reference ? [0, 0, this.workspace.primitivePointOffset()] : this.workspace.primitivePointCoordinates(),
 				rotation: [0, 0, 0],
