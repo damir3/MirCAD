@@ -50,7 +50,7 @@ export function describeFeature(
 
 	if (feature.kind === 'step_import') {
 		icon = 'body';
-		detail = context.bodyName(feature.id);
+		detail = feature.records.length > 1 ? `${feature.records.length} bodies` : context.bodyName(feature.id);
 	} else if (feature.kind === 'union' || feature.kind === 'combine') {
 		icon = 'combine';
 		detail = context.bodyName(feature.target);

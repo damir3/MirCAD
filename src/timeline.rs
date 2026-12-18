@@ -33,9 +33,9 @@ use crate::draft::DraftFrame;
 use crate::draft::{self as draft_tool, DraftNeutralPlane, DraftStep};
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::hole::{self, HolePosition, HoleStep, MISSING_HOLE_REFERENCE};
-use crate::mirror::{self as mirror_tool, MirrorPlane, MirrorStep, mirror_body_geometry};
 #[cfg(test)]
 use crate::mirror::MirrorOperation;
+use crate::mirror::{self as mirror_tool, MirrorPlane, MirrorStep, mirror_body_geometry};
 use crate::model::{Solid, at, write_step};
 use crate::move_copy::{
     self as move_tool, MoveObject, MoveStep, apply_point, apply_vector, move_body_geometry,
@@ -44,10 +44,9 @@ use crate::move_copy::{
 #[cfg(test)]
 use crate::pattern as pattern_tool;
 use crate::pattern::{
-    CircularAxis, CircularPatternStep, GlobalAxis, PathPatternStep,
-    PatternAxis, PatternObject, RectangularPatternStep, SampledPath, circular_pattern_transforms,
-    path_pattern_transforms, pattern_faces_on_body_with_transforms,
-    pattern_offsets, perpendicular_axis,
+    CircularAxis, CircularPatternStep, GlobalAxis, PathPatternStep, PatternAxis, PatternObject,
+    RectangularPatternStep, SampledPath, circular_pattern_transforms, path_pattern_transforms,
+    pattern_faces_on_body_with_transforms, pattern_offsets, perpendicular_axis,
 };
 use crate::primitive::{self, PipeStep, PrimitiveStep};
 use crate::pull::{PullFrame, pull_face_frame, pull_faces, validate_pull_distance};
@@ -55,15 +54,12 @@ use crate::remove::{RemovePick, RemoveStep, remove_faces};
 #[cfg(test)]
 use crate::scale as scale_tool;
 use crate::scale::{
-    ScaleStep, apply_normal, is_identity_scale, resolved_factors, scale_body_geometry,
-    scale_matrix,
+    ScaleStep, apply_normal, is_identity_scale, resolved_factors, scale_body_geometry, scale_matrix,
 };
 #[cfg(target_arch = "wasm32")]
 use crate::shell::ShellFrame;
 use crate::shell::{ShellParameters, hollow};
-use crate::split_body::{
-    self as split_tool, MISSING_SPLIT_TOOL, SplitBodyStep, SplitTool,
-};
+use crate::split_body::{self as split_tool, MISSING_SPLIT_TOOL, SplitBodyStep, SplitTool};
 use crate::thread::{
     self, LocatedThreadGuide, MISSING_THREAD_REFERENCE, ThreadFace, ThreadOperation, ThreadSpan,
     ThreadStep, ThreadStock,
@@ -444,12 +440,19 @@ pub struct CombineStep {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
     #[serde(rename = "step_import")]
-    StepImport { id: u32, record: String },
+    StepImport {
+        id: u32,
+        record: String,
+    },
+    /// Imported solids as native records, one body each: the first takes the operation's id,
+    /// the rest are its extra bodies. The records travel beside the JSON, `count` of them.
     #[serde(rename = "native_import")]
     NativeImport {
         id: u32,
+        #[serde(default = "one")]
+        count: usize,
         #[serde(skip)]
-        record: Vec<u8>,
+        records: Vec<Vec<u8>>,
     },
     Extrusion(ExtrusionStep),
     Revolution(RevolutionStep),
@@ -878,11 +881,7 @@ impl Part {
                     .body
                     .bounds()
                     .map_err(at("Read scale body bounds"))?;
-                [
-                    (min[0] + max[0]) * 0.5,
-                    (min[1] + max[1]) * 0.5,
-                    min[2],
-                ]
+                [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, min[2]]
             }
         };
         let factors = resolved_factors(step);
@@ -957,9 +956,7 @@ impl Part {
                 let mut updated = std::collections::BTreeMap::<BodyId, ModelBody>::new();
                 for (source_id, copy) in copies {
                     let target_id = if let Some(explicit) = explicit_target {
-                        let target_body = updated
-                            .get(&explicit)
-                            .unwrap_or(self.body(explicit)?);
+                        let target_body = updated.get(&explicit).unwrap_or(self.body(explicit)?);
                         if !copy
                             .solid
                             .body
@@ -1016,13 +1013,8 @@ impl Part {
                     let target = updated
                         .get(&target_id)
                         .unwrap_or_else(|| self.body(target_id).unwrap());
-                    let mut joined = target.combine_bodies(
-                        step_id,
-                        &[&copy],
-                        BooleanOp::Union,
-                        0.0,
-                        false,
-                    )?;
+                    let mut joined =
+                        target.combine_bodies(step_id, &[&copy], BooleanOp::Union, 0.0, false)?;
                     joined.name_generated_faces(step_id, false)?;
                     updated.insert(target_id, joined);
                 }
@@ -1032,8 +1024,7 @@ impl Part {
                 })
             }
             Operation::Cut | Operation::Intersect => {
-                let mut tools_by_target =
-                    std::collections::BTreeMap::<BodyId, Vec<usize>>::new();
+                let mut tools_by_target = std::collections::BTreeMap::<BodyId, Vec<usize>>::new();
                 if let Some(explicit) = explicit_target {
                     let target_body = self.body(explicit)?;
                     let base = &target_body.solid.body;
@@ -1084,10 +1075,7 @@ impl Part {
                             .map_err(at("Check boolean intersection"))?
                             .is_some()
                             {
-                                tools_by_target
-                                    .entry(body.id)
-                                    .or_default()
-                                    .push(tool_index);
+                                tools_by_target.entry(body.id).or_default().push(tool_index);
                                 matched = true;
                             }
                         }
@@ -1118,8 +1106,7 @@ impl Part {
                         cut.name_generated_faces(step_id, false)?;
                         updated.push(cut);
                     } else {
-                        let mut pieces =
-                            target.intersect_bodies(step_id, &tools)?.into_iter();
+                        let mut pieces = target.intersect_bodies(step_id, &tools)?.into_iter();
                         if let Some(primary) = pieces.next() {
                             updated.push(primary);
                         }
@@ -1242,7 +1229,13 @@ impl Part {
             for (index, &id) in bodies.iter().enumerate() {
                 mirrored.push((id, self.body(id)?.mirror_body(step_id, index, matrix)?));
             }
-            return self.apply_boolean_copies(step_id, operation, target, mirrored, "Mirrored body");
+            return self.apply_boolean_copies(
+                step_id,
+                operation,
+                target,
+                mirrored,
+                "Mirrored body",
+            );
         }
         let transforms = transforms.matrices();
         let mut copies = Vec::with_capacity(bodies.len() * transforms.len());
@@ -1273,7 +1266,9 @@ impl Part {
         let offsets = pattern_offsets(step, u1, u2)?;
         let transforms = offsets
             .into_iter()
-            .map(|offset| solidcore_ops::affine::translation(offset).map_err(at("Pattern translation")))
+            .map(|offset| {
+                solidcore_ops::affine::translation(offset).map_err(at("Pattern translation"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         self.apply_object_pattern_transforms(
             step.id,
@@ -1318,9 +1313,8 @@ impl Part {
                 for (id, face_keys) in groups {
                     let source = self.body(id)?;
                     let base = &source.solid.body;
-                    let (record, order) = base
-                        .to_record()
-                        .map_err(at("Read pattern face target"))?;
+                    let (record, order) =
+                        base.to_record().map_err(at("Read pattern face target"))?;
                     let keys = source.face_keys();
                     let mut indices = Vec::with_capacity(face_keys.len());
                     for face in face_keys {
@@ -1525,9 +1519,7 @@ impl Part {
             return None;
         }
         let n = centers.len() as f64;
-        let sum = centers
-            .into_iter()
-            .fold(Vec3::ZERO, |acc, c| acc + c);
+        let sum = centers.into_iter().fold(Vec3::ZERO, |acc, c| acc + c);
         Some(sum * (1.0 / n))
     }
 
@@ -1639,9 +1631,8 @@ impl Part {
                 if twist.abs() > 1e-6 {
                     for i in 1..normals_vec.len() {
                         let angle = twist * (distances[i] / acc);
-                        normals_vec[i] =
-                            unit(rodrigues(normals_vec[i], tangents_vec[i], angle))
-                                .unwrap_or(normals_vec[i]);
+                        normals_vec[i] = unit(rodrigues(normals_vec[i], tangents_vec[i], angle))
+                            .unwrap_or(normals_vec[i]);
                     }
                 }
             }
@@ -1833,11 +1824,12 @@ impl Part {
                 .ok_or("Draft requires planar, cylindrical or conical faces.")?;
             Some(axis)
         };
-        let frame = draft_tool::frame(point, normal, origin, pull, axis).ok_or(if axis.is_some() {
-            "Choose a neutral plane perpendicular to the drafted cylinder or cone axis."
-        } else {
-            "The drafted face and the neutral plane must intersect."
-        })?;
+        let frame =
+            draft_tool::frame(point, normal, origin, pull, axis).ok_or(if axis.is_some() {
+                "Choose a neutral plane perpendicular to the drafted cylinder or cone axis."
+            } else {
+                "The drafted face and the neutral plane must intersect."
+            })?;
         #[cfg(not(any(test, target_arch = "wasm32")))]
         let _ = frame;
         if step.tangent_chain {
@@ -1998,7 +1990,11 @@ impl Part {
                     format!("Body {}", body.id)
                 } else {
                     let index = body.id - SPLIT_BODY_BASE;
-                    format!("Body {}.{}", index / SPLIT_BODY_STRIDE, index % SPLIT_BODY_STRIDE + 2)
+                    format!(
+                        "Body {}.{}",
+                        index / SPLIT_BODY_STRIDE,
+                        index % SPLIT_BODY_STRIDE + 2
+                    )
                 }
             })
             .collect::<Vec<_>>();
@@ -2013,13 +2009,36 @@ impl Part {
     fn apply(&mut self, step: Step) -> Result<(), String> {
         let body = match step {
             Step::StepImport { id, record } => {
-                let record = serde_json::from_str::<Brep>(&record).map_err(at("Read imported solid"))?;
+                let record =
+                    serde_json::from_str::<Brep>(&record).map_err(at("Read imported solid"))?;
                 ModelBody::from_import(id, &record)?
             }
-            Step::NativeImport { id, record } => {
-                let saved = solidcore_record::native::decode(&record)
-                    .map_err(at("Read imported solid"))?;
-                ModelBody::from_import(id, &saved.solid)?
+            Step::NativeImport { id, records, .. } => {
+                if records.is_empty() || records.len() as BodyId > SPLIT_BODY_STRIDE {
+                    return Err("The import has an invalid number of solids.".into());
+                }
+                // A single solid keeps the face names it always had.
+                let split = records.len() > 1;
+                let bodies = records
+                    .iter()
+                    .enumerate()
+                    .map(|(index, record)| {
+                        let saved = solidcore_record::native::decode(record)
+                            .map_err(at("Read imported solid"))?;
+                        let body_id = split_body_id(id.into(), id, index);
+                        ModelBody::import_as(body_id, id, &saved.solid, split)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                for body in bodies {
+                    if let Some(target) =
+                        self.bodies.iter_mut().find(|present| present.id == body.id)
+                    {
+                        *target = body;
+                    } else {
+                        self.bodies.push(body);
+                    }
+                }
+                return Ok(());
             }
             Step::Extrusion(step) => {
                 let mut results = self.extrude(step)?;
@@ -2176,7 +2195,9 @@ impl Part {
                             *target = body;
                         }
                     }
-                    Err(error) if error == MISSING_THREAD_REFERENCE => self.blocked_fillets.push(id),
+                    Err(error) if error == MISSING_THREAD_REFERENCE => {
+                        self.blocked_fillets.push(id)
+                    }
                     Err(error) => return Err(error),
                 }
                 return Ok(());
@@ -2247,7 +2268,9 @@ impl Part {
                     self.bodies.extend(result.created);
                     return Ok(());
                 }
-                Err(error) if error == MISSING_MIRROR_PLANE || error == MISSING_PATTERN_REFERENCE => {
+                Err(error)
+                    if error == MISSING_MIRROR_PLANE || error == MISSING_PATTERN_REFERENCE =>
+                {
                     self.blocked_fillets.push(step.id);
                     return Ok(());
                 }
@@ -2456,7 +2479,13 @@ impl Part {
                 Ok(target)
             })
             .map_err(at("Cut the thread"))?;
-            updated.push(finish_body(id, body, Some((source, &history)), feature, &[])?);
+            updated.push(finish_body(
+                id,
+                body,
+                Some((source, &history)),
+                feature,
+                &[],
+            )?);
         }
         Ok((guides, updated))
     }
@@ -2657,7 +2686,9 @@ impl Part {
             _ => step.corner_radius > 0.0,
         };
         let mut preview = crate::cell_grid::step::preview(&grid, &plane, rounded);
-        let targets = self.cell_grid_targets(step, plane, &grid).unwrap_or_default();
+        let targets = self
+            .cell_grid_targets(step, plane, &grid)
+            .unwrap_or_default();
         preview.targets = match (step.mode, step.span()) {
             // Raised cells join only what they touch: worth extruding them to know.
             // Raised cells join only what they touch. One cell's prism touching a body is
@@ -2667,7 +2698,10 @@ impl Part {
                 for (body, _) in targets {
                     for cell in &grid.cells {
                         let prisms = batch_prisms(&plane, std::slice::from_ref(cell), start, end)?;
-                        if !self.touching(&prisms, vec![(body, [[0.0; 2]; 3])])?.is_empty() {
+                        if !self
+                            .touching(&prisms, vec![(body, [[0.0; 2]; 3])])?
+                            .is_empty()
+                        {
                             touched.push(body.id);
                             break;
                         }
@@ -2691,7 +2725,11 @@ impl Part {
     ) -> Result<Vec<(&ModelBody, [[f64; 2]; 3])>, String> {
         let normal = cross(plane.x, plane.y);
         let local_box = |body: &ModelBody| -> Result<[[f64; 2]; 3], String> {
-            let (min, max) = body.solid.body.bounds().map_err(at("Measure cell grid target"))?;
+            let (min, max) = body
+                .solid
+                .body
+                .bounds()
+                .map_err(at("Measure cell grid target"))?;
             let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
             for corner in 0..8 {
                 let p = Vec3::new(
@@ -2735,9 +2773,8 @@ impl Part {
         for body in &self.bodies {
             let b = local_box(body)?;
             let across = (0..2).all(|k| b[k][0] <= cells_box[k][1] && cells_box[k][0] <= b[k][1]);
-            let along = span.is_none_or(|(start, end)| {
-                b[2][0] < end + touch && start - touch < b[2][1]
-            });
+            let along =
+                span.is_none_or(|(start, end)| b[2][0] < end + touch && start - touch < b[2][1]);
             if across && along {
                 targets.push((body, b));
             }
@@ -2855,11 +2892,19 @@ impl Part {
         };
         let Some(target) = target else {
             if tool.solid_count().map_err(at("Count raised cells"))? != 1 {
-                return Err("Raised cells must stand on a body: sketch the field on a body's \
+                return Err(
+                    "Raised cells must stand on a body: sketch the field on a body's \
                      face, or choose the body under Bodies."
-                    .into());
+                        .into(),
+                );
             }
-            return Ok(vec![finish_body(BodyId::from(step.id), tool, None, step.id, &[])?]);
+            return Ok(vec![finish_body(
+                BodyId::from(step.id),
+                tool,
+                None,
+                step.id,
+                &[],
+            )?]);
         };
         let base = &target.solid.body;
         let (_, order) = base.to_record().map_err(at("Read cell grid target"))?;
@@ -3020,7 +3065,8 @@ impl Part {
         if matches!(step.operation, CombineOperation::Intersect) {
             return target.intersect_bodies(step.id, &tools);
         }
-        let mut result = target.combine_bodies(step.id, &tools, operation, offset, step.keep_tools)?;
+        let mut result =
+            target.combine_bodies(step.id, &tools, operation, offset, step.keep_tools)?;
         result.name_generated_faces(step.id, false)?;
         Ok(vec![result])
     }
@@ -3067,7 +3113,10 @@ impl Part {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub(crate) fn extrusion_targets(&self, step: ExtrusionStep) -> Result<(&'static str, Vec<BodyId>), String> {
+    pub(crate) fn extrusion_targets(
+        &self,
+        step: ExtrusionStep,
+    ) -> Result<(&'static str, Vec<BodyId>), String> {
         let prefer_cut = matches!(step.operation, Operation::Cut);
         let (tool, _, _) = self.extrusion_tool(step, false)?;
         let mut joins = Vec::new();
@@ -3443,9 +3492,7 @@ impl Part {
             };
             if let Some((previous, _)) = resolved.last() {
                 if coplanar_planes(*previous, plane) {
-                    return Err(
-                        "Consecutive loft profiles cannot lie on the same plane.".into(),
-                    );
+                    return Err("Consecutive loft profiles cannot lie on the same plane.".into());
                 }
             }
             resolved.push((plane, region));
@@ -3812,9 +3859,14 @@ fn merge_half_revolution_caps(body: Body, plane: Plane) -> Result<Body, String> 
 
 impl ModelBody {
     pub(crate) fn from_import(id: u32, record: &Brep) -> Result<Self, String> {
+        Self::import_as(id.into(), id, record, false)
+    }
+
+    /// An imported solid as body `id` of operation `feature`, one of several when `split`.
+    fn import_as(id: BodyId, feature: u32, record: &Brep, split: bool) -> Result<Self, String> {
         let (body, _) = Body::from_record(record, true).map_err(at("Build imported solid"))?;
-        let mut result = finish_body(id.into(), body, None, id, &[])?;
-        result.name_generated_faces(id, false)?;
+        let mut result = finish_body(id, body, None, feature, &[])?;
+        result.name_generated_faces(feature, split)?;
         Ok(result)
     }
 
@@ -3846,16 +3898,16 @@ impl ModelBody {
         let edges = self.edge_keys(&record);
         let tolerance = (record.tolerance * 4.0).max(step.profile.pitch * 1e-4);
         // Diameter changes can replace the selected wall and its rims in the B-rep.
-        let (face, support, reverse, offset) = self
-            .face_keys()
-            .into_iter()
-            .enumerate()
-            .find_map(|(index, face)| {
-                let face = face?;
-                let support = ThreadFace::measure(body, &record, &order, index, &edges).ok()?;
-                let (reverse, offset) = support.locate_span(guide, tolerance)?;
-                Some((face, support, reverse, offset))
-            })?;
+        let (face, support, reverse, offset) =
+            self.face_keys()
+                .into_iter()
+                .enumerate()
+                .find_map(|(index, face)| {
+                    let face = face?;
+                    let support = ThreadFace::measure(body, &record, &order, index, &edges).ok()?;
+                    let (reverse, offset) = support.locate_span(guide, tolerance)?;
+                    Some((face, support, reverse, offset))
+                })?;
         let length = dot(support.ends[1] - support.ends[0], guide.axis).abs();
         step.face = face;
         step.start_edge = support.edge_keys[usize::from(reverse)].first().cloned();
@@ -3941,14 +3993,22 @@ impl ModelBody {
         let mut edge_faces = Vec::with_capacity(record.faces.len());
 
         for (index, face) in record.faces.iter().enumerate() {
-            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+            let src = match history
+                .faces
+                .get(index)
+                .map(|entry| entry.origins.as_slice())
+            {
                 Some([FaceOrigin::Face(src)]) => Some(*src),
                 _ => None,
             };
             let named = match (copy_index, src.and_then(|i| self.faces[i].as_ref())) {
-                (None, Some(old)) => {
-                    oriented_face(&body, &new_order, index, old.key.clone(), transform_plane(old.frame))?
-                }
+                (None, Some(old)) => oriented_face(
+                    &body,
+                    &new_order,
+                    index,
+                    old.key.clone(),
+                    transform_plane(old.frame),
+                )?,
                 (Some(c), Some(old)) => {
                     let key = FaceKey {
                         feature,
@@ -3982,7 +4042,9 @@ impl ModelBody {
             };
             let axis = if let Some(named) = &named {
                 Some(FaceAxis::from(named))
-            } else if let (None, Some(old)) = (copy_index, src.and_then(|i| self.face_axes[i].as_ref())) {
+            } else if let (None, Some(old)) =
+                (copy_index, src.and_then(|i| self.face_axes[i].as_ref()))
+            {
                 let origin = apply_point(matrix, [old.origin.x, old.origin.y, old.origin.z]).into();
                 let dir_raw = Vec3::from(apply_vector(
                     matrix,
@@ -4083,14 +4145,22 @@ impl ModelBody {
         let mut edge_faces = Vec::with_capacity(record.faces.len());
 
         for (index, _face) in record.faces.iter().enumerate() {
-            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+            let src = match history
+                .faces
+                .get(index)
+                .map(|entry| entry.origins.as_slice())
+            {
                 Some([FaceOrigin::Face(src)]) => Some(*src),
                 _ => None,
             };
             let named = match src.and_then(|i| self.faces[i].as_ref()) {
-                Some(old) => {
-                    oriented_face(&body, &new_order, index, old.key.clone(), transform_plane(old.frame))?
-                }
+                Some(old) => oriented_face(
+                    &body,
+                    &new_order,
+                    index,
+                    old.key.clone(),
+                    transform_plane(old.frame),
+                )?,
                 None => None,
             };
             let axis = if let Some(named) = &named {
@@ -4176,7 +4246,11 @@ impl ModelBody {
         let edge_faces = vec![None; record.faces.len()];
 
         for (index, face) in record.faces.iter().enumerate() {
-            let src = match history.faces.get(index).map(|entry| entry.origins.as_slice()) {
+            let src = match history
+                .faces
+                .get(index)
+                .map(|entry| entry.origins.as_slice())
+            {
                 Some([FaceOrigin::Face(src)]) => Some(*src),
                 _ => None,
             };
@@ -4252,7 +4326,11 @@ impl ModelBody {
         })
     }
 
-    fn move_faces(&self, step: &MoveStep, faces: &[&FaceKey]) -> Result<Option<PulledBody>, String> {
+    fn move_faces(
+        &self,
+        step: &MoveStep,
+        faces: &[&FaceKey],
+    ) -> Result<Option<PulledBody>, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read move target"))?;
         let keys = self.face_keys();
@@ -4379,7 +4457,11 @@ impl ModelBody {
         }))
     }
 
-    fn chamfer(&self, step: &ChamferStep, edges: &[&EdgeKey]) -> Result<Option<RoundedBody>, String> {
+    fn chamfer(
+        &self,
+        step: &ChamferStep,
+        edges: &[&EdgeKey],
+    ) -> Result<Option<RoundedBody>, String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read chamfer target"))?;
         let keys = self.edge_keys(&record);
@@ -5015,7 +5097,9 @@ impl ModelBody {
         }
         // Supplement any straight profile segments that did not come from a unique named neighbour.
         for candidate in profile_line_sides(profile) {
-            let already = sides.iter().any(|existing| same_line_segment(existing, &candidate));
+            let already = sides
+                .iter()
+                .any(|existing| same_line_segment(existing, &candidate));
             if !already {
                 sides.push(candidate);
             }
@@ -5164,15 +5248,16 @@ impl ModelBody {
                 .uses
                 .iter()
                 .filter(|usage| usage.face as usize != index);
-            let named_neighbour = others
-                .next()
-                .filter(|_| others.next().is_none())
-                .and_then(|usage| {
-                    let face_idx = usage.face as usize;
-                    self.edge_faces[face_idx]
-                        .as_ref()
-                        .or_else(|| self.faces[face_idx].as_ref().map(|face| &face.key))
-                });
+            let named_neighbour =
+                others
+                    .next()
+                    .filter(|_| others.next().is_none())
+                    .and_then(|usage| {
+                        let face_idx = usage.face as usize;
+                        self.edge_faces[face_idx]
+                            .as_ref()
+                            .or_else(|| self.faces[face_idx].as_ref().map(|face| &face.key))
+                    });
             let stable = if let Some(neighbour) = named_neighbour {
                 format!("edge:face:{}:{}", neighbour.feature, neighbour.role)
             } else {
@@ -5376,6 +5461,10 @@ impl ModelBody {
         }
         Ok(())
     }
+}
+
+fn one() -> usize {
+    1
 }
 
 fn split_body_id(primary: BodyId, feature: u32, index: usize) -> BodyId {
@@ -5649,8 +5738,10 @@ fn reference_topology_faces(
     (0..record.faces.len())
         .map(|index| {
             if let Some((body, history)) = previous {
-                if let Some([FaceOrigin::Face(source)]) =
-                    history.faces.get(index).map(|entry| entry.origins.as_slice())
+                if let Some([FaceOrigin::Face(source)]) = history
+                    .faces
+                    .get(index)
+                    .map(|entry| entry.origins.as_slice())
                 {
                     if counts[source] == 1 {
                         if let Some(key) = body.topology_faces.get(*source).and_then(Clone::clone) {
@@ -5784,9 +5875,7 @@ pub(crate) fn edge_arc_center(edge: &Edge) -> Option<Vec3> {
     match &edge.curve {
         Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => Some(frame.origin.into()),
         Curve::SurfaceIntersection { leader, .. } => match leader.as_ref() {
-            Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => {
-                Some(frame.origin.into())
-            }
+            Curve::Circle { frame, .. } | Curve::Ellipse { frame, .. } => Some(frame.origin.into()),
             _ => None,
         },
         _ => None,
@@ -6045,8 +6134,11 @@ fn fit_circular_face_edge(record: &Brep, edge: &Edge, plane: &Plane) -> Option<V
         let offset = point - plane.origin;
         [dot(offset, plane.x), dot(offset, plane.y)]
     };
-    let (center, radius, _) =
-        three_point_circle(project(ends[0]), project(ends[1]), project(record_vec3(mid)))?;
+    let (center, radius, _) = three_point_circle(
+        project(ends[0]),
+        project(ends[1]),
+        project(record_vec3(mid)),
+    )?;
     let run = Run {
         curve: &native.curve,
         interval: native.interval,
@@ -6139,7 +6231,10 @@ fn projected_edge_sort_key(edge: &ProjectedEdge) -> [i64; 6] {
 fn projected_edge_key(edge_key: &EdgeKey) -> String {
     match edge_key {
         EdgeKey::Faces { faces: [a, b] } => {
-            format!("edge:faces:{}:{}:{}:{}", a.feature, a.role, b.feature, b.role)
+            format!(
+                "edge:faces:{}:{}:{}:{}",
+                a.feature, a.role, b.feature, b.role
+            )
         }
         EdgeKey::Topology {
             feature,
@@ -6291,12 +6386,7 @@ fn region_has_clean_holes(region: &Region2) -> bool {
     true
 }
 
-fn extrude_straight_region(
-    plane: &Plane,
-    region: &Region2,
-    start: f64,
-    end: f64,
-) -> Option<Body> {
+fn extrude_straight_region(plane: &Plane, region: &Region2, start: f64, end: f64) -> Option<Body> {
     let height = end - start;
     if !height.is_finite() || height <= 0.0 {
         return None;
@@ -6340,7 +6430,12 @@ fn extrude_straight_regions(
         let united = if profiles.len() == 1 {
             planar_regions_boolean(profiles, profiles, BooleanOp::Union, EXTRUDE_TOLERANCE)
         } else {
-            planar_regions_boolean(&profiles[..1], &profiles[1..], BooleanOp::Union, EXTRUDE_TOLERANCE)
+            planar_regions_boolean(
+                &profiles[..1],
+                &profiles[1..],
+                BooleanOp::Union,
+                EXTRUDE_TOLERANCE,
+            )
         };
         if let Ok(regions) = united {
             if !regions.is_empty() {
@@ -6388,7 +6483,8 @@ fn draft_tapered_regions(
     }
     let origin = [plane.origin.x, plane.origin.y, plane.origin.z];
     let dir = [pull.x, pull.y, pull.z];
-    draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad).map_err(at("Tapered extrude"))?;
+    draft(&tool, &order, &side_faces, origin, dir, dir, draft_rad)
+        .map_err(at("Tapered extrude"))?;
     Ok(tool)
 }
 
@@ -6489,9 +6585,12 @@ fn build_extrusion_tool(
     }
     // Unite overlapping/touching profiles in 2D first so each disjoint region can use the
     // fast native tapered sweep instead of drafting a combined straight extrusion.
-    if let Ok(regions) =
-        planar_regions_boolean(&profiles[..1], &profiles[1..], BooleanOp::Union, EXTRUDE_TOLERANCE)
-    {
+    if let Ok(regions) = planar_regions_boolean(
+        &profiles[..1],
+        &profiles[1..],
+        BooleanOp::Union,
+        EXTRUDE_TOLERANCE,
+    ) {
         if !regions.is_empty() {
             let normalized: Vec<Region2> = regions.into_iter().map(normalize_region).collect();
             if let Ok(mut solids) = normalized
@@ -6540,7 +6639,9 @@ fn drafted_face_candidates(
     if sides.is_empty() {
         return Ok(candidates);
     }
-    let (record, _) = tool.to_record().map_err(at("Read tapered extrusion faces"))?;
+    let (record, _) = tool
+        .to_record()
+        .map_err(at("Read tapered extrusion faces"))?;
     let tol = record.tolerance.max(1e-6);
     for side in sides {
         let p_a = plane.origin + plane.x * side.a.x + plane.y * side.a.y;
@@ -6567,14 +6668,7 @@ fn drafted_face_candidates(
         if count == 1 {
             if let Some(f_normal) = matched {
                 if let Some(y) = unit(cross(f_normal, x)) {
-                    candidates.push((
-                        format!("side:{}", side.id),
-                        Plane {
-                            origin: p_a,
-                            x,
-                            y,
-                        },
-                    ));
+                    candidates.push((format!("side:{}", side.id), Plane { origin: p_a, x, y }));
                 }
             }
         }
@@ -6623,7 +6717,12 @@ fn reverse_seg2(seg: Seg2) -> Seg2 {
             p2: p1,
             p3: p0,
         },
-        Seg2::Conic { a, apex, b, w } => Seg2::Conic { a: b, apex, b: a, w },
+        Seg2::Conic { a, apex, b, w } => Seg2::Conic {
+            a: b,
+            apex,
+            b: a,
+            w,
+        },
         Seg2::Bezier { n, mut p } => {
             let count = (n as usize + 1).min(p.len());
             p[..count].reverse();
@@ -6680,7 +6779,11 @@ fn combine_arcs(a: Seg2, b: Seg2) -> Option<Seg2> {
 fn merge_circular_arcs(lp: Loop2) -> Loop2 {
     let mut merged: Vec<Seg2> = Vec::with_capacity(lp.segs.len());
     for seg in lp.segs {
-        if let Some(combined) = merged.last().copied().and_then(|prev| combine_arcs(prev, seg)) {
+        if let Some(combined) = merged
+            .last()
+            .copied()
+            .and_then(|prev| combine_arcs(prev, seg))
+        {
             *merged.last_mut().unwrap() = combined;
         } else {
             merged.push(seg);
@@ -6762,11 +6865,7 @@ fn simplify_straight_segment(seg: Seg2) -> Seg2 {
 
 fn normalize_loop(lp: Loop2) -> Loop2 {
     merge_circular_arcs(Loop2 {
-        segs: lp
-            .segs
-            .into_iter()
-            .map(simplify_straight_segment)
-            .collect(),
+        segs: lp.segs.into_iter().map(simplify_straight_segment).collect(),
     })
 }
 
@@ -6895,11 +6994,7 @@ fn best_hole_assignment(prev: &[Vec3], next: &[Vec3]) -> Vec<usize> {
             dist2: &impl Fn(usize, usize) -> f64,
         ) {
             if start == current.len() {
-                let cost: f64 = current
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &j)| dist2(i, j))
-                    .sum();
+                let cost: f64 = current.iter().enumerate().map(|(i, &j)| dist2(i, j)).sum();
                 if cost < *best_cost {
                     *best_cost = cost;
                     *best = current.to_vec();
@@ -7357,7 +7452,11 @@ fn sweep_with_stations(
     let samples = sample_path_stations(path, count)?;
     let (p0, t0, _) = samples[0];
     let normal = unit(cross(plane.x, plane.y)).ok_or("Invalid profile plane.")?;
-    let twist_axis_0 = if dot(normal, t0) < 0.0 { -normal } else { normal };
+    let twist_axis_0 = if dot(normal, t0) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
 
     // Build rotation matrices R_i (identity for Parallel; Double-Reflection RMF for Perpendicular).
     let identity = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -7428,7 +7527,11 @@ fn sweep_with_stations(
         };
         let scale = 1.0 + (end_scale - 1.0) * u;
         let combined = mat_compose(&twist_mat, &rot);
-        let m = [combined[0] * scale, combined[1] * scale, combined[2] * scale];
+        let m = [
+            combined[0] * scale,
+            combined[1] * scale,
+            combined[2] * scale,
+        ];
         let t = p - mat_mul_vec(&m, p0);
         stations.push(SweepAffine {
             m: [
@@ -7513,7 +7616,15 @@ fn sweep_loop_along_path(
             return Ok((body, end_plane));
         }
         // Fallback to station sweep when sweep_placed declines (e.g. undecided curve shape).
-        return sweep_with_stations(&profile_curves, plane, path, is_closed, orientation, 0.0, 1.0);
+        return sweep_with_stations(
+            &profile_curves,
+            plane,
+            path,
+            is_closed,
+            orientation,
+            0.0,
+            1.0,
+        );
     }
 
     if !is_closed {
@@ -7529,9 +7640,12 @@ fn sweep_loop_along_path(
                 rails: Vec::new(),
                 rail_fit: ControlledRailFit::Scale,
             };
-            if let Ok((body, _)) =
-                sweep_controlled(&profile_curves, [normal.x, normal.y, normal.z], &pieces, &laws)
-            {
+            if let Ok((body, _)) = sweep_controlled(
+                &profile_curves,
+                [normal.x, normal.y, normal.z],
+                &pieces,
+                &laws,
+            ) {
                 let (p0, _) = eval_sweep_curve(&path[0], 0.0);
                 let (p_end, _) = eval_sweep_curve(path.last().unwrap(), 1.0);
                 let end_plane = if orientation == SweepOrientation::Parallel {
@@ -8666,7 +8780,9 @@ mod tests {
             };
             part.apply_step(Step::Revolution(step)).unwrap();
             let expected = std::f64::consts::PI * radius.powi(2) * 6.0;
-            assert!((part.body(id.into()).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3);
+            assert!(
+                (part.body(id.into()).unwrap().solid.volume().unwrap() - expected).abs() < 1e-3
+            );
         }
     }
 
@@ -8826,9 +8942,9 @@ mod tests {
                     profile: Some(rectangle(0.0, 0.0, 12.0, 10.0)),
                     depth: 5.0,
                     profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                    faces: vec![],
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -8842,9 +8958,9 @@ mod tests {
                     profile: Some(rectangle(2.0, 3.0, 3.0, 3.0)),
                     depth: 2.0,
                     profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                    faces: vec![],
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -8884,9 +9000,9 @@ mod tests {
                     profile: Some(rectangle(0.0, 0.0, 60.0, 40.0)),
                     depth,
                     profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                    faces: vec![],
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::New,
                     target: None,
                     reverse: false,
@@ -8904,9 +9020,9 @@ mod tests {
                     profile: Some(rectangle(40.0, 6.0, 12.0, 12.0)),
                     depth: 5.0,
                     profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                    faces: vec![],
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::Join,
                     target: Some(1),
                     reverse: false,
@@ -8920,9 +9036,9 @@ mod tests {
                     profile: Some(rectangle(8.0, 8.0, 6.0, 6.0)),
                     depth: 30.0,
                     profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                    faces: vec![],
+                    taper_angle: 0.0,
+                    extents: ExtrusionExtents::default(),
                     operation: Operation::Cut,
                     target: Some(1),
                     reverse: false,
@@ -9019,9 +9135,9 @@ mod tests {
                 profile: Some(rectangle(0.0, 0.0, width, 40.0)),
                 depth: 12.0,
                 profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                faces: vec![],
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::New,
                 target: None,
                 reverse: false,
@@ -9494,9 +9610,9 @@ mod tests {
                 profile: Some(rectangle(26.0, 6.0, 2.0, 2.0)),
                 depth: 6.0,
                 profiles: vec![],
-            faces: vec![],
-            taper_angle: 0.0,
-            extents: ExtrusionExtents::default(),
+                faces: vec![],
+                taper_angle: 0.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::Join,
                 target: Some(2),
                 reverse: false,
@@ -9592,8 +9708,14 @@ mod tests {
         assert_eq!(check(pad(), 12.0, 0.0, Operation::Cut), ("cut", vec![1]));
         assert_eq!(check(pad(), 15.0, 0.0, Operation::Cut), ("join", vec![1]));
         assert_eq!(check(pad(), 12.0, 3.0, Operation::Join), ("join", vec![1]));
-        assert_eq!(check(rectangle(8.0, 8.0, 2.0, 2.0), 1.0, 0.0, Operation::Join), ("new", vec![]));
-        assert_eq!(check(rectangle(41.0, 1.0, 2.0, 2.0), 10.0, 0.0, Operation::Join), ("join", vec![2]));
+        assert_eq!(
+            check(rectangle(8.0, 8.0, 2.0, 2.0), 1.0, 0.0, Operation::Join),
+            ("new", vec![])
+        );
+        assert_eq!(
+            check(rectangle(41.0, 1.0, 2.0, 2.0), 10.0, 0.0, Operation::Join),
+            ("join", vec![2])
+        );
     }
 
     #[test]
@@ -9602,8 +9724,26 @@ mod tests {
             ("one", 5.0, 0.0, 0.0, 0.0, true, [3.0, -2.0], 2000.0),
             ("two", 5.0, 3.0, 0.0, 0.0, true, [6.0, -2.0], 3200.0),
             ("two", 0.0, 3.0, 0.0, 45.0, false, [0.0, 3.0], 1596.0),
-            ("two", 5.0, 3.0, 45.0, -45.0, false, [0.0, 8.0], 876.0 + 9500.0 / 3.0),
-            ("symmetric", 5.0, 0.0, 45.0, 0.0, false, [-2.0, 8.0], 19000.0 / 3.0),
+            (
+                "two",
+                5.0,
+                3.0,
+                45.0,
+                -45.0,
+                false,
+                [0.0, 8.0],
+                876.0 + 9500.0 / 3.0,
+            ),
+            (
+                "symmetric",
+                5.0,
+                0.0,
+                45.0,
+                0.0,
+                false,
+                [-2.0, 8.0],
+                19000.0 / 3.0,
+            ),
         ];
         for (direction, depth, depth2, taper, taper2, reverse, [start, end], volume) in cases {
             let mut step: ExtrusionStep = serde_json::from_value(serde_json::json!({
@@ -9621,13 +9761,20 @@ mod tests {
             let profile = rectangle(0.0, 0.0, 20.0, 20.0);
             step.sides = profile_line_sides(&profile);
             step.profile = Some(profile);
-            let part = Part::build(vec![Step::Extrusion(step)]).unwrap_or_else(|err| panic!("{direction}: {err}"));
+            let part = Part::build(vec![Step::Extrusion(step)])
+                .unwrap_or_else(|err| panic!("{direction}: {err}"));
             let body = part.body(1).unwrap();
             assert_eq!(body.solid.body.solid_count().unwrap(), 1);
             let measured = body.solid.volume().unwrap();
-            assert!((measured - volume).abs() < 1e-2, "{direction}: got volume {measured}, expected {volume}");
+            assert!(
+                (measured - volume).abs() < 1e-2,
+                "{direction}: got volume {measured}, expected {volume}"
+            );
             for (role, z) in [("start", start), ("end", end)] {
-                let key = FaceKey { feature: 1, role: role.into() };
+                let key = FaceKey {
+                    feature: 1,
+                    role: role.into(),
+                };
                 assert!((part.face_projection(&key).unwrap().frame.origin.z - z).abs() < 1e-7);
             }
         }
@@ -9702,9 +9849,9 @@ mod tests {
                 profile: None,
                 depth: 4.0,
                 profiles: vec![],
-            faces: vec![],
-            taper_angle: -15.0,
-            extents: ExtrusionExtents::default(),
+                faces: vec![],
+                taper_angle: -15.0,
+                extents: ExtrusionExtents::default(),
                 operation: Operation::Join,
                 target: Some(1),
                 reverse: false,
@@ -9734,7 +9881,10 @@ mod tests {
             .iter()
             .filter(|face| face.key.role.starts_with("side:"))
             .count();
-        assert_eq!(side_count, 4, "expected 4 named tapered side faces, got {side_count}");
+        assert_eq!(
+            side_count, 4,
+            "expected 4 named tapered side faces, got {side_count}"
+        );
     }
 
     #[test]
@@ -9750,7 +9900,10 @@ mod tests {
                 support: Some(top),
                 plane: None,
                 profile: None,
-                profiles: vec![rectangle(5.0, 5.0, 10.0, 10.0), rectangle(35.0, 15.0, 12.0, 8.0)],
+                profiles: vec![
+                    rectangle(5.0, 5.0, 10.0, 10.0),
+                    rectangle(35.0, 15.0, 12.0, 8.0),
+                ],
                 faces: vec![],
                 depth: 5.0,
                 taper_angle: -15.0,
@@ -9779,14 +9932,46 @@ mod tests {
         let rounded = Region2 {
             outer: Loop2 {
                 segs: vec![
-                    Seg2::Line { a: Vec2::new(r, 0.0), b: Vec2::new(w - r, 0.0) },
-                    Seg2::Arc { center: Vec2::new(w - r, r), radius: r, start: -FRAC_PI_2, sweep: FRAC_PI_2 },
-                    Seg2::Line { a: Vec2::new(w, r), b: Vec2::new(w, h - r) },
-                    Seg2::Arc { center: Vec2::new(w - r, h - r), radius: r, start: 0.0, sweep: FRAC_PI_2 },
-                    Seg2::Line { a: Vec2::new(w - r, h), b: Vec2::new(r, h) },
-                    Seg2::Arc { center: Vec2::new(r, h - r), radius: r, start: FRAC_PI_2, sweep: FRAC_PI_2 },
-                    Seg2::Line { a: Vec2::new(0.0, h - r), b: Vec2::new(0.0, r) },
-                    Seg2::Arc { center: Vec2::new(r, r), radius: r, start: PI, sweep: FRAC_PI_2 },
+                    Seg2::Line {
+                        a: Vec2::new(r, 0.0),
+                        b: Vec2::new(w - r, 0.0),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(w - r, r),
+                        radius: r,
+                        start: -FRAC_PI_2,
+                        sweep: FRAC_PI_2,
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(w, r),
+                        b: Vec2::new(w, h - r),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(w - r, h - r),
+                        radius: r,
+                        start: 0.0,
+                        sweep: FRAC_PI_2,
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(w - r, h),
+                        b: Vec2::new(r, h),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(r, h - r),
+                        radius: r,
+                        start: FRAC_PI_2,
+                        sweep: FRAC_PI_2,
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(0.0, h - r),
+                        b: Vec2::new(0.0, r),
+                    },
+                    Seg2::Arc {
+                        center: Vec2::new(r, r),
+                        radius: r,
+                        start: PI,
+                        sweep: FRAC_PI_2,
+                    },
                 ],
             },
             holes: vec![],
@@ -9816,7 +10001,10 @@ mod tests {
             let expected = depth * (base_area + 0.5 * base_perim * d + (PI / 3.0) * d * d);
             let solid = &part.body(1).unwrap().solid;
             let measured = solid.volume().unwrap();
-            assert!((measured - expected).abs() < 1e-3, "rounded taper {taper_angle}: got {measured}, expected {expected}");
+            assert!(
+                (measured - expected).abs() < 1e-3,
+                "rounded taper {taper_angle}: got {measured}, expected {expected}"
+            );
             solid.mesh().unwrap();
         }
 
@@ -9824,8 +10012,18 @@ mod tests {
         let mut with_hole = rectangle(0.0, 0.0, 60.0, 40.0);
         with_hole.holes.push(Loop2 {
             segs: vec![
-                Seg2::Arc { center: Vec2::new(30.0, 20.0), radius: 8.0, start: 0.0, sweep: -PI },
-                Seg2::Arc { center: Vec2::new(30.0, 20.0), radius: 8.0, start: -PI, sweep: -PI },
+                Seg2::Arc {
+                    center: Vec2::new(30.0, 20.0),
+                    radius: 8.0,
+                    start: 0.0,
+                    sweep: -PI,
+                },
+                Seg2::Arc {
+                    center: Vec2::new(30.0, 20.0),
+                    radius: 8.0,
+                    start: -PI,
+                    sweep: -PI,
+                },
             ],
         });
         for taper_angle in [-10.0_f64, 10.0_f64] {
@@ -9854,7 +10052,10 @@ mod tests {
             let hole_vol = (PI * depth / 3.0) * (r0 * r0 + r0 * r1 + r1 * r1);
             let expected = outer_vol - hole_vol;
             let measured = part.body(1).unwrap().solid.volume().unwrap();
-            assert!((measured - expected).abs() < 1e-3, "hole taper {taper_angle}: got {measured}, expected {expected}");
+            assert!(
+                (measured - expected).abs() < 1e-3,
+                "hole taper {taper_angle}: got {measured}, expected {expected}"
+            );
         }
 
         // 3. Gently tilted plane (5 deg from XY, where |normal.z| > 0.98) must keep exact normal.
@@ -9887,7 +10088,10 @@ mod tests {
         let measured_tilted = tilted.body(1).unwrap().solid.volume().unwrap();
         assert!((measured_tilted - expected_tilted).abs() < 1e-3);
         let cap = tilted
-            .face_projection(&FaceKey { feature: 1, role: "end".into() })
+            .face_projection(&FaceKey {
+                feature: 1,
+                role: "end".into(),
+            })
             .unwrap();
         let expected_origin = tilted_plane.origin + tilted_normal * 10.0;
         assert!(magnitude(cap.frame.origin - expected_origin) < 1e-6);
@@ -9977,19 +10181,22 @@ mod tests {
         });
         assert!((base_volume - two.solid.volume().unwrap() - 45.0).abs() < 1e-3);
         let two_mesh = two.solid.mesh().unwrap();
-        let project_max_setback = |mesh: &solidcore_tess::Mesh, dir: [f64; 3], other_dir: [f64; 3]| {
-            let origin = Vec3::from(frame.origin);
-            let d = Vec3::from(dir);
-            let o = Vec3::from(other_dir);
-            mesh.positions
-                .iter()
-                .filter(|p| {
-                    let delta = **p - origin;
-                    delta.x.abs() < 15.0 + 1e-5 && dot(delta, o).abs() < 1e-5 && dot(delta, d) > 1e-5
-                })
-                .map(|p| dot(*p - origin, d))
-                .fold(f64::INFINITY, f64::min)
-        };
+        let project_max_setback =
+            |mesh: &solidcore_tess::Mesh, dir: [f64; 3], other_dir: [f64; 3]| {
+                let origin = Vec3::from(frame.origin);
+                let d = Vec3::from(dir);
+                let o = Vec3::from(other_dir);
+                mesh.positions
+                    .iter()
+                    .filter(|p| {
+                        let delta = **p - origin;
+                        delta.x.abs() < 15.0 + 1e-5
+                            && dot(delta, o).abs() < 1e-5
+                            && dot(delta, d) > 1e-5
+                    })
+                    .map(|p| dot(*p - origin, d))
+                    .fold(f64::INFINITY, f64::min)
+            };
         assert!((project_max_setback(&two_mesh, frame.dir1, frame.dir2) - 1.0).abs() < 1e-4);
         assert!((project_max_setback(&two_mesh, frame.dir2, frame.dir1) - 3.0).abs() < 1e-4);
 
@@ -10104,7 +10311,8 @@ mod tests {
             .filter_map(|(edge, key)| {
                 let touches = edge.vertices.iter().any(|&v| {
                     let p = record.vertices[v as usize].point;
-                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs() < 1e-6
+                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs()
+                        < 1e-6
                 });
                 touches.then(|| FilletEdge {
                     body: 1,
@@ -10132,7 +10340,11 @@ mod tests {
         // 1. Miter: 9 faces, removes 174
         let miter = build(ChamferCornerType::Miter);
         let miter_vol = miter.solid.volume().unwrap();
-        assert!((base_vol - miter_vol - 174.0).abs() < 1e-3, "miter removed {}", base_vol - miter_vol);
+        assert!(
+            (base_vol - miter_vol - 174.0).abs() < 1e-3,
+            "miter removed {}",
+            base_vol - miter_vol
+        );
         assert_eq!(miter.faces.len(), 9);
         assert!(!miter.solid.mesh().unwrap().triangles.is_empty());
 
@@ -10154,29 +10366,53 @@ mod tests {
         // u+v+w = 4 and u+v+w = 6 inside the corner, strictly more volume than facet.
         let blend = build(ChamferCornerType::Blend);
         let blend_vol = blend.solid.volume().unwrap();
-        assert!(blend_vol < facet_vol - 1.0, "blend_vol {blend_vol} vs facet_vol {facet_vol}");
+        assert!(
+            blend_vol < facet_vol - 1.0,
+            "blend_vol {blend_vol} vs facet_vol {facet_vol}"
+        );
         assert_eq!(blend.faces.len(), 10);
         // Check the corner face has 6 edges (a hexagon!)
         let (blend_rec, _) = blend.solid.body.to_record().unwrap();
         let hex_face = blend_rec.faces.iter().enumerate().find(|(i, f)| {
             blend.faces[*i].is_none()
-                && matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. })
-                && f.loops.iter().any(|l| matches!(l, Loop::Edges { edges } if edges.len() == 6))
+                && matches!(
+                    f.surface,
+                    Surface::Plane { .. } | Surface::PlaneThrough { .. }
+                )
+                && f.loops
+                    .iter()
+                    .any(|l| matches!(l, Loop::Edges { edges } if edges.len() == 6))
         });
-        assert!(hex_face.is_some(), "expected hexagonal corner face in Blend mode");
+        assert!(
+            hex_face.is_some(),
+            "expected hexagonal corner face in Blend mode"
+        );
         assert!(!blend.solid.mesh().unwrap().triangles.is_empty());
 
         // 4. Smooth Blend (curved 6-sided setback patch)
         let smooth = build(ChamferCornerType::SmoothBlend);
         let smooth_vol = smooth.solid.volume().unwrap();
-        assert!(smooth_vol < miter_vol, "smooth_vol {smooth_vol} vs miter_vol {miter_vol}");
-        assert!(smooth.faces.len() >= 10, "smooth faces {}", smooth.faces.len());
+        assert!(
+            smooth_vol < miter_vol,
+            "smooth_vol {smooth_vol} vs miter_vol {miter_vol}"
+        );
+        assert!(
+            smooth.faces.len() >= 10,
+            "smooth faces {}",
+            smooth.faces.len()
+        );
         let (smooth_rec, _) = smooth.solid.body.to_record().unwrap();
         let curved_corner = smooth_rec.faces.iter().enumerate().any(|(i, f)| {
             smooth.faces[i].is_none()
-                && !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. })
+                && !matches!(
+                    f.surface,
+                    Surface::Plane { .. } | Surface::PlaneThrough { .. }
+                )
         });
-        assert!(curved_corner, "expected curved corner patch in SmoothBlend mode");
+        assert!(
+            curved_corner,
+            "expected curved corner patch in SmoothBlend mode"
+        );
         assert!(!smooth.solid.mesh().unwrap().triangles.is_empty());
 
         // Also verify TwoDistances, DistanceAngle, and single-edge across all 4 corner types
@@ -10244,7 +10480,8 @@ mod tests {
             .filter_map(|(edge, key)| {
                 let touches = edge.vertices.iter().any(|&v| {
                     let p = record.vertices[v as usize].point;
-                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs() < 1e-6
+                    (p[0] - corner[0]).abs() + (p[1] - corner[1]).abs() + (p[2] - corner[2]).abs()
+                        < 1e-6
                 });
                 touches.then(|| FilletEdge {
                     body: 1,
@@ -10262,7 +10499,9 @@ mod tests {
         let span = Vec3::from(frame.end_point) - Vec3::from(frame.start_point);
         assert!(magnitude(span) > 10.0);
 
-        let build = |parameters: FilletParameters, corner_type: FilletCornerType, edges: Vec<FilletEdge>| {
+        let build = |parameters: FilletParameters,
+                     corner_type: FilletCornerType,
+                     edges: Vec<FilletEdge>| {
             base.fillet(&FilletStep {
                 id: 2,
                 edges,
@@ -10373,19 +10612,29 @@ mod tests {
                     .is_valid()
             );
             let (record, _) = body.solid.body.to_record().unwrap();
-            assert_eq!(record.faces.len(), 7, "expected 6 box faces + 1 whole cylinder face");
+            assert_eq!(
+                record.faces.len(),
+                7,
+                "expected 6 box faces + 1 whole cylinder face"
+            );
             let cylinder_faces = record
                 .faces
                 .iter()
                 .filter(|face| matches!(face.surface, Surface::Cylinder { .. }))
                 .count();
-            assert_eq!(cylinder_faces, 1, "hole wall must be one analytic cylinder face");
+            assert_eq!(
+                cylinder_faces, 1,
+                "hole wall must be one analytic cylinder face"
+            );
             let circle_edges = record
                 .edges
                 .iter()
                 .filter(|edge| matches!(edge.curve, Curve::Circle { .. }))
                 .count();
-            assert_eq!(circle_edges, 2, "expected one full top rim and one full bottom rim");
+            assert_eq!(
+                circle_edges, 2,
+                "expected one full top rim and one full bottom rim"
+            );
             assert!(part.step().unwrap().contains("CYLINDRICAL_SURFACE"));
             assert!(!body.solid.mesh().unwrap().triangles.is_empty());
 
@@ -10483,14 +10732,16 @@ mod tests {
         assert!(body.solid.body.is_manifold_solid().unwrap());
         assert!(!body.solid.mesh().unwrap().triangles.is_empty());
         // Start and end caps should be named so subsequent sketches/lofts can attach to them.
-        assert!(body.faces.iter().flatten().any(|f| f.key == FaceKey {
-            feature: 1,
-            role: "start".into(),
-        }));
-        assert!(body.faces.iter().flatten().any(|f| f.key == FaceKey {
-            feature: 1,
-            role: "end".into(),
-        }));
+        assert!(body.faces.iter().flatten().any(|f| f.key
+            == FaceKey {
+                feature: 1,
+                role: "start".into(),
+            }));
+        assert!(body.faces.iter().flatten().any(|f| f.key
+            == FaceKey {
+                feature: 1,
+                role: "end".into(),
+            }));
 
         // 3-section smooth loft: square -> larger circle -> smaller square
         let circle = Region2 {
@@ -10541,7 +10792,15 @@ mod tests {
             (hollow_vol - expected_hollow).abs() < 1.0,
             "hollow_vol={hollow_vol}, expected={expected_hollow}"
         );
-        assert!(hollow.body(1).unwrap().solid.body.is_manifold_solid().unwrap());
+        assert!(
+            hollow
+                .body(1)
+                .unwrap()
+                .solid
+                .body
+                .is_manifold_solid()
+                .unwrap()
+        );
 
         // Multiple holes (2 holes in each profile, even in reversed order in the second profile):
         let mut m0 = rectangle(-20.0, -10.0, 40.0, 20.0);
@@ -10553,10 +10812,7 @@ mod tests {
         m1.holes.push(circle_loop(-10.0, 0.0, 3.0, false));
         let multi = Part::build(vec![Step::Loft(LoftStep {
             id: 1,
-            profiles: vec![
-                loft_sketch_profile(0.0, m0),
-                loft_sketch_profile(10.0, m1),
-            ],
+            profiles: vec![loft_sketch_profile(0.0, m0), loft_sketch_profile(10.0, m1)],
             operation: Operation::New,
             target: None,
         })])
@@ -10622,7 +10878,8 @@ mod tests {
         })])
         .unwrap();
         assert!(
-            sh_body.solid.volume().unwrap() < smooth_solid.body(1).unwrap().solid.volume().unwrap() - 500.0
+            sh_body.solid.volume().unwrap()
+                < smooth_solid.body(1).unwrap().solid.volume().unwrap() - 500.0
         );
     }
 
@@ -10772,7 +11029,10 @@ mod tests {
         ])
         .unwrap();
         let rev_vol = reversed.body(1).unwrap().solid.volume().unwrap();
-        assert!((rev_vol - 400.0).abs() < 1e-3, "reversed intersect volume={rev_vol}");
+        assert!(
+            (rev_vol - 400.0).abs() < 1e-3,
+            "reversed intersect volume={rev_vol}"
+        );
     }
 
     fn xz_plane() -> ProfilePlane {
@@ -11111,7 +11371,10 @@ mod tests {
             ])
             .unwrap();
             let v = part.body(1).unwrap().solid.volume().unwrap();
-            assert!((v - expected).abs() < 0.5, "op={op:?} vol={v}, expected={expected}");
+            assert!(
+                (v - expected).abs() < 0.5,
+                "op={op:?} vol={v}, expected={expected}"
+            );
         }
     }
 
@@ -11119,7 +11382,8 @@ mod tests {
     fn sweeps_along_body_edge_path() {
         // Base box 20x20x10 at [0,20] x [0,20] x [0,10].
         // Pick vertical edge at (0, 0, 0) -> (0, 0, 10) and sweep a 4x4 square at [-2,2]x[-2,2] on XY -> Join or New.
-        let base_part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 20.0, 20.0), 10.0)]).unwrap();
+        let base_part =
+            Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 20.0, 20.0), 10.0)]).unwrap();
         let body = base_part.body(1).unwrap();
         let (record, _) = body.solid.body.to_record().unwrap();
         let edge_key = record
@@ -11213,7 +11477,10 @@ mod tests {
                 bevel_axis.direction
             );
             let proj = chamfered.face_projection(&bevel_axis.key).unwrap();
-            assert!(proj.region.is_some(), "chamfer face should produce a projected region");
+            assert!(
+                proj.region.is_some(),
+                "chamfer face should produce a projected region"
+            );
 
             let chamfered_vol = cbody.solid.volume().unwrap();
             let extruded = Part::build(vec![
@@ -11530,7 +11797,10 @@ mod tests {
             .unwrap()
             .expect("pull frame on cylinder wall");
         let radial = frame.origin[0].hypot(frame.origin[1]);
-        assert!((radial - 10.0).abs() < 1e-3, "origin on cylinder r={radial}");
+        assert!(
+            (radial - 10.0).abs() < 1e-3,
+            "origin on cylinder r={radial}"
+        );
         assert!(
             (frame.origin[2] - 10.0).abs() < 1e-2,
             "origin at mid-height z={}",
@@ -11558,7 +11828,10 @@ mod tests {
         .unwrap();
         let vol = pulled.body(1).unwrap().solid.volume().unwrap();
         let expected = std::f64::consts::PI * 13.0 * 13.0 * 20.0;
-        assert!((vol - expected).abs() < 1.0, "vol={vol}, expected={expected}");
+        assert!(
+            (vol - expected).abs() < 1.0,
+            "vol={vol}, expected={expected}"
+        );
     }
 
     #[test]
@@ -11599,7 +11872,12 @@ mod tests {
         let fillet_idx = frecord
             .faces
             .iter()
-            .position(|f| !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. }))
+            .position(|f| {
+                !matches!(
+                    f.surface,
+                    Surface::Plane { .. } | Surface::PlaneThrough { .. }
+                )
+            })
             .expect("fillet face");
         let fillet_key = fkeys[fillet_idx].clone().expect("fillet face key");
         let fframe = filleted
@@ -11676,7 +11954,12 @@ mod tests {
         let spline_idx = srecord
             .faces
             .iter()
-            .position(|f| matches!(f.surface, Surface::Spline { .. } | Surface::RationalSpline { .. }))
+            .position(|f| {
+                matches!(
+                    f.surface,
+                    Surface::Spline { .. } | Surface::RationalSpline { .. }
+                )
+            })
             .expect("spline curved face");
         let spline_key = skeys[spline_idx].clone().expect("spline face key");
         let sframe = sbase
@@ -11727,7 +12010,12 @@ mod tests {
         let cone_idx = crecord
             .faces
             .iter()
-            .position(|f| !matches!(f.surface, Surface::Plane { .. } | Surface::PlaneThrough { .. }))
+            .position(|f| {
+                !matches!(
+                    f.surface,
+                    Surface::Plane { .. } | Surface::PlaneThrough { .. }
+                )
+            })
             .expect("conical face");
         let cone_key = ckeys[cone_idx].clone().expect("cone face key");
         let cframe = cbase
@@ -11795,10 +12083,22 @@ mod tests {
                 profile: Some(Region2 {
                     outer: Loop2 {
                         segs: vec![
-                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 0.0),
+                                b: Vec2::new(10.0, 0.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 0.0),
+                                b: Vec2::new(10.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 20.0),
+                                b: Vec2::new(0.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 20.0),
+                                b: Vec2::new(0.0, 0.0),
+                            },
                         ],
                     },
                     holes: vec![],
@@ -11886,10 +12186,22 @@ mod tests {
                 profile: Some(Region2 {
                     outer: Loop2 {
                         segs: vec![
-                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 0.0),
+                                b: Vec2::new(10.0, 0.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 0.0),
+                                b: Vec2::new(10.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 20.0),
+                                b: Vec2::new(0.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 20.0),
+                                b: Vec2::new(0.0, 0.0),
+                            },
                         ],
                     },
                     holes: vec![],
@@ -11910,7 +12222,11 @@ mod tests {
             Step::Move(MoveStep {
                 id: 2,
                 object,
-                bodies: if object == MoveObject::Bodies { vec![1] } else { vec![] },
+                bodies: if object == MoveObject::Bodies {
+                    vec![1]
+                } else {
+                    vec![]
+                },
                 faces: vec![],
                 pivot: [0.0; 3],
                 translation: [0.0; 3],
@@ -11922,10 +12238,14 @@ mod tests {
         let build = |object: MoveObject, matrix: [f64; 16], create_copy: bool| {
             Part::build(vec![base_extrude(), step(object, matrix, create_copy)])
         };
-        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
         // Three.js Matrix4.elements of a turn of 90° about Z, then a move by (100, 0, 5): the same
         // motion as the Move tool's pivot, translation and rotation in the test above.
-        let turn = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0, 0.0, 5.0, 1.0];
+        let turn = [
+            0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 100.0, 0.0, 5.0, 1.0,
+        ];
 
         let moved = build(MoveObject::Bodies, turn, false).unwrap();
         let body = moved.body(1).unwrap();
@@ -11934,7 +12254,10 @@ mod tests {
         assert!((min[1] - 0.0).abs() < 1e-6 && (max[1] - 10.0).abs() < 1e-6);
         assert!((min[2] - 5.0).abs() < 1e-6 && (max[2] - 15.0).abs() < 1e-6);
         assert!(
-            body.faces.iter().flatten().all(|face| face.key.feature == 1),
+            body.faces
+                .iter()
+                .flatten()
+                .all(|face| face.key.feature == 1),
             "a moved body keeps its face names"
         );
 
@@ -11942,15 +12265,32 @@ mod tests {
         let still = build(MoveObject::Bodies, identity, false).unwrap();
         let (min, max) = still.body(1).unwrap().solid.body.bounds().unwrap();
         assert!(min.iter().all(|v| v.abs() < 1e-9));
-        assert!((max[0] - 10.0).abs() < 1e-9 && (max[1] - 20.0).abs() < 1e-9 && (max[2] - 10.0).abs() < 1e-9);
-        assert!(still.body(1).unwrap().faces.iter().flatten().all(|face| face.key.feature == 1));
+        assert!(
+            (max[0] - 10.0).abs() < 1e-9
+                && (max[1] - 20.0).abs() < 1e-9
+                && (max[2] - 10.0).abs() < 1e-9
+        );
+        assert!(
+            still
+                .body(1)
+                .unwrap()
+                .faces
+                .iter()
+                .flatten()
+                .all(|face| face.key.feature == 1)
+        );
 
         let copied = build(MoveObject::Bodies, turn, true).unwrap();
         assert_eq!(copied.bodies.len(), 2);
         let (min, _) = copied.body(1).unwrap().solid.body.bounds().unwrap();
         assert!(min[0].abs() < 1e-9, "the original stays");
         let copy = copied.body(2).unwrap();
-        assert!(copy.faces.iter().flatten().all(|face| face.key.feature == 2));
+        assert!(
+            copy.faces
+                .iter()
+                .flatten()
+                .all(|face| face.key.feature == 2)
+        );
         let (min, _) = copy.solid.body.bounds().unwrap();
         assert!((min[0] - 80.0).abs() < 1e-6);
 
@@ -11988,10 +12328,22 @@ mod tests {
             profile: Some(Region2 {
                 outer: Loop2 {
                     segs: vec![
-                        Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
-                        Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) },
-                        Seg2::Line { a: Vec2::new(10.0, 10.0), b: Vec2::new(0.0, 10.0) },
-                        Seg2::Line { a: Vec2::new(0.0, 10.0), b: Vec2::new(0.0, 0.0) },
+                        Seg2::Line {
+                            a: Vec2::new(0.0, 0.0),
+                            b: Vec2::new(10.0, 0.0),
+                        },
+                        Seg2::Line {
+                            a: Vec2::new(10.0, 0.0),
+                            b: Vec2::new(10.0, 10.0),
+                        },
+                        Seg2::Line {
+                            a: Vec2::new(10.0, 10.0),
+                            b: Vec2::new(0.0, 10.0),
+                        },
+                        Seg2::Line {
+                            a: Vec2::new(0.0, 10.0),
+                            b: Vec2::new(0.0, 0.0),
+                        },
                     ],
                 },
                 holes: vec![],
@@ -12027,10 +12379,22 @@ mod tests {
                 profile: Some(Region2 {
                     outer: Loop2 {
                         segs: vec![
-                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 10.0), b: Vec2::new(0.0, 10.0) },
-                            Seg2::Line { a: Vec2::new(0.0, 10.0), b: Vec2::new(0.0, 0.0) },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 0.0),
+                                b: Vec2::new(10.0, 0.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 0.0),
+                                b: Vec2::new(10.0, 10.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 10.0),
+                                b: Vec2::new(0.0, 10.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 10.0),
+                                b: Vec2::new(0.0, 0.0),
+                            },
                         ],
                     },
                     holes: vec![],
@@ -12087,10 +12451,26 @@ mod tests {
                 b: Vec3::new(p3.x, p3.y, 0.0),
             };
             step.profile_sides = vec![vec![
-                Side { id: "1:Line-1".into(), a: p1, b: p2 },
-                Side { id: "1:Line-2".into(), a: p2, b: p3 },
-                Side { id: "1:Line-3".into(), a: p3, b: p4 },
-                Side { id: "1:Line-4".into(), a: p4, b: p1 },
+                Side {
+                    id: "1:Line-1".into(),
+                    a: p1,
+                    b: p2,
+                },
+                Side {
+                    id: "1:Line-2".into(),
+                    a: p2,
+                    b: p3,
+                },
+                Side {
+                    id: "1:Line-3".into(),
+                    a: p3,
+                    b: p4,
+                },
+                Side {
+                    id: "1:Line-4".into(),
+                    a: p4,
+                    b: p1,
+                },
             ]];
             Step::Revolution(step)
         };
@@ -12152,8 +12532,9 @@ mod tests {
             }
             // Verify joining the 1mm inward offset rim succeeds after resizing.
             let mut rim = rectangle(0.0, -w, 2.0 * r, w);
-            rim.holes
-                .push(reverse_loop(rectangle(1.0, -w + 1.0, 2.0 * r - 2.0, w - 2.0).outer));
+            rim.holes.push(reverse_loop(
+                rectangle(1.0, -w + 1.0, 2.0 * r - 2.0, w - 2.0).outer,
+            ));
             let joined = Part::build(vec![
                 build_revolve(r, w, dx1, dx2, dx3, dx4),
                 Step::Extrusion(ExtrusionStep {
@@ -12498,7 +12879,10 @@ mod tests {
         assert_eq!(part.bodies.len(), 2);
         let plate_body = part.body(1).unwrap();
         let (_, max) = plate_body.solid.body.bounds().unwrap();
-        assert!((max[2] - 20.0).abs() < 1e-4, "plate should now include mirrored lug: max={max:?}");
+        assert!(
+            (max[2] - 20.0).abs() < 1e-4,
+            "plate should now include mirrored lug: max={max:?}"
+        );
     }
 
     #[test]
@@ -12524,7 +12908,10 @@ mod tests {
         let part = Part::build(vec![base, mirror_new]).unwrap();
         let copy = part.body(2).unwrap();
         assert!(copy.solid.mesh().is_ok());
-        assert!((part.body(1).unwrap().solid.volume().unwrap() - copy.solid.volume().unwrap()).abs() < 1e-2);
+        assert!(
+            (part.body(1).unwrap().solid.volume().unwrap() - copy.solid.volume().unwrap()).abs()
+                < 1e-2
+        );
 
         // Overlapping join: box x in [-5, 15], mirrored across YZ (x = 0) -> x in [-15, 15].
         let overlapping = new_solid(1, rectangle(-5.0, 0.0, 20.0, 10.0), 10.0);
@@ -12644,7 +13031,10 @@ mod tests {
         ])
         .err()
         .expect("touching-only cut should error");
-        assert!(err.contains("does not intersect"), "unexpected error: {err}");
+        assert!(
+            err.contains("does not intersect"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -12676,7 +13066,13 @@ mod tests {
         // Original + 2 copies = 3 bodies total.
         assert_eq!(part.bodies.len(), 3);
         let c1 = part.body(2).unwrap().solid.body.bounds().unwrap();
-        let c2 = part.body(split_body_id(2, 2, 1)).unwrap().solid.body.bounds().unwrap();
+        let c2 = part
+            .body(split_body_id(2, 2, 1))
+            .unwrap()
+            .solid
+            .body
+            .bounds()
+            .unwrap();
         assert!((c1.0[0] - 20.0).abs() < 1e-4);
         assert!((c2.0[0] - 40.0).abs() < 1e-4);
 
@@ -13060,24 +13456,32 @@ mod tests {
         let base = Part::build(vec![
             new_solid(1, rectangle(2.0, 0.0, 3.0, 4.0), 5.0),
             new_solid(2, rectangle(8.0, 0.0, 3.0, 4.0), 5.0),
-        ]).unwrap();
-        let mirror = |features| base.mirror(&MirrorStep {
-            id: 3,
-            object: PatternObject::Features,
-            features,
-            bodies: vec![],
-            faces: vec![],
-            plane: MirrorPlane::Datum { axis: DatumAxis::Yz },
-            operation: Operation::New,
-            target: None,
-        });
+        ])
+        .unwrap();
+        let mirror = |features| {
+            base.mirror(&MirrorStep {
+                id: 3,
+                object: PatternObject::Features,
+                features,
+                bodies: vec![],
+                faces: vec![],
+                plane: MirrorPlane::Datum {
+                    axis: DatumAxis::Yz,
+                },
+                operation: Operation::New,
+                target: None,
+            })
+        };
         let result = mirror(vec![1, 2]).unwrap();
         assert!(result.updated.is_empty());
         assert_eq!(result.created.len(), 2);
         assert_eq!(result.created[0].id, 3);
         assert_eq!(result.created[1].id, split_body_id(3, 3, 1));
         assert!((result.created[0].solid.body.bounds().unwrap().0[0] + 5.0).abs() < 1e-6);
-        assert_eq!(mirror(vec![1, 42]).err().unwrap(), MISSING_PATTERN_REFERENCE);
+        assert_eq!(
+            mirror(vec![1, 42]).err().unwrap(),
+            MISSING_PATTERN_REFERENCE
+        );
         assert!(mirror(vec![1, 1]).is_err());
     }
 
@@ -13146,28 +13550,46 @@ mod tests {
             let volume = part.body(1).unwrap().solid.volume().unwrap();
             assert!((volume - (vol_one_hole - hole_vol)).abs() < 2.0);
         };
-        let hole_face = base_part.body(1).unwrap().face_keys().into_iter()
-            .flatten().find(|key| key.feature == 2).unwrap();
+        let hole_face = base_part
+            .body(1)
+            .unwrap()
+            .face_keys()
+            .into_iter()
+            .flatten()
+            .find(|key| key.feature == 2)
+            .unwrap();
         for object in [PatternObject::Features, PatternObject::Faces] {
             verify_two_holes(Step::Mirror(MirrorStep {
                 id: 3,
                 object,
                 bodies: vec![],
                 faces: if object == PatternObject::Faces {
-                    vec![FacePick { body: 1, face: hole_face.clone() }]
+                    vec![FacePick {
+                        body: 1,
+                        face: hole_face.clone(),
+                    }]
                 } else {
                     vec![]
                 },
-                features: if object == PatternObject::Features { vec![2] } else { vec![] },
-                plane: MirrorPlane::Datum { axis: DatumAxis::Yz },
+                features: if object == PatternObject::Features {
+                    vec![2]
+                } else {
+                    vec![]
+                },
+                plane: MirrorPlane::Datum {
+                    axis: DatumAxis::Yz,
+                },
                 operation: Operation::New,
                 target: None,
             }));
         }
-        verify_two_holes(Step::RectangularPattern(serde_json::from_value(serde_json::json!({
-            "id": 3, "object": "features", "features": [2], "quantity1": 3, "spacing1": -18,
-            "suppression": true, "suppressedIndices": [1000]
-        })).unwrap()));
+        verify_two_holes(Step::RectangularPattern(
+            serde_json::from_value(serde_json::json!({
+                "id": 3, "object": "features", "features": [2], "quantity1": 3, "spacing1": -18,
+                "suppression": true, "suppressedIndices": [1000]
+            }))
+            .unwrap(),
+        ));
         verify_two_holes(Step::PathPattern(PathPatternStep {
             id: 3,
             object: PatternObject::Features,
@@ -13302,7 +13724,12 @@ mod tests {
             .unwrap()
         };
 
-        let full_cut = run(pattern_tool::CircularDistribution::Full, 180.0, 4, Operation::Cut);
+        let full_cut = run(
+            pattern_tool::CircularDistribution::Full,
+            180.0,
+            4,
+            Operation::Cut,
+        );
         let full_cut_vol = full_cut.body(1).unwrap().solid.volume().unwrap();
         assert!(
             (full_cut_vol - (disk_vol - 4.0 * pin_half_vol)).abs() < 2.0,
@@ -13310,7 +13737,12 @@ mod tests {
             disk_vol - 4.0 * pin_half_vol
         );
 
-        let full_join = run(pattern_tool::CircularDistribution::Full, 180.0, 4, Operation::Join);
+        let full_join = run(
+            pattern_tool::CircularDistribution::Full,
+            180.0,
+            4,
+            Operation::Join,
+        );
         let full_join_vol = full_join.body(1).unwrap().solid.volume().unwrap();
         assert!(
             (full_join_vol - (disk_vol + 4.0 * pin_half_vol)).abs() < 2.0,
@@ -13662,7 +14094,10 @@ mod tests {
             .collect();
         flipped_xs.sort_by(f64::total_cmp);
         for (got, exp) in flipped_xs.iter().zip([-30.0, -20.0, -10.0, 0.0]) {
-            assert!((got - exp).abs() < 1e-2, "flipped expected {exp}, got {got}");
+            assert!(
+                (got - exp).abs() < 1e-2,
+                "flipped expected {exp}, got {got}"
+            );
         }
     }
 
@@ -13927,7 +14362,14 @@ mod tests {
         assert!((min2[2] - 0.0).abs() < 1e-6 && (max2[2] - 20.0).abs() < 1e-6);
 
         // 7. Circular/elliptical edges report exact arc centers for point picking
-        let cyl_rec = cyl_scaled.body(1).unwrap().solid.body.to_record().unwrap().0;
+        let cyl_rec = cyl_scaled
+            .body(1)
+            .unwrap()
+            .solid
+            .body
+            .to_record()
+            .unwrap()
+            .0;
         let centers: Vec<Vec3> = cyl_rec.edges.iter().filter_map(edge_arc_center).collect();
         // Also check an unscaled analytic cylinder
         let analytic_cyl = Part::build(vec![Step::Primitive(PrimitiveStep {
@@ -13949,11 +14391,31 @@ mod tests {
             },
         })])
         .unwrap();
-        let analytic_rec = analytic_cyl.body(1).unwrap().solid.body.to_record().unwrap().0;
-        let analytic_centers: Vec<Vec3> = analytic_rec.edges.iter().filter_map(edge_arc_center).collect();
-        assert!(analytic_centers.len() >= 2, "expected top and bottom circle centers");
-        assert!(analytic_centers.iter().any(|c| (c.x - 3.0).abs() < 1e-6 && (c.y - 4.0).abs() < 1e-6 && c.z.abs() < 1e-6));
-        assert!(analytic_centers.iter().any(|c| (c.x - 3.0).abs() < 1e-6 && (c.y - 4.0).abs() < 1e-6 && (c.z - 12.0).abs() < 1e-6));
+        let analytic_rec = analytic_cyl
+            .body(1)
+            .unwrap()
+            .solid
+            .body
+            .to_record()
+            .unwrap()
+            .0;
+        let analytic_centers: Vec<Vec3> = analytic_rec
+            .edges
+            .iter()
+            .filter_map(edge_arc_center)
+            .collect();
+        assert!(
+            analytic_centers.len() >= 2,
+            "expected top and bottom circle centers"
+        );
+        assert!(
+            analytic_centers
+                .iter()
+                .any(|c| (c.x - 3.0).abs() < 1e-6 && (c.y - 4.0).abs() < 1e-6 && c.z.abs() < 1e-6)
+        );
+        assert!(analytic_centers.iter().any(|c| (c.x - 3.0).abs() < 1e-6
+            && (c.y - 4.0).abs() < 1e-6
+            && (c.z - 12.0).abs() < 1e-6));
         let _ = centers;
     }
 
@@ -13971,10 +14433,22 @@ mod tests {
                 profile: Some(Region2 {
                     outer: Loop2 {
                         segs: vec![
-                            Seg2::Line { a: Vec2::new(x, y), b: Vec2::new(x + w, y) },
-                            Seg2::Line { a: Vec2::new(x + w, y), b: Vec2::new(x + w, y + h) },
-                            Seg2::Line { a: Vec2::new(x + w, y + h), b: Vec2::new(x, y + h) },
-                            Seg2::Line { a: Vec2::new(x, y + h), b: Vec2::new(x, y) },
+                            Seg2::Line {
+                                a: Vec2::new(x, y),
+                                b: Vec2::new(x + w, y),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x + w, y),
+                                b: Vec2::new(x + w, y + h),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x + w, y + h),
+                                b: Vec2::new(x, y + h),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(x, y + h),
+                                b: Vec2::new(x, y),
+                            },
                         ],
                     },
                     holes: vec![],
@@ -13998,7 +14472,9 @@ mod tests {
             Step::SplitBody(SplitBodyStep {
                 id: 2,
                 bodies: vec![1],
-                tool: SplitTool::Datum { axis: DatumAxis::Yz },
+                tool: SplitTool::Datum {
+                    axis: DatumAxis::Yz,
+                },
                 extend_tool: true,
             }),
         ])
@@ -14007,21 +14483,52 @@ mod tests {
         let created_id = split_body_id(1, 2, 1);
         assert_eq!(datum_split.split_sources.get(&created_id), Some(&1));
         let v1 = datum_split.body(1).unwrap().solid.volume().unwrap();
-        let v2 = datum_split.body(created_id).unwrap().solid.volume().unwrap();
-        assert!((v1 - 500.0).abs() < 1e-3 && (v2 - 500.0).abs() < 1e-3, "{v1} + {v2}");
-        assert!(!datum_split.body(1).unwrap().solid.mesh().unwrap().triangles.is_empty());
-        assert!(!datum_split.body(created_id).unwrap().solid.mesh().unwrap().triangles.is_empty());
+        let v2 = datum_split
+            .body(created_id)
+            .unwrap()
+            .solid
+            .volume()
+            .unwrap();
+        assert!(
+            (v1 - 500.0).abs() < 1e-3 && (v2 - 500.0).abs() < 1e-3,
+            "{v1} + {v2}"
+        );
+        assert!(
+            !datum_split
+                .body(1)
+                .unwrap()
+                .solid
+                .mesh()
+                .unwrap()
+                .triangles
+                .is_empty()
+        );
+        assert!(
+            !datum_split
+                .body(created_id)
+                .unwrap()
+                .solid
+                .mesh()
+                .unwrap()
+                .triangles
+                .is_empty()
+        );
         let preview_check = Part::build(vec![box_step(1, -5.0, 0.0, 10.0, 10.0, 10.0)])
             .unwrap()
             .split_body(&SplitBodyStep {
                 id: 2,
                 bodies: vec![1],
-                tool: SplitTool::Datum { axis: DatumAxis::Yz },
+                tool: SplitTool::Datum {
+                    axis: DatumAxis::Yz,
+                },
                 extend_tool: true,
             })
             .unwrap();
         assert_eq!(preview_check.seam_edges.get(&1).map(Vec::len), Some(4));
-        assert_eq!(preview_check.seam_edges.get(&created_id).map(Vec::len), Some(4));
+        assert_eq!(
+            preview_check.seam_edges.get(&created_id).map(Vec::len),
+            Some(4)
+        );
 
         // 2. Frame plane at x = 3 splits [0..10]^3 into 300 + 700
         let frame_split = Part::build(vec![
@@ -14047,7 +14554,10 @@ mod tests {
             .map(|b| b.solid.volume().unwrap())
             .collect();
         vols.sort_by(f64::total_cmp);
-        assert!((vols[0] - 300.0).abs() < 1e-3 && (vols[1] - 700.0).abs() < 1e-3, "{vols:?}");
+        assert!(
+            (vols[0] - 300.0).abs() < 1e-3 && (vols[1] - 700.0).abs() < 1e-3,
+            "{vols:?}"
+        );
 
         // 3. Missed plane must fail instead of duplicating the body
         let missed = Part::build(vec![
@@ -14074,14 +14584,38 @@ mod tests {
         let u_profile = Region2 {
             outer: Loop2 {
                 segs: vec![
-                    Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) },
-                    Seg2::Line { a: Vec2::new(30.0, 0.0), b: Vec2::new(30.0, 20.0) },
-                    Seg2::Line { a: Vec2::new(30.0, 20.0), b: Vec2::new(20.0, 20.0) },
-                    Seg2::Line { a: Vec2::new(20.0, 20.0), b: Vec2::new(20.0, 5.0) },
-                    Seg2::Line { a: Vec2::new(20.0, 5.0), b: Vec2::new(10.0, 5.0) },
-                    Seg2::Line { a: Vec2::new(10.0, 5.0), b: Vec2::new(10.0, 20.0) },
-                    Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
-                    Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 0.0),
+                        b: Vec2::new(30.0, 0.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(30.0, 0.0),
+                        b: Vec2::new(30.0, 20.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(30.0, 20.0),
+                        b: Vec2::new(20.0, 20.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(20.0, 20.0),
+                        b: Vec2::new(20.0, 5.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(20.0, 5.0),
+                        b: Vec2::new(10.0, 5.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(10.0, 5.0),
+                        b: Vec2::new(10.0, 20.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(10.0, 20.0),
+                        b: Vec2::new(0.0, 20.0),
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(0.0, 20.0),
+                        b: Vec2::new(0.0, 0.0),
+                    },
                 ],
             },
             holes: vec![],
@@ -14125,7 +14659,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(u_split.bodies.len(), 3);
-        let mut vols: Vec<f64> = u_split.bodies.iter().map(|b| b.solid.volume().unwrap()).collect();
+        let mut vols: Vec<f64> = u_split
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .collect();
         vols.sort_by(f64::total_cmp);
         assert!(
             (vols[0] - 1000.0).abs() < 1e-2
@@ -14148,12 +14686,30 @@ mod tests {
                 profile: Some(Region2 {
                     outer: Loop2 {
                         segs: vec![
-                            Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(20.0, 0.0) },
-                            Seg2::Line { a: Vec2::new(20.0, 0.0), b: Vec2::new(20.0, 10.0) },
-                            Seg2::Line { a: Vec2::new(20.0, 10.0), b: Vec2::new(10.0, 10.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 10.0), b: Vec2::new(10.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(10.0, 20.0), b: Vec2::new(0.0, 20.0) },
-                            Seg2::Line { a: Vec2::new(0.0, 20.0), b: Vec2::new(0.0, 0.0) },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 0.0),
+                                b: Vec2::new(20.0, 0.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(20.0, 0.0),
+                                b: Vec2::new(20.0, 10.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(20.0, 10.0),
+                                b: Vec2::new(10.0, 10.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 10.0),
+                                b: Vec2::new(10.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(10.0, 20.0),
+                                b: Vec2::new(0.0, 20.0),
+                            },
+                            Seg2::Line {
+                                a: Vec2::new(0.0, 20.0),
+                                b: Vec2::new(0.0, 0.0),
+                            },
                         ],
                     },
                     holes: vec![],
@@ -14202,9 +14758,16 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(l_extended.bodies.len(), 2);
-        let mut l_vols: Vec<f64> = l_extended.bodies.iter().map(|b| b.solid.volume().unwrap()).collect();
+        let mut l_vols: Vec<f64> = l_extended
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .collect();
         l_vols.sort_by(f64::total_cmp);
-        assert!((l_vols[0] - 1000.0).abs() < 1e-2 && (l_vols[1] - 2000.0).abs() < 1e-2, "{l_vols:?}");
+        assert!(
+            (l_vols[0] - 1000.0).abs() < 1e-2 && (l_vols[1] - 2000.0).abs() < 1e-2,
+            "{l_vols:?}"
+        );
 
         // With extend_tool = false -> inner face doesn't cut through base, must fail
         let l_bounded = Part::build(vec![
@@ -14219,7 +14782,10 @@ mod tests {
                 extend_tool: false,
             }),
         ]);
-        assert!(l_bounded.is_err(), "unextended own face should not split L-body");
+        assert!(
+            l_bounded.is_err(),
+            "unextended own face should not split L-body"
+        );
     }
 
     #[test]
@@ -14292,7 +14858,12 @@ mod tests {
         let created_id = split_body_id(1, 3, 1);
         let mut pair = [
             sphere_split.body(1).unwrap().solid.volume().unwrap(),
-            sphere_split.body(created_id).unwrap().solid.volume().unwrap(),
+            sphere_split
+                .body(created_id)
+                .unwrap()
+                .solid
+                .volume()
+                .unwrap(),
         ];
         pair.sort_by(f64::total_cmp);
         assert!((pair[0] - expected_sphere_v).abs() < 0.2, "{pair:?}");
@@ -14322,9 +14893,16 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(line_ext.bodies.len(), 2);
-        let mut lv: Vec<f64> = line_ext.bodies.iter().map(|b| b.solid.volume().unwrap()).collect();
+        let mut lv: Vec<f64> = line_ext
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .collect();
         lv.sort_by(f64::total_cmp);
-        assert!((lv[0] - 400.0).abs() < 1e-2 && (lv[1] - 600.0).abs() < 1e-2, "{lv:?}");
+        assert!(
+            (lv[0] - 400.0).abs() < 1e-2 && (lv[1] - 600.0).abs() < 1e-2,
+            "{lv:?}"
+        );
 
         assert!(
             Part::build(vec![
@@ -14366,9 +14944,16 @@ mod tests {
         .unwrap();
         assert_eq!(circle_split.bodies.len(), 2);
         let cyl_v = std::f64::consts::PI * 9.0 * 10.0;
-        let mut cv: Vec<f64> = circle_split.bodies.iter().map(|b| b.solid.volume().unwrap()).collect();
+        let mut cv: Vec<f64> = circle_split
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .collect();
         cv.sort_by(f64::total_cmp);
-        assert!((cv[0] - cyl_v).abs() < 1e-2 && (cv[0] + cv[1] - 1000.0).abs() < 1e-2, "{cv:?}");
+        assert!(
+            (cv[0] - cyl_v).abs() < 1e-2 && (cv[0] + cv[1] - 1000.0).abs() < 1e-2,
+            "{cv:?}"
+        );
 
         // 4. Open sketch arc with extend=true (tangent wings)
         let arc_split = Part::build(vec![
@@ -14395,7 +14980,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(arc_split.bodies.len(), 2);
-        let av: f64 = arc_split.bodies.iter().map(|b| b.solid.volume().unwrap()).sum();
+        let av: f64 = arc_split
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .sum();
         assert!((av - 1000.0).abs() < 1e-2, "{av}");
 
         // 5. Sketch cubic spline with extend=true
@@ -14423,7 +15012,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(spline_split.bodies.len(), 2);
-        let sv: f64 = spline_split.bodies.iter().map(|b| b.solid.volume().unwrap()).sum();
+        let sv: f64 = spline_split
+            .bodies
+            .iter()
+            .map(|b| b.solid.volume().unwrap())
+            .sum();
         assert!((sv - 1000.0).abs() < 1e-2, "{sv}");
 
         // 6. Multiple bodies split in one step + accurate split_sources mapping
@@ -14718,7 +15311,10 @@ mod tests {
             assert_eq!(body.id, 2);
             assert!(body.solid.body.is_manifold_solid().unwrap());
             let volume = body.solid.volume().unwrap();
-            assert!((volume - expected_volume).abs() < 0.01, "depth={depth}, volume={volume}");
+            assert!(
+                (volume - expected_volume).abs() < 0.01,
+                "depth={depth}, volume={volume}"
+            );
         }
     }
     /// A grid on the 100 × 60 mm plate: cells of 12 mm, about forty, keep the kernel's
@@ -14745,22 +15341,39 @@ mod tests {
     }
 
     fn plate_with(grid: Step) -> Result<Part, String> {
-        Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), grid])
+        Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0),
+            grid,
+        ])
     }
 
     #[test]
     fn cell_grid_cuts_each_shape_through_a_plate() {
-        for (shape, angle) in [("hexagon", 0.0), ("square", 0.0), ("circle", 0.0), ("hexagon", 30.0), ("square", 20.0)] {
+        for (shape, angle) in [
+            ("hexagon", 0.0),
+            ("square", 0.0),
+            ("circle", 0.0),
+            ("hexagon", 30.0),
+            ("square", 20.0),
+        ] {
             let grid = cell_grid(serde_json::json!({ "shape": shape, "angle": angle }));
             let open = cell_plan(&grid).open_area;
             let part = plate_with(grid).unwrap_or_else(|err| panic!("{shape} {angle}: {err}"));
             assert_eq!(part.bodies.len(), 1);
             let volume = part.bodies[0].solid.volume().unwrap();
             let expected = 18000.0 - 3.0 * open;
-            assert!((volume - expected).abs() < 1e-3 * expected, "{shape} {angle}: {volume} vs {expected}");
+            assert!(
+                (volume - expected).abs() < 1e-3 * expected,
+                "{shape} {angle}: {volume} vs {expected}"
+            );
             // The plate keeps its own face names through the cut.
             let keys = part.bodies[0].face_keys();
-            assert!(keys.iter().flatten().any(|key| key.feature == 1 && key.role == "end"), "{shape}: {keys:?}");
+            assert!(
+                keys.iter()
+                    .flatten()
+                    .any(|key| key.feature == 1 && key.role == "end"),
+                "{shape}: {keys:?}"
+            );
         }
     }
 
@@ -14775,25 +15388,43 @@ mod tests {
         let part = plate_with(grid).unwrap();
         let volume = part.bodies[0].solid.volume().unwrap();
         let expected = 18000.0 - 3.0 * plan.open_area;
-        assert!((volume - expected).abs() < 1e-3 * expected, "{volume} vs {expected}");
+        assert!(
+            (volume - expected).abs() < 1e-3 * expected,
+            "{volume} vs {expected}"
+        );
     }
 
     #[test]
     fn cell_grid_depth_and_direction() {
         let open = cell_plan(&cell_grid(serde_json::json!({}))).open_area;
-        for (direction, depth, cut) in [("along", 1.0, 1.0), ("symmetric", 1.0, 1.0), ("along", 5.0, 3.0)] {
-            let grid = cell_grid(serde_json::json!({ "throughAll": false, "direction": direction, "depth": depth }));
+        for (direction, depth, cut) in [
+            ("along", 1.0, 1.0),
+            ("symmetric", 1.0, 1.0),
+            ("along", 5.0, 3.0),
+        ] {
+            let grid = cell_grid(
+                serde_json::json!({ "throughAll": false, "direction": direction, "depth": depth }),
+            );
             let part = plate_with(grid).unwrap_or_else(|err| panic!("{direction}: {err}"));
             let volume = part.bodies[0].solid.volume().unwrap();
             let expected = 18000.0 - cut * open;
-            assert!((volume - expected).abs() < 1e-3 * expected, "{direction} {depth}: {volume} vs {expected}");
+            assert!(
+                (volume - expected).abs() < 1e-3 * expected,
+                "{direction} {depth}: {volume} vs {expected}"
+            );
         }
         // Against the normal, the cells start at the plate's bottom and miss it.
-        let grid = cell_grid(serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 }));
+        let grid = cell_grid(
+            serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 }),
+        );
         let error = plate_with(grid).err().unwrap();
         assert!(error.contains("No body"), "{error}");
         // Through all reaches the plate from a sketch plane above it.
-        let above = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 10.0), ..Plane::XY }).unwrap();
+        let above = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 10.0),
+            ..Plane::XY
+        })
+        .unwrap();
         let part = plate_with(cell_grid(serde_json::json!({ "plane": above }))).unwrap();
         let volume = part.bodies[0].solid.volume().unwrap();
         assert!((volume - (18000.0 - 3.0 * open)).abs() < 1.0, "{volume}");
@@ -14805,29 +15436,54 @@ mod tests {
             vec![
                 new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 3.0),
                 new_solid(3, rectangle(60.0, 0.0, 40.0, 30.0), 3.0),
-                cell_grid(serde_json::json!({ "id": 4, "profiles": [rectangle(0.0, 0.0, 100.0, 30.0)], "targets": targets })),
+                cell_grid(
+                    serde_json::json!({ "id": 4, "profiles": [rectangle(0.0, 0.0, 100.0, 30.0)], "targets": targets }),
+                ),
             ]
         };
-        let volumes = |part: &Part| part.bodies.iter().map(|body| body.solid.volume().unwrap()).collect::<Vec<_>>();
+        let volumes = |part: &Part| {
+            part.bodies
+                .iter()
+                .map(|body| body.solid.volume().unwrap())
+                .collect::<Vec<_>>()
+        };
         let all = volumes(&Part::build(steps(serde_json::json!([]))).unwrap());
         assert!(all.iter().all(|v| *v < 3600.0 - 1.0), "{all:?}");
         let one = volumes(&Part::build(steps(serde_json::json!([3]))).unwrap());
-        assert!((one[0] - 3600.0).abs() < 1e-6 && one[1] < 3600.0 - 1.0, "{one:?}");
+        assert!(
+            (one[0] - 3600.0).abs() < 1e-6 && one[1] < 3600.0 - 1.0,
+            "{one:?}"
+        );
     }
 
     #[test]
     fn cell_grid_reports_bad_input() {
         let cases = [
             (serde_json::json!({ "cellSize": 200.0 }), "No cells fit"),
-            (serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }), "2000"),
-            (serde_json::json!({ "clip": "snap", "shape": "voronoi" }), "Snap"),
-            (serde_json::json!({ "suppressedCells": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, -1, 0]], "cellSize": 30.0, "margin": 2.0 }), "suppressed"),
+            (
+                serde_json::json!({ "cellSize": 0.4, "web": 0.2, "margin": 0.0 }),
+                "2000",
+            ),
+            (
+                serde_json::json!({ "clip": "snap", "shape": "voronoi" }),
+                "Snap",
+            ),
+            (
+                serde_json::json!({ "suppressedCells": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, -1, 0]], "cellSize": 30.0, "margin": 2.0 }),
+                "suppressed",
+            ),
             (serde_json::json!({ "mode": "raised" }), "Through all"),
-            (serde_json::json!({ "shape": "polygon", "sides": 2 }), "sides"),
+            (
+                serde_json::json!({ "shape": "polygon", "sides": 2 }),
+                "sides",
+            ),
             (serde_json::json!({ "cornerRadius": 7.0 }), "Corner radius"),
             (serde_json::json!({ "web": 0.0 }), "Web"),
             (serde_json::json!({ "profiles": [] }), "profile"),
-            (serde_json::json!({ "throughAll": false, "depth": 0.0 }), "depth"),
+            (
+                serde_json::json!({ "throughAll": false, "depth": 0.0 }),
+                "depth",
+            ),
         ];
         for (extra, expected) in cases {
             let error = plate_with(cell_grid(extra.clone())).err().unwrap();
@@ -14841,33 +15497,55 @@ mod tests {
         // grid; fewer, whole cells along them.
         let free = cell_plan(&cell_grid(serde_json::json!({ "clip": "free" })));
         let snap = cell_plan(&cell_grid(serde_json::json!({ "clip": "snap" })));
-        let inset = cell_plan(&cell_grid(serde_json::json!({ "clip": "snap", "snapInset": 1 })));
+        let inset = cell_plan(&cell_grid(
+            serde_json::json!({ "clip": "snap", "snapInset": 1 }),
+        ));
         assert!(snap.cells.len() < free.cells.len() && inset.cells.len() < snap.cells.len());
         assert!(inset.open_area < snap.open_area);
         // Suppressed cells leave the grid, and the preview shows them apart.
         let all = cell_plan(&cell_grid(serde_json::json!({})));
         let (first, second) = (all.keys[0], all.keys[7]);
-        let grid = cell_grid(serde_json::json!({ "suppressedCells": [first, second, [999, 999, 0]] }));
+        let grid =
+            cell_grid(serde_json::json!({ "suppressedCells": [first, second, [999, 999, 0]] }));
         let fewer = cell_plan(&grid);
         assert_eq!(fewer.cells.len(), all.cells.len() - 2);
         assert!(!fewer.keys.contains(&first) && !fewer.keys.contains(&second));
-        assert!((all.open_area - fewer.open_area - 2.0 * all.open_area / all.cells.len() as f64).abs() < 1e-6);
+        assert!(
+            (all.open_area - fewer.open_area - 2.0 * all.open_area / all.cells.len() as f64).abs()
+                < 1e-6
+        );
         let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
         let Step::CellGrid(step) = grid else { panic!() };
         let preview = part.cell_grid_preview(&step).unwrap();
         assert_eq!(preview.count, all.cells.len() - 2);
         assert_eq!(preview.outlines.len(), all.cells.len());
         assert_eq!(preview.outline_suppressed.iter().filter(|s| **s).count(), 2);
-        let dimmed: Vec<_> = preview.outline_cells.iter().zip(&preview.outline_suppressed).filter(|(_, s)| **s).map(|(k, _)| *k).collect();
+        let dimmed: Vec<_> = preview
+            .outline_cells
+            .iter()
+            .zip(&preview.outline_suppressed)
+            .filter(|(_, s)| **s)
+            .map(|(k, _)| *k)
+            .collect();
         assert_eq!(dimmed, vec![first, second]);
         // The anchor: the plate's centre unless given.
         assert_eq!(preview.anchor, [50.0, 30.0, 0.0]);
-        let Step::CellGrid(moved) = cell_grid(serde_json::json!({ "anchor": [10.0, 5.0] })) else { panic!() };
-        assert_eq!(part.cell_grid_preview(&moved).unwrap().anchor, [10.0, 5.0, 0.0]);
+        let Step::CellGrid(moved) = cell_grid(serde_json::json!({ "anchor": [10.0, 5.0] })) else {
+            panic!()
+        };
+        assert_eq!(
+            part.cell_grid_preview(&moved).unwrap().anchor,
+            [10.0, 5.0, 0.0]
+        );
         let volume = |grid: Step| plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
         let whole = volume(cell_grid(serde_json::json!({})));
-        let less = volume(cell_grid(serde_json::json!({ "suppressedCells": [first, second] })));
-        assert!((less - whole - 2.0 * 3.0 * all.open_area / all.cells.len() as f64).abs() < 1e-3, "{whole} {less}");
+        let less = volume(cell_grid(
+            serde_json::json!({ "suppressedCells": [first, second] }),
+        ));
+        assert!(
+            (less - whole - 2.0 * 3.0 * all.open_area / all.cells.len() as f64).abs() < 1e-3,
+            "{whole} {less}"
+        );
     }
 
     #[test]
@@ -14886,13 +15564,20 @@ mod tests {
         let plan = cell_plan(&grid);
         assert!(plan.cells.len() > 25, "{}", plan.cells.len());
         let volume = plate_with(grid).unwrap().bodies[0].solid.volume().unwrap();
-        assert!((volume - (18000.0 - 3.0 * plan.open_area)).abs() < 1e-2, "{volume}");
+        assert!(
+            (volume - (18000.0 - 3.0 * plan.open_area)).abs() < 1e-2,
+            "{volume}"
+        );
         let mut raised = bricks.clone();
         raised["mode"] = serde_json::json!("raised");
         raised["throughAll"] = serde_json::json!(false);
         raised["depth"] = serde_json::json!(1.0);
         raised["targets"] = serde_json::json!([1]);
-        let plane = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        let plane = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 3.0),
+            ..Plane::XY
+        })
+        .unwrap();
         raised["plane"] = plane;
         let grid = cell_grid(raised);
         let open = cell_plan(&grid).open_area;
@@ -14902,10 +15587,22 @@ mod tests {
         let mut holed = brick.clone();
         holed.holes.push(Loop2::circle(Vec2::new(16.0, 6.0), 1.0));
         for (extra, expected) in [
-            (serde_json::json!({ "shape": "sketch", "cellProfile": holed, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0 }), "holes"),
-            (serde_json::json!({ "shape": "sketch", "pitchX": 14.0, "pitchY": 6.0 }), "sketch profile"),
-            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0, "clip": "snap" }), "Snap"),
-            (serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 0.0, "pitchY": 3.0 }), "Pitch X"),
+            (
+                serde_json::json!({ "shape": "sketch", "cellProfile": holed, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0 }),
+                "holes",
+            ),
+            (
+                serde_json::json!({ "shape": "sketch", "pitchX": 14.0, "pitchY": 6.0 }),
+                "sketch profile",
+            ),
+            (
+                serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 14.0, "pitchY": 6.0, "web": 1.0, "clip": "snap" }),
+                "Snap",
+            ),
+            (
+                serde_json::json!({ "shape": "sketch", "cellProfile": brick, "pitchX": 0.0, "pitchY": 3.0 }),
+                "Pitch X",
+            ),
         ] {
             let error = plate_with(cell_grid(extra.clone())).err().unwrap();
             assert!(error.contains(expected), "{extra}: {error}");
@@ -15019,14 +15716,31 @@ mod tests {
             cell_grid(step)
         };
         let plate = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
-        let Step::CellGrid(step) = on_face(serde_json::json!({})) else { panic!() };
+        let Step::CellGrid(step) = on_face(serde_json::json!({})) else {
+            panic!()
+        };
         let preview = plate.cell_grid_preview(&step).unwrap();
         // The top face is the field, the plate the body cut, and the grid on the face's plane.
-        assert!((preview.field_area - 6000.0).abs() < 1e-6, "{}", preview.field_area);
+        assert!(
+            (preview.field_area - 6000.0).abs() < 1e-6,
+            "{}",
+            preview.field_area
+        );
         assert_eq!(preview.targets, vec![1]);
-        assert!(preview.outlines.iter().flatten().all(|p| (p[2] - 3.0).abs() < 1e-9));
+        assert!(
+            preview
+                .outlines
+                .iter()
+                .flatten()
+                .all(|p| (p[2] - 3.0).abs() < 1e-9)
+        );
         let anchor = preview.anchor;
-        assert!((anchor[0] - 50.0).abs() < 1e-9 && (anchor[1] - 30.0).abs() < 1e-9 && (anchor[2] - 3.0).abs() < 1e-9, "{anchor:?}");
+        assert!(
+            (anchor[0] - 50.0).abs() < 1e-9
+                && (anchor[1] - 30.0).abs() < 1e-9
+                && (anchor[2] - 3.0).abs() < 1e-9,
+            "{anchor:?}"
+        );
         let volume = |grid: Step, steps: Vec<Step>| {
             let mut steps = steps;
             steps.push(grid);
@@ -15036,12 +15750,26 @@ mod tests {
         };
         let plate_steps = || vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)];
         let through = volume(on_face(serde_json::json!({})), plate_steps());
-        assert!((through - (18000.0 - 3.0 * preview.open_area)).abs() < 1e-2, "{through}");
+        assert!(
+            (through - (18000.0 - 3.0 * preview.open_area)).abs() < 1e-2,
+            "{through}"
+        );
         // Not through all: against the face's normal goes into the plate, along it stands out.
-        let into = volume(on_face(serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 })), plate_steps());
-        assert!((into - (18000.0 - preview.open_area)).abs() < 1e-2, "{into}");
-        let raised = on_face(serde_json::json!({ "mode": "raised", "throughAll": false, "depth": 2.0 }));
-        let Step::CellGrid(raised_step) = &raised else { panic!() };
+        let into = volume(
+            on_face(
+                serde_json::json!({ "throughAll": false, "direction": "reverse", "depth": 1.0 }),
+            ),
+            plate_steps(),
+        );
+        assert!(
+            (into - (18000.0 - preview.open_area)).abs() < 1e-2,
+            "{into}"
+        );
+        let raised =
+            on_face(serde_json::json!({ "mode": "raised", "throughAll": false, "depth": 2.0 }));
+        let Step::CellGrid(raised_step) = &raised else {
+            panic!()
+        };
         let raised_open = plate.cell_grid_preview(raised_step).unwrap().open_area;
         let up = volume(raised, plate_steps());
         assert!((up - (18000.0 + 2.0 * raised_open)).abs() < 1e-2, "{up}");
@@ -15053,7 +15781,10 @@ mod tests {
                 id: 3,
                 support: None,
                 plane: None,
-                profile: Some(Region2 { outer: Loop2::circle(Vec2::new(50.0, 30.0), 8.0), holes: vec![] }),
+                profile: Some(Region2 {
+                    outer: Loop2::circle(Vec2::new(50.0, 30.0), 8.0),
+                    holes: vec![],
+                }),
                 depth: 10.0,
                 profiles: vec![],
                 faces: vec![],
@@ -15066,21 +15797,59 @@ mod tests {
                 circular_sides: vec![],
             })
         };
-        let bored = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), bore()]).unwrap();
-        let Step::CellGrid(step) = on_face(serde_json::json!({ "id": 4, "clip": "free" })) else { panic!() };
+        let bored = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0),
+            bore(),
+        ])
+        .unwrap();
+        let Step::CellGrid(step) = on_face(serde_json::json!({ "id": 4, "clip": "free" })) else {
+            panic!()
+        };
         let preview = bored.cell_grid_preview(&step).unwrap();
         let hole = std::f64::consts::PI * 64.0;
-        assert!((preview.field_area - (6000.0 - hole)).abs() < 1e-3, "{}", preview.field_area);
-        let cut = volume(on_face(serde_json::json!({ "id": 4, "clip": "free" })), vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), bore()]);
-        assert!((cut - (18000.0 - 3.0 * hole - 3.0 * preview.open_area)).abs() < 1e-1, "{cut}");
+        assert!(
+            (preview.field_area - (6000.0 - hole)).abs() < 1e-3,
+            "{}",
+            preview.field_area
+        );
+        let cut = volume(
+            on_face(serde_json::json!({ "id": 4, "clip": "free" })),
+            vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), bore()],
+        );
+        assert!(
+            (cut - (18000.0 - 3.0 * hole - 3.0 * preview.open_area)).abs() < 1e-1,
+            "{cut}"
+        );
 
         // A missing face, and a curved one, are refused.
         let missing = on_face(serde_json::json!({ "faces": [{ "feature": 9, "role": "end" }] }));
-        let error = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0), missing]).err().unwrap();
+        let error = Part::build(vec![
+            new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0),
+            missing,
+        ])
+        .err()
+        .unwrap();
         assert!(error.contains("missing"), "{error}");
-        let disc = Part::build(vec![new_solid(1, Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 20.0), holes: vec![] }, 3.0)]).unwrap();
-        let side = disc.bodies[0].face_axes.iter().flatten().find(|axis| !axis.planar).unwrap().key.clone();
-        let Step::CellGrid(step) = on_face(serde_json::json!({ "faces": [side] })) else { panic!() };
+        let disc = Part::build(vec![new_solid(
+            1,
+            Region2 {
+                outer: Loop2::circle(Vec2::new(0.0, 0.0), 20.0),
+                holes: vec![],
+            },
+            3.0,
+        )])
+        .unwrap();
+        let side = disc.bodies[0]
+            .face_axes
+            .iter()
+            .flatten()
+            .find(|axis| !axis.planar)
+            .unwrap()
+            .key
+            .clone();
+        let Step::CellGrid(step) = on_face(serde_json::json!({ "faces": [side] })) else {
+            panic!()
+        };
         let error = disc.cell_grid_preview(&step).err().unwrap();
         assert!(error.contains("planar"), "{error}");
     }
@@ -15088,17 +15857,31 @@ mod tests {
     #[test]
     fn cell_grid_preview_has_outlines_on_the_plane() {
         let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
-        let Step::CellGrid(step) = cell_grid(serde_json::json!({ "shape": "circle", "cellSize": 6.0 })) else { panic!() };
+        let Step::CellGrid(step) =
+            cell_grid(serde_json::json!({ "shape": "circle", "cellSize": 6.0 }))
+        else {
+            panic!()
+        };
         let preview = part.cell_grid_preview(&step).unwrap();
         assert_eq!(preview.count, preview.outlines.len());
         assert!(preview.count > 50 && !preview.large);
         assert_eq!(preview.targets, vec![1]);
-        assert!(preview.outlines.iter().flatten().all(|p| p[2] == 0.0 && (0.0..=100.0).contains(&p[0])));
+        assert!(
+            preview
+                .outlines
+                .iter()
+                .flatten()
+                .all(|p| p[2] == 0.0 && (0.0..=100.0).contains(&p[0]))
+        );
         assert!(preview.open_area > 0.0 && preview.open_area < preview.field_area);
     }
     #[test]
     fn cell_grid_cuts_and_raises_voronoi_cells() {
-        let top = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        let top = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 3.0),
+            ..Plane::XY
+        })
+        .unwrap();
         // Cut plain by the raised and free cases; round corners are arcs, the slowest to cut,
         // so fewer, larger cells.
         for extra in [
@@ -15115,14 +15898,31 @@ mod tests {
             let part = plate_with(grid).unwrap_or_else(|err| panic!("{extra}: {err}"));
             assert_eq!(part.bodies.len(), 1);
             let volume = part.bodies[0].solid.volume().unwrap();
-            let expected = if raised { 18000.0 + 2.0 * open } else { 18000.0 - 3.0 * open };
-            assert!((volume - expected).abs() < 1e-3 * expected, "{extra}: {volume} vs {expected}");
+            let expected = if raised {
+                18000.0 + 2.0 * open
+            } else {
+                18000.0 - 3.0 * open
+            };
+            assert!(
+                (volume - expected).abs() < 1e-3 * expected,
+                "{extra}: {volume} vs {expected}"
+            );
         }
         // 6 mm cells on the plate: the WebAssembly test (tests/cell-grid.test.ts) expects the same.
-        let plan = cell_plan(&cell_grid(serde_json::json!({ "shape": "voronoi", "cellSize": 6.0 })));
+        let plan = cell_plan(&cell_grid(
+            serde_json::json!({ "shape": "voronoi", "cellSize": 6.0 }),
+        ));
         assert_eq!(plan.cells.len(), 149);
-        assert!((plan.open_area - 2503.203445366).abs() < 1e-6, "{}", plan.open_area);
-        let error = plate_with(cell_grid(serde_json::json!({ "shape": "voronoi", "irregularity": 1.5 }))).err().unwrap();
+        assert!(
+            (plan.open_area - 2503.203445366).abs() < 1e-6,
+            "{}",
+            plan.open_area
+        );
+        let error = plate_with(cell_grid(
+            serde_json::json!({ "shape": "voronoi", "irregularity": 1.5 }),
+        ))
+        .err()
+        .unwrap();
         assert!(error.contains("Irregularity"), "{error}");
     }
 
@@ -15141,7 +15941,10 @@ mod tests {
             let part = plate_with(grid).unwrap_or_else(|err| panic!("{extra}: {err}"));
             let volume = part.bodies[0].solid.volume().unwrap();
             let expected = 18000.0 - 3.0 * open;
-            assert!((volume - expected).abs() < 1e-3 * expected, "{extra}: {volume} vs {expected}");
+            assert!(
+                (volume - expected).abs() < 1e-3 * expected,
+                "{extra}: {volume} vs {expected}"
+            );
         }
     }
 
@@ -15166,13 +15969,20 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{clip}/{keep_out}/{margin}: {err}"));
             let volume = part.bodies[0].solid.volume().unwrap();
             let expected = 18000.0 - 3.0 * plan.open_area;
-            assert!((volume - expected).abs() < 1e-3 * expected, "{clip}/{keep_out}/{margin}: {volume} vs {expected}");
+            assert!(
+                (volume - expected).abs() < 1e-3 * expected,
+                "{clip}/{keep_out}/{margin}: {volume} vs {expected}"
+            );
         }
     }
 
     #[test]
     fn cell_grid_raises_cells_onto_a_plate_or_as_a_body() {
-        let top = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        let top = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 3.0),
+            ..Plane::XY
+        })
+        .unwrap();
         let raised = cell_grid(serde_json::json!({
             "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0, "targets": [1],
         }));
@@ -15189,7 +15999,11 @@ mod tests {
         let volume = plate_with(half).unwrap().bodies[0].solid.volume().unwrap();
         assert!((volume - (18000.0 + open)).abs() < 1e-2, "{volume}");
         // One cell of its own, away from the plate, is a new body.
-        let far = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 20.0), ..Plane::XY }).unwrap();
+        let far = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 20.0),
+            ..Plane::XY
+        })
+        .unwrap();
         let single = cell_grid(serde_json::json!({
             "plane": far, "mode": "raised", "throughAll": false, "depth": 2.0,
             "profiles": [rectangle(0.0, 0.0, 12.0, 12.0)], "shape": "circle", "cellSize": 6.0,
@@ -15198,7 +16012,10 @@ mod tests {
         assert_eq!(part.bodies.len(), 2);
         assert_eq!(part.bodies[1].id, 2);
         let volume = part.bodies[1].solid.volume().unwrap();
-        assert!((volume - 2.0 * std::f64::consts::PI * 9.0).abs() < 1e-3, "{volume}");
+        assert!(
+            (volume - 2.0 * std::f64::consts::PI * 9.0).abs() < 1e-3,
+            "{volume}"
+        );
         // Many cells in the air make no one solid.
         let loose = cell_grid(serde_json::json!({
             "plane": far, "mode": "raised", "throughAll": false, "depth": 2.0,
@@ -15217,11 +16034,21 @@ mod tests {
     fn cell_grid_preview_finds_the_body_raised_cells_stand_on() {
         let part = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 100.0, 60.0), 3.0)]).unwrap();
         for (z, expected) in [(3.0, vec![1]), (0.0, vec![1]), (10.0, vec![])] {
-            let plane = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, z), ..Plane::XY }).unwrap();
+            let plane = serde_json::to_value(Plane {
+                origin: Vec3::new(0.0, 0.0, z),
+                ..Plane::XY
+            })
+            .unwrap();
             let Step::CellGrid(step) = cell_grid(serde_json::json!({
                 "plane": plane, "mode": "raised", "throughAll": false, "depth": 2.0,
-            })) else { panic!() };
-            assert_eq!(part.cell_grid_preview(&step).unwrap().targets, expected, "z {z}");
+            })) else {
+                panic!()
+            };
+            assert_eq!(
+                part.cell_grid_preview(&step).unwrap().targets,
+                expected,
+                "z {z}"
+            );
         }
     }
 
@@ -15230,21 +16057,43 @@ mod tests {
     fn cell_grid_timing() {
         let mut field = rectangle(0.0, 0.0, 100.0, 60.0);
         field.holes.push(Loop2::circle(Vec2::new(40.0, 30.0), 10.0));
-        let top = serde_json::to_value(Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+        let top = serde_json::to_value(Plane {
+            origin: Vec3::new(0.0, 0.0, 3.0),
+            ..Plane::XY
+        })
+        .unwrap();
         for (name, extra) in [
             ("hexagon", serde_json::json!({})),
             ("square", serde_json::json!({ "shape": "square" })),
             ("circle", serde_json::json!({ "shape": "circle" })),
             ("triangle", serde_json::json!({ "shape": "triangle" })),
             ("polygon 8", serde_json::json!({ "shape": "polygon" })),
-            ("polygon 8 r1", serde_json::json!({ "shape": "polygon", "cornerRadius": 1.0 })),
+            (
+                "polygon 8 r1",
+                serde_json::json!({ "shape": "polygon", "cornerRadius": 1.0 }),
+            ),
             ("hexagon r1", serde_json::json!({ "cornerRadius": 1.0 })),
-            ("triangle r0.5", serde_json::json!({ "shape": "triangle", "cornerRadius": 0.5 })),
-            ("hexagon free+hole", serde_json::json!({ "clip": "free", "profiles": [field] })),
+            (
+                "triangle r0.5",
+                serde_json::json!({ "shape": "triangle", "cornerRadius": 0.5 }),
+            ),
+            (
+                "hexagon free+hole",
+                serde_json::json!({ "clip": "free", "profiles": [field] }),
+            ),
             ("voronoi", serde_json::json!({ "shape": "voronoi" })),
-            ("voronoi r1", serde_json::json!({ "shape": "voronoi", "cornerRadius": 1.0 })),
-            ("voronoi 3 mm", serde_json::json!({ "shape": "voronoi", "cellSize": 3.0, "web": 0.8, "margin": 1.0 })),
-            ("hexagon raised", serde_json::json!({ "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0, "targets": [1] })),
+            (
+                "voronoi r1",
+                serde_json::json!({ "shape": "voronoi", "cornerRadius": 1.0 }),
+            ),
+            (
+                "voronoi 3 mm",
+                serde_json::json!({ "shape": "voronoi", "cellSize": 3.0, "web": 0.8, "margin": 1.0 }),
+            ),
+            (
+                "hexagon raised",
+                serde_json::json!({ "plane": top, "mode": "raised", "throughAll": false, "depth": 2.0, "targets": [1] }),
+            ),
         ] {
             let grid = cell_grid(extra);
             let started = std::time::Instant::now();
@@ -15252,7 +16101,10 @@ mod tests {
             let planned = started.elapsed().as_secs_f64() * 1000.0;
             let started = std::time::Instant::now();
             plate_with(grid).unwrap();
-            println!("{name}: {cells} cells, plan {planned:.0} ms, build {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+            println!(
+                "{name}: {cells} cells, plan {planned:.0} ms, build {:.0} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
         }
     }
 }

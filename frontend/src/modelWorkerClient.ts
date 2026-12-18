@@ -3,7 +3,7 @@ import type {
 } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
@@ -29,7 +29,7 @@ export class ModelWorkerClient {
 	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
 	private readonly volumeQueries = new Map<number, (volumes: (number | null)[]) => void>();
 	private readonly assemblyExports = new Map<number, { resolve(value: string | ArrayBuffer): void; reject(error: Error): void }>();
-	private readonly imports = new Map<number, { resolve(value: ImportedStep): void; reject(error: Error): void }>();
+	private readonly imports = new Map<number, { resolve(value: ImportedStep): void; reject(error: Error): void; progress?(percent: number): void }>();
 	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
@@ -45,6 +45,9 @@ export class ModelWorkerClient {
 					else pending?.reject(new Error(data.message));
 					break;
 				}
+				case 'import-step-progress':
+					this.imports.get(data.request)?.progress?.(data.percent);
+					break;
 				case 'import-step':
 				case 'import-step-error': {
 					const pending = this.imports.get(data.request);
@@ -159,11 +162,15 @@ export class ModelWorkerClient {
 		this.worker.postMessage(message);
 	}
 
-	importStep(contents: string): Promise<ImportedStep> {
+	/**
+	 * A STEP file's bodies; with `flat`, an assembly's too, placed in its world frame. `progress`
+	 * gets the percent read each time it rises.
+	 */
+	importStep(contents: string, flat = false, progress?: (percent: number) => void): Promise<ImportedStep> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
-			this.worker.postMessage({ type: 'import-step', request, contents } satisfies ModelRequest);
-			this.imports.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'import-step', request, contents, ...flat ? { flat } : {} } satisfies ModelRequest);
+			this.imports.set(request, { resolve, reject, progress });
 		});
 	}
 

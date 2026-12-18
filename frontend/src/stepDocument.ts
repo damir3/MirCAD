@@ -1,19 +1,34 @@
 import { Matrix4 } from 'three';
 import { addOccurrence, emptyAssembly, matrixPose } from './assembly';
 import { partName, partRecord, singlePartDocument, type MircadDocumentFile } from './mircadDocument';
-import type { ImportedStep, ImportedStepBody } from './modelProtocol';
-import { emptyProject, type Project } from './project';
+import { splitBodyId, type ImportedStep, type ImportedStepBody } from './modelProtocol';
+import { emptyProject, type Project, type StepImportFeature } from './project';
+import { importGroup } from './itemGroups';
 
 const bodyNameLimit = 120;
 
-/** A part that starts from imported bodies, each a STEP Import feature named as the file names it. */
-function importedProject(bodies: readonly ImportedStepBody[]): Project {
+/**
+ * A STEP Import feature `id` of the file's bodies, and their names as the file has them, by the
+ * bodies the feature makes.
+ */
+export function stepImportFeature(id: number, bodies: readonly ImportedStepBody[]): { feature: StepImportFeature; bodyNames: Record<number, string> } {
+	return {
+		feature: { kind: 'step_import', id, records: bodies.map(({ record }) => record) },
+		bodyNames: Object.fromEntries(bodies.flatMap(({ name }, index) => {
+			const label = name.trim().slice(0, bodyNameLimit);
+			return label ? [[splitBodyId(id, index), label]] : [];
+		})),
+	};
+}
+
+/** A part that starts from imported bodies, in one STEP Import feature, grouped as `name` when several. */
+function importedProject(bodies: readonly ImportedStepBody[], name: string): Project {
 	const project = emptyProject();
-	project.features = bodies.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
-	project.bodyNames = Object.fromEntries(bodies.flatMap(({ name }, index) => {
-		const label = name.trim().slice(0, bodyNameLimit);
-		return label ? [[index + 1, label]] : [];
-	}));
+	const { feature, bodyNames } = stepImportFeature(1, bodies);
+	project.features = [feature];
+	project.bodyNames = bodyNames;
+	const group = importGroup(feature.id, bodies.length, undefined, name);
+	if (group) project.groups = [group];
 	return project;
 }
 
@@ -21,16 +36,16 @@ function importedProject(bodies: readonly ImportedStepBody[]): Project {
  * The document a STEP file opens as: one part with every body, or, for an assembly, a part per
  * product with bodies of its own and the assembly placing them, shown in Assembly.
  */
-export function stepDocument(imported: ImportedStep): MircadDocumentFile {
+export function stepDocument(imported: ImportedStep, fileName = ''): MircadDocumentFile {
 	const layout = imported.assembly;
-	if (!layout) return singlePartDocument(importedProject(imported.bodies));
+	if (!layout) return singlePartDocument(importedProject(imported.bodies, fileName));
 	const taken = new Map<string, number>();
 	const parts = layout.parts.map((part, index) => {
 		const base = part.name.trim() ? partName(part.name) : `Part ${index + 1}`;
 		const count = (taken.get(base) ?? 0) + 1;
 		taken.set(base, count);
 		const name = count > 1 ? partName(`${base} (${count})`) : base;
-		return partRecord(index + 1, name, importedProject(part.bodies.map(body => imported.bodies[body])));
+		return partRecord(index + 1, name, importedProject(part.bodies.map(body => imported.bodies[body]), name));
 	});
 	const assembly = emptyAssembly();
 	for (const component of layout.components) {

@@ -1,17 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stepDocument } from '../frontend/src/stepDocument';
+import { splitBodyId } from '../frontend/src/modelProtocol';
+import { stepDocument, stepImportFeature } from '../frontend/src/stepDocument';
 
 const record = (value: number) => new Uint8Array([value]);
 
-test('a STEP file of one part opens as one part with every body', () => {
-	const document = stepDocument({ bodies: [{ name: ' Plate ', record: record(1) }, { name: '', record: record(2) }] });
+test('a STEP file of one part opens as one part with every body, in one STEP Import', () => {
+	const document = stepDocument({
+		bodies: [{ name: ' Plate ', record: record(1) }, { name: '', record: record(2) }, { name: 'Bolt', record: record(3) }],
+	});
 	assert.equal(document.parts.length, 1);
 	assert.equal(document.legacy, true);
 	assert.equal(document.assembly, undefined);
 	const project = document.parts[0].project;
-	assert.deepEqual(project.features.map(feature => feature.kind), ['step_import', 'step_import']);
-	assert.deepEqual(project.bodyNames, { 1: 'Plate' });
+	assert.deepEqual(project.features, [{ kind: 'step_import', id: 1, records: [record(1), record(2), record(3)] }]);
+	assert.deepEqual(project.bodyNames, { 1: 'Plate', [splitBodyId(1, 2)]: 'Bolt' });
+});
+
+test('an imported STEP file names the bodies its feature makes', () => {
+	const { feature, bodyNames } = stepImportFeature(7, [{ name: 'Rod', record: record(1) }, { name: 'Cap', record: record(2) }]);
+	assert.deepEqual(feature, { kind: 'step_import', id: 7, records: [record(1), record(2)] });
+	assert.deepEqual(bodyNames, { 7: 'Rod', [splitBodyId(7, 1)]: 'Cap' });
+	assert.equal(splitBodyId(7, 1), 2 ** 32 + 7 * 2 ** 20);
 });
 
 test('a STEP assembly opens as its parts placed by components, in Assembly', () => {
@@ -30,8 +40,8 @@ test('a STEP assembly opens as its parts placed by components, in Assembly', () 
 	assert.equal(document.mode, 'assembly');
 	assert.equal(document.legacy, undefined);
 	assert.deepEqual(document.parts.map(part => [part.id, part.name]), [[1, 'Pin'], [2, 'Pin (2)'], [3, 'Part 3']]);
-	assert.deepEqual(document.parts[0].project.bodyNames, { 1: 'Rod', 2: 'Cap' });
-	assert.deepEqual(document.parts[0].project.features.map(feature => feature.kind === 'step_import' && [...feature.record as Uint8Array]), [[2], [3]]);
+	assert.deepEqual(document.parts[0].project.bodyNames, { 1: 'Rod', [splitBodyId(1, 1)]: 'Cap' });
+	assert.deepEqual(document.parts[0].project.features, [{ kind: 'step_import', id: 1, records: [record(2), record(3)] }]);
 	const occurrences = document.assembly!.occurrences;
 	assert.deepEqual(occurrences.map(entry => [entry.part, entry.index, entry.grounded ?? false]), [[2, 1, true], [1, 1, false], [1, 2, false]]);
 	assert.deepEqual(occurrences[1].pose.position, [5, 6, 7]);

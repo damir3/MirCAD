@@ -23,7 +23,7 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and
 | Format | What MirCAD supports |
 | --- | --- |
 | `.mircad` | Open and save an editable project with sketches, parameters, imported geometry, feature history, and the current view. |
-| STEP | Open `.step` or `.stp` files as editable solid base bodies. Supported assembly placements are preserved as separate bodies. Export the current solids as STEP AP242. |
+| STEP | Open `.step` or `.stp` files as editable solid base bodies, or **Import** one to add its bodies to the open part as a single STEP Import feature. Supported assembly placements are preserved as separate bodies. Export the current solids as STEP AP242. |
 | STL | Export the current solids in one binary STL file using millimeter coordinates. |
 | 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. |
 | SVG | Import and export 2D geometry in the embedded sketch editor. |

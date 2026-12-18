@@ -39,6 +39,20 @@ export function alignMatrix(from: Frame, to: Frame, alignment: Alignment): Matri
 	return frameMatrix(to).multiply(jointAlignment(alignment)).multiply(frameMatrix(from).invert());
 }
 
+/** A snap on the origin, one of its axes or planes: it needs no geometry. */
+export type OriginSnap = Extract<AlignSnap, { kind: 'origin' | 'globalAxis' | 'datum' }>;
+
+/** The origin items Align can snap to, as browsers list them, with the icon each shows. */
+export const originSnaps: readonly { snap: OriginSnap; icon: 'point' | 'plane' | 'axis' }[] = [
+	{ snap: { kind: 'origin' }, icon: 'point' },
+	{ snap: { kind: 'datum', axis: 'YZ' }, icon: 'plane' },
+	{ snap: { kind: 'datum', axis: 'XZ' }, icon: 'plane' },
+	{ snap: { kind: 'datum', axis: 'XY' }, icon: 'plane' },
+	{ snap: { kind: 'globalAxis', axis: 'X' }, icon: 'axis' },
+	{ snap: { kind: 'globalAxis', axis: 'Y' }, icon: 'axis' },
+	{ snap: { kind: 'globalAxis', axis: 'Z' }, icon: 'axis' },
+];
+
 /** The frame of a snap that needs no geometry: the origin, its axes and its planes. */
 export function fixedSnapFrame(snap: AlignSnap): Frame | undefined {
 	if (snap.kind === 'origin') return identityFrame();

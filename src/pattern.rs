@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use solidcore::FaceId;
 use solidcore::blend::feature_executive::{FeatureExecutive, RebuildBrepType};
 use solidcore::topology::brep::p2::is_manifold_solid;
-use solidcore::FaceId;
 use solidcore_convert::brep::{to_kernel, to_record};
 use solidcore_ops::affine::{self, Matrix};
 use solidcore_ops::boolean::{BooleanOp, boolean, union_copies};
@@ -13,7 +13,9 @@ use solidcore_record::Vec3;
 use solidcore_record::brep::Brep as Record;
 
 use crate::model::{at, new_kernel};
-use crate::timeline::{BodyId, EdgeKey, FaceKey, FacePick, Operation, SweepPathItem, cross, dot, unit};
+use crate::timeline::{
+    BodyId, EdgeKey, FaceKey, FacePick, Operation, SweepPathItem, cross, dot, unit,
+};
 
 const MAX_QUANTITY: u32 = 100;
 const MAX_SPACING: f64 = 1e6;
@@ -56,16 +58,9 @@ impl GlobalAxis {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PatternAxis {
-    Global {
-        axis: GlobalAxis,
-    },
-    Edge {
-        body: BodyId,
-        edge: EdgeKey,
-    },
-    Direction {
-        direction: [f64; 3],
-    },
+    Global { axis: GlobalAxis },
+    Edge { body: BodyId, edge: EdgeKey },
+    Direction { direction: [f64; 3] },
 }
 
 #[derive(Deserialize)]
@@ -257,8 +252,8 @@ pub(crate) fn circular_pattern_transforms(
     } else {
         HashSet::new()
     };
-    let is_boolean_bodies = step.object == CircularPatternObject::Bodies
-        && !matches!(step.operation, Operation::New);
+    let is_boolean_bodies =
+        step.object == CircularPatternObject::Bodies && !matches!(step.operation, Operation::New);
     let include_origin =
         is_boolean_bodies && step.target.is_some_and(|t| !step.bodies.contains(&t));
     let deduplicate = is_boolean_bodies;
@@ -474,10 +469,7 @@ impl SampledPath {
         } else {
             s
         };
-        let idx = match self
-            .distances
-            .binary_search_by(|d| d.total_cmp(&target))
-        {
+        let idx = match self.distances.binary_search_by(|d| d.total_cmp(&target)) {
             Ok(i) => i.min(last.saturating_sub(1)),
             Err(i) => i.saturating_sub(1).min(last.saturating_sub(1)),
         };
@@ -663,8 +655,8 @@ pub(crate) fn path_pattern_transforms(
     } else {
         HashSet::new()
     };
-    let is_boolean_bodies = step.object == CircularPatternObject::Bodies
-        && !matches!(step.operation, Operation::New);
+    let is_boolean_bodies =
+        step.object == CircularPatternObject::Bodies && !matches!(step.operation, Operation::New);
     let include_origin =
         is_boolean_bodies && step.target.is_some_and(|t| !step.bodies.contains(&t));
     let deduplicate = is_boolean_bodies && sampled.closed;
@@ -719,7 +711,8 @@ pub(crate) fn path_pattern_transforms(
             PathOrientation::Identical => trans,
             PathOrientation::PathDirection => {
                 let vk = cross(tk, uk);
-                let map = |e: Vec3| tk * dot(t_start, e) + uk * dot(u_start, e) + vk * dot(v_start, e);
+                let map =
+                    |e: Vec3| tk * dot(t_start, e) + uk * dot(u_start, e) + vk * dot(v_start, e);
                 let rot_mat = [map(Vec3::X), map(Vec3::Y), map(Vec3::Z)];
                 if let Some((axis, angle)) = rotation_matrix_to_axis_angle(rot_mat) {
                     let rot = affine::rotation([pivot.x, pivot.y, pivot.z], axis, angle)
@@ -784,7 +777,8 @@ fn try_extract_with_mode(
     let (mut body, input) =
         to_kernel(&mut kernel, record, true).map_err(at("Read pattern face target"))?;
     let faces: Vec<FaceId> = group.iter().map(|&index| input.faces[index]).collect();
-    let mut exec = FeatureExecutive::new(&mut kernel, &mut body).map_err(at("Extract face feature"))?;
+    let mut exec =
+        FeatureExecutive::new(&mut kernel, &mut body).map_err(at("Extract face feature"))?;
     let added = exec
         .add_feature(&mut kernel, &faces, mode, RebuildBrepType::FromOtherBrep)
         .map_err(at("Extract face feature"))?;

@@ -1,5 +1,6 @@
 import type { DeletionPlan, ProjectItem } from './project';
 import { removeTimelineOrderIds } from './timelineModel';
+import { withoutItems } from './itemGroups';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -126,6 +127,12 @@ export class ProjectCommands {
 			this.workspace.visibility.bodies.hidden.delete(id);
 			if (this.workspace.documents.project.bodyNames) delete this.workspace.documents.project.bodyNames[id];
 			if (this.workspace.documents.project.bodyMaterials) delete this.workspace.documents.project.bodyMaterials[id];
+		}
+		if (this.workspace.documents.project.groups) {
+			const groups = withoutItems(withoutItems(withoutItems(withoutItems(this.workspace.documents.project.groups,
+				'body', deletion.bodies), 'sketch', deletion.sketches), 'construction', deletion.construction), 'section', deletion.sections);
+			if (groups.length) this.workspace.documents.project.groups = groups;
+			else delete this.workspace.documents.project.groups;
 		}
 		if (this.workspace.documents.project.bodyNames && !Object.keys(this.workspace.documents.project.bodyNames).length) delete this.workspace.documents.project.bodyNames;
 		if (this.workspace.documents.project.bodyMaterials && !Object.keys(this.workspace.documents.project.bodyMaterials).length) delete this.workspace.documents.project.bodyMaterials;

@@ -6,7 +6,7 @@ import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extr
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
-import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyOwner } from './modelProtocol';
+import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
@@ -328,8 +328,10 @@ export async function prepareModelSteps(
 			feature = located;
 		}
 		if (feature.kind === 'step_import') {
-			const { kind, id, record } = feature;
-			steps.push({ kind, id, record });
+			const { kind, id, records } = feature;
+			steps.push({ kind, id, records });
+			// Each solid after the first is an extra body of the import, numbered in order.
+			if (records.length > 1) splitBodies.set(id, records.slice(1).map((_, index) => splitBodyId(id, index + 1)));
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
 			continue;

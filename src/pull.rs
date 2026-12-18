@@ -137,7 +137,10 @@ pub(crate) fn pull_face_frame(
                     || (su - 0.5).hypot(sv - 0.5),
                     |center| dist_sq(point, center),
                 );
-                if best.as_ref().is_none_or(|(best_score, _)| score < *best_score) {
+                if best
+                    .as_ref()
+                    .is_none_or(|(best_score, _)| score < *best_score)
+                {
                     best = Some((
                         score,
                         PullFrame {

@@ -78,7 +78,9 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			actions.rename();
 			return;
 		}
-		if ((!event.shiftKey || event.key === 'F10') && actions.treeKeydown(event)) return;
+		// Shift with the arrow keys, Home and End extends the browser selection.
+		const extendsTree = /^(ArrowUp|ArrowDown|Home|End)$/.test(event.key);
+		if ((!event.shiftKey || event.key === 'F10' || extendsTree) && actions.treeKeydown(event)) return;
 		if (!event.shiftKey && !event.isComposing && !event.repeat) {
 			const shortcut = actions.shortcuts.get(event.code);
 			if (shortcut && !shortcut.disabled) {

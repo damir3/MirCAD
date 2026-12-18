@@ -19,6 +19,7 @@ import insertPart from './assets/icons/insert-part.svg?raw';
 import joint from './assets/icons/joint.svg?raw';
 import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
 import rigidGroup from './assets/icons/rigid-group.svg?raw';
+import folder from './assets/icons/folder.svg?raw';
 import motionLink from './assets/icons/motion-link.svg?raw';
 import interference from './assets/icons/interference.svg?raw';
 import explode from './assets/icons/explode.svg?raw';
@@ -102,6 +103,7 @@ export const mircadIcons = {
 	joint,
 	asBuiltJoint,
 	rigidGroup,
+	folder,
 	motionLink,
 	interference,
 	explode,

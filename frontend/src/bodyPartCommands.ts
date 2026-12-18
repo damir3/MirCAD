@@ -58,7 +58,7 @@ export class BodyPartCommands {
 		const entries = ids.map((id, index) => {
 			const name = this.workspace.bodyName(id);
 			const part = emptyProject();
-			part.features = [{ kind: 'step_import', id: 1, record: records[index] }];
+			part.features = [{ kind: 'step_import', id: 1, records: [records[index]] }];
 			part.bodyNames = { 1: name };
 			const material = project.bodyMaterials?.[id];
 			if (material) part.bodyMaterials = { 1: structuredClone(material) };

@@ -120,7 +120,8 @@ function partId(value: unknown): number {
 
 /**
  * Validate version 6 document metadata. Each imported solid's record sits in its own file
- * block, and its feature names that block in `recordBlock`.
+ * block, and its feature names that block in `recordBlock`, or its blocks in order in
+ * `recordBlocks` where it holds several solids.
  */
 export function readDocumentData(value: unknown, records: ReadonlyMap<number, Uint8Array>): MircadDocument {
 	const data = object(value);
@@ -141,12 +142,20 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 		const features = Array.isArray(project.features) ? project.features.map(value => {
 			const feature = object(value);
 			if (feature.kind !== 'step_import') return feature;
-			const { recordBlock, ...rest } = feature;
-			if ('record' in rest || typeof recordBlock !== 'number') throw new Error('Missing or invalid imported STEP solid.');
-			const record = records.get(recordBlock);
-			if (!record || used.has(recordBlock)) throw new Error('Missing or invalid imported STEP solid.');
-			used.add(recordBlock);
-			return { ...rest, record };
+			const { recordBlock, recordBlocks, ...rest } = feature;
+			const blocks = recordBlocks === undefined ? [recordBlock] : recordBlock === undefined ? recordBlocks : undefined;
+			if ('record' in rest || 'records' in rest || !Array.isArray(blocks) || !blocks.length) {
+				throw new Error('Missing or invalid imported STEP solid.');
+			}
+			return {
+				...rest,
+				records: blocks.map(block => {
+					const record = typeof block === 'number' ? records.get(block) : undefined;
+					if (!record || used.has(block as number)) throw new Error('Missing or invalid imported STEP solid.');
+					used.add(block as number);
+					return record;
+				}),
+			};
 		}) : project.features;
 		const { scene, ...read } = readProjectData({ ...project, features, format: 'mircad', version: 5, parameters: [], scene: entry.scene }, []);
 		return { id, name: partName(entry.name), project: read, ...(scene ? { scene } : {}) };
@@ -182,8 +191,9 @@ export function documentMetadata(document: MircadDocument, addRecord: (record: s
 					...data,
 					features: data.features.map(feature => {
 						if (feature.kind !== 'step_import') return feature;
-						const { record, ...rest } = feature;
-						return { ...rest, recordBlock: addRecord(record) };
+						const { records, ...rest } = feature;
+						const blocks = records.map(record => addRecord(record));
+						return blocks.length === 1 ? { ...rest, recordBlock: blocks[0] } : { ...rest, recordBlocks: blocks };
 					}),
 				},
 			};

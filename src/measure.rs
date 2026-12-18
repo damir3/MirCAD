@@ -834,11 +834,22 @@ mod tests {
             .unwrap();
         let key = body.face_keys()[side].clone().unwrap();
         let model = measure(Some(&part), &[Pick::Face { body: 1, face: key }]).unwrap();
-        let placed = measure_placed(&bodies, &[PlacedPick::Face { body: 1, face: side }]).unwrap();
+        let placed = measure_placed(
+            &bodies,
+            &[PlacedPick::Face {
+                body: 1,
+                face: side,
+            }],
+        )
+        .unwrap();
         near(placed.items[0].area.unwrap(), model.items[0].area.unwrap());
         near(placed.items[0].radius.unwrap(), 5.0);
 
-        let vertex = |body| PlacedPick::Vertex { body, edge: 0, end: false };
+        let vertex = |body| PlacedPick::Vertex {
+            body,
+            edge: 0,
+            end: false,
+        };
         let at = measure_placed(&bodies, &[vertex(0), vertex(1)]).unwrap();
         let [a, b] = [0, 1].map(|index| at.items[index].position.unwrap());
         near(b.x, -a.y + 30.0);
@@ -848,7 +859,16 @@ mod tests {
 
         let sides = measure_placed(
             &bodies,
-            &[PlacedPick::Face { body: 0, face: side }, PlacedPick::Face { body: 1, face: side }],
+            &[
+                PlacedPick::Face {
+                    body: 0,
+                    face: side,
+                },
+                PlacedPick::Face {
+                    body: 1,
+                    face: side,
+                },
+            ],
         )
         .unwrap();
         // Axes 50 mm apart, each side 5 mm out from its axis.

@@ -5,7 +5,7 @@ import { sameEdge } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { AssemblyBodies, encode_import_record, import_step_document, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { AssemblyBodies, encode_import_record, import_step_document, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
@@ -55,15 +55,15 @@ function projectFace(part: Model, support: FaceKey): FaceProjection {
 }
 
 function appendStep(part: Model, step: EncodedModelStep): string | undefined {
-	return typeof step === 'string' ? part.append_step(step) : part.append_native_step(step.id, step.record);
+	return typeof step === 'string' ? part.append_step(step) : part.append_native_step(step.id, step.records);
 }
 
 function rebuildPart(steps: readonly EncodedModelStep[]): Model {
 	const records: Uint8Array[] = [];
 	const operations = steps.map(step => {
 		if (typeof step === 'string') return step;
-		records.push(step.record);
-		return JSON.stringify({ kind: 'native_import', id: step.id });
+		records.push(...step.records);
+		return JSON.stringify({ kind: 'native_import', id: step.id, count: step.records.length });
 	});
 	return rebuild_part(`[${operations.join(',')}]`, records.length ? records : undefined);
 }
@@ -167,7 +167,18 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const imported = import_step_document(data.contents);
+			const progress = (percent: number) => send({ type: 'import-step-progress', request, percent });
+			if (data.flat) {
+				const native = import_step_native(data.contents, progress);
+				try {
+					const bodies = native.map(body => ({ name: body.name(), record: body.take_record() }));
+					send({ type: 'import-step', request, imported: { bodies } }, bodies.map(body => body.record.buffer));
+				} finally {
+					for (const body of native) body.free();
+				}
+				return;
+			}
+			const imported = import_step_document(data.contents, progress);
 			const native = imported.take_bodies();
 			try {
 				const bodies = native.map(body => ({ name: body.name(), record: body.take_record() }));
@@ -863,6 +874,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const changed = appended && !operationFailure ? appended : undefined;
 			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid';
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
+				|| (changed?.kind === 'step_import' && changed.records.length > 1)
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'
 					&& (changed.profiles?.length ?? 0) + (changed.faces?.length ?? 0) + Number(Boolean(changed.profile)) > 1);
 			const canReuseMeshes = !isMultiBodyEdit && !maySplit;

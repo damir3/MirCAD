@@ -23,6 +23,7 @@
           <button id="edit-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false" disabled>Edit</button>
           <button id="view-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false">View</button>
           <input id="file" type="file" accept=".mircad,.json,.step,.stp,application/json" hidden>
+          <input id="import-file" type="file" accept=".step,.stp" hidden>
           <div class="header-divider"></div>
           <button id="workspace-mode" class="btn-header mircad-header-select" type="button"
             title="Workspace" aria-label="Workspace: Model" aria-haspopup="menu" aria-expanded="false" disabled>
@@ -226,65 +227,85 @@
 
         <aside id="model-sidebar" class="cad-sidebar mircad-sidebar" aria-label="Inspector">
           <div id="sidebar-tree-pane" class="sidebar-content mircad-tree-pane" tabindex="-1">
-            <section id="assembly-components-section" class="tree-group assembly-only">
-              <div class="tree-header">
-                <h2 class="tree-title">Components</h2>
-              </div>
-              <div id="assembly-components" class="tree-list"></div>
-              <p id="assembly-components-empty" class="mircad-hint assembly-tree-hint">Insert a part to start the assembly.</p>
-            </section>
-            <section id="assembly-joints-section" class="tree-group assembly-only" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Joints</h2>
-              </div>
-              <div id="assembly-joints" class="tree-list"></div>
-            </section>
-            <section id="assembly-explode-section" class="tree-group assembly-only" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Explode Steps</h2>
-              </div>
-              <div id="assembly-explode-steps" class="tree-list"></div>
-            </section>
-            <section id="assembly-parts-section" class="tree-group assembly-only">
-              <div class="tree-header">
-                <h2 class="tree-title">Parts</h2>
-              </div>
-              <div id="assembly-parts" class="tree-list"></div>
-            </section>
-            <section id="origin-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Origin</h2>
-              </div>
-              <div id="origin-tree" class="tree-list"></div>
-            </section>
-            <section id="body-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Bodies</h2>
-                <button id="body-visibility" class="tree-eye" type="button" aria-label="Show bodies" aria-pressed="true"></button>
-              </div>
-              <div id="body-tree" class="tree-list"></div>
-            </section>
-            <section id="sketch-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Sketches</h2>
-                <button id="sketch-visibility" class="tree-eye" type="button" aria-label="Show sketches" aria-pressed="true"></button>
-              </div>
-              <div id="sketch-tree" class="tree-list"></div>
-            </section>
-            <section id="construction-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Construction</h2>
-                <button id="construction-visibility" class="tree-eye" type="button" aria-label="Show construction" aria-pressed="true"></button>
-              </div>
-              <div id="construction-tree" class="tree-list"></div>
-            </section>
-            <section id="analysis-tree-section" class="tree-group" hidden>
-              <div class="tree-header">
-                <h2 class="tree-title">Analysis</h2>
-                <button id="analysis-visibility" class="tree-eye" type="button" aria-label="Show analysis" aria-pressed="true"></button>
-              </div>
-              <div id="analysis-tree" class="tree-list"></div>
-            </section>
+            <div id="assembly-tree" class="model-tree assembly-only" role="tree" aria-label="Assembly browser" aria-multiselectable="true">
+              <section id="assembly-origin-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="assembly-origin-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:origin"
+                    aria-expanded="true" aria-owns="assembly-origin" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Origin</span></button>
+                </div>
+                <div id="assembly-origin" class="tree-list" role="group" aria-labelledby="assembly-origin-toggle" data-folder-list="folder:origin"></div>
+              </section>
+              <section id="assembly-components-section" class="tree-group" role="none">
+                <div class="tree-header" role="none">
+                  <button id="assembly-components-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:components"
+                    aria-expanded="true" aria-owns="assembly-components" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Components</span></button>
+                </div>
+                <div id="assembly-components" class="tree-list" role="group" aria-labelledby="assembly-components-toggle" data-folder-list="folder:components"></div>
+                <p id="assembly-components-empty" class="mircad-hint assembly-tree-hint" role="none">Insert a part to start the assembly.</p>
+              </section>
+              <section id="assembly-joints-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="assembly-joints-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:joints"
+                    aria-expanded="true" aria-owns="assembly-joints" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Joints</span></button>
+                </div>
+                <div id="assembly-joints" class="tree-list" role="group" aria-labelledby="assembly-joints-toggle" data-folder-list="folder:joints"></div>
+              </section>
+              <section id="assembly-explode-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="assembly-explode-steps-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:explode"
+                    aria-expanded="true" aria-owns="assembly-explode-steps" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Explode Steps</span></button>
+                </div>
+                <div id="assembly-explode-steps" class="tree-list" role="group" aria-labelledby="assembly-explode-steps-toggle" data-folder-list="folder:explode"></div>
+              </section>
+              <section id="assembly-parts-section" class="tree-group" role="none">
+                <div class="tree-header" role="none">
+                  <button id="assembly-parts-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:parts"
+                    aria-expanded="true" aria-owns="assembly-parts" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Parts</span></button>
+                </div>
+                <div id="assembly-parts" class="tree-list" role="group" aria-labelledby="assembly-parts-toggle" data-folder-list="folder:parts"></div>
+              </section>
+            </div>
+            <div id="model-tree" class="model-tree" role="tree" aria-label="Model browser" aria-multiselectable="true">
+              <section id="origin-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="origin-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:origin"
+                    aria-expanded="true" aria-owns="origin-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Origin</span></button>
+                </div>
+                <div id="origin-tree" class="tree-list" role="group" aria-labelledby="origin-tree-toggle" data-folder-list="folder:origin"></div>
+              </section>
+              <section id="body-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="body-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:bodies"
+                    aria-expanded="true" aria-owns="body-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Bodies</span></button>
+                  <button id="body-visibility" class="tree-eye" type="button" aria-label="Show bodies" aria-pressed="true"></button>
+                </div>
+                <div id="body-tree" class="tree-list" role="group" aria-labelledby="body-tree-toggle" data-folder-list="folder:bodies"></div>
+              </section>
+              <section id="sketch-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="sketch-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:sketches"
+                    aria-expanded="true" aria-owns="sketch-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Sketches</span></button>
+                  <button id="sketch-visibility" class="tree-eye" type="button" aria-label="Show sketches" aria-pressed="true"></button>
+                </div>
+                <div id="sketch-tree" class="tree-list" role="group" aria-labelledby="sketch-tree-toggle" data-folder-list="folder:sketches"></div>
+              </section>
+              <section id="construction-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="construction-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:construction"
+                    aria-expanded="true" aria-owns="construction-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Construction</span></button>
+                  <button id="construction-visibility" class="tree-eye" type="button" aria-label="Show construction" aria-pressed="true"></button>
+                </div>
+                <div id="construction-tree" class="tree-list" role="group" aria-labelledby="construction-tree-toggle" data-folder-list="folder:construction"></div>
+              </section>
+              <section id="analysis-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="analysis-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:analysis"
+                    aria-expanded="true" aria-owns="analysis-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">Analysis</span></button>
+                  <button id="analysis-visibility" class="tree-eye" type="button" aria-label="Show analysis" aria-pressed="true"></button>
+                </div>
+                <div id="analysis-tree" class="tree-list" role="group" aria-labelledby="analysis-tree-toggle" data-folder-list="folder:analysis"></div>
+              </section>
+            </div>
           </div>
 
           <div id="sidebar-splitter" class="mircad-sidebar-splitter" role="separator"

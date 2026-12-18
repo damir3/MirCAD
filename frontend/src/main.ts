@@ -13,6 +13,8 @@ import { InspectorView } from './inspectorView';
 import { ProjectTreeController } from './projectTreeController';
 import { TimelineBarController } from './timelineBarController';
 import { TimelineController } from './timelineController';
+import { stepImportFeature } from './stepDocument';
+import { importGroup } from './itemGroups';
 import { ProjectParametersController } from './projectParametersController';
 import { ProfileSelectionController } from './profileSelectionController';
 import { ExtrusionController } from './extrusionController';
@@ -58,7 +60,7 @@ import { type Expressions } from './parameters';
 import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
-import type { ModelStep, Point3 } from './modelProtocol';
+import type { ImportedStepBody, ModelStep, Point3 } from './modelProtocol';
 import type { Feature } from './project';
 import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
@@ -91,6 +93,7 @@ const exportFormats = {
 	'3mf': 'model/3mf',
 } as const;
 const fileInput = input('file');
+const importInput = input('import-file');
 const documentNameLabel = element('document-name');
 const status = element('status');
 // Selecting the status text must not reach the viewport's orbit, pick and box-select handlers.
@@ -188,6 +191,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
 		timeline.normalizeTimelineMarker();
 		if (newScene) sceneVisibility.resetVisibility(scene);
+		if (newScene) projectTree.showPartFolders(documents.activePartId, partChanged !== true);
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
 		if (!documents.project.features.length) sceneVisibility.syncExtrudedSketchVisibility([]);
@@ -226,7 +230,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		sketchCommands.beginNewSketch();
 	},
 	show,
-}, nextRequest, request => sketchEditor.send(request), contents => modelWorker.importStep(contents),
+}, nextRequest, request => sketchEditor.send(request), (contents, flat, progress) => modelWorker.importStep(contents, flat, progress),
 	records => modelWorker.encodeImportRecords(records));
 const history = documents.history;
 const partsHeader = new PartsHeaderController({
@@ -1172,6 +1176,7 @@ const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchS
 const documentCommands = {
 	new: () => void documents.create(),
 	open: () => fileInput.click(),
+	import: () => importInput.click(),
 	save: () => void documents.save(),
 	saveAs: () => void documents.save(true),
 	export: showExportFormats,
@@ -1242,6 +1247,48 @@ fileInput.onchange = () => {
 	fileInput.value = '';
 	if (file) void documents.open(file);
 };
+importInput.onchange = () => {
+	const file = importInput.files?.[0];
+	importInput.value = '';
+	if (file) void importFile(file);
+};
+
+const canImport = () => shownMode === 'assembly' ? assembly?.canInsertFile === true : documents.canEdit && sketchSession.phase === 'model';
+
+/**
+ * Add a STEP file to the document without closing what is open: in Model, its bodies join the
+ * active part as one STEP Import feature at the timeline marker; in Assembly, its parts are
+ * inserted as components.
+ */
+async function importFile(file: File): Promise<void> {
+	if (!canImport()) return;
+	if (shownMode === 'assembly') return assembly?.insertFile(file);
+	const project = documents.project;
+	let bodies: ImportedStepBody[];
+	try {
+		bodies = await documents.readStepBodies(file);
+	} catch (error) {
+		show(error instanceof Error ? error.message : String(error), true);
+		return;
+	}
+	if (documents.project !== project || shownMode !== 'model' || !canImport()) {
+		show('The part changed while the STEP file was read. Import it again.', true);
+		return;
+	}
+	const before = checkpoint();
+	const { feature, bodyNames } = stepImportFeature(newId(), bodies);
+	const name = file.name.replace(/\.(step|stp)$/i, '').trim().slice(0, 120);
+	if (name) feature.name = name;
+	const group = importGroup(feature.id, bodies.length, project.groups, name);
+	if (group) project.groups = [...project.groups ?? [], group];
+	timeline.insertFeature(feature);
+	if (Object.keys(bodyNames).length) project.bodyNames = { ...project.bodyNames, ...bodyNames };
+	history.record(before);
+	selection.selectedFeatureId = feature.id;
+	workspaceRefresh.updateInspector();
+	show(`Imported ${bodies.length === 1 ? 'a body' : `${bodies.length} bodies`} from ${file.name}.`);
+	void modelBuild.rebuild(feature);
+}
 function showHeaderMenu(anchor: HTMLButtonElement, label: string, items: ContextMenuEntry[]): void {
 	const bounds = anchor.getBoundingClientRect();
 	treeContextMenu.open({ x: bounds.left, y: bounds.bottom + 4, anchorEl: anchor, label, focusFirst: true, items });
@@ -1257,6 +1304,7 @@ fileMenu.onclick = () => {
 	showHeaderMenu(fileMenu, 'File', [
 		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
 		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
+		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, disabled: !canImport(), onSelect: documentCommands.import },
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), disabled: saveDisabled, onSelect: documentCommands.save },
 		{ kind: 'action', id: 'save-as', label: 'Save As…', shortcut: shortcut('S', true), disabled: saveDisabled, onSelect: documentCommands.saveAs },

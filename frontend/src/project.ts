@@ -9,7 +9,8 @@ import type { StepImportStep, ThreadReference } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { readBodyMaterial, type BodyMaterial } from './materials';
-import { bodyOwner, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { readItemGroups, type ItemGroup } from './itemGroups';
+import { bodyOwner, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
@@ -239,6 +240,8 @@ export interface SplitBodyFeature {
 }
 export type RemoveFeature = RemoveStep & { name?: string; suppressed?: boolean };
 export type StepImportFeature = StepImportStep & { name?: string; suppressed?: boolean };
+/** Most solids one import holds: the kernel's extra bodies of one operation. */
+export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
 export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
@@ -278,6 +281,8 @@ export interface Project {
 	timelineOrder?: number[];
 	bodyNames?: Record<number, string>;
 	bodyMaterials?: Record<number, BodyMaterial>;
+	/** The model browser's groups of items. */
+	groups?: ItemGroup[];
 }
 
 interface SavedVisibility {
@@ -634,7 +639,9 @@ export class FeatureChain {
 			for (const pick of feature.selection) if (pick.kind === 'body') this.bodies.delete(pick.body);
 		} else if (feature.kind === 'cell_grid') {
 			if (cellGridCreatesBody(feature)) this.bodies.add(feature.id);
-		} else if (feature.kind === 'step_import' || ('operation' in feature && feature.operation === 'new')) {
+		} else if (feature.kind === 'step_import') {
+			feature.records.forEach((_, index) => this.bodies.add(splitBodyId(feature.id, index)));
+		} else if ('operation' in feature && feature.operation === 'new') {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -1114,13 +1121,17 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		}
 		const suppressed = !legacy && feature.suppressed === true ? true : undefined;
 		if (kind === 'step_import') {
-			const record = feature.record;
-			if (!(record instanceof Uint8Array || (typeof record === 'string' && record.trim()))) {
+			// A feature from before imports held several solids has one `record`.
+			const records = 'record' in feature ? ('records' in feature ? undefined : [feature.record]) : feature.records;
+			if (!Array.isArray(records) || !records.length || records.length > maxImportSolids
+				|| !records.every(record => record instanceof Uint8Array || (typeof record === 'string' && record.trim()))
+				|| (records.length > 1 && records.some(record => typeof record === 'string'))) {
 				throw new Error('Missing or invalid imported STEP solid.');
 			}
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
-			return { kind, id: featureId, record, name: customName, suppressed };
+			if (records.length > 1) priorSplitFeatures.add(featureId);
+			return { kind, id: featureId, records: records as StepImportFeature['records'], name: customName, suppressed };
 		}
 		if (kind === 'union') {
 			const target = body(feature.target), source = body(feature.source);
@@ -2111,6 +2122,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			timelineOrder.push(entryId);
 		}
 	}
+	const groups = !legacy && data.groups !== undefined ? readItemGroups(data.groups) : undefined;
 	return migrateParameters({
 		...emptyProject(),
 		sketches,
@@ -2121,6 +2133,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		...(timelineOrder?.length ? { timelineOrder } : {}),
 		...(bodyNames ? { bodyNames } : {}),
 		...(bodyMaterials ? { bodyMaterials } : {}),
+		...(groups?.length ? { groups } : {}),
 		scene: readProjectScene(data.scene),
 	}, data.parameters === undefined ? existingParameters : []);
 }

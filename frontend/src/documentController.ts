@@ -2,7 +2,7 @@ import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } f
 import { contentKey } from './contentKey';
 import { renameDocumentParameters } from './documentInsert';
 import { parameterGraph, type ProjectParameter } from './parameters';
-import type { ImportedStep } from './modelProtocol';
+import type { ImportedStep, ImportedStepBody } from './modelProtocol';
 import { stepDocument } from './stepDocument';
 import {
 	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
@@ -88,7 +88,7 @@ export class DocumentController {
 		private readonly workspace: DocumentWorkspace,
 		private readonly nextRequest: () => number,
 		private readonly resolveSketches: (request: Extract<EditorRequest, { type: 'mircad:resolve' }>) => void,
-		private readonly importStep: (contents: string) => Promise<ImportedStep>,
+		private readonly importStep: (contents: string, flat: boolean, progress: (percent: number) => void) => Promise<ImportedStep>,
 		private readonly encodeImportRecords: (records: string[]) => Promise<Uint8Array[]>,
 	) {}
 
@@ -203,11 +203,28 @@ export class DocumentController {
 	}
 
 	private async readStepDocument(file: File): Promise<MircadDocumentFile> {
+		return stepDocument(await this.readStep(file, false), fileBaseName(file.name, stepExtension).trim());
+	}
+
+	/**
+	 * A STEP file's bodies to add to the active part. An assembly's come placed in its world
+	 * frame, as one part's.
+	 */
+	async readStepBodies(file: File): Promise<ImportedStepBody[]> {
+		if (!stepExtension.test(file.name)) throw new Error('Import adds the bodies of a STEP file (.step or .stp).');
+		const { bodies } = await this.readStep(file, true);
+		if (!bodies.length) throw new Error(`${file.name} has no solids to import.`);
+		return bodies;
+	}
+
+	private async readStep(file: File, flat: boolean): Promise<ImportedStep> {
 		this.readingStep = true;
 		this.workspace.changed();
 		this.workspace.show('Reading STEP…');
 		try {
-			return stepDocument(await this.importStep(await file.text()));
+			return await this.importStep(await file.text(), flat, percent => {
+				if (this.readingStep) this.workspace.show(`Reading STEP… ${percent}%`);
+			});
 		} finally {
 			this.readingStep = false;
 			this.workspace.changed();

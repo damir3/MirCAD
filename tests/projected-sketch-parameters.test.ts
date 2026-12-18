@@ -33,7 +33,7 @@ import { parameterGraph } from '../frontend/src/parameters.ts';
 import { export3mf, exportStl } from '../frontend/src/printExport.ts';
 import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
-import { sketchPoint, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
+import { sketchPoint, splitBodyId, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { sameFace } from '../frontend/src/modelInputs';
@@ -110,32 +110,34 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 	} finally { source.free(); }
 	assert.equal(imports.length, 2);
 
+	// A project from before native records: one import per solid, each with its JSON record.
 	const project = emptyProject();
-	project.features = imports.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
-	const base = rebuild_part(JSON.stringify(project.features));
+	const legacy: unknown[] = imports.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
+	const base = rebuild_part(JSON.stringify(legacy));
 	try {
 		assert.equal(base.failure(), undefined);
 		const [plate]: BodySummary[] = JSON.parse(base.bodies());
 		const top = plate.faceAxes.find(axis => axis?.planar && axis.origin[2] === 10 && axis.direction[2] > 0);
 		assert.ok(top);
 		const { frame }: FaceProjection = JSON.parse(base.projection(JSON.stringify(top.key)));
-		project.features.push({
+		legacy.push({
 			kind: 'hole', id: 3, target: 1, face: top.key,
 			position: { kind: 'face', center: holeLocalPoint(frame, [0, 0, 10]), references: [] },
 			settings: { ...defaultHoleSettings, extent: 'through', diameter: 4 },
 		});
 	} finally { base.free(); }
 
-	const json = new TextEncoder().encode(JSON.stringify(project));
+	const json = new TextEncoder().encode(JSON.stringify({ ...project, features: legacy }));
 	const migrated = await readProjectFile(json.buffer, async records => records.map(encode_import_record));
 	const saved = await readProjectFile(await writeProjectFile(migrated), async () => assert.fail('Expected binary imported solids'));
 	const rebuild = (steps: ModelStep[]) => {
 		const records: Uint8Array[] = [];
 		const operations = steps.map(step => {
 			if (step.kind !== 'step_import') return step;
-			if (!(step.record instanceof Uint8Array)) assert.fail('Expected native imported body');
-			assert.deepEqual(step.record, encode_import_record(imports[step.id - 1].record));
-			records.push(step.record);
+			const [record] = step.records;
+			if (step.records.length !== 1 || !(record instanceof Uint8Array)) assert.fail('Expected one native imported body');
+			assert.deepEqual(record, encode_import_record(imports[step.id - 1].record));
+			records.push(record);
 			return { kind: 'native_import', id: step.id };
 		});
 		return rebuild_part(JSON.stringify(operations), records);
@@ -161,10 +163,23 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 	const appended = rebuild(steps.slice(0, 1));
 	try {
 		const next = steps[1];
-		if (next.kind !== 'step_import' || !(next.record instanceof Uint8Array)) assert.fail('Expected native imported body');
-		assert.equal(appended.append_native_step(next.id, next.record), undefined);
+		if (next.kind !== 'step_import' || !(next.records[0] instanceof Uint8Array)) assert.fail('Expected native imported body');
+		assert.equal(appended.append_native_step(next.id, next.records), undefined);
 		assert.deepEqual(Array.from(appended.body_ids(), Number), [1, 2]);
 	} finally { appended.free(); }
+	// Both solids in one import: the second is the import's extra body, appended or replayed.
+	const both = steps.flatMap(step => step.kind === 'step_import' ? step.records : []);
+	const joined = rebuild_part(JSON.stringify([{ kind: 'native_import', id: 1, count: 2 }]), both);
+	const single = rebuild(steps.slice(0, 1));
+	try {
+		assert.equal(joined.failure(), undefined);
+		assert.deepEqual(Array.from(joined.body_ids(), Number), [1, splitBodyId(1, 1)]);
+		assert.equal(single.append_native_step(4, both), undefined);
+		assert.deepEqual(Array.from(single.body_ids(), Number), [1, 4, splitBodyId(4, 1)]);
+	} finally {
+		joined.free();
+		single.free();
+	}
 	try {
 		assert.equal(restored.failure(), undefined);
 		assert.deepEqual(Array.from(restored.body_ids(), Number), [1, 2]);

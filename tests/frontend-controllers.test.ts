@@ -422,7 +422,7 @@ test('opening STEP preserves the document on failure and saves imported bodies i
 	const reopened = await readProjectFile(downloads[0].contents, unexpectedRecordConversion);
 	assert.deepEqual(reopened.bodyNames, { 1: 'Imported plate' });
 	assert.deepEqual(reopened.features.map(({ kind, id }) => ({ kind, id })), [{ kind: 'step_import', id: 1 }]);
-	assert.deepEqual(reopened.features[0].kind === 'step_import' && reopened.features[0].record, record);
+	assert.deepEqual(reopened.features[0].kind === 'step_import' && reopened.features[0].records, [record]);
 });
 
 test('completing an obsolete build plan leaves the latest geometry and worker revision intact', async () => {

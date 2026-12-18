@@ -130,14 +130,14 @@ export async function readDocumentFile(
 	const bytes = new Uint8Array(contents);
 	if (!startsWith(bytes, signature.subarray(0, 7))) {
 		const project = readProject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), parameters);
-		const imports = project.features.flatMap(feature => feature.kind === 'step_import' && typeof feature.record === 'string'
-			? [{ feature, record: feature.record }] : []);
+		const imports = project.features.flatMap(feature => feature.kind === 'step_import' && typeof feature.records[0] === 'string'
+			? [{ feature, record: feature.records[0] }] : []);
 		if (imports.length) {
 			const converted = await encodeLegacyRecords(imports.map(({ record }) => record));
 			if (converted.length !== imports.length || converted.some(record => !startsWith(record, bodySignature))) {
 				throw new Error('Could not encode imported STEP solids.');
 			}
-			imports.forEach(({ feature }, index) => { feature.record = converted[index]; });
+			imports.forEach(({ feature }, index) => { feature.records = [converted[index]]; });
 		}
 		return singlePartDocument(project);
 	}

@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use serde::Deserialize;
+use solidcore::EntityRef;
 use solidcore::geom::tol::USE_DEFAULT;
 use solidcore::topology::brep::p2::ArenaNotifyState;
 use solidcore::topology::brep::p3::{brep_copy_mapped, new_brep};
 use solidcore::topology::brep::p7::copy_faces;
-use solidcore::EntityRef;
 use solidcore_ops::extend::{Continuation, extend_sheet};
 use solidcore_ops::history::{Change, FaceHistory, FaceOrigin, History};
 use solidcore_ops::provenance::{Carrier, FIRST_ID, Provenance};
@@ -163,7 +163,11 @@ pub(crate) fn plane_tool_for_bounds(
     }))
 }
 
-fn copy_face_to_sheet(body: &Body, order: &Order, face_index: usize) -> Result<(Body, Order), String> {
+fn copy_face_to_sheet(
+    body: &Body,
+    order: &Order,
+    face_index: usize,
+) -> Result<(Body, Order), String> {
     let face_id = *order
         .faces
         .get(face_index)
@@ -178,8 +182,8 @@ fn copy_face_to_sheet(body: &Body, order: &Order, face_index: usize) -> Result<(
         else {
             return Err(MISSING_SPLIT_TOOL.into());
         };
-        let mut sheet =
-            new_brep(&mut kernel, USE_DEFAULT, USE_DEFAULT).map_err(at("Create splitting sheet"))?;
+        let mut sheet = new_brep(&mut kernel, USE_DEFAULT, USE_DEFAULT)
+            .map_err(at("Create splitting sheet"))?;
         sheet.set_tolerance(copied.tolerance());
         {
             let mut state = ArenaNotifyState::new(&sheet);
@@ -222,7 +226,9 @@ fn extend_sheet_edges(mut sheet: Body, extend_distance: f64) -> Result<(Body, Or
             sheet = next;
         }
     }
-    let (_, order) = sheet.to_record().map_err(at("Read extended splitting sheet"))?;
+    let (_, order) = sheet
+        .to_record()
+        .map_err(at("Read extended splitting sheet"))?;
     Ok((sheet, order))
 }
 
@@ -579,7 +585,10 @@ pub(crate) fn sketch_tool_for_bounds(
             let closed = (end_pt.x - start_pt.x).hypot(end_pt.y - start_pt.y) < 1e-4;
             if !closed {
                 let ext = bounds_diag(bounds) + margin;
-                let before = Vec2::new(start_pt.x - start_tan.x * ext, start_pt.y - start_tan.y * ext);
+                let before = Vec2::new(
+                    start_pt.x - start_tan.x * ext,
+                    start_pt.y - start_tan.y * ext,
+                );
                 let after = Vec2::new(end_pt.x + end_tan.x * ext, end_pt.y + end_tan.y * ext);
                 chain.insert(
                     0,
@@ -881,10 +890,7 @@ fn try_merge_periodic_group(
         } else {
             return None;
         };
-        updated.faces[fi].domain[axis] = [
-            (d0 + delta).max(t0),
-            (d1 + delta).min(t0 + period),
-        ];
+        updated.faces[fi].domain[axis] = [(d0 + delta).max(t0), (d1 + delta).min(t0 + period)];
         for lp in &mut updated.faces[fi].loops {
             if let RecordLoop::Edges { edges } = lp {
                 for oe in edges {
@@ -956,9 +962,7 @@ fn try_merge_periodic_group(
         .enumerate()
         .filter_map(|(ei, edge)| match edge.uses.as_slice() {
             [a, b]
-                if a.face != b.face
-                    && in_group[a.face as usize]
-                    && in_group[b.face as usize] =>
+                if a.face != b.face && in_group[a.face as usize] && in_group[b.face as usize] =>
             {
                 None
             }
@@ -999,9 +1003,7 @@ fn merge_split_periodic_faces(
     mut history: History,
 ) -> Result<(Body, History), String> {
     loop {
-        let (rec, _) = solid
-            .to_record()
-            .map_err(at("Read split periodic faces"))?;
+        let (rec, _) = solid.to_record().map_err(at("Read split periodic faces"))?;
         let orig_vol = solid.volume(1e-6).map_err(at("Measure split piece"))?;
         let face_count = rec.faces.len();
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); face_count];
@@ -1142,9 +1144,7 @@ pub(crate) fn split_single_body(
     // from an original-boundary face is an exact cut seam edge on the exterior surface.
     let mut seam_lists = Vec::with_capacity(pieces.len());
     for (solid, history) in &pieces {
-        let (piece_rec, _) = solid
-            .to_record()
-            .map_err(at("Read split seam edges"))?;
+        let (piece_rec, _) = solid.to_record().map_err(at("Read split seam edges"))?;
         let is_cut_face: Vec<bool> = history.faces.iter().map(|f| f.origins.is_empty()).collect();
         let seam_edges: Vec<usize> = piece_rec
             .edges
@@ -1223,8 +1223,16 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         for (solid, _history, seams) in &pieces {
             let (rec, _) = solid.to_record().unwrap();
-            assert_eq!(rec.faces.len(), 3, "each half-torus must have 1 torus face + 2 caps");
-            assert_eq!(seams.len(), 2, "each half-torus must report both circular cut rims");
+            assert_eq!(
+                rec.faces.len(),
+                3,
+                "each half-torus must have 1 torus face + 2 caps"
+            );
+            assert_eq!(
+                seams.len(),
+                2,
+                "each half-torus must report both circular cut rims"
+            );
             assert_eq!(solid.check(CheckLevel::Geometry).unwrap().failures, 0);
         }
 
@@ -1243,7 +1251,8 @@ mod tests {
 
         // Cylinder split by YZ -> both halves have 4 faces (1 cylinder wall + 3 planes).
         let cyl = make_cylinder([0.0; 3], 5.0, 10.0).unwrap();
-        let cyl_yz = plane_tool_for_bounds(Vec3::ZERO, Vec3::Y, Vec3::Z, cyl.bounds().unwrap()).unwrap();
+        let cyl_yz =
+            plane_tool_for_bounds(Vec3::ZERO, Vec3::Y, Vec3::Z, cyl.bounds().unwrap()).unwrap();
         let cyl_pieces = split_single_body(&cyl, &cyl_yz).unwrap();
         assert_eq!(cyl_pieces.len(), 2);
         for (solid, _, _) in &cyl_pieces {
@@ -1254,7 +1263,8 @@ mod tests {
 
         // Cone split by YZ -> both halves have 4 faces (1 cone wall + 3 planes).
         let cone = make_cone([0.0; 3], 5.0, 2.0, 10.0).unwrap();
-        let cone_yz = plane_tool_for_bounds(Vec3::ZERO, Vec3::Y, Vec3::Z, cone.bounds().unwrap()).unwrap();
+        let cone_yz =
+            plane_tool_for_bounds(Vec3::ZERO, Vec3::Y, Vec3::Z, cone.bounds().unwrap()).unwrap();
         let cone_pieces = split_single_body(&cone, &cone_yz).unwrap();
         assert_eq!(cone_pieces.len(), 2);
         for (solid, _, _) in &cone_pieces {

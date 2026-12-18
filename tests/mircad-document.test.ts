@@ -49,10 +49,10 @@ function versionFiveFile(metadata: unknown, bodies: [number, Uint8Array][]): Arr
 
 test('a version 6 document keeps every part, its imported solids, its scene and the shared parameters', async () => {
 	const base = emptyProject();
-	base.features = [{ kind: 'step_import', id: 1, record: record('base') }, box(2)];
+	base.features = [{ kind: 'step_import', id: 1, records: [record('base')] }, box(2)];
 	base.bodyNames = { 1: 'Base plate' };
 	const lid = emptyProject();
-	lid.features = [{ kind: 'step_import', id: 1, record: record('lid') }];
+	lid.features = [{ kind: 'step_import', id: 1, records: [record('lid'), record('hinge')] }];
 	const document: MircadDocument = {
 		parameters: [{ name: 'width', expression: '40' }],
 		parts: [partRecord(4, 'Base', base, scene(2)), partRecord(9, 'Lid', lid)],
@@ -87,7 +87,7 @@ test('a version 5 binary file opens as a document with one part', async () => {
 	assert.equal(read.parts.length, 1);
 	assert.equal(read.activePart, read.parts[0].id);
 	assert.deepEqual(read.parameters, [{ name: 'depth', expression: '3' }]);
-	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 7, record: record('legacy') }, box(8)]));
+	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 7, records: [record('legacy')] }, box(8)]));
 	assert.equal(read.parts[0].scene?.timelineMarkerAfterId, 7);
 });
 
@@ -312,7 +312,7 @@ test('copying a body makes a part that starts from its solid, with its name and 
 	assert.deepEqual(queries, [{ revision: 3, bodies: [2] }]);
 	assert.deepEqual(controller.parts.map(part => part.name), ['Part 1', 'Lid']);
 	const copy = controller.parts[1].project;
-	assert.deepEqual(plain(copy.features), plain([{ kind: 'step_import', id: 1, record: record('body 2') }]));
+	assert.deepEqual(plain(copy.features), plain([{ kind: 'step_import', id: 1, records: [record('body 2')] }]));
 	assert.deepEqual(copy.bodyNames, { 1: 'Lid' });
 	assert.deepEqual(copy.bodyMaterials, { 1: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } });
 	assert.equal(controller.project.features.length, 2, 'Copying leaves the source part alone');

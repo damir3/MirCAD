@@ -92,7 +92,11 @@ impl ChamferParameters {
         }
     }
 
-    fn size_and_along(self, record: &Record, edges: &[usize]) -> Result<(ChamferSize, Vec<usize>), String> {
+    fn size_and_along(
+        self,
+        record: &Record,
+        edges: &[usize],
+    ) -> Result<(ChamferSize, Vec<usize>), String> {
         match self {
             Self::EqualDistance { distance } => {
                 let along = assign_chamfer_sides(record, edges, false)?
@@ -325,7 +329,9 @@ fn bevel_with_session(
     session
         .create_corners(&kernel, None)
         .map_err(at("Build chamfer corners"))?;
-    let corner_ids = session.fillet_corners().map_err(at("Read chamfer corners"))?;
+    let corner_ids = session
+        .fillet_corners()
+        .map_err(at("Read chamfer corners"))?;
     for id in corner_ids {
         match mode {
             SessionCornerMode::Facet => {
@@ -334,9 +340,7 @@ fn bevel_with_session(
                     .map_err(at("Configure chamfer corner"))?;
             }
             SessionCornerMode::SmoothSetback(setback) => {
-                let corner = session
-                    .corner(id)
-                    .map_err(at("Inspect chamfer corner"))?;
+                let corner = session.corner(id).map_err(at("Inspect chamfer corner"))?;
                 let kind = corner.corner_type();
                 if matches!(
                     kind,
@@ -503,11 +507,8 @@ fn apply_blend_corners(
         if touches_original || edge_count < 3 || verts.is_empty() {
             continue;
         }
-        let centroid = verts
-            .iter()
-            .copied()
-            .fold(Vec3::ZERO, |acc, p| acc + p)
-            * (1.0 / verts.len() as f64);
+        let centroid =
+            verts.iter().copied().fold(Vec3::ZERO, |acc, p| acc + p) * (1.0 / verts.len() as f64);
         let Some(&orig_v) = corner_vertices.iter().min_by(|a, b| {
             let da = dot(**a - centroid, **a - centroid);
             let db = dot(**b - centroid, **b - centroid);
@@ -750,10 +751,10 @@ pub(crate) fn chamfer_edge_frame(
         .interval
         .evaluate(0.5);
     let opts = BinormalOptions::default();
-    let eval0 =
-        evaluate_binormal(&kernel, &mut brep, u0, t, false, &opts).map_err(at("Evaluate side 1"))?;
-    let eval1 =
-        evaluate_binormal(&kernel, &mut brep, u1, t, false, &opts).map_err(at("Evaluate side 2"))?;
+    let eval0 = evaluate_binormal(&kernel, &mut brep, u0, t, false, &opts)
+        .map_err(at("Evaluate side 1"))?;
+    let eval1 = evaluate_binormal(&kernel, &mut brep, u1, t, false, &opts)
+        .map_err(at("Evaluate side 2"))?;
     let f0 = edgeuse::face(&brep, u0).map_err(at("Read chamfer face"))?;
     let (e1, e2) = if f0 == Some(mapped.faces[first_face_idx]) {
         (eval0, eval1)

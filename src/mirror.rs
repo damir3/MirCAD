@@ -37,8 +37,11 @@ pub struct MirrorStep {
 }
 
 pub(crate) fn reflection_matrix(origin: Vec3, normal: Vec3) -> Result<Matrix, String> {
-    affine::reflection([origin.x, origin.y, origin.z], [normal.x, normal.y, normal.z])
-        .map_err(at("Mirror plane"))
+    affine::reflection(
+        [origin.x, origin.y, origin.z],
+        [normal.x, normal.y, normal.z],
+    )
+    .map_err(at("Mirror plane"))
 }
 
 pub(crate) fn mirror_body_geometry(
@@ -46,7 +49,9 @@ pub(crate) fn mirror_body_geometry(
     order: &Order,
     matrix: &Matrix,
 ) -> Result<(Body, History), String> {
-    let (copy, copied_order) = base.copy_with_order(order).map_err(at("Copy mirror body"))?;
+    let (copy, copied_order) = base
+        .copy_with_order(order)
+        .map_err(at("Copy mirror body"))?;
     let history = recorded(&copy, &copied_order, Made::Plain, || {
         copy.transform(matrix)?;
         Ok(())

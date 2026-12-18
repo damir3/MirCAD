@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use solidcore::geom::step_matrix::{
@@ -6,7 +7,7 @@ use solidcore::geom::step_matrix::{
 use solidcore_ops::pcurve::{EdgeUse, TrimFace, Trims, pcurves_within};
 use solidcore_ops::{Body, PlacedBody, placed_bodies};
 use solidcore_record::{
-    brep::{Brep, Curve2, envelope},
+    brep::{Brep, Curve2, Surface, envelope},
     native,
     step::geom::Placement,
     step::product::{self, Frame, Occurrence, ProductStructure, Transformation},
@@ -41,19 +42,76 @@ pub(crate) fn encode_record(solid: Brep) -> Result<Vec<u8>, String> {
     .map_err(at("Save imported solid"))
 }
 
+/// The share of a STEP read that reading faces takes; building and checking the bodies takes
+/// the rest.
+const READ_SHARE: f64 = 0.25;
+
+/// How far a STEP read has come: `report` gets the percent done each time it rises.
+pub(crate) struct Progress<'a> {
+    report: Option<&'a dyn Fn(u32)>,
+    percent: Cell<u32>,
+}
+
+impl<'a> Progress<'a> {
+    pub(crate) fn new(report: &'a dyn Fn(u32)) -> Self {
+        Self {
+            report: Some(report),
+            percent: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn none() -> Self {
+        Self {
+            report: None,
+            percent: Cell::new(0),
+        }
+    }
+
+    fn set(&self, done: f64) {
+        let percent = (done.clamp(0.0, 1.0) * 100.0) as u32;
+        if percent > self.percent.get() {
+            self.percent.set(percent);
+            if let Some(report) = self.report {
+                report(percent);
+            }
+        }
+    }
+
+    /// The share `done` of `total` faces read. A solid read again at a finer tolerance counts its
+    /// faces twice, so reading stays within its share.
+    fn read(&self, done: usize, total: usize) {
+        self.set(READ_SHARE * done.min(total) as f64 / total.max(1) as f64);
+    }
+
+    /// The share `done` of `total` of building bodies.
+    fn built(&self, done: usize, total: usize) {
+        self.set(READ_SHARE + (1.0 - READ_SHARE) * done as f64 / total.max(1) as f64);
+    }
+}
+
 /// The solids and product structure of a STEP file.
 struct StepFile {
     solids: HashMap<u64, topology::Solid>,
     structure: ProductStructure,
 }
 
-fn read_file(contents: &str) -> Result<StepFile, String> {
+fn read_file(contents: &str, progress: &Progress) -> Result<StepFile, String> {
     enable_kernel_fixes();
     let exchange = p21::parse(contents).map_err(at("Read STEP"))?;
     if let Some(id) = exchange.duplicates.first() {
         return Err(format!("STEP defines entity #{id} more than once."));
     }
-    let read = topology::read_solids_with(&exchange, &KernelTrims);
+    let faces = exchange
+        .entities
+        .values()
+        .filter(|entity| entity.name() == "ADVANCED_FACE")
+        .count();
+    let trims = KernelTrims {
+        progress,
+        faces,
+        done: Cell::new(0),
+    };
+    let read = topology::read_solids_with(&exchange, &trims);
     if let Some(failure) = read.failures.first() {
         return Err(format!(
             "Could not read STEP body #{}: {}",
@@ -107,8 +165,8 @@ fn imported_body(
     })
 }
 
-pub(crate) fn read_step(contents: &str) -> Result<Vec<ImportedBody>, String> {
-    flat_bodies(&read_file(contents)?)
+pub(crate) fn read_step(contents: &str, progress: &Progress) -> Result<Vec<ImportedBody>, String> {
+    flat_bodies(&read_file(contents, progress)?, progress)
 }
 
 /// What a STEP file opens as.
@@ -120,16 +178,74 @@ pub(crate) enum StepDocument {
 
 /// A STEP file as an assembly of parts when it is one, else as one part's bodies.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn read_step_document(contents: &str) -> Result<StepDocument, String> {
-    let file = read_file(contents)?;
-    Ok(match assembly_of(&file)? {
+pub(crate) fn read_step_document(
+    contents: &str,
+    progress: &Progress,
+) -> Result<StepDocument, String> {
+    let file = read_file(contents, progress)?;
+    Ok(match assembly_of(&file, progress)? {
         Some(assembly) => StepDocument::Assembly(assembly),
-        None => StepDocument::Part(flat_bodies(&file)?),
+        None => StepDocument::Part(flat_bodies(&file, progress)?),
     })
 }
 
+/// How much more building a face on a surface of no closed form (a spline, a sweep…) takes than
+/// one on a plane, cylinder, cone, sphere or torus, as measured on sample parts.
+const CURVED_FACE_COST: usize = 60;
+
+/// The share of all a read builds done so far, for `progress`, each body weighed by its faces.
+struct Building<'a> {
+    file: &'a StepFile,
+    progress: &'a Progress<'a>,
+    done: usize,
+    total: usize,
+}
+
+impl<'a> Building<'a> {
+    fn new<'b>(
+        file: &'a StepFile,
+        progress: &'a Progress<'a>,
+        entities: impl Iterator<Item = &'b u64>,
+    ) -> Self {
+        let total = entities.map(|entity| Self::cost(file, *entity)).sum();
+        Self {
+            file,
+            progress,
+            done: 0,
+            total,
+        }
+    }
+
+    /// About how long building body `entity` takes.
+    fn cost(file: &StepFile, entity: u64) -> usize {
+        file.solids.get(&entity).map_or(0, |solid| {
+            solid
+                .brep
+                .faces
+                .iter()
+                .map(|face| match face.surface {
+                    Surface::Plane { .. }
+                    | Surface::PlaneThrough { .. }
+                    | Surface::Cylinder { .. }
+                    | Surface::Cone { .. }
+                    | Surface::Sphere { .. }
+                    | Surface::Torus { .. } => 1,
+                    _ => CURVED_FACE_COST,
+                })
+                .sum()
+        })
+    }
+
+    fn body(&mut self, entity: u64, transform: &Matrix4) -> Result<ImportedBody, String> {
+        let body = imported_body(self.file, entity, transform)?;
+        self.done += Self::cost(self.file, entity);
+        self.progress.built(self.done, self.total);
+        Ok(body)
+    }
+}
+
 /// Every body of a file placed in its world frame.
-fn flat_bodies(file: &StepFile) -> Result<Vec<ImportedBody>, String> {
+fn flat_bodies(file: &StepFile, progress: &Progress) -> Result<Vec<ImportedBody>, String> {
     let structure = &file.structure;
     let mut placements = placed_bodies(structure).map_err(at("Place STEP bodies"))?;
     if placements.is_empty() && structure.occurrences.is_empty() && structure.maps.is_empty() {
@@ -143,9 +259,14 @@ fn flat_bodies(file: &StepFile) -> Result<Vec<ImportedBody>, String> {
     if placements.is_empty() {
         return Err("The STEP file contains no supported solid bodies.".into());
     }
+    let mut building = Building::new(
+        file,
+        progress,
+        placements.iter().map(|placement| &placement.entity),
+    );
     placements
         .iter()
-        .map(|placement| imported_body(file, placement.entity, &placement.transform))
+        .map(|placement| building.body(placement.entity, &placement.transform))
         .collect()
 }
 
@@ -164,12 +285,13 @@ pub(crate) struct StepAssembly {
 
 #[cfg(test)]
 fn read_step_assembly(contents: &str) -> Result<Option<StepAssembly>, String> {
-    assembly_of(&read_file(contents)?)
+    let progress = Progress::none();
+    assembly_of(&read_file(contents, &progress)?, &progress)
 }
 
 /// The parts and components of a STEP assembly, or `None` for a file that is one part (or that
 /// places a part other than rigidly), which opens as one part.
-fn assembly_of(file: &StepFile) -> Result<Option<StepAssembly>, String> {
+fn assembly_of(file: &StepFile, progress: &Progress) -> Result<Option<StepAssembly>, String> {
     let structure = &file.structure;
     if structure.occurrences.is_empty() {
         return Ok(None);
@@ -183,18 +305,28 @@ fn assembly_of(file: &StepFile) -> Result<Option<StepAssembly>, String> {
         roots: Vec::new(),
         ..structure.clone()
     };
+    let mut definitions = Vec::new();
     for (index, definition) in structure.definitions.iter().enumerate() {
         let own = ProductStructure {
             roots: vec![index],
             ..alone.clone()
         };
         let placed = placed_bodies(&own).map_err(at("Place STEP bodies"))?;
-        if placed.is_empty() {
-            continue;
+        if !placed.is_empty() {
+            definitions.push((index, definition, placed));
         }
+    }
+    let mut building = Building::new(
+        file,
+        progress,
+        definitions
+            .iter()
+            .flat_map(|(_, _, placed)| placed.iter().map(|body| &body.entity)),
+    );
+    for (index, definition, placed) in definitions {
         let bodies = placed
             .iter()
-            .map(|body| imported_body(file, body.entity, &body.transform))
+            .map(|body| building.body(body.entity, &body.transform))
             .collect::<Result<Vec<_>, _>>()?;
         let name = structure
             .products
@@ -331,10 +463,17 @@ fn frame(value: &Frame) -> Result<Matrix4, String> {
 
 mod trims;
 
-struct KernelTrims;
+struct KernelTrims<'a> {
+    progress: &'a Progress<'a>,
+    /// The faces of the file, and how many have been trimmed.
+    faces: usize,
+    done: Cell<usize>,
+}
 
-impl Trims for KernelTrims {
+impl Trims for KernelTrims<'_> {
     fn trims(&self, face: &TrimFace<'_>) -> Result<Vec<Vec<Curve2>>, String> {
+        self.done.set(self.done.get() + 1);
+        self.progress.read(self.done.get(), self.faces);
         let mut loops = face
             .loops
             .iter()
@@ -383,10 +522,27 @@ mod tests {
     const HALF_CAP: &str = include_str!("../tests/assets/half-cap.step");
 
     #[test]
+    fn reading_reports_each_percent_it_reaches_once() {
+        let percents = std::cell::RefCell::new(Vec::new());
+        let report = |percent| percents.borrow_mut().push(percent);
+        read_step(HALF_CAP, &Progress::new(&report)).unwrap();
+        let percents = percents.into_inner();
+        assert!(
+            percents.windows(2).all(|pair| pair[0] < pair[1]),
+            "{percents:?}"
+        );
+        assert!(
+            percents.iter().any(|&percent| percent > 0 && percent <= 25),
+            "{percents:?}"
+        );
+        assert_eq!(percents.last(), Some(&100));
+    }
+
+    #[test]
     fn imports_a_spherical_cap_with_a_non_axial_circular_rim() {
         // Half of a radius-5 spherical cap above z = 4, with the sphere's axis along X.
         // Its semicircular rim has no closed-form trim on the sphere's NURBS form.
-        let bodies = read_step(HALF_CAP).unwrap();
+        let bodies = read_step(HALF_CAP, &Progress::none()).unwrap();
         assert_eq!(bodies.len(), 1);
         let (body, _) = Body::from_record(&bodies[0].record, false).unwrap();
         assert!(body.is_manifold_solid().unwrap());
@@ -395,12 +551,26 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_circular_rim_off_the_sphere() {
-        let gap = HALF_CAP.replace(
-            "SPHERICAL_SURFACE('',#8,5.)",
-            "SPHERICAL_SURFACE('',#8,5.01)",
-        );
-        assert!(read_step(&gap).is_err());
+    fn a_circular_rim_off_the_sphere_widens_its_edge_tolerance() {
+        // The reader covers a rim 0.01 mm off the sphere with the edge's tolerance, as it does
+        // the great circle about the sphere's axis that lies as far off.
+        let off = |radius: &str| {
+            HALF_CAP.replace(
+                "SPHERICAL_SURFACE('',#8,5.)",
+                &format!("SPHERICAL_SURFACE('',#8,{radius})"),
+            )
+        };
+        let bodies = read_step(&off("5.01"), &Progress::none()).unwrap();
+        let circles = bodies[0]
+            .record
+            .edges
+            .iter()
+            .filter(|edge| matches!(edge.curve, solidcore_record::brep::Curve::Circle { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(circles.len(), 2);
+        assert!(circles.iter().all(|edge| edge.tolerance >= 0.01));
+        // No edge's tolerance holds a rim 2 mm off.
+        assert!(read_step(&off("7."), &Progress::none()).is_err());
     }
 
     #[test]
@@ -475,7 +645,11 @@ mod tests {
                 children: vec![],
             },
         ];
-        let imported = read_step(&products(&tree, 0, &Header::default()).unwrap()).unwrap();
+        let imported = read_step(
+            &products(&tree, 0, &Header::default()).unwrap(),
+            &Progress::none(),
+        )
+        .unwrap();
         assert_eq!(imported.len(), 2);
         assert!(imported.iter().all(|body| body.name == "Plate"));
         let bounds: Vec<_> = imported
@@ -510,6 +684,23 @@ mod tests {
         let mut matrix = IDENTITY;
         matrix[3] = [x, y, z, 1.0];
         matrix
+    }
+
+    #[test]
+    fn one_import_operation_makes_a_body_of_each_solid() {
+        use crate::timeline::{Part, Step};
+        let records = [box_record(10.0), box_record(2.0)]
+            .map(|record| encode_record(record).unwrap())
+            .to_vec();
+        let (part, failure) = Part::replay(vec![Step::NativeImport {
+            id: 3,
+            count: 2,
+            records,
+        }]);
+        assert_eq!(failure, None);
+        let part = part.unwrap();
+        let ids = part.bodies.iter().map(|body| body.id).collect::<Vec<_>>();
+        assert_eq!(ids, [3, (1 << 32) + 3 * (1 << 20)]);
     }
 
     #[test]

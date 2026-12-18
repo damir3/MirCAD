@@ -61,11 +61,7 @@ pub(crate) fn validate_motion(
     if !finite3(pivot) {
         return Err("Pivot coordinates must be finite.".into());
     }
-    if !finite3(translation)
-        || translation
-            .into_iter()
-            .any(|v| v.abs() > MAX_TRANSLATION)
-    {
+    if !finite3(translation) || translation.into_iter().any(|v| v.abs() > MAX_TRANSLATION) {
         return Err("Move distances must be finite and within range.".into());
     }
     if !finite3(rotation) || rotation.into_iter().any(|v| v.abs() > MAX_ANGLE_DEG) {
@@ -93,8 +89,7 @@ pub(crate) fn compose_rotation(rotation_deg: [f64; 3]) -> Result<([f64; 3], f64)
             axis = world_axis;
             angle = rad;
         } else {
-            let Some((next_axis, next_angle)) =
-                affine::compose_turn(axis, angle, world_axis, rad)
+            let Some((next_axis, next_angle)) = affine::compose_turn(axis, angle, world_axis, rad)
             else {
                 return Err("Invalid rotation angles.".into());
             };
@@ -153,7 +148,10 @@ pub(crate) fn step_motion(step: &MoveStep) -> Result<(Matrix, bool), String> {
     if !moving && !step.create_copy {
         return Err("Enter a non-zero move distance or rotation angle.".into());
     }
-    Ok((transform_matrix(step.pivot, step.translation, step.rotation)?, moving))
+    Ok((
+        transform_matrix(step.pivot, step.translation, step.rotation)?,
+        moving,
+    ))
 }
 
 /// Build the rigid transform matrix (rotate about `pivot` by X -> Y -> Z, then translate).
@@ -243,10 +241,16 @@ pub(crate) fn move_faces(
         };
 
         let mut changed = false;
-        let step_history = recorded(&copy, &cur_order, Made::Local { moved: &[cur_face] }, || {
-            changed = transform_face(&copy, &cur_order, cur_face, translation, pivot, axis, angle)?;
-            Ok(())
-        })
+        let step_history = recorded(
+            &copy,
+            &cur_order,
+            Made::Local { moved: &[cur_face] },
+            || {
+                changed =
+                    transform_face(&copy, &cur_order, cur_face, translation, pivot, axis, angle)?;
+                Ok(())
+            },
+        )
         .map_err(at("Move face"))?;
 
         if changed {

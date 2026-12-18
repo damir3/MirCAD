@@ -467,6 +467,82 @@
   color: var(--cad-red);
 }
 
+/* The model browser: sections are folders that collapse, and Shift+click must not select text. */
+#model-shell .model-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  user-select: none;
+}
+
+#model-shell .tree-folder {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+#model-shell .tree-folder:hover {
+  background-color: var(--bg-surface-hover);
+}
+
+#model-shell .tree-folder:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: -2px;
+}
+
+#model-shell .tree-folder .tree-chevron {
+  color: var(--text-muted);
+}
+
+/* How many items a section holds, at the end of its header as a group's count is. */
+#model-shell .tree-folder .tree-meta {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+#model-shell .tree-folder .tree-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* A group in a section: its row, then what it holds, indented. */
+#model-shell .tree-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#model-shell .tree-sublist {
+  margin-inline-start: 16px;
+}
+
+#model-shell .tree-subgroup .tree-chevron {
+  margin-inline-start: -4px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+#model-shell .tree-subgroup .tree-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+#model-shell .tree-subgroup.is-collapsed .tree-chevron {
+  transform: rotate(-90deg);
+}
+
 /* --- BOTTOM TIMELINE / CONSTRUCTION HISTORY --- */
 .cad-timeline {
   --timeline-height: 36px;

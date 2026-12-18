@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
 	addOccurrence, emptyAssembly, poseAngles, poseMatrix, transformFrame, type Assembly, type Frame, type Joint, type Occurrence, type Pose,
 } from '../frontend/src/assembly';
+import { fixedSnapFrame, originSnaps } from '../frontend/src/align';
 import { alignedPose, alignGroup, applyAlign } from '../frontend/src/assemblyAlign';
 import { solveAssembly } from '../frontend/src/assemblySolver';
 
@@ -92,4 +93,23 @@ test('Align moves the From component\'s whole free group, and never a grounded o
 	const held = solveAssembly(assembly);
 	assert.equal(alignGroup(assembly, held, base.id), 'grounded');
 	assert.equal(alignGroup(assembly, held, knob.id), 'held');
+});
+
+test('Align puts a component on the assembly\'s origin, an axis or a plane, with no joint', () => {
+	const assembly = emptyAssembly();
+	const lid = addOccurrence(assembly, 2, { position: [50, 20, 7], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] });
+	const xy = fixedSnapFrame({ kind: 'datum', axis: 'XY' })!;
+	const pose = alignedPose(lid.pose, world(bottom, lid), xy, { offset: [0, 0, 0], angle: 0 });
+	applyAlign(assembly, lid.id, pose);
+	assert.equal(assembly.joints.length, 0);
+	// The bottom face lies on XY at the origin, facing down, so the lid stands on the plane.
+	const placed = world(bottom, lid);
+	near(placed.origin, [0, 0, 0]);
+	near(placed.z, [0, 0, -1]);
+
+	const yz = fixedSnapFrame({ kind: 'datum', axis: 'YZ' })!;
+	const onYz = world(bottom, { ...lid, pose: alignedPose(lid.pose, placed, yz, { offset: [0, 0, 5], angle: 0 }) });
+	near(onYz.origin, [5, 0, 0]);
+	near(onYz.z, [-1, 0, 0]);
+	assert.deepEqual(originSnaps.map(({ snap }) => fixedSnapFrame(snap) !== undefined), originSnaps.map(() => true));
 });

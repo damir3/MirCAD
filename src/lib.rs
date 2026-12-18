@@ -257,9 +257,19 @@ mod browser {
         pub fn append_native_step(
             &mut self,
             id: u32,
-            record: Vec<u8>,
+            records: Array,
         ) -> Result<Option<String>, JsError> {
-            self.append_operation(Step::NativeImport { id, record })
+            let records = records
+                .iter()
+                .map(|value| {
+                    value
+                        .dyn_into::<Uint8Array>()
+                        .map(|record| record.to_vec())
+                        .map_err(|_| JsError::new("Invalid binary imported solid"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let count = records.len();
+            self.append_operation(Step::NativeImport { id, count, records })
         }
 
         fn append_operation(&mut self, step: Step) -> Result<Option<String>, JsError> {
@@ -829,7 +839,7 @@ mod browser {
             name: String,
             record: String,
         }
-        let bodies = step_import::read_step(contents)
+        let bodies = step_import::read_step(contents, &step_import::Progress::none())
             .map_err(js_error)?
             .into_iter()
             .map(|body| {
@@ -863,18 +873,41 @@ mod browser {
         }
     }
 
+    /// `progress`, when given, is called with the percent read each time it rises.
+    fn with_progress<T>(
+        progress: Option<js_sys::Function>,
+        read: impl FnOnce(&step_import::Progress) -> T,
+    ) -> T {
+        match progress {
+            Some(callback) => {
+                let report = move |percent: u32| {
+                    // A failing listener must not stop the read.
+                    let _ = callback.call1(&JsValue::NULL, &JsValue::from(percent));
+                };
+                read(&step_import::Progress::new(&report))
+            }
+            None => read(&step_import::Progress::none()),
+        }
+    }
+
+    /// Every body of a STEP file placed in its world frame. `progress` gets the percent read.
     #[wasm_bindgen]
-    pub fn import_step_native(contents: &str) -> Result<Vec<ImportedNativeBody>, JsError> {
-        step_import::read_step(contents)
-            .map_err(js_error)?
-            .into_iter()
-            .map(|body| {
-                Ok(ImportedNativeBody {
-                    name: body.name,
-                    record: step_import::encode_record(body.record).map_err(js_error)?,
-                })
+    pub fn import_step_native(
+        contents: &str,
+        progress: Option<js_sys::Function>,
+    ) -> Result<Vec<ImportedNativeBody>, JsError> {
+        with_progress(progress, |progress| {
+            step_import::read_step(contents, progress)
+        })
+        .map_err(js_error)?
+        .into_iter()
+        .map(|body| {
+            Ok(ImportedNativeBody {
+                name: body.name,
+                record: step_import::encode_record(body.record).map_err(js_error)?,
             })
-            .collect()
+        })
+        .collect()
     }
 
     /// A STEP file as the browser opens it: its bodies' native records, and, for an assembly,
@@ -898,8 +931,12 @@ mod browser {
         }
     }
 
+    /// `progress` gets the percent read each time it rises.
     #[wasm_bindgen]
-    pub fn import_step_document(contents: &str) -> Result<ImportedStep, JsError> {
+    pub fn import_step_document(
+        contents: &str,
+        progress: Option<js_sys::Function>,
+    ) -> Result<ImportedStep, JsError> {
         #[derive(Serialize)]
         struct Part {
             name: String,
@@ -921,7 +958,11 @@ mod browser {
                 record: step_import::encode_record(body.record).map_err(js_error)?,
             })
         };
-        match step_import::read_step_document(contents).map_err(js_error)? {
+        match with_progress(progress, |progress| {
+            step_import::read_step_document(contents, progress)
+        })
+        .map_err(js_error)?
+        {
             step_import::StepDocument::Part(bodies) => Ok(ImportedStep {
                 bodies: bodies.into_iter().map(native).collect::<Result<_, _>>()?,
                 layout: None,
@@ -974,12 +1015,21 @@ mod browser {
         let records = native_records.unwrap_or_default();
         let mut records = records.iter();
         for step in &mut steps {
-            if let Step::NativeImport { record, .. } = step {
-                *record = records
-                    .next()
-                    .and_then(|value| value.dyn_into::<Uint8Array>().ok())
-                    .ok_or_else(|| JsError::new("Missing binary imported solid"))?
-                    .to_vec();
+            if let Step::NativeImport {
+                count,
+                records: own,
+                ..
+            } = step
+            {
+                *own = (0..*count)
+                    .map(|_| {
+                        records
+                            .next()
+                            .and_then(|value| value.dyn_into::<Uint8Array>().ok())
+                            .map(|record| record.to_vec())
+                            .ok_or_else(|| JsError::new("Missing binary imported solid"))
+                    })
+                    .collect::<Result<_, _>>()?;
             }
         }
         if records.next().is_some() {

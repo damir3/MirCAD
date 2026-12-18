@@ -21,6 +21,11 @@ export function splitBodyOwner(id: number): number | undefined {
 	return owner > 0 && owner < splitBodyBase ? owner : undefined;
 }
 
+/** The id of extra body `index` of operation `owner`; index 0 is the operation's own body. */
+export function splitBodyId(owner: number, index: number): number {
+	return index ? splitBodyBase + owner * splitBodyStride + index - 1 : owner;
+}
+
 export function splitBodyIndex(id: number): number {
 	const owner = splitBodyOwner(id);
 	return owner === undefined ? 0 : (id - splitBodyBase) % splitBodyStride + 1;
@@ -1079,10 +1084,14 @@ export interface ExtrusionTargets {
 	targets: number[];
 }
 
+/**
+ * Imported solids, one body each: the first is body `id`, the rest its extra bodies. A record is
+ * native, or a JSON record from before native records, which comes alone.
+ */
 export interface StepImportStep {
 	kind: 'step_import';
 	id: number;
-	record: string | Uint8Array;
+	records: (string | Uint8Array)[];
 }
 
 export interface ImportedStepBody {
@@ -1436,7 +1445,8 @@ export interface AssemblyExportSpec {
 }
 
 export type ModelRequest =
-	| { type: 'import-step'; request: number; contents: string }
+	/** `flat` reads an assembly's bodies placed in its world frame, as one part's. */
+	| { type: 'import-step'; request: number; contents: string; flat?: boolean }
 	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'assembly-measure'; request: number; records: Uint8Array[]; placements: MeasurePlacement[]; picks: PlacedMeasurePick[] }
@@ -1487,6 +1497,8 @@ export interface EdgeToolPreviewBody {
 export type ModelResult =
 	| { type: 'import-step'; request: number; imported: ImportedStep }
 	| { type: 'import-step-error'; request: number; message: string }
+	/** How far reading a STEP file has come, in percent; sent each time it rises. */
+	| { type: 'import-step-progress'; request: number; percent: number }
 	| { type: 'encoded-import-records'; request: number; records: Uint8Array[] }
 	| { type: 'encode-import-records-error'; request: number; message: string }
 	| { type: 'measure'; request: number; report: MeasureReport }

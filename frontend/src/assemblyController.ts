@@ -7,6 +7,7 @@ import {
 	type Assembly, type Dof, type DofLimit, type DofRef, type Explode, type ExplodeStep, type Frame, type Joint, type JointAxis, type JointExpressionKey, type JointOrigin, type JointType,
 	type MotionLink, type Occurrence, type Pose, type Vec3,
 } from './assembly';
+import { alignSnapLabel, fixedSnapFrame, originSnaps, type OriginSnap } from './align';
 import { alignedPose, alignGroup, applyAlign } from './assemblyAlign';
 import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
@@ -29,6 +30,7 @@ import type { AssemblyExportFormat, AssemblyExportSpec, InterferencePair, Interf
 import { AssemblyMeasure } from './assemblyMeasure';
 import type { AssemblyMeasureTarget } from './assemblyMeasureLayer';
 import { AssemblySection } from './assemblySection';
+import { BrowserTreeView, markTreeItem } from './browserTreeView';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
 import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
@@ -96,8 +98,13 @@ interface JointTool {
 	previous?: Joint;
 	/** Other joints' degrees of freedom the form moves through motion links, by `dofRefKey`. */
 	driving?: Map<string, { ref: DofRef; value: number }>;
-	/** Align: the root of the group that moves, its pose before, and the snaps' frames in world coordinates. */
-	align?: { root: number; members: ReadonlySet<number>; pose: Pose; from: Frame; to: Frame };
+	/**
+	 * Align: the root of the group that moves, its pose before, and the snaps' frames in world
+	 * coordinates; `origin` when To is the assembly's origin, one of its axes or planes.
+	 */
+	align?: { root: number; members: ReadonlySet<number>; pose: Pose; from: Frame; to: Frame; origin?: OriginSnap };
+	/** Align: the origin item the pointer is over in the browser, shown as a marker. */
+	originHover?: Frame;
 	/** Align: whether OK also joins the components with the draft joint. */
 	createJoint?: boolean;
 }
@@ -216,6 +223,12 @@ export class AssemblyController {
 	private readonly keys = new WeakMap<PartRecord, { parameters: string; key: string }>();
 	private refreshQueued = false;
 	private renaming: { id: number; field: HTMLInputElement } | undefined;
+	/** The browser's folders, keyboard and tab stop; folders stay collapsed while the document is open. */
+	private readonly tree = new BrowserTreeView(element('assembly-tree'));
+	/** The component a Shift click or Shift arrow in the browser extends the selection from. */
+	private treeAnchor: number | undefined;
+	/** The row to focus once the browser is drawn again, as `treeRowKey` gives it. */
+	private treeFocus: string | undefined;
 	private lastStatus = '';
 	private fitPending = false;
 	private solution: AssemblySolution | undefined;
@@ -267,6 +280,8 @@ export class AssemblyController {
 	private readonly asBuiltButton = button('assembly-as-built');
 	private readonly rigidGroupButton = button('assembly-rigid-group');
 	private readonly jointsSection = element('assembly-joints-section');
+	private readonly originSection = element('assembly-origin-section');
+	private readonly originList = element('assembly-origin');
 	private readonly jointList = element('assembly-joints');
 	private readonly jointForm = element('assembly-joint-settings') as HTMLFormElement;
 	private readonly jointTitle = element('assembly-joint-title');
@@ -597,6 +612,11 @@ export class AssemblyController {
 		return this.selected.size === 1 ? this.occurrence(this.selected.values().next().value!) : undefined;
 	}
 
+	/** Whether a file can be inserted now. */
+	get canInsertFile(): boolean {
+		return this.available && !this.insertingFile;
+	}
+
 	private get available(): boolean {
 		const { documents } = this.workspace;
 		return this.active && documents.canEdit && !this.workspace.view()?.isDragging();
@@ -882,7 +902,7 @@ export class AssemblyController {
 	/** Components shown as selected: the selection, a rigid group's members, or the joint's two components. */
 	private shownSelection(): ReadonlySet<number> {
 		const draft = this.tool?.draft;
-		if (draft) return new Set([draft.child.occurrence, draft.parent.occurrence]);
+		if (draft) return new Set(this.tool?.align?.origin ? [draft.child.occurrence] : [draft.child.occurrence, draft.parent.occurrence]);
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
 		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
 		return group ? new Set(group.members.map(member => member.occurrence))
@@ -892,7 +912,11 @@ export class AssemblyController {
 	private markers(): FrameMarker[] {
 		const tool = this.tool;
 		if (!tool) return [];
-		if (tool.stage === 'parent' && tool.child) return [{ frame: tool.child.world, tone: 'picked' }];
+		if (tool.stage === 'parent' && tool.child) {
+			return [{ frame: tool.child.world, tone: 'picked' }, ...tool.originHover ? [{ frame: tool.originHover, tone: 'hover' as const }] : []];
+		}
+		// Align's To stays where it was picked: nothing it moves carries it.
+		if (tool.kind === 'align' && tool.draft && tool.align) return [{ frame: tool.align.to, tone: 'joint' }];
 		const draft = tool.draft;
 		const pose = draft && this.shownPose(draft.parent.occurrence);
 		if (!draft || !pose) return [];
@@ -1199,16 +1223,22 @@ export class AssemblyController {
 
 	select(id: number | undefined, mode: AssemblyPickMode): void {
 		if (!this.active) return;
+		const next = new Set(mode === 'replace' ? [] : this.selected);
+		if (id !== undefined) {
+			if (mode === 'toggle' && next.has(id)) next.delete(id);
+			else next.add(id);
+		}
+		this.setSelection([...next]);
+	}
+
+	/** Select these components and nothing else. */
+	private setSelection(ids: readonly number[]): void {
+		if (!this.active) return;
 		this.closeTool(false);
 		this.selectedGroup = undefined;
 		this.selectedStep = undefined;
-		if (id === undefined) {
-			if (mode === 'replace') this.selected.clear();
-		} else if (mode === 'replace') {
-			this.selected.clear();
-			this.selected.add(id);
-		} else if (mode === 'toggle' && this.selected.has(id)) this.selected.delete(id);
-		else this.selected.add(id);
+		this.selected.clear();
+		for (const id of ids) this.selected.add(id);
 		this.refresh();
 		if (this.moving && this.selected.size && !this.movable().length) this.workspace.show(this.heldMessage());
 	}
@@ -1234,7 +1264,7 @@ export class AssemblyController {
 		const joinable = editable && this.included.length > 1 && !exploded;
 		this.jointButton.disabled = !joinable;
 		this.asBuiltButton.disabled = !joinable;
-		this.alignButton.disabled = !joinable;
+		this.alignButton.disabled = !editable || !this.included.length || exploded;
 		this.alignButton.setAttribute('aria-pressed', String(this.tool?.kind === 'align'));
 		for (const button of [this.alignButton, this.jointButton, this.asBuiltButton, this.rigidGroupButton, this.linkButton, this.interferenceButton]) blockTitle(button, exploded);
 		this.moveButton.title = exploded ? 'Move: change the explode step shown (M)' : 'Move (M)';
@@ -1307,6 +1337,9 @@ export class AssemblyController {
 
 	private updateTree(): void {
 		if (!this.active || this.renaming) return;
+		const active = document.activeElement;
+		const focus = this.treeFocus ?? (active instanceof Element && this.tree.root.contains(active) ? this.treeRowKey(active) : undefined);
+		this.treeFocus = undefined;
 		const { documents } = this.workspace;
 		const parts = documents.parts;
 		this.componentsEmpty.hidden = this.occurrences.length > 0;
@@ -1320,22 +1353,138 @@ export class AssemblyController {
 			row.toggleAttribute('data-suppressed', Boolean(occurrence.suppressed));
 			row.toggleAttribute('data-hidden', Boolean(occurrence.hidden) || Boolean(this.isolated && !this.isolated.has(occurrence.id)));
 			main.title = failure ? `${name}: ${failure}` : name;
-			main.onclick = event => this.select(occurrence.id, event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace');
+			main.onclick = event => this.clickComponent(occurrence.id, event);
 			main.ondblclick = () => this.workspace.editPart(occurrence.part);
 			row.append(this.eye(name, !occurrence.hidden, () => this.setHidden([occurrence.id], !occurrence.hidden)));
+			markTreeItem(main, 2);
 			return row;
 		}));
+		this.updateOriginTree();
 		this.updateJointTree();
 		this.updateExplodeTree();
 		this.partList.replaceChildren(...parts.map(part => {
 			const count = documents.usage(part.id);
 			const { row, main } = this.treeRow(part.name, mircadIcons.body, false, count ? `×${count}` : 'Not used');
 			row.dataset.part = String(part.id);
-			main.title = `Insert ${part.name}`;
-			main.onclick = () => void this.insert(part.id);
-			main.ondblclick = event => event.preventDefault();
+			main.title = `Double-click to insert ${part.name}`;
+			// A click only picks the row: inserting takes a double click, or Enter.
+			main.ondblclick = event => {
+				event.preventDefault();
+				void this.insert(part.id);
+			};
+			markTreeItem(main, 2);
 			return row;
 		}));
+		this.tree.sync();
+		const target = focus && Array.from(this.tree.root.querySelectorAll<HTMLElement>('.mircad-tree-row'))
+			.find(row => this.treeRowKey(row) === focus)?.querySelector<HTMLButtonElement>('.tree-item-button');
+		if (target && !target.closest('[hidden]')) {
+			target.focus({ preventScroll: true });
+			target.scrollIntoView({ block: 'nearest' });
+			this.tree.syncTabStops();
+		}
+	}
+
+	/**
+	 * The assembly's origin, its axes and planes, offered while Align picks To. They are not drawn
+	 * in the view, where they would cover the components, as Model keeps them in its browser too.
+	 */
+	private updateOriginTree(): void {
+		const picking = this.tool?.kind === 'align' && this.tool.stage === 'parent';
+		this.originSection.hidden = !picking;
+		this.originList.replaceChildren(...!picking ? [] : originSnaps.map(({ snap, icon }) => {
+			const label = alignSnapLabel(snap);
+			const frame = fixedSnapFrame(snap)!;
+			const { row, main } = this.treeRow(label, mircadIcons[icon], false);
+			row.dataset.origin = label;
+			main.title = `Align to the ${label}`;
+			main.onclick = () => this.snapOrigin(snap);
+			main.onmouseenter = () => this.hoverOrigin(frame);
+			main.onmouseleave = () => this.hoverOrigin(undefined);
+			markTreeItem(main, 2);
+			return row;
+		}));
+	}
+
+	/** Which row `el` is in, by what the row shows: `occurrence:3`, `joint:5`, `part:1`. */
+	private treeRowKey(el: Element): string | undefined {
+		const folder = el.closest<HTMLElement>('.tree-folder');
+		if (folder) return folder.dataset.folderKey;
+		const row = el.closest<HTMLElement>('.mircad-tree-row');
+		const kind = row && ['origin', 'occurrence', 'joint', 'group', 'link', 'step', 'part'].find(key => row.dataset[key] !== undefined);
+		return kind ? `${kind}:${row.dataset[kind]}` : undefined;
+	}
+
+	/** A click on a component row: Ctrl or Cmd toggles it, Shift selects the range from the last one clicked. */
+	private clickComponent(id: number, event: MouseEvent): void {
+		if (event.shiftKey && !event.metaKey && !event.ctrlKey) {
+			this.selectComponentRange(id);
+			return;
+		}
+		this.treeAnchor = id;
+		this.select(id, event.metaKey || event.ctrlKey ? 'toggle' : 'replace');
+	}
+
+	/** Select the components from the anchor to `id`, in browser order. */
+	private selectComponentRange(id: number): void {
+		const order = this.occurrences.map(entry => entry.id);
+		const anchor = this.treeAnchor !== undefined && order.includes(this.treeAnchor) ? this.treeAnchor : id;
+		this.treeAnchor = anchor;
+		const [from, to] = [order.indexOf(anchor), order.indexOf(id)].sort((a, b) => a - b);
+		this.setSelection(order.slice(from, to + 1));
+	}
+
+	/**
+	 * Browser keys while a row or folder has focus: arrows move (and on components select, with
+	 * Shift a range), Left and Right fold, Space shows or hides the selected components, and the
+	 * menu key opens the row's menu. Enter inserts a part, and clicks any other row.
+	 */
+	private treeKeydown(event: KeyboardEvent): boolean {
+		const active = document.activeElement;
+		if (!(active instanceof HTMLElement) || !this.tree.root.contains(active)) return false;
+		if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+			const main = this.tree.controlOf(active);
+			if (!main || main.classList.contains('tree-folder')) return false;
+			const rect = main.getBoundingClientRect();
+			main.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 24, clientY: rect.bottom }));
+			return true;
+		}
+		if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+			return this.tree.moveAcrossLevels(event.key === 'ArrowRight' ? 'in' : 'out', active);
+		}
+		const directions = { ArrowUp: 'up', ArrowDown: 'down', Home: 'first', End: 'last' } as const;
+		const direction = directions[event.key as keyof typeof directions];
+		if (direction) {
+			const extend = event.shiftKey;
+			const from = this.tree.controlOf(active);
+			const controls = this.tree.navigation(true).filter(control => !extend || control.closest('[data-occurrence]') || control === from);
+			const next = this.tree.step(controls, from, direction);
+			if (!next) return true;
+			next.focus({ preventScroll: true });
+			next.scrollIntoView({ block: 'nearest' });
+			const id = next.closest<HTMLElement>('[data-occurrence]')?.dataset.occurrence;
+			if (id !== undefined) {
+				this.treeFocus = `occurrence:${id}`;
+				if (extend) this.selectComponentRange(Number(id));
+				else {
+					this.treeAnchor = Number(id);
+					this.select(Number(id), 'replace');
+				}
+			}
+			this.tree.syncTabStops();
+			return true;
+		}
+		const part = active.closest<HTMLElement>('[data-part]')?.dataset.part;
+		if (event.key === 'Enter' && part !== undefined) {
+			void this.insert(Number(part));
+			return true;
+		}
+		if (event.key === ' ' && active.closest('[data-occurrence]') && !event.shiftKey) {
+			const ids = [...this.selected];
+			if (ids.length) this.setHidden(ids, !ids.every(id => this.occurrence(id)?.hidden));
+			return true;
+		}
+		return false;
 	}
 
 	private updateJointTree(): void {
@@ -1362,6 +1511,7 @@ export class AssemblyController {
 				const warning = jointWarning(joint, state);
 				main.title = `${name(joint.child.occurrence)} → ${name(joint.parent.occurrence)}${warning ? `\n${warning}` : ''}`;
 				main.onclick = () => this.editJoint(joint.id);
+				markTreeItem(main, 2);
 				return row;
 			}),
 			...groups.map(group => {
@@ -1369,6 +1519,7 @@ export class AssemblyController {
 				row.dataset.group = String(group.id);
 				main.title = group.members.map(member => name(member.occurrence)).join(', ');
 				main.onclick = () => this.selectGroup(group.id);
+				markTreeItem(main, 2);
 				return row;
 			}),
 			...links.map(link => {
@@ -1380,6 +1531,7 @@ export class AssemblyController {
 				};
 				main.title = `${label(link.driven)} follows ${label(link.driver)}`;
 				main.onclick = () => this.editLink(link.id);
+				markTreeItem(main, 2);
 				return row;
 			}),
 		);
@@ -1797,6 +1949,7 @@ export class AssemblyController {
 		const renaming = this.renaming;
 		if (!renaming) return;
 		this.renaming = undefined;
+		if (document.activeElement === renaming.field) this.treeFocus = `occurrence:${renaming.id}`;
 		const name = renaming.field.value.trim().slice(0, occurrenceNameLimit);
 		const occurrence = this.occurrence(renaming.id);
 		if (commit && occurrence && name !== occurrenceName(occurrence, this.workspace.documents.parts)) {
@@ -1816,8 +1969,9 @@ export class AssemblyController {
 		const tool = this.tool;
 		if (!tool) return true;
 		if (tool.editing !== undefined && !this.assembly?.joints.some(joint => joint.id === tool.editing)) return false;
-		const used = [tool.child?.occurrence, tool.draft?.child.occurrence, tool.draft?.parent.occurrence];
-		return ids.size > 1 && used.every(id => id === undefined || ids.has(id));
+		const toOrigin = Boolean(tool.align?.origin && tool.draft);
+		const used = [tool.child?.occurrence, tool.draft?.child.occurrence, toOrigin ? undefined : tool.draft?.parent.occurrence];
+		return ids.size > (tool.kind === 'align' ? 0 : 1) && used.every(id => id === undefined || ids.has(id));
 	}
 
 	private toolPrompt(): string | undefined {
@@ -1825,7 +1979,7 @@ export class AssemblyController {
 		if (!tool) return;
 		if (tool.kind === 'align') {
 			return tool.stage === 'child' ? 'Align: pick the point to move from, on the component that moves.'
-				: tool.stage === 'parent' ? 'Align: pick the point to align to, on another component.'
+				: tool.stage === 'parent' ? 'Align: pick the point to align to, on another component or the origin in the browser.'
 					: 'Align: flip, turn or offset the components, then press OK.';
 		}
 		const name = tool.kind === 'asBuilt' ? 'As-built Joint' : 'Joint';
@@ -1848,7 +2002,8 @@ export class AssemblyController {
 	}
 
 	private startJoint(kind: JointTool['kind']): void {
-		if (!this.available || this.occurrences.length < 2 || this.blockedByExplode()) return;
+		// Align needs one component: it can go to the assembly's origin.
+		if (!this.available || this.occurrences.length < (kind === 'align' ? 1 : 2) || this.blockedByExplode()) return;
 		this.finishRename(true);
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
@@ -1897,6 +2052,7 @@ export class AssemblyController {
 			const root = group && typeof group !== 'string' ? this.occurrence(group.root) : undefined;
 			if (!group || typeof group === 'string' || !root || group.members.has(pick.occurrence)) return;
 			tool.align = { root: root.id, members: group.members, pose: root.pose, from: picked.world, to: pick.world };
+			tool.originHover = undefined;
 		}
 		const child: JointOrigin = { occurrence: picked.occurrence, snap: picked.snap, frame: picked.frame };
 		const parentPose = this.shownPose(pick.occurrence);
@@ -1919,6 +2075,42 @@ export class AssemblyController {
 		view.setSnapping(undefined);
 		this.lastStatus = '';
 		this.refresh();
+	}
+
+	/** Align's To on the assembly's origin, one of its axes or planes, picked in the browser. */
+	snapOrigin(snap: OriginSnap): void {
+		const tool = this.tool;
+		const assembly = this.assembly;
+		const picked = tool?.child;
+		const to = fixedSnapFrame(snap);
+		if (tool?.kind !== 'align' || tool.stage !== 'parent' || !picked || !assembly || !to || !this.available) return;
+		const group = this.solution && alignGroup(assembly, this.solution, picked.occurrence);
+		const root = group && typeof group !== 'string' ? this.occurrence(group.root) : undefined;
+		if (!group || typeof group === 'string' || !root) return;
+		tool.align = { root: root.id, members: group.members, pose: root.pose, from: picked.world, to, origin: snap };
+		tool.originHover = undefined;
+		// No joint holds a component to the origin: the draft only keeps the alignment.
+		const child: JointOrigin = { occurrence: picked.occurrence, snap: picked.snap, frame: picked.frame };
+		const draft: Joint = tool.template
+			? { ...structuredClone(tool.template), child, parent: child, type: 'rigid' }
+			: { id: assembly.nextId, index: nextJointIndex(assembly), type: 'rigid', axis: 'z', offset: [0, 0, 0], angle: 0, values: {}, child, parent: child };
+		delete draft.asBuilt;
+		this.tween = { from: new Map(this.solution?.poses ?? []), start: performance.now(), frame: 0 };
+		tool.draft = draft;
+		tool.previous = undefined;
+		tool.child = undefined;
+		tool.stage = 'edit';
+		this.workspace.view()?.setSnapping(undefined);
+		this.lastStatus = '';
+		this.refresh();
+	}
+
+	/** Show where an origin item in the browser would put Align's To, or stop showing it. */
+	private hoverOrigin(frame: Frame | undefined): void {
+		const tool = this.tool;
+		if (tool?.kind !== 'align' || tool.stage !== 'parent') return;
+		tool.originHover = frame;
+		this.workspace.view()?.setMarkers(this.markers());
 	}
 
 	private editJoint(id: number): void {
@@ -2015,11 +2207,12 @@ export class AssemblyController {
 		this.workspace.view()?.setSnapping(undefined);
 		let joint: Joint | undefined;
 		this.edit(assembly => {
-			joint = applyAlign(assembly, placed.id, placed.pose, tool.createJoint ? draft : undefined);
+			joint = applyAlign(assembly, placed.id, placed.pose, tool.createJoint && !tool.align?.origin ? draft : undefined);
 		});
 		this.lastStatus = '';
 		this.refresh();
-		const from = this.componentLabel(draft.child.occurrence), to = this.componentLabel(draft.parent.occurrence);
+		const origin = tool.align?.origin;
+		const from = this.componentLabel(draft.child.occurrence), to = origin ? `the ${alignSnapLabel(origin)}` : this.componentLabel(draft.parent.occurrence);
 		this.workspace.show(joint ? `${jointName(joint)} joins ${from} to ${to} where Align put it.` : `${from} is aligned to ${to}.`);
 	}
 
@@ -2031,11 +2224,16 @@ export class AssemblyController {
 		this.jointIcon.innerHTML = align ? mircadIcons.align : tool.kind === 'asBuilt' ? mircadIcons.asBuiltJoint : mircadIcons.joint;
 		this.jointTypeRow.hidden = align;
 		this.alignJointRow.hidden = !align;
-		this.alignJoint.checked = Boolean(tool.createJoint);
+		// A joint needs a component on both sides: none joins one to the origin.
+		const toOrigin = Boolean(tool.align?.origin && draft);
+		this.alignJoint.checked = Boolean(tool.createJoint) && !toOrigin;
+		this.alignJoint.disabled = toOrigin;
+		this.alignJointRow.title = toOrigin ? 'A joint needs a component on both sides. Ground the component to keep it at the origin.' : '';
 		this.jointHint.textContent = align
 			? tool.stage === 'child' ? 'Pick the point to move from: a face centre, a round face\'s axis, or a point on an edge. Its component moves with everything joined to it.'
-				: tool.stage === 'parent' ? 'Pick the point to align to, on another component.'
-					: tool.createJoint ? 'OK moves the components and joins them with a rigid joint.' : 'OK moves the components; no joint holds them.'
+				: tool.stage === 'parent' ? 'Pick the point to align to, on another component, or the origin, an axis or a plane under Origin in the browser.'
+					: toOrigin ? 'OK moves the components to the origin. Ground them to keep them there.'
+						: tool.createJoint ? 'OK moves the components and joins them with a rigid joint.' : 'OK moves the components; no joint holds them.'
 			: tool.stage === 'child'
 			? tool.kind === 'asBuilt'
 				? 'Pick the joint origin on the component that moves: a face centre, a round face\'s axis, or a point on an edge.'
@@ -2070,7 +2268,9 @@ export class AssemblyController {
 		const button = this.jointComponents;
 		const child = tool.draft?.child.occurrence ?? tool.child?.occurrence;
 		const parent = tool.draft?.parent.occurrence;
-		button.textContent = child === undefined ? 'Select' : `${this.componentLabel(child)} → ${parent === undefined ? 'Select' : this.componentLabel(parent)}`;
+		const origin = tool.draft && tool.align?.origin;
+		const target = origin ? alignSnapLabel(origin) : parent === undefined ? 'Select' : this.componentLabel(parent);
+		button.textContent = child === undefined ? 'Select' : `${this.componentLabel(child)} → ${target}`;
 		button.classList.toggle('empty', child === undefined);
 		button.setAttribute('aria-pressed', String(!tool.draft));
 		button.title = tool.draft ? 'Pick the points again' : tool.previous ? 'Keep the points the joint had' : '';
@@ -2823,6 +3023,7 @@ export class AssemblyController {
 				return occurrence ? occurrenceName(occurrence, parts) : 'Missing component';
 			}).join(', ');
 			main.onclick = () => this.selectStep(step.id);
+			markTreeItem(main, 2);
 			return row;
 		}));
 	}
@@ -3420,6 +3621,10 @@ export class AssemblyController {
 		const { documents } = this.workspace;
 		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.bomDialog.open || this.workspace.menu.isOpen || documents.isSaving) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
+		if (!event.ctrlKey && !event.metaKey && !event.altKey && this.treeKeydown(event)) {
+			event.preventDefault();
+			return;
+		}
 		if (event.ctrlKey || event.metaKey) {
 			if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
 				event.preventDefault();
