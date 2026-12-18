@@ -7,6 +7,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { addOccurrence, emptyAssembly, identityFrame, type Joint, type JointOrigin, type Pose } from '../../frontend/src/assembly';
+import type { DocumentMaterial } from '../../frontend/src/materials';
 import { partRecord, type MircadDocument } from '../../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type Project } from '../../frontend/src/project';
 import { solveAssembly } from '../../frontend/src/assemblySolver';
@@ -28,11 +29,20 @@ const primitive = (id: number, plane: 'XY' | 'YZ', point: Vec3, shape: Primitive
 });
 const box = (length: number, width: number, height: number): PrimitiveShape => ({ type: 'box', length, width, height });
 
+/** The document's materials: one per colour, named after the first part that uses it. */
+const materials: DocumentMaterial[] = [];
+const materialFor = (name: string, color: string, metalness: number, roughness: number): number => {
+	const existing = materials.find(material => material.color === color);
+	if (existing) return existing.id;
+	materials.push({ id: materials.length + 1, name, color, opacity: 1, metalness, roughness });
+	return materials.length;
+};
+
 const project = (features: Feature[], name: string, color: string): Project => ({
 	...emptyProject(),
 	features,
 	bodyNames: { 1: name },
-	bodyMaterials: { 1: { color, opacity: 1, metalness: 0, roughness: 0.5 } },
+	bodyMaterials: { 1: materialFor(name, color, 0, 0.5) },
 });
 
 // An open box: a solid block shelled from its top face.
@@ -83,7 +93,7 @@ const lidAt = lid.pose.position;
 if (Math.abs(lidAt[0]) > 1e-9) throw new Error(`The lid is off centre: ${lidAt}`);
 
 const document: MircadDocument = {
-	parameters: [], parts, activePart: 1, assembly, mode: 'assembly',
+	parameters: [], materials, parts, activePart: 1, assembly, mode: 'assembly',
 };
 const bytes = new Uint8Array(await writeDocumentFile(document));
 const back = await readDocumentFile(bytes.buffer);

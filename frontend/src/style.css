@@ -2529,24 +2529,120 @@
   fill: var(--cad-blue);
 }
 
-.mircad-parameters:not([open]) {
+.mircad-parameters:not([open]),
+.mircad-materials-dialog:not([open]) {
   display: none;
 }
 
-.mircad-parameters {
+.mircad-parameters,
+.mircad-materials-dialog {
   margin: auto;
   padding: 0;
   color: var(--text-primary);
 }
 
-.mircad-parameters::backdrop {
+.mircad-parameters::backdrop,
+.mircad-materials-dialog::backdrop {
   background: rgba(15, 23, 42, 0.45);
 }
 
-.mircad-parameters form {
+.mircad-parameters form,
+.mircad-materials-dialog form {
   display: flex;
   min-height: 0;
   flex-direction: column;
+}
+
+.mircad-materials-body {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 330px;
+}
+
+.mircad-materials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+
+.mircad-materials-list:focus-visible {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+}
+
+.mircad-materials-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.mircad-materials-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.mircad-materials-item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--cad-blue) 16%, transparent);
+}
+
+.mircad-materials-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mircad-materials-item-usage {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mircad-material-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgb(0 0 0 / 25%);
+  border-radius: 3px;
+}
+
+.mircad-material-swatch[data-default] {
+  background: #c5ccd4;
+}
+
+.mircad-material-swatch[data-textured] {
+  background-image: repeating-linear-gradient(45deg, rgb(0 0 0 / 22%) 0 2px, transparent 2px 5px);
+}
+
+.mircad-materials-editor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.mircad-materials-editor .mircad-hint {
+  margin: 8px 0 0;
+}
+
+.mircad-materials-dialog .param-modal-footer .param-modal-actions:first-child .btn-param-action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .mircad-parameters .param-table th:nth-child(2) {
@@ -2870,7 +2966,7 @@
 }
 
 .assembly-bom-dialog {
-  width: 720px;
+  width: 900px;
 }
 
 .assembly-bom-scroll {
@@ -2924,11 +3020,15 @@
 .assembly-bom-table td:nth-child(4),
 .assembly-bom-table td:nth-child(5),
 .assembly-bom-table td:nth-child(6),
+.assembly-bom-table td:nth-child(7),
+.assembly-bom-table td:nth-child(8),
 .assembly-bom-table th:nth-child(1),
 .assembly-bom-table th:nth-child(3),
 .assembly-bom-table th:nth-child(4),
 .assembly-bom-table th:nth-child(5),
-.assembly-bom-table th:nth-child(6) {
+.assembly-bom-table th:nth-child(6),
+.assembly-bom-table th:nth-child(7),
+.assembly-bom-table th:nth-child(8) {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }

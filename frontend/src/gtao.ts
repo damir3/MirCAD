@@ -562,11 +562,14 @@ export class GtaoPipeline {
 		const prevCacheKey = material.customProgramCacheKey;
 		const shared = this.sharedUniforms;
 		material.customProgramCacheKey = function () {
-			return `${prevCacheKey.call(this)}|mircad-gtao-v1`;
+			const key = prevCacheKey.call(this);
+			return key.endsWith('|mircad-gtao-v1') ? key : `${key}|mircad-gtao-v1`;
 		};
 		material.onBeforeCompile = function (shader, renderer) {
 			prevCompile.call(this, shader, renderer);
 			Object.assign(shader.uniforms, shared);
+			// A clone that took another material's hook along has the snippets already.
+			if (shader.fragmentShader.includes('mircadGtaoMultiBounce')) return;
 			shader.fragmentShader = shader.fragmentShader
 				.replace('#include <common>', PBR_GTAO_PARS_SNIPPET)
 				.replace('#include <aomap_fragment>', PBR_GTAO_FRAGMENT_SNIPPET);

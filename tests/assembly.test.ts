@@ -25,7 +25,7 @@ function controller() {
 	const opened: unknown[] = [];
 	const documents = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
 		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
 		selectedSketch: () => undefined, changed: noop, opened: source => opened.push(source), created: noop, show: noop,
 	}, () => requests.length + 1, request => requests.push(request), async () => assert.fail(), async () => assert.fail());

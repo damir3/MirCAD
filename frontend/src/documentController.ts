@@ -1,6 +1,7 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
 import { renameDocumentParameters } from './documentInsert';
+import type { DocumentMaterial } from './materials';
 import { parameterGraph, type ProjectParameter } from './parameters';
 import type { ImportedStep, ImportedStepBody } from './modelProtocol';
 import { stepDocument } from './stepDocument';
@@ -46,7 +47,6 @@ interface DocumentWorkspace {
 	inModelMode(): boolean;
 	canSave(): boolean;
 	canRestore(direction: HistoryDirection): boolean;
-	commitMaterialHistory(): void;
 	closeInteractions(): void;
 	setName(name: string): void;
 	beginSave(): () => void;
@@ -122,6 +122,7 @@ export class DocumentController {
 	snapshot(scene?: ProjectScene): MircadDocument {
 		return {
 			parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId,
+			...(this.current.materials?.length ? { materials: structuredClone(this.current.materials) } : {}),
 			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
 			mode: this.mode,
 		};
@@ -182,7 +183,7 @@ export class DocumentController {
 			// A file with a single part names that part after itself.
 			const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
 			const part = activePartRecord({ ...document, parts });
-			this.beginOpen(partProject(part, document.parameters), { fileName: file.name, scene: part.scene, imported: imported || undefined },
+			this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, imported: imported || undefined },
 				{ parts, activePart: document.activePart }, document.assembly, undefined, document.mode);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
@@ -237,7 +238,7 @@ export class DocumentController {
 		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
 		this.workspace.closeInteractions();
 		const document = emptyDocument();
-		this.current = partProject(activePartRecord(document), document.parameters);
+		this.current = partProject(activePartRecord(document), document.parameters, document.materials);
 		this.storedParts = document.parts;
 		this.activeId = document.activePart;
 		this.assemblyState = undefined;
@@ -250,7 +251,6 @@ export class DocumentController {
 	}
 
 	restore(direction: HistoryDirection, selectedSketch: number | undefined): void {
-		this.workspace.commitMaterialHistory();
 		if (!this.workspace.inModelMode() || !this.workspace.canRestore(direction)) return;
 		const entry = this.history.peek(direction);
 		if (!entry) return;
@@ -321,9 +321,8 @@ export class DocumentController {
 		if (!this.canEditParts() || id === this.activeId) return false;
 		const target = this.storedParts.find(part => part.id === id);
 		if (!target) return false;
-		this.workspace.commitMaterialHistory();
 		const parts = this.storeActivePart(this.workspace.captureScene());
-		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene }, { parts, activePart: id }, this.assemblyState);
+		this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene }, { parts, activePart: id }, this.assemblyState);
 		return true;
 	}
 
@@ -358,16 +357,18 @@ export class DocumentController {
 	}
 
 	/**
-	 * Take in what inserting a file made: the document's parameters with the file's added, the parts
-	 * with the file's after them, and the assembly with its components. One undoable step.
+	 * Take in what inserting a file made: the document's parameters and materials with the file's
+	 * added, the parts with the file's after them, and the assembly with its components. One undoable step.
 	 */
-	insertDocument(parameters: ProjectParameter[], parts: readonly PartRecord[], assembly: Assembly): boolean {
+	insertDocument(parameters: ProjectParameter[], materials: DocumentMaterial[], parts: readonly PartRecord[], assembly: Assembly): boolean {
 		if (!this.canEditParts()) return false;
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		if (JSON.stringify(parameters) !== JSON.stringify(this.current.parameters)) {
 			this.current.parameters = parameters;
 			this.parameterValues = parameterGraph(parameters).values;
 		}
+		if (materials.length) this.current.materials = materials;
+		else delete this.current.materials;
 		this.storedParts = parts;
 		this.assemblyState = assembly;
 		this.history.record(before);
@@ -388,6 +389,33 @@ export class DocumentController {
 		this.assemblyState = renamed.assembly;
 	}
 
+	/** How many bodies of all the parts refer to each material. */
+	materialUsage(): Map<number, number> {
+		const usage = new Map<number, number>();
+		for (const part of this.storedParts) {
+			const refs = part.id === this.activeId ? this.current.bodyMaterials : part.project.bodyMaterials;
+			for (const material of Object.values(refs ?? {})) usage.set(material, (usage.get(material) ?? 0) + 1);
+		}
+		return usage;
+	}
+
+	/**
+	 * Take the bodies of the parts besides the active one, whose project the caller changes, off the
+	 * given materials. Part of the caller's undo step: it takes the checkpoint and records it.
+	 */
+	removeMaterialReferences(materials: ReadonlySet<number>): void {
+		if (!materials.size) return;
+		this.storedParts = this.storedParts.map(part => {
+			const refs = part.project.bodyMaterials;
+			if (part.id === this.activeId || !refs || !Object.values(refs).some(material => materials.has(material))) return part;
+			const project = structuredClone(part.project);
+			const kept = Object.entries(refs).filter(([, material]) => !materials.has(material));
+			if (kept.length) project.bodyMaterials = Object.fromEntries(kept.map(([body, material]) => [Number(body), material]));
+			else delete project.bodyMaterials;
+			return { ...part, project };
+		});
+	}
+
 	renamePart(id: number, name: string): boolean {
 		if (!this.canEditParts()) return false;
 		const next = partName(name);
@@ -400,7 +428,6 @@ export class DocumentController {
 	/** Copy a part, placing the copy after it. It does not become active. */
 	duplicatePart(id: number): number | undefined {
 		if (!this.canEditParts()) return;
-		this.workspace.commitMaterialHistory();
 		const source = this.storeActivePart(this.workspace.captureScene()).find(part => part.id === id);
 		if (!source) return;
 		const copy = partRecord(nextPartId(this.storedParts), copyPartName(this.storedParts, source.name), source.project, source.scene);
@@ -427,17 +454,15 @@ export class DocumentController {
 			this.changeParts(parts, assembly);
 			return true;
 		}
-		this.workspace.commitMaterialHistory();
 		const before = this.checkpoint(this.workspace.selectedSketch());
 		const target = parts[Math.min(index, parts.length - 1)];
-		this.beginOpen(partProject(target, this.current.parameters), { partChanged: true, scene: target.scene },
+		this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene },
 			{ parts, activePart: target.id }, assembly, before);
 		return true;
 	}
 
 	async save(saveAs = false): Promise<boolean> {
 		if (this.saving || !this.workspace.canSave() || !this.workspace.inModelMode()) return false;
-		this.workspace.commitMaterialHistory();
 		const name = this.name.replace(/(?:\s*\(\d+\))+$/, '') || untitledName;
 		const suggestedName = `${name}.mircad`;
 		const activeProject = this.current;
@@ -475,7 +500,6 @@ export class DocumentController {
 	}
 
 	private async confirmUnsavedChanges(action: string): Promise<boolean> {
-		this.workspace.commitMaterialHistory();
 		if (!this.history.dirty) return true;
 		const activeProject = this.current;
 		const choice = await this.workspace.confirmReplace(action, this.workspace.canSave());

@@ -1,4 +1,5 @@
 import { readAssembly, type Assembly, type WorkspaceMode } from './assembly';
+import { readMaterials, type DocumentMaterial } from './materials';
 import { readParameters, type ProjectParameter } from './parameters';
 import { emptyProject, readProjectData, type Project, type ProjectFile, type ProjectScene } from './project';
 
@@ -9,7 +10,7 @@ import { emptyProject, readProjectData, type Project, type ProjectFile, type Pro
 export interface PartRecord {
 	readonly id: number;
 	readonly name: string;
-	/** The part's modeling data. Its `parameters` stay empty: the document owns the parameters. */
+	/** The part's modeling data. Its `parameters` stay empty and it has no `materials`: the document owns them. */
 	readonly project: Project;
 	/** The camera, visibility and timeline marker last used while the part was active. */
 	readonly scene?: ProjectScene;
@@ -17,6 +18,8 @@ export interface PartRecord {
 
 export interface MircadDocument {
 	parameters: ProjectParameter[];
+	/** The materials the parts' bodies refer to. */
+	materials?: DocumentMaterial[];
 	parts: readonly PartRecord[];
 	activePart: number;
 	/** Where the parts are placed. A document has no assembly until Assembly mode is first used. */
@@ -64,9 +67,9 @@ export function copyPartName(parts: readonly PartRecord[], name: string): string
 	}
 }
 
-/** Store a part's working project: copy it and leave the parameters to the document. */
+/** Store a part's working project: copy it and leave the parameters and materials to the document. */
 export function partRecord(id: number, name: string, project: Project, scene?: ProjectScene): PartRecord {
-	const { scene: _scene, ...data } = project as ProjectFile;
+	const { scene: _scene, materials: _materials, ...data } = project as ProjectFile;
 	return {
 		id, name,
 		project: { ...structuredClone(data), parameters: [] },
@@ -74,9 +77,12 @@ export function partRecord(id: number, name: string, project: Project, scene?: P
 	};
 }
 
-/** A working copy of a stored part that carries the document's parameters. */
-export function partProject(part: PartRecord, parameters: readonly ProjectParameter[]): Project {
-	return { ...structuredClone(part.project), parameters: structuredClone([...parameters]) };
+/** A working copy of a stored part that carries the document's parameters and materials. */
+export function partProject(part: PartRecord, parameters: readonly ProjectParameter[], materials?: readonly DocumentMaterial[]): Project {
+	return {
+		...structuredClone(part.project), parameters: structuredClone([...parameters]),
+		...(materials?.length ? { materials: structuredClone([...materials]) } : {}),
+	};
 }
 
 export function emptyDocument(name = 'Part 1'): MircadDocument {
@@ -85,9 +91,10 @@ export function emptyDocument(name = 'Part 1'): MircadDocument {
 
 /** Wrap a single-part project, as read from a version 1 to 5 file or a STEP file. */
 export function singlePartDocument(project: ProjectFile, name = 'Part 1'): MircadDocumentFile {
-	const { scene, parameters, ...data } = project;
+	const { scene, parameters, materials, ...data } = project;
 	return {
 		parameters,
+		...(materials?.length ? { materials } : {}),
 		parts: [partRecord(1, partName(name), { ...data, parameters: [] }, scene)],
 		activePart: 1,
 		legacy: true,
@@ -103,7 +110,7 @@ export function activePartRecord(document: MircadDocument): PartRecord {
 /** The active part as a single project with the document's parameters and the part's scene. */
 export function activeProjectFile(document: MircadDocument): ProjectFile {
 	const part = activePartRecord(document);
-	return { ...partProject(part, document.parameters), ...(part.scene ? { scene: structuredClone(part.scene) } : {}) };
+	return { ...partProject(part, document.parameters, document.materials), ...(part.scene ? { scene: structuredClone(part.scene) } : {}) };
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -128,6 +135,8 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 	if (data.format !== 'mircad' || data.version !== documentVersion) throw new Error('Unsupported MirCAD file version.');
 	if (!Array.isArray(data.parts) || !data.parts.length) throw new Error('A MirCAD document needs at least one part.');
 	const parameters = readParameters(data.parameters);
+	const materials = readMaterials(data.materials);
+	const materialIds = new Set(materials.map(material => material.id));
 	const ids = new Set<number>();
 	const used = new Set<number>();
 	const parts = data.parts.map((value): PartRecord => {
@@ -136,7 +145,7 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 		if (ids.has(id)) throw new Error('Duplicate part identifier.');
 		ids.add(id);
 		const project = object(entry.project);
-		if ('parameters' in project || 'scene' in project || 'format' in project || 'version' in project) {
+		if ('parameters' in project || 'materials' in project || 'scene' in project || 'format' in project || 'version' in project) {
 			throw new Error('Invalid MirCAD part.');
 		}
 		const features = Array.isArray(project.features) ? project.features.map(value => {
@@ -158,6 +167,12 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 			};
 		}) : project.features;
 		const { scene, ...read } = readProjectData({ ...project, features, format: 'mircad', version: 5, parameters: [], scene: entry.scene }, []);
+		// A body whose material the document does not have gets the default look.
+		if (read.bodyMaterials) {
+			const kept = Object.entries(read.bodyMaterials).filter(([, material]) => materialIds.has(material));
+			if (kept.length) read.bodyMaterials = Object.fromEntries(kept.map(([body, material]) => [Number(body), material]));
+			else delete read.bodyMaterials;
+		}
 		return { id, name: partName(entry.name), project: read, ...(scene ? { scene } : {}) };
 	});
 	if (used.size !== records.size) throw new Error('Unexpected imported STEP solid in the MirCAD document.');
@@ -166,6 +181,7 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly') throw new Error('Invalid workspace mode.');
 	return {
 		parameters, parts, activePart,
+		...(materials.length ? { materials } : {}),
 		...(data.assembly === undefined ? {} : { assembly: readAssembly(data.assembly, ids) }),
 		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
 	};
@@ -180,11 +196,12 @@ export function documentMetadata(document: MircadDocument, addRecord: (record: s
 		format: 'mircad',
 		version: documentVersion,
 		parameters: document.parameters,
+		...(document.materials?.length ? { materials: document.materials } : {}),
 		activePart: document.activePart,
 		...(document.assembly ? { assembly: document.assembly } : {}),
 		...(document.mode === 'assembly' ? { mode: 'assembly' } : {}),
 		parts: document.parts.map(({ id, name, project, scene }) => {
-			const { format: _format, version: _version, parameters: _parameters, ...data } = project;
+			const { format: _format, version: _version, parameters: _parameters, materials: _materials, ...data } = project;
 			return {
 				id, name, scene,
 				project: {

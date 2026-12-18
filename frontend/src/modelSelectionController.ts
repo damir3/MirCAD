@@ -8,7 +8,7 @@ import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelecti
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyMaterials' | 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
+	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
@@ -303,7 +303,6 @@ export class ModelSelectionController {
 
 	selectScenePicks(next: readonly BodyPick[], keepEdges = false): void {
 		if (this.tool !== 'select') return;
-		this.workspace.bodyMaterials.commitMaterialHistory();
 		this.workspace.construction.selectedConstructionId = undefined;
 		this.workspace.sections.selectedSectionId = undefined;
 		if (!keepEdges) this.selectedEdges = [];

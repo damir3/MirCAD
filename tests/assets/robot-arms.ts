@@ -14,6 +14,7 @@ import {
 	type JointType, type Occurrence,
 } from '../../frontend/src/assembly';
 import { solveAssembly } from '../../frontend/src/assemblySolver';
+import type { DocumentMaterial } from '../../frontend/src/materials';
 import { partRecord } from '../../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type Project } from '../../frontend/src/project';
 import { readDocumentFile, writeDocumentFile } from '../../frontend/src/projectFile';
@@ -35,11 +36,20 @@ const gear: PrimitiveShape = {
 	flatDepth: 0.5, chamfer: 0, pitchType: 'module', diametralPitch: 32,
 };
 
+/** The document's materials: one per colour, named after the first part that uses it. */
+const materials: DocumentMaterial[] = [];
+const materialFor = (name: string, color: string, metalness: number, roughness: number): number => {
+	const existing = materials.find(material => material.color === color);
+	if (existing) return existing.id;
+	materials.push({ id: materials.length + 1, name, color, opacity: 1, metalness, roughness });
+	return materials.length;
+};
+
 const part = (name: string, color: string, features: Feature[]): Project => ({
 	...emptyProject(),
 	features,
 	bodyNames: { 1: name },
-	bodyMaterials: { 1: { color, opacity: 1, metalness: 0.1, roughness: 0.5 } },
+	bodyMaterials: { 1: materialFor(name, color, 0.1, 0.5) },
 });
 
 // Each part's origin is where it joins its parent; arms reach along +X.
@@ -153,7 +163,7 @@ for (const occurrence of assembly.occurrences) {
 const unsolved = [...solution.joints].filter(([, status]) => status !== 'ok');
 if (unsolved.length) throw new Error(`Joints not solved: ${JSON.stringify(unsolved)}`);
 
-const document = { parameters: [], parts, activePart: 1, assembly, mode: 'assembly' as const };
+const document = { parameters: [], materials, parts, activePart: 1, assembly, mode: 'assembly' as const };
 const bytes = new Uint8Array(await writeDocumentFile(document));
 const back = await readDocumentFile(bytes.buffer);
 if (back.parts.length !== 10 || back.assembly?.occurrences.length !== 50) throw new Error('Did not read the scene back.');

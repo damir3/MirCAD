@@ -2,28 +2,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
 import { appearanceName, bom, bomCsv } from '../frontend/src/assemblyBom';
-import { MATERIAL_PRESETS } from '../frontend/src/materials';
+import { MATERIAL_PRESETS, type DocumentMaterial } from '../frontend/src/materials';
 import { export3mfParts, placedBodies, printLayout, type PrintablePart } from '../frontend/src/printExport';
 
 const occurrences = [{ part: 2 }, { part: 1 }, { part: 2 }, { part: 2 }];
 
 test('the BOM lists each used part once with how many components use it', () => {
-	const aluminum = MATERIAL_PRESETS.find(preset => preset.id === 'aluminum')!;
+	const aluminum: DocumentMaterial = { ...MATERIAL_PRESETS.find(preset => preset.id === 'aluminum')!.material, id: 1, name: 'Aluminum', density: 2.7 };
+	const red: DocumentMaterial = { ...aluminum, id: 2, name: 'Red anodized', color: '#ff0000', density: 2 };
 	const rows = bom(occurrences, [
-		{ id: 1, name: 'Housing, left', bodies: [1, 2], volumes: new Map([[1, 100], [2, 50.5]]), materials: { 1: aluminum.material, 2: { ...aluminum.material, color: '#ff0000' } } },
-		{ id: 2, name: 'Pin', bodies: [4], volumes: new Map([[4, null]]), materials: { 4: aluminum.material } },
+		{ id: 1, name: 'Housing, left', bodies: [1, 2], volumes: new Map([[1, 100], [2, 50.5]]), materials: { 1: aluminum, 2: red } },
+		{ id: 2, name: 'Pin', bodies: [4], volumes: new Map([[4, null]]), materials: { 4: aluminum } },
 		{ id: 3, name: 'Unused', bodies: [1] },
 	]);
 	assert.deepEqual(rows, [
 		{ item: 1, part: 2, name: 'Pin', quantity: 3, bodies: 1, appearance: 'Aluminum' },
-		{ item: 2, part: 1, name: 'Housing, left', quantity: 1, bodies: 2, volume: 150.5, appearance: 'Mixed' },
+		{ item: 2, part: 1, name: 'Housing, left', quantity: 1, bodies: 2, volume: 150.5, mass: 0.371, appearance: 'Mixed' },
 	]);
 	assert.equal(appearanceName(undefined), 'Default');
-	assert.equal(appearanceName({ ...aluminum.material, color: '#12abef' }), '#12ABEF');
+	assert.equal(appearanceName(red), 'Red anodized');
+	// A body without a density leaves the part's mass unknown, though its volume is known.
+	const [row] = bom([{ part: 1 }], [{ id: 1, name: 'Bracket', bodies: [1, 2], volumes: new Map([[1, 1000], [2, 500]]), materials: { 1: aluminum, 2: { ...red, density: undefined } } }]);
+	assert.equal(row.volume, 1500);
+	assert.equal(row.mass, undefined);
 	assert.equal(bomCsv(rows), [
-		'Item,Part,Quantity,Bodies,Volume (mm³),Total volume (mm³),Appearance',
-		'1,Pin,3,1,,,Aluminum',
-		'2,"Housing, left",1,2,150.500,150.500,Mixed',
+		'Item,Part,Quantity,Bodies,Volume (mm³),Total volume (mm³),Mass (g),Total mass (g),Appearance',
+		'1,Pin,3,1,,,,,Aluminum',
+		'2,"Housing, left",1,2,150.500,150.500,0.371,0.371,Mixed',
 		'',
 	].join('\r\n'));
 });

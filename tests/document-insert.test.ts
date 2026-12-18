@@ -62,6 +62,27 @@ test('a file brings its parameters in, sharing equal ones and renaming those who
 	assert.deepEqual(source.parts[0].project.features[0].expressions, { length: 'b + c' });
 });
 
+test('a file brings its materials in, sharing equal ones and renumbering its bodies’ references', () => {
+	const steel = { id: 1, name: 'Steel', color: '#9aa3ad', opacity: 1, metalness: 0.95, roughness: 0.35 };
+	const paint = { id: 2, name: 'Paint', color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 };
+	const lid = { ...project([box(1), box(2), box(3)]), bodyMaterials: { 1: 7, 2: 8, 3: 9 } };
+	const insertion = insertDocument(
+		{ parameters: [], materials: [steel, paint], parts: [partRecord(1, 'Base', project([box(1)]))] },
+		{
+			parameters: [], activePart: 3, parts: [partRecord(3, 'Lid', lid)],
+			materials: [{ ...steel, id: 7 }, { ...paint, id: 8, color: '#00ff00' }, { ...paint, id: 9, name: 'Rubber', color: '#222222' }, { ...steel, id: 10, density: 7.9 }],
+		},
+	);
+	assert.deepEqual(insertion.materials, [
+		steel, paint,
+		{ ...paint, id: 3, name: 'Paint (2)', color: '#00ff00' },
+		{ ...paint, id: 4, name: 'Rubber', color: '#222222' },
+		{ ...steel, id: 5, name: 'Steel (2)', density: 7.9 },
+	]);
+	assert.deepEqual(insertion.parts[1].project.bodyMaterials, { 1: 1, 2: 3, 3: 4 });
+	assert.equal('materials' in insertion.parts[1].project, false);
+});
+
 test('a parameter that uses a renamed one is no longer the same and is renamed too', () => {
 	const target = { parameters: [{ name: 'a', expression: '10' }, { name: 'b', expression: 'a * 2' }], parts: emptyDocument().parts };
 	const source: MircadDocument = {
@@ -139,7 +160,7 @@ test('inserting is one undoable step that takes the parameters, parts and assemb
 	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
 	const documents = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
 		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
 		selectedSketch: () => undefined, changed: noop, opened: noop, created: noop, show: noop,
 	}, () => requests.length + 1, request => requests.push(request), async () => assert.fail(), async () => assert.fail());
@@ -147,7 +168,7 @@ test('inserting is one undoable step that takes the parameters, parts and assemb
 		{ parameters: documents.project.parameters, parts: documents.parts, assembly: documents.assembly },
 		{ parameters: [{ name: 'w', expression: '4' }], parts: [partRecord(1, 'Lid', project([box(1, 'w')]))], activePart: 1 },
 	);
-	assert.ok(documents.insertDocument(insertion.parameters, insertion.parts, insertion.assembly));
+	assert.ok(documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly));
 	assert.deepEqual(documents.project.parameters, [{ name: 'w', expression: '4' }]);
 	assert.equal(documents.parameterValues.get('w'), 4);
 	assert.deepEqual(documents.parts.map(part => part.name), ['Part 1', 'Lid']);
@@ -164,7 +185,7 @@ test('opening a file without an assembly leaves none of the one before', async (
 	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
 	const documents = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
 		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
 		selectedSketch: () => undefined, changed: noop, opened: noop, created: noop, show: noop,
 	}, () => requests.length + 1, request => requests.push(request), async () => assert.fail(), async () => assert.fail());
@@ -181,7 +202,7 @@ test('renaming a parameter reaches every part and the assembly’s joints, as on
 	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
 	const documents = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
 		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => ({ bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [] }),
 		selectedSketch: () => undefined, changed: noop, opened: noop, created: noop, show: noop,
 	}, () => requests.length + 1, request => requests.push(request), async () => assert.fail(), async () => assert.fail());
@@ -197,7 +218,7 @@ test('renaming a parameter reaches every part and the assembly’s joints, as on
 			activePart: 1, assembly: source,
 		},
 	);
-	assert.ok(documents.insertDocument(insertion.parameters, insertion.parts, insertion.assembly));
+	assert.ok(documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly));
 	const plainBefore = documents.parts.find(part => part.name === 'Plain')!;
 
 	const before = documents.checkpoint(undefined);

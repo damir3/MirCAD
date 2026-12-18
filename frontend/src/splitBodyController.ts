@@ -379,8 +379,8 @@ export class SplitBodyController {
 				for (const fragment of preview.bodies) {
 					if (fragment.id === fragment.sourceBody) continue;
 					const sourceMat = existingMaterials[fragment.sourceBody];
-					if (sourceMat && !existingMaterials[fragment.id]) {
-						existingMaterials[fragment.id] = { ...sourceMat };
+					if (sourceMat !== undefined && existingMaterials[fragment.id] === undefined) {
+						existingMaterials[fragment.id] = sourceMat;
 					}
 				}
 			}

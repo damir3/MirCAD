@@ -199,7 +199,6 @@ function documentWorkspace(setName: (name: string) => void): ConstructorParamete
 		inModelMode: () => true,
 		canSave: () => true,
 		canRestore: () => true,
-		commitMaterialHistory: noop,
 		closeInteractions: noop,
 		setName,
 		beginSave: () => noop,
@@ -314,19 +313,14 @@ test('opening old JSON and saving as binary keeps the same signed zero and fract
 	const source = new TextEncoder().encode(`{
 		"format":"mircad","version":5,"sketches":[],"features":[],
 		"sections":[{"id":1,"name":"Section","plane":{"kind":"datum","axis":"XY"},
-			"distance":-0,"angle1":-0,"angle2":1.2345678901234567,"flip":false,"showHatch":true,"showPlane":true}],
-		"bodyMaterials":{"1":{"color":"#ffffff","opacity":1,"metalness":-0,"roughness":0.12345678901234567}}
+			"distance":-0,"angle1":-0,"angle2":1.2345678901234567,"flip":false,"showHatch":true,"showPlane":true}]
 	}`);
 	const project = await readProjectFile(source.buffer, unexpectedRecordConversion);
 	const section = project.sections?.[0];
-	const material = project.bodyMaterials?.[1];
 	assert.equal(section?.angle1, -0);
 	assert.equal(section?.angle2, 1.2345678901234567);
-	assert.equal(material?.metalness, -0);
-	assert.equal(material?.roughness, 0.12345678901234567);
 	const restored = await readProjectFile(await writeProjectFile(project), unexpectedRecordConversion);
 	assert.deepEqual(restored.sections?.[0], section);
-	assert.deepEqual(restored.bodyMaterials?.[1], material);
 });
 
 test('saving and reopening through the file picker preserves the document float64 values', async () => {
@@ -345,7 +339,8 @@ test('saving and reopening through the file picker preserves the document float6
 		kind: 'primitive', id: 1, shape: { type: 'box', length: 1.0000000000000002, width: 2, height: 3 },
 		support: null, plane: { axis: 'XY', offset: -0 }, point: vector, operation: 'new', target: null,
 	});
-	controller.project.bodyMaterials = { 1: { color: '#ffffff', opacity: 1, metalness: -0, roughness: 0.12345678901234567 } };
+	controller.project.materials = [{ id: 1, name: 'Paint', color: '#ffffff', opacity: 1, metalness: -0, roughness: 0.12345678901234567 }];
+	controller.project.bodyMaterials = { 1: 1 };
 	controller.project.sections = [{
 		id: 2, name: 'Section', plane: { kind: 'datum', axis: 'XY' }, distance: -0,
 		angle1: -0, angle2: 1.2345678901234567, flip: false, showHatch: true, showPlane: true,
@@ -359,7 +354,7 @@ test('saving and reopening through the file picker preserves the document float6
 		direction: 'two', depth: 1.0000000000000002, depth2: -0, taperAngle: -0, taperAngle2: -0, offset: -0, reverse: false,
 	});
 	const originalFeature = controller.project.features[0];
-	const originalMaterial = controller.project.bodyMaterials[1];
+	const originalMaterial = controller.project.materials[0];
 	const originalSection = controller.project.sections[0];
 
 	assert.equal(await controller.save(), true);
@@ -379,7 +374,9 @@ test('saving and reopening through the file picker preserves the document float6
 	assert.deepEqual(restored.point, vector);
 	assert.deepEqual(restored.plane, originalFeature.plane);
 	assert.deepEqual(restored.shape, originalFeature.shape);
-	assert.deepEqual(controller.project.bodyMaterials?.[1], originalMaterial);
+	assert.deepEqual(controller.project.materials?.[0], originalMaterial);
+	assert.equal(Object.is(controller.project.materials?.[0].metalness, -0), true);
+	assert.deepEqual(controller.project.bodyMaterials, { 1: 1 });
 	assert.deepEqual(controller.project.sections?.[0], originalSection);
 	assert.deepEqual(controller.project.sketches[0].snapshot, snapshot);
 	const extrusion = controller.project.features[1];

@@ -10,6 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { addOccurrence, emptyAssembly, identityFrame, type Joint, type JointOrigin, type Pose } from '../../frontend/src/assembly';
 import { gearRatio } from '../../frontend/src/assemblyMotion';
 import { solveAssembly } from '../../frontend/src/assemblySolver';
+import type { DocumentMaterial } from '../../frontend/src/materials';
 import { partRecord, type MircadDocument } from '../../frontend/src/mircadDocument';
 import type { GearShape, PrimitiveShape } from '../../frontend/src/primitives';
 import { emptyProject, type Feature, type Project } from '../../frontend/src/project';
@@ -45,11 +46,20 @@ const gear = (fields: Partial<GearShape>): GearShape => ({
 	flatDepth: 0.5, chamfer: 0.3, pitchType: 'module', diametralPitch: 32, ...fields,
 });
 
+/** The document's materials: one per colour, named after the first part that uses it. */
+const materials: DocumentMaterial[] = [];
+const materialFor = (name: string, color: string, metalness: number, roughness: number): number => {
+	const existing = materials.find(material => material.color === color);
+	if (existing) return existing.id;
+	materials.push({ id: materials.length + 1, name, color, opacity: 1, metalness, roughness });
+	return materials.length;
+};
+
 const part = (name: string, color: string, features: Feature[]): Project => ({
 	...emptyProject(),
 	features,
 	bodyNames: { 1: name },
-	bodyMaterials: { 1: { color, opacity: 1, metalness: 0.2, roughness: 0.45 } },
+	bodyMaterials: { 1: materialFor(name, color, 0.2, 0.45) },
 });
 
 // Each gear's origin is on its axis at its lower face. At phase 0 a gear has a tooth on +X; a
@@ -141,7 +151,7 @@ if (!near(angle(rack.id), -90) || !near(angle(idler.id), -36 * teeth.drive / tee
 }
 driveJoint.values = {};
 
-const document: MircadDocument = { parameters: [], parts, activePart: 1, assembly, mode: 'assembly' };
+const document: MircadDocument = { parameters: [], materials, parts, activePart: 1, assembly, mode: 'assembly' };
 const bytes = new Uint8Array(await writeDocumentFile(document));
 // A file this new holds no legacy records to encode.
 const back = await readDocumentFile(bytes.buffer, async () => { throw new Error('No legacy records.'); });

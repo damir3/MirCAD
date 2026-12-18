@@ -61,7 +61,7 @@ export class BodyPartCommands {
 			part.features = [{ kind: 'step_import', id: 1, records: [records[index]] }];
 			part.bodyNames = { 1: name };
 			const material = project.bodyMaterials?.[id];
-			if (material) part.bodyMaterials = { 1: structuredClone(material) };
+			if (material !== undefined) part.bodyMaterials = { 1: material };
 			return { name, project: part };
 		});
 		const added = documents.addParts(entries, move ? () => this.workspace.insertFeature({

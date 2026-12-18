@@ -122,7 +122,8 @@ export interface WorkspaceBindings {
 	readonly nextRequest: () => number;
 	readonly normalizeTimelineMarker: () => void;
 	readonly number: Intl.NumberFormat;
-	readonly parametersOpen: () => boolean;
+	/** Whether a modal dialog of the document, Parameters or Materials, is open. */
+	readonly modalOpen: () => boolean;
 	readonly patternToolController: RectangularPatternController;
 	readonly circularPatternToolController: CircularPatternController;
 	readonly pathPatternToolController: PathPatternController;

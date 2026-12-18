@@ -8,7 +8,7 @@ import { readThreadSettings, threadError, type ThreadSettings } from './threadPa
 import type { StepImportStep, ThreadReference } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
-import { readBodyMaterial, type BodyMaterial } from './materials';
+import { isMaterialId, type DocumentMaterial } from './materials';
 import { readItemGroups, type ItemGroup } from './itemGroups';
 import { bodyOwner, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
@@ -280,7 +280,13 @@ export interface Project {
 	sections?: SectionItem[];
 	timelineOrder?: number[];
 	bodyNames?: Record<number, string>;
-	bodyMaterials?: Record<number, BodyMaterial>;
+	/**
+	 * The document's materials. The document owns them as it owns the parameters: a working project
+	 * carries a copy, a stored part none.
+	 */
+	materials?: DocumentMaterial[];
+	/** Each body's material, by its id in the document's materials. Bodies without one use the theme's. */
+	bodyMaterials?: Record<number, number>;
 	/** The model browser's groups of items. */
 	groups?: ItemGroup[];
 }
@@ -2094,11 +2100,12 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			}
 		}
 	}
-	let bodyMaterials: Record<number, BodyMaterial> | undefined;
+	let bodyMaterials: Record<number, number> | undefined;
 	if (!legacy && data.bodyMaterials !== undefined) {
 		for (const [key, value] of Object.entries(object(data.bodyMaterials))) {
 			const bodyId = readBodyId(Number(key));
-			(bodyMaterials ??= {})[bodyId] = readBodyMaterial(value);
+			// Files from before document materials kept the appearance in the body: such bodies get the default look.
+			if (isMaterialId(value)) (bodyMaterials ??= {})[bodyId] = value;
 		}
 	}
 	for (const [index, feature] of features.entries()) {

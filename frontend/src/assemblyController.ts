@@ -34,6 +34,7 @@ import { BrowserTreeView, markTreeItem } from './browserTreeView';
 import { mircadIcons } from './icons';
 import { resolveSnap } from './jointSnaps';
 import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
+import { resolveBodyMaterials, type DocumentMaterial } from './materials';
 import type { PartRecord } from './mircadDocument';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
 import type { Project } from './project';
@@ -78,6 +79,7 @@ interface PartState {
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
+const massFormat = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
 
 /**
  * The Joint, As-built Joint and Align tools: pick a point on the moving component, then on the
@@ -642,10 +644,12 @@ export class AssemblyController {
 		return { project, marker, key: cached.key };
 	}
 
-	private partMaterials(id: number): AssemblyPartView['materials'] {
+	/** Each body's material in a part. */
+	private partMaterials(id: number): Readonly<Record<number, DocumentMaterial>> | undefined {
 		const { documents } = this.workspace;
-		return id === documents.activePartId ? documents.project.bodyMaterials
+		const refs = id === documents.activePartId ? documents.project.bodyMaterials
 			: documents.parts.find(part => part.id === id)?.project.bodyMaterials;
+		return resolveBodyMaterials(refs, documents.project.materials);
 	}
 
 	refresh(): void {
@@ -1675,7 +1679,9 @@ export class AssemblyController {
 			const read = await documents.readFile(file);
 			if (!this.available) return;
 			const options = read.name ? { name: read.name } : {};
-			const target = () => ({ parameters: documents.project.parameters, parts: documents.parts, assembly: documents.assembly });
+			const target = () => ({
+				parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly,
+			});
 			let insertion = insertDocument(target(), read.document, options);
 			if (!insertion.components.length) {
 				this.workspace.show(`${file.name} has no parts to insert.`, true);
@@ -1708,7 +1714,7 @@ export class AssemblyController {
 			// The document may have changed while the parts were built: insert into it as it is now.
 			insertion = insertDocument(target(), read.document, options);
 			if (delta) moveComponents(insertion.assembly, insertion.components, delta);
-			if (!documents.insertDocument(insertion.parameters, insertion.parts, insertion.assembly)) return;
+			if (!documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly)) return;
 			this.selected.clear();
 			for (const id of insertion.components) this.selected.add(id);
 			const what = `${insertion.components.length} ${insertion.components.length === 1 ? 'component' : 'components'}`;
@@ -2597,8 +2603,12 @@ export class AssemblyController {
 			const tr = document.createElement('tr');
 			// Shown in cm³, as Measure shows it; the CSV keeps mm³.
 			const volume = (value: number | undefined) => value === undefined ? '—' : measureValue(value / 1000, 'cm³');
+			// Masses in g, or kg from a kilogram up; the CSV keeps grams.
+			const mass = (value: number | undefined) => value === undefined ? '—'
+				: value >= 1000 ? `${massFormat.format(value / 1000)} kg` : `${massFormat.format(value)} g`;
 			const cells = [String(row.item), row.name, String(row.quantity), String(row.bodies), volume(row.volume),
-				volume(row.volume === undefined ? undefined : row.volume * row.quantity)];
+				volume(row.volume === undefined ? undefined : row.volume * row.quantity),
+				mass(row.mass), mass(row.mass === undefined ? undefined : row.mass * row.quantity)];
 			for (const text of cells) {
 				const td = document.createElement('td');
 				td.textContent = text;
@@ -2607,10 +2617,11 @@ export class AssemblyController {
 			tr.children[1].setAttribute('title', row.name);
 			const appearance = document.createElement('td');
 			const materials = this.partMaterials(row.part);
-			const colors = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]?.color));
+			const used = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]));
 			const swatch = document.createElement('span');
 			swatch.className = 'assembly-bom-swatch';
-			if (colors.size === 1 && [...colors][0]) swatch.style.background = [...colors][0]!;
+			const [only] = used;
+			if (used.size === 1 && only) swatch.style.background = only.color;
 			else swatch.dataset.appearance = row.appearance === 'Mixed' ? 'mixed' : 'default';
 			swatch.setAttribute('aria-hidden', 'true');
 			const name = document.createElement('span');

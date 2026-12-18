@@ -1,5 +1,6 @@
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { isValidParameterName } from '../../vendor/svg-sketcher/src/math/expression';
+import { draggableDialog } from './dialogDrag';
 import { errorMessage, parameterGraph, renameExpression, type ProjectParameter } from './parameters';
 
 interface ParameterRow {
@@ -76,7 +77,7 @@ export class ParametersDialog {
 		});
 		this.table.addEventListener('input', () => this.preview());
 		document.body.append(this.dialog);
-		this.setupDragging();
+		draggableDialog(this.dialog);
 	}
 
 	get open(): boolean {
@@ -91,57 +92,6 @@ export class ParametersDialog {
 		for (const parameter of parameters) this.addRow(parameter);
 		this.preview();
 		this.dialog.showModal();
-	}
-
-	private setupDragging(): void {
-		const header = this.dialog.querySelector('header')!;
-		const viewport = document.documentElement;
-		let x = 0;
-		let y = 0;
-		let drag: { pointerId: number; offsetX: number; offsetY: number } | undefined;
-		const moveTo = (nextX: number, nextY: number) => {
-			const maxX = Math.max(0, (viewport.clientWidth - this.dialog.offsetWidth) / 2);
-			const maxY = Math.max(0, (viewport.clientHeight - this.dialog.offsetHeight) / 2);
-			x = Math.max(-maxX, Math.min(maxX, nextX));
-			y = Math.max(-maxY, Math.min(maxY, nextY));
-			this.dialog.style.translate = `${x}px ${y}px`;
-		};
-
-		header.addEventListener('pointerdown', event => {
-			if (drag || event.button !== 0 || (event.target instanceof Element && event.target.closest('button'))) return;
-			event.preventDefault();
-			this.dialog.setPointerCapture(event.pointerId);
-			drag = { pointerId: event.pointerId, offsetX: event.clientX - x, offsetY: event.clientY - y };
-			header.classList.add('dragging');
-		});
-		window.addEventListener('pointermove', event => {
-			if (drag?.pointerId === event.pointerId) moveTo(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
-		}, true);
-		const stopDragging = () => {
-			if (!drag) return;
-			const { pointerId } = drag;
-			drag = undefined;
-			if (this.dialog.hasPointerCapture(pointerId)) this.dialog.releasePointerCapture(pointerId);
-			header.classList.remove('dragging');
-		};
-		const onPointerEnd = (event: PointerEvent) => {
-			if (drag?.pointerId === event.pointerId) stopDragging();
-		};
-		window.addEventListener('pointerup', event => {
-			if (drag?.pointerId !== event.pointerId) return;
-			moveTo(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
-			stopDragging();
-		}, true);
-		window.addEventListener('pointercancel', onPointerEnd, true);
-		window.addEventListener('lostpointercapture', onPointerEnd, true);
-		window.addEventListener('blur', stopDragging);
-		this.dialog.addEventListener('close', stopDragging);
-
-		const observer = new ResizeObserver(() => {
-			if (this.open) moveTo(x, y);
-		});
-		observer.observe(viewport);
-		observer.observe(this.dialog);
 	}
 
 	private addRow(parameter?: ProjectParameter): ParameterRow {

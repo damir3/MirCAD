@@ -3,6 +3,7 @@ import test from 'node:test';
 import { encode } from '@msgpack/msgpack';
 import { BodyPartCommands, type BodyPartWorkspace } from '../frontend/src/bodyPartCommands';
 import { DocumentController } from '../frontend/src/documentController';
+import type { DocumentMaterial } from '../frontend/src/materials';
 import { copyPartName, emptyDocument, nextPartName, partRecord, type MircadDocument, type PartRecord } from '../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type ProjectScene } from '../frontend/src/project';
 import { readDocumentFile, readProjectFile, writeDocumentFile } from '../frontend/src/projectFile';
@@ -110,6 +111,45 @@ test('a version 6 document rejects broken parts and solid blocks', async () => {
 	}
 });
 
+const steel: DocumentMaterial = { id: 2, name: 'Steel', color: '#9aa3ad', opacity: 1, metalness: 0.95, roughness: 0.35, specularIntensity: 1, ior: 1.5 };
+const oak: DocumentMaterial = {
+	id: 5, name: 'Oak', color: '#ffffff', opacity: 1, metalness: 0, roughness: 1, specularIntensity: 0.25, ior: 1.45, texture: 'oak-wood', textureScale: 1.5, density: 0.75,
+};
+
+test('a document keeps its materials once, and its parts refer to them by id', async () => {
+	const base = emptyProject();
+	base.features = [box(1), box(2)];
+	base.bodyMaterials = { 1: 2, 2: 5 };
+	base.materials = [steel, oak];
+	const lid = emptyProject();
+	lid.features = [box(1)];
+	lid.bodyMaterials = { 1: 2 };
+	const document: MircadDocument = { parameters: [], materials: [steel, oak], parts: [partRecord(1, 'Base', base), partRecord(2, 'Lid', lid)], activePart: 1 };
+	assert.equal('materials' in document.parts[0].project, false, 'A stored part leaves the materials to the document');
+	const contents = await writeDocumentFile(document);
+	const read = await readDocumentFile(contents, unexpectedRecordConversion);
+	assert.deepEqual(read.materials, [steel, oak]);
+	assert.deepEqual(read.parts.map(part => part.project.bodyMaterials), [{ 1: 2, 2: 5 }, { 1: 2 }]);
+	assert.equal(read.parts.some(part => 'materials' in part.project), false);
+	const opened = await readProjectFile(contents, unexpectedRecordConversion);
+	assert.deepEqual(opened.materials, [steel, oak], 'The working project carries the document materials');
+});
+
+test('a body with a missing material or an appearance of its own, as older files kept, opens with the default look', async () => {
+	const part = emptyProject();
+	part.features = [box(1), box(2)];
+	part.bodyMaterials = { 1: 3, 2: 2 };
+	const missing = await readDocumentFile(await writeDocumentFile({ parameters: [], materials: [steel], parts: [partRecord(1, 'Part', part)], activePart: 1 }), unexpectedRecordConversion);
+	assert.deepEqual(missing.parts[0].project.bodyMaterials, { 2: 2 });
+	part.bodyMaterials = { 1: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } } as unknown as Record<number, number>;
+	const inline = await readDocumentFile(await writeDocumentFile({ parameters: [], parts: [partRecord(1, 'Part', part)], activePart: 1 }), unexpectedRecordConversion);
+	assert.equal(inline.parts[0].project.bodyMaterials, undefined);
+	const json = new TextEncoder().encode(JSON.stringify({
+		format: 'mircad', version: 5, sketches: [], features: [], bodyMaterials: { 1: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 0.5 } },
+	}));
+	assert.equal((await readProjectFile(json.buffer, unexpectedRecordConversion)).bodyMaterials, undefined);
+});
+
 test('part names count up and copies take the next free number', () => {
 	const parts: PartRecord[] = [partRecord(1, 'Part 1', emptyProject()), partRecord(2, 'Gear', emptyProject()), partRecord(3, 'Gear (2)', emptyProject())];
 	assert.equal(nextPartName(parts), 'Part 4');
@@ -127,7 +167,6 @@ function partsController() {
 		inModelMode: () => true,
 		canSave: () => true,
 		canRestore: () => true,
-		commitMaterialHistory: noop,
 		closeInteractions: noop,
 		setName: noop,
 		beginSave: () => noop,
@@ -178,6 +217,26 @@ test('switching parts stores the active part and carries the document parameters
 	const document = controller.snapshot();
 	assert.deepEqual(document.parameters, [{ name: 'width', expression: '12' }]);
 	assert.deepEqual(document.parts.map(part => part.project.features.length), [1, 0]);
+});
+
+test('switching parts carries the document materials, and dropping one takes it off the other parts', () => {
+	const { controller, complete } = partsController();
+	controller.project.features.push(box(1));
+	controller.project.materials = [steel];
+	controller.project.bodyMaterials = { 1: 2 };
+	const lid = controller.createPart('Lid')!;
+	assert.equal(controller.activatePart(lid), true);
+	complete();
+	assert.deepEqual(controller.project.materials, [steel]);
+	assert.equal('materials' in controller.parts[0].project, false);
+	controller.project.features.push(box(1), box(2));
+	controller.project.bodyMaterials = { 1: 2, 2: 2 };
+	assert.deepEqual([...controller.materialUsage()], [[2, 3]]);
+
+	controller.removeMaterialReferences(new Set([2]));
+	assert.equal(controller.parts[0].project.bodyMaterials, undefined, 'The other part no longer refers to it');
+	assert.deepEqual(controller.project.bodyMaterials, { 1: 2, 2: 2 }, 'The caller changes the active part');
+	assert.deepEqual(controller.snapshot().materials, [steel]);
 });
 
 test('undo and redo restore the part that was active and the list of parts', () => {
@@ -260,7 +319,7 @@ test('a single-part file names its part after the file, and saving writes every 
 	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
 	const controller = new DocumentController({ pickProjectFile: async () => handle, download: noop }, {
 		editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-		commitMaterialHistory: noop, closeInteractions: noop, setName: noop, beginSave: () => noop,
+		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => scene(null), selectedSketch: () => undefined,
 		changed: noop, opened: noop, created: noop, show: noop,
 	}, () => requests.length + 1, request => requests.push(request), unexpectedStepImport, unexpectedRecordConversion);
@@ -286,7 +345,8 @@ test('a single-part file names its part after the file, and saving writes every 
 function bodyPartSetup(revision = 3) {
 	const { controller, complete } = partsController();
 	controller.project.features.push(box(1), box(2, 4));
-	controller.project.bodyMaterials = { 2: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } };
+	controller.project.materials = [{ id: 3, name: 'Red', color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 }];
+	controller.project.bodyMaterials = { 2: 3 };
 	const queries: { revision: number; bodies: number[] }[] = [];
 	const rebuilds: number[] = [];
 	const messages: string[] = [];
@@ -314,7 +374,8 @@ test('copying a body makes a part that starts from its solid, with its name and 
 	const copy = controller.parts[1].project;
 	assert.deepEqual(plain(copy.features), plain([{ kind: 'step_import', id: 1, records: [record('body 2')] }]));
 	assert.deepEqual(copy.bodyNames, { 1: 'Lid' });
-	assert.deepEqual(copy.bodyMaterials, { 1: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } });
+	assert.deepEqual(copy.bodyMaterials, { 1: 3 }, 'The copy refers to the same document material');
+	assert.equal('materials' in copy, false);
 	assert.equal(controller.project.features.length, 2, 'Copying leaves the source part alone');
 	assert.deepEqual(rebuilds, []);
 	assert.equal(controller.activePartId, 1);

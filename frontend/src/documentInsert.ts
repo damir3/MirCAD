@@ -1,11 +1,13 @@
 import { emptyAssembly, nextJointIndex, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import { nextMaterialId, sameMaterial, uniqueMaterialName, type DocumentMaterial } from './materials';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
 import { mapSketchExpressions, renameExpression, usedParameters, type Expressions, type ProjectParameter } from './parameters';
 import type { Project } from './project';
 
-/** The document a file is inserted into: its parameters, parts and assembly. */
+/** The document a file is inserted into: its parameters, materials, parts and assembly. */
 export interface InsertTarget {
 	parameters: readonly ProjectParameter[];
+	materials?: readonly DocumentMaterial[];
 	parts: readonly PartRecord[];
 	assembly?: Readonly<Assembly>;
 }
@@ -13,6 +15,7 @@ export interface InsertTarget {
 /** The document after inserting a file, and what came in. */
 export interface Insertion {
 	parameters: ProjectParameter[];
+	materials: DocumentMaterial[];
 	parts: PartRecord[];
 	assembly: Assembly;
 	/** The new parts' ids, in the file's order. */
@@ -98,6 +101,37 @@ function mergeParameters(target: readonly ProjectParameter[], source: readonly P
 }
 
 /**
+ * Bring a file's materials in. One with the same name, look and density as a material here is shared; the
+ * others are added under new ids, and under new names where theirs are taken.
+ */
+function mergeMaterials(target: readonly DocumentMaterial[], source: readonly DocumentMaterial[]) {
+	const materials = structuredClone([...target]);
+	const ids = new Map<number, number>();
+	for (const material of source) {
+		const same = target.find(here => sameMaterial(here, material));
+		if (same) {
+			ids.set(material.id, same.id);
+			continue;
+		}
+		const id = nextMaterialId(materials);
+		materials.push({ ...structuredClone(material), id, name: uniqueMaterialName(materials, material.name) });
+		ids.set(material.id, id);
+	}
+	return { materials, ids };
+}
+
+/** A part's project with its bodies referring to the materials by their ids here. */
+function remapMaterials(project: Project, ids: ReadonlyMap<number, number>): Project {
+	if (!project.bodyMaterials) return project;
+	const refs = Object.entries(project.bodyMaterials).flatMap(([body, material]) => {
+		const id = ids.get(material);
+		return id === undefined ? [] : [[Number(body), id] as const];
+	});
+	const { bodyMaterials: _refs, ...rest } = project;
+	return refs.length ? { ...rest, bodyMaterials: Object.fromEntries(refs) } : rest;
+}
+
+/**
  * Insert a document into another: its parts come in after the others, under names not yet taken,
  * and its assembly's components, joints, rigid groups and motion links join this assembly. A file
  * with no assembly places each of its parts once, where it was modelled. Exploded views stay behind.
@@ -108,13 +142,14 @@ function mergeParameters(target: readonly ProjectParameter[], source: readonly P
  */
 export function insertDocument(target: InsertTarget, source: MircadDocument, options: { name?: string } = {}): Insertion {
 	const { parameters, renames, added } = mergeParameters(target.parameters, source.parameters);
+	const { materials, ids: materialIds } = mergeMaterials(target.materials ?? [], source.materials ?? []);
 	const parts = [...target.parts];
 	const partIds = new Map<number, number>();
 	for (const part of source.parts) {
 		const id = nextPartId(parts);
 		const wanted = source.parts.length === 1 && options.name?.trim() ? partName(options.name) : part.name;
 		const name = parts.some(entry => entry.name === wanted) ? copyPartName(parts, wanted) : wanted;
-		parts.push(partRecord(id, name, renamedProject(part.project, renames), part.scene));
+		parts.push(partRecord(id, name, remapMaterials(renamedProject(part.project, renames), materialIds), part.scene));
 		partIds.set(part.id, id);
 	}
 
@@ -170,7 +205,7 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 	}
 
 	return {
-		parameters, parts, assembly,
+		parameters, materials, parts, assembly,
 		newParts: [...partIds.values()],
 		components: [...occurrenceIds.values()],
 		renamed: [...renames],

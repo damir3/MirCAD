@@ -45,8 +45,8 @@ function markerSlot(entries: readonly { id: number }[], marker: TimelineMarker):
 }
 
 /** The part as a build reads it: without names and appearance, and with only the parameters it uses. */
-function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMaterials'> {
-	const { bodyNames: _names, bodyMaterials: _materials, parameters, ...data } = project;
+function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMaterials' | 'materials'> {
+	const { bodyNames: _names, bodyMaterials: _refs, materials: _materials, parameters, ...data } = project;
 	return { ...data, parameters: usedParameters(data, parameters) };
 }
 

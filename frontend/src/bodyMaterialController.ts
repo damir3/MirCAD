@@ -1,240 +1,240 @@
-import { button, input, select, element } from './dom';
+import { element, select } from './dom';
 import { getTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
-import { bodyTextureInfo, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE, defaultBodyMaterial, isBodyTextureId, matchingMaterialPreset, materialPresetById, normalizeHexColor, sameBodyMaterial, type BodyMaterial, type BodyTextureId } from './materials';
-import { type HistoryEntry } from './projectHistory';
+import {
+	defaultBodyMaterial, MATERIAL_PRESETS, materialAppearance, materialPresetById, nextMaterialId, presetCopy, presetMaterial,
+	resolveBodyMaterials, uniqueMaterialName, type DocumentMaterial, type MaterialPreset,
+} from './materials';
+import { MaterialsDialog } from './materialsDialog';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'currentUnion' | 'documents' | 'history' | 'selectedBodyIds' | 'selectedConstructionId'
-	| 'tool' | 'updateHistoryButtons' | 'view'
+	| 'bodyName' | 'checkpoint' | 'confirmDialog' | 'currentUnion' | 'documents' | 'history' | 'selectedBodyIds' | 'selectedConstructionId'
+	| 'sketchSession' | 'tool' | 'treeContextMenu' | 'updateHistoryButtons' | 'view'
 >;
 
+/** Bodies that get a material made in the dialog, once it is applied. */
+interface PendingAssignment {
+	bodies: number[];
+	material: number;
+}
+
+const materialValue = (id: number) => `material:${id}`;
+const presetValue = (id: string) => `preset:${id}`;
+
+/** Picks each body's material in the inspector and edits the document's materials in the Materials dialog. */
 export class BodyMaterialController {
-	private readonly bodyMaterialSettings = element('body-material-settings');
-	private readonly bodyMaterialTitle = element('body-material-title');
-	private readonly bodyMaterialPreset = select('body-material-preset');
-	private readonly bodyMaterialTexture = select('body-material-texture');
-	private readonly bodyMaterialScaleRow = element('body-material-scale-row');
-	private readonly bodyMaterialScale = input('body-material-scale');
-	private readonly bodyMaterialScaleValue = element<HTMLOutputElement>('body-material-scale-value');
-	private readonly bodyMaterialColor = input('body-material-color');
-	private readonly bodyMaterialColorValue = element<HTMLOutputElement>('body-material-color-value');
-	private readonly bodyMaterialOpacity = input('body-material-opacity');
-	private readonly bodyMaterialOpacityValue = element<HTMLOutputElement>('body-material-opacity-value');
-	private readonly bodyMaterialMetalness = input('body-material-metalness');
-	private readonly bodyMaterialMetalnessValue = element<HTMLOutputElement>('body-material-metalness-value');
-	private readonly bodyMaterialRoughness = input('body-material-roughness');
-	private readonly bodyMaterialRoughnessValue = element<HTMLOutputElement>('body-material-roughness-value');
-	private readonly bodyMaterialSpecular = input('body-material-specular');
-	private readonly bodyMaterialSpecularValue = element<HTMLOutputElement>('body-material-specular-value');
-	private readonly bodyMaterialIor = input('body-material-ior');
-	private readonly bodyMaterialIorValue = element<HTMLOutputElement>('body-material-ior-value');
-	private readonly bodyMaterialReset = button('body-material-reset');
-	materialEditBefore: HistoryEntry | undefined;
+	private readonly settings = element('body-material-settings');
+	private readonly title = element('body-material-title');
+	private readonly picker = select('body-material-select');
+	private readonly dialog = new MaterialsDialog({
+		preview: materials => this.showMaterials(materials),
+		apply: materials => this.applyMaterials(materials),
+		cancel: () => {
+			this.pending = undefined;
+			this.syncViewportBodyMaterials();
+		},
+	});
+	private pending: PendingAssignment | undefined;
+	/** What the picker's options were built from, to rebuild them only when it changes. */
+	private pickerKey = '';
 
 	constructor(private readonly workspace: Workspace) {
-		this.bodyMaterialPreset.onchange = () => {
-			const value = this.bodyMaterialPreset.value;
-			if (value === 'default') {
-				this.resetSelectedBodyMaterials();
-				return;
-			}
-			const preset = materialPresetById(value);
-			if (!preset) return;
-			this.applyBodyMaterialPreset(preset.material);
-		};
-		this.bodyMaterialTexture.onchange = () => {
-			const value = this.bodyMaterialTexture.value;
-			if (value === '') {
-				this.applyBodyMaterialTexture(undefined);
-			} else if (isBodyTextureId(value)) {
-				this.applyBodyMaterialTexture(value);
-			}
-		};
-		this.bodyMaterialScale.oninput = () => this.applyBodyMaterialPatch({ textureScale: this.bodyMaterialScale.valueAsNumber }, false);
-		this.bodyMaterialScale.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialColor.oninput = () => this.applyBodyMaterialPatch({ color: this.bodyMaterialColor.value }, false);
-		this.bodyMaterialColor.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialOpacity.oninput = () => this.applyBodyMaterialPatch({ opacity: this.bodyMaterialOpacity.valueAsNumber }, false);
-		this.bodyMaterialOpacity.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialMetalness.oninput = () => this.applyBodyMaterialPatch({ metalness: this.bodyMaterialMetalness.valueAsNumber }, false);
-		this.bodyMaterialMetalness.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialRoughness.oninput = () => this.applyBodyMaterialPatch({ roughness: this.bodyMaterialRoughness.valueAsNumber }, false);
-		this.bodyMaterialRoughness.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialSpecular.oninput = () => this.applyBodyMaterialPatch({ specularIntensity: this.bodyMaterialSpecular.valueAsNumber }, false);
-		this.bodyMaterialSpecular.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialIor.oninput = () => this.applyBodyMaterialPatch({ ior: this.bodyMaterialIor.valueAsNumber }, false);
-		this.bodyMaterialIor.onchange = () => this.commitMaterialHistory();
-		this.bodyMaterialReset.onclick = () => this.resetSelectedBodyMaterials();
+		this.picker.onchange = () => this.pick(this.picker.value);
+	}
+
+	get dialogOpen(): boolean {
+		return this.dialog.open;
 	}
 
 	syncViewportBodyMaterials(): void {
-		this.workspace.view?.setBodyMaterials(this.workspace.documents.project.bodyMaterials);
+		this.showMaterials(this.workspace.documents.project.materials);
 	}
 
+	/** Bodies a split makes take the material of the body they came from. */
 	inheritSplitMaterials(bodies: readonly { id: number; sourceBody?: number }[]): void {
-		const materials = this.workspace.documents.project.bodyMaterials;
-		if (!materials) return;
+		const refs = this.workspace.documents.project.bodyMaterials;
+		if (!refs) return;
 		let changed = false;
 		for (const body of bodies) {
-			if (body.sourceBody === undefined || body.sourceBody === body.id) continue;
-			if (materials[body.id]) continue;
-			const source = materials[body.sourceBody];
-			if (source) {
-				materials[body.id] = { ...source };
+			if (body.sourceBody === undefined || body.sourceBody === body.id || refs[body.id] !== undefined) continue;
+			const source = refs[body.sourceBody];
+			if (source !== undefined) {
+				refs[body.id] = source;
 				changed = true;
 			}
 		}
 		if (changed) this.syncViewportBodyMaterials();
 	}
 
-	commitMaterialHistory(): void {
-		if (!this.materialEditBefore) return;
-		const before = this.materialEditBefore;
-		this.materialEditBefore = undefined;
-		if (JSON.stringify(before.project.bodyMaterials ?? null) !== JSON.stringify(this.workspace.documents.project.bodyMaterials ?? null)) {
-			this.workspace.history.record(before);
-			this.workspace.updateHistoryButtons();
-		}
+	/** Open the Materials dialog, showing `select` first. */
+	openDialog(select?: number): void {
+		if (!this.canOpenDialog()) return;
+		const { documents } = this.workspace;
+		this.pending = undefined;
+		this.dialog.show(documents.project.materials ?? [], { select, usage: documents.materialUsage(), appearance: defaultBodyMaterial(getTheme()) });
 	}
 
-	private formatMaterialPercent(value: number): string {
-		return `${Math.round(value * 100)}%`;
-	}
-
-	private formatMaterialScale(value: number): string {
-		return `${value.toFixed(2).replace(/0$/, '')}×`;
+	private canOpenDialog(): boolean {
+		const { documents, sketchSession } = this.workspace;
+		this.workspace.treeContextMenu.close(false);
+		return sketchSession.isReady && !documents.isOpening && sketchSession.phase === 'model' && !this.workspace.confirmDialog.open && !this.dialog.open;
 	}
 
 	syncBodyMaterialPanel(): void {
 		const ids = this.workspace.selectedBodyIds();
-		const visible = this.workspace.tool === 'select' && !this.workspace.documents.isOpening && !this.workspace.currentUnion && this.workspace.selectedConstructionId === undefined && ids.length > 0;
-		this.bodyMaterialSettings.hidden = !visible;
-		if (!visible) {
-			this.commitMaterialHistory();
+		const visible = this.workspace.tool === 'select' && !this.workspace.documents.isOpening && !this.workspace.currentUnion
+			&& this.workspace.selectedConstructionId === undefined && ids.length > 0;
+		this.settings.hidden = !visible;
+		if (!visible) return;
+		this.title.textContent = ids.length === 1 ? `${this.workspace.bodyName(ids[0])} Material` : `Material (${ids.length} bodies)`;
+		this.fillPicker();
+		const current = ids.map(id => this.bodyMaterial(id));
+		this.picker.value = current.some(material => material !== current[0]) ? 'mixed'
+			: current[0] === undefined ? 'default' : materialValue(current[0]);
+	}
+
+	private showMaterials(materials: readonly DocumentMaterial[] | undefined): void {
+		const { project } = this.workspace.documents;
+		const refs = this.pending && materials?.some(material => material.id === this.pending!.material)
+			? { ...project.bodyMaterials, ...Object.fromEntries(this.pending.bodies.map(body => [body, this.pending!.material])) }
+			: project.bodyMaterials;
+		this.workspace.view?.setBodyMaterials(resolveBodyMaterials(refs, materials));
+	}
+
+	/** The material a body uses, if it is one of the document's. */
+	private bodyMaterial(body: number): number | undefined {
+		const { project } = this.workspace.documents;
+		const id = project.bodyMaterials?.[body];
+		return id !== undefined && project.materials?.some(material => material.id === id) ? id : undefined;
+	}
+
+	/** The selected bodies' material when they share one. */
+	private selectedMaterial(): number | undefined {
+		const current = this.workspace.selectedBodyIds().map(id => this.bodyMaterial(id));
+		return current.every(material => material === current[0]) ? current[0] : undefined;
+	}
+
+	/** The document's materials, then the library's that the document has no copy of. */
+	private fillPicker(): void {
+		const materials = this.workspace.documents.project.materials ?? [];
+		const presets = MATERIAL_PRESETS.filter(preset => !presetCopy(materials, preset));
+		const key = JSON.stringify([materials.map(material => [material.id, material.name]), presets.map(preset => preset.id)]);
+		if (key === this.pickerKey) return;
+		this.pickerKey = key;
+		const option = (value: string, label: string, hidden = false) => {
+			const entry = document.createElement('option');
+			entry.value = value;
+			entry.textContent = label;
+			entry.hidden = hidden;
+			return entry;
+		};
+		const group = (label: string, options: HTMLOptionElement[]) => {
+			const entry = document.createElement('optgroup');
+			entry.label = label;
+			entry.append(...options);
+			return entry;
+		};
+		const library = (category: 'solid' | 'textured') => presets.filter(preset => preset.category === category).map(preset => option(presetValue(preset.id), preset.label));
+		const solid = library('solid');
+		const textured = library('textured');
+		this.picker.replaceChildren(
+			option('default', 'Default (Theme)'),
+			...materials.length ? [group('In This Document', materials.map(material => option(materialValue(material.id), material.name)))] : [],
+			...solid.length ? [group('Library: Solid', solid)] : [],
+			...textured.length ? [group('Library: Textured', textured)] : [],
+			option('new', 'New Material…'),
+			option('mixed', 'Mixed', true),
+		);
+	}
+
+	private pick(value: string): void {
+		if (value === 'new') {
+			this.syncBodyMaterialPanel();
+			this.createMaterial();
 			return;
 		}
-		this.bodyMaterialTitle.textContent = ids.length === 1 ? `${this.workspace.bodyName(ids[0])} Material` : `Material (${ids.length} bodies)`;
-		const fallback = defaultBodyMaterial(getTheme());
-		const firstRaw = this.workspace.documents.project.bodyMaterials?.[ids[0]];
-		const allSameRaw = ids.every(id => sameBodyMaterial(this.workspace.documents.project.bodyMaterials?.[id], firstRaw));
-		const hasCustom = ids.some(id => Boolean(this.workspace.documents.project.bodyMaterials?.[id]));
-		this.bodyMaterialPreset.value = allSameRaw ? matchingMaterialPreset(firstRaw) : 'mixed';
-		const firstTexture = firstRaw?.texture;
-		const allSameTexture = ids.every(id => this.workspace.documents.project.bodyMaterials?.[id]?.texture === firstTexture);
-		const hasAnyTexture = ids.some(id => Boolean(this.workspace.documents.project.bodyMaterials?.[id]?.texture));
-		this.bodyMaterialTexture.value = allSameTexture ? (firstTexture ?? '') : 'mixed';
-		const primaryId = ids[ids.length - 1];
-		const active = this.workspace.documents.project.bodyMaterials?.[primaryId] ?? fallback;
-		const scale = active.textureScale ?? DEFAULT_TEXTURE_SCALE;
-		this.bodyMaterialScaleRow.hidden = !hasAnyTexture;
-		this.bodyMaterialScale.value = String(scale);
-		this.bodyMaterialScaleValue.textContent = this.formatMaterialScale(scale);
-		this.bodyMaterialColor.value = active.color;
-		this.bodyMaterialColorValue.textContent = active.color;
-		this.bodyMaterialOpacity.value = String(active.opacity);
-		this.bodyMaterialOpacityValue.textContent = this.formatMaterialPercent(active.opacity);
-		this.bodyMaterialMetalness.value = String(active.metalness);
-		this.bodyMaterialMetalnessValue.textContent = this.formatMaterialPercent(active.metalness);
-		this.bodyMaterialRoughness.value = String(active.roughness);
-		this.bodyMaterialRoughnessValue.textContent = this.formatMaterialPercent(active.roughness);
-		const specular = active.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY;
-		this.bodyMaterialSpecular.value = String(specular);
-		this.bodyMaterialSpecularValue.textContent = this.formatMaterialPercent(specular);
-		const ior = active.ior ?? DEFAULT_IOR;
-		this.bodyMaterialIor.value = String(ior);
-		this.bodyMaterialIorValue.textContent = ior.toFixed(2);
-		this.bodyMaterialReset.disabled = !hasCustom;
+		if (value === 'default') this.assign(undefined);
+		else if (value.startsWith('material:')) this.assign(Number(value.slice('material:'.length)));
+		else if (value.startsWith('preset:')) {
+			const preset = materialPresetById(value.slice('preset:'.length));
+			if (preset) this.assign(preset);
+		}
 	}
 
-	private applyBodyMaterialPreset(preset: BodyMaterial): void {
+	/** Give the selected bodies a material of the document, a library material's copy, or the default look. One undo step. */
+	private assign(material: number | MaterialPreset | undefined): void {
 		const ids = this.workspace.selectedBodyIds();
-		if (!ids.length || this.workspace.documents.isOpening) return;
-		this.commitMaterialHistory();
+		const { documents } = this.workspace;
+		const { project } = documents;
+		if (!ids.length || documents.isOpening) return;
 		const before = this.workspace.checkpoint();
-		for (const id of ids) {
-			(this.workspace.documents.project.bodyMaterials ??= {})[id] = { ...preset };
+		let id: number | undefined;
+		if (typeof material === 'object') {
+			const materials = [...project.materials ?? []];
+			id = presetMaterial(materials, material).id;
+			project.materials = materials;
+		} else {
+			id = material;
 		}
-		this.workspace.history.record(before);
-		this.workspace.updateHistoryButtons();
-		this.syncViewportBodyMaterials();
-		this.syncBodyMaterialPanel();
+		for (const body of ids) {
+			if (id === undefined) delete project.bodyMaterials?.[body];
+			else (project.bodyMaterials ??= {})[body] = id;
+		}
+		if (project.bodyMaterials && !Object.keys(project.bodyMaterials).length) delete project.bodyMaterials;
+		this.record(before);
 	}
 
-	private applyBodyMaterialTexture(texture: BodyTextureId | undefined): void {
+	/** Open the dialog on a new material that the selected bodies get once it is applied. */
+	private createMaterial(): void {
 		const ids = this.workspace.selectedBodyIds();
-		if (!ids.length || this.workspace.documents.isOpening) return;
-		this.commitMaterialHistory();
+		const { documents } = this.workspace;
+		if (!ids.length || !this.canOpenDialog()) return;
+		const materials = documents.project.materials ?? [];
+		const shared = this.selectedMaterial();
+		const source = materials.find(material => material.id === shared);
+		const material: DocumentMaterial = {
+			...structuredClone(source ? materialAppearance(source) : defaultBodyMaterial(getTheme())),
+			id: nextMaterialId(materials), name: uniqueMaterialName(materials, 'Material'),
+			...(source?.density !== undefined ? { density: source.density } : {}),
+		};
+		const usage = new Map(documents.materialUsage());
+		usage.set(material.id, ids.length);
+		this.pending = { bodies: ids, material: material.id };
+		this.dialog.show([...materials, material], { select: material.id, usage, appearance: defaultBodyMaterial(getTheme()) });
+		this.showMaterials([...materials, material]);
+	}
+
+	/** Keep the dialog's materials: bodies of deleted ones, in every part, get the default look. One undo step. */
+	private applyMaterials(materials: DocumentMaterial[]): void {
+		const { documents } = this.workspace;
+		const { project } = documents;
+		const pending = this.pending;
+		this.pending = undefined;
+		if (documents.isOpening) return;
 		const before = this.workspace.checkpoint();
-		const fallback = defaultBodyMaterial(getTheme());
-		for (const id of ids) {
-			const existing = this.workspace.documents.project.bodyMaterials?.[id];
-			if (texture) {
-				if (!existing) {
-					(this.workspace.documents.project.bodyMaterials ??= {})[id] = { ...bodyTextureInfo(texture).defaultMaterial };
-				} else {
-					this.workspace.documents.project.bodyMaterials![id] = {
-						...existing,
-						texture,
-						textureScale: clampTextureScale(existing.textureScale ?? DEFAULT_TEXTURE_SCALE),
-					};
-				}
-			} else if (existing) {
-				const next: BodyMaterial = {
-					color: existing.color,
-					opacity: existing.opacity,
-					metalness: existing.metalness,
-					roughness: existing.roughness,
-					...(existing.specularIntensity !== undefined ? { specularIntensity: existing.specularIntensity } : {}),
-					...(existing.ior !== undefined ? { ior: existing.ior } : {}),
-				};
-				this.workspace.documents.project.bodyMaterials![id] = next;
-			} else {
-				(this.workspace.documents.project.bodyMaterials ??= {})[id] = { ...fallback };
-			}
+		const kept = new Set(materials.map(material => material.id));
+		const removed = new Set((project.materials ?? []).map(material => material.id).filter(id => !kept.has(id)));
+		if (materials.length) project.materials = materials;
+		else delete project.materials;
+		for (const [body, material] of Object.entries(project.bodyMaterials ?? {})) {
+			if (!kept.has(material)) delete project.bodyMaterials![Number(body)];
 		}
-		if (JSON.stringify(before.project.bodyMaterials ?? null) !== JSON.stringify(this.workspace.documents.project.bodyMaterials ?? null)) {
+		if (pending && kept.has(pending.material)) {
+			for (const body of pending.bodies) (project.bodyMaterials ??= {})[body] = pending.material;
+		}
+		if (project.bodyMaterials && !Object.keys(project.bodyMaterials).length) delete project.bodyMaterials;
+		documents.removeMaterialReferences(removed);
+		this.record(before);
+	}
+
+	/** Record the step if the materials or the bodies' choice of them changed, then show the result. */
+	private record(before: ReturnType<Workspace['checkpoint']>): void {
+		const { project } = this.workspace.documents;
+		const key = (materials: unknown, refs: unknown) => JSON.stringify([materials ?? [], refs ?? {}]);
+		if (key(before.project.materials, before.project.bodyMaterials) !== key(project.materials, project.bodyMaterials)) {
 			this.workspace.history.record(before);
 			this.workspace.updateHistoryButtons();
 		}
-		this.syncViewportBodyMaterials();
-		this.syncBodyMaterialPanel();
-	}
-
-	private applyBodyMaterialPatch(patch: Partial<BodyMaterial>, commitImmediately: boolean): void {
-		const ids = this.workspace.selectedBodyIds();
-		if (!ids.length || this.workspace.documents.isOpening) return;
-		if (!this.materialEditBefore) this.materialEditBefore = this.workspace.checkpoint();
-		const fallback = defaultBodyMaterial(getTheme());
-		for (const id of ids) {
-			const base = this.workspace.documents.project.bodyMaterials?.[id] ?? fallback;
-			const texture = base.texture;
-			const next: BodyMaterial = {
-				color: normalizeHexColor(patch.color ?? base.color) ?? base.color,
-				opacity: clampOpacity(patch.opacity ?? base.opacity),
-				metalness: clampUnit(patch.metalness ?? base.metalness),
-				roughness: clampUnit(patch.roughness ?? base.roughness),
-				specularIntensity: clampUnit(patch.specularIntensity ?? base.specularIntensity ?? DEFAULT_SPECULAR_INTENSITY),
-				ior: clampIor(patch.ior ?? base.ior ?? DEFAULT_IOR),
-				...(texture ? { texture, textureScale: clampTextureScale(patch.textureScale ?? base.textureScale ?? DEFAULT_TEXTURE_SCALE) } : {}),
-			};
-			(this.workspace.documents.project.bodyMaterials ??= {})[id] = next;
-		}
-		this.syncViewportBodyMaterials();
-		this.syncBodyMaterialPanel();
-		if (commitImmediately) this.commitMaterialHistory();
-	}
-
-	private resetSelectedBodyMaterials(): void {
-		const ids = this.workspace.selectedBodyIds();
-		if (!ids.length || this.workspace.documents.isOpening || !this.workspace.documents.project.bodyMaterials) return;
-		if (!ids.some(id => Boolean(this.workspace.documents.project.bodyMaterials?.[id]))) return;
-		this.commitMaterialHistory();
-		const before = this.workspace.checkpoint();
-		for (const id of ids) delete this.workspace.documents.project.bodyMaterials[id];
-		if (!Object.keys(this.workspace.documents.project.bodyMaterials).length) delete this.workspace.documents.project.bodyMaterials;
-		this.workspace.history.record(before);
-		this.workspace.updateHistoryButtons();
 		this.syncViewportBodyMaterials();
 		this.syncBodyMaterialPanel();
 	}

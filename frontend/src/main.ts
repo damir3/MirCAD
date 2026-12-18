@@ -139,12 +139,10 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 	inModelMode: () => sketchSession.phase === 'model',
 	canSave,
 	canRestore,
-	commitMaterialHistory: () => bodyMaterials.commitMaterialHistory(),
 	closeInteractions: () => {
 		timelineBar.closeInteractions();
 		treeContextMenu.close(false);
 		projectTree.finishInlineRename(false, false);
-		bodyMaterials.materialEditBefore = undefined;
 	},
 	setName: name => {
 		documentNameLabel.textContent = name;
@@ -185,7 +183,6 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		// A file or another part brings its own scene. Undo within the same part keeps the current one.
 		const newScene = !restore || partChanged === true;
 		fitImportedBodies = imported === true;
-		bodyMaterials.materialEditBefore = undefined;
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
 		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
@@ -588,7 +585,7 @@ const workspace: WorkspaceBindings = {
 	get nextRequest() { return nextRequest; },
 	normalizeTimelineMarker: (...args) => timeline.normalizeTimelineMarker(...args),
 	get number() { return number; },
-	parametersOpen: () => projectParameters.isOpen,
+	modalOpen: () => projectParameters.isOpen || bodyMaterials.dialogOpen,
 	get patternToolController() { return patternToolController; },
 	get circularPatternToolController() { return circularPatternToolController; },
 	get pathPatternToolController() { return pathPatternToolController; },
@@ -1171,7 +1168,7 @@ const escapeTool: Partial<Record<WorkspaceTool, () => void>> = {
 };
 
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
-	|| confirmDialog.open || projectParameters.isOpen || treeContextMenu.isOpen;
+	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || treeContextMenu.isOpen;
 
 const documentCommands = {
 	new: () => void documents.create(),
@@ -1181,6 +1178,7 @@ const documentCommands = {
 	saveAs: () => void documents.save(true),
 	export: showExportFormats,
 	parameters: () => projectParameters.showParameters(),
+	materials: () => bodyMaterials.openDialog(),
 };
 
 bindWorkspaceKeyboard({
@@ -1322,6 +1320,10 @@ editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
 	hideSelectionItem(),
 	{ kind: 'separator' },
 	{ kind: 'action', id: 'parameters', label: 'Parameters…', icon: ICONS.parameters, shortcut: shortcut('P'), onSelect: documentCommands.parameters },
+	{
+		kind: 'action', id: 'materials', label: 'Materials…', icon: mircadIcons.body, disabled: shownMode === 'assembly',
+		title: shownMode === 'assembly' ? 'Materials are edited in Model' : undefined, onSelect: documentCommands.materials,
+	},
 ]);
 
 /** Edit ▸ Hide or Show: the selected browser items in Model, the selected components in Assembly. */

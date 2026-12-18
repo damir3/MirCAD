@@ -23,7 +23,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'edgeTools' | 'editFeature' | 'editingFeatureId' | 'extrusion' | 'featureIndexById' | 'featureName'
 	| 'finishInlineRename' | 'holeToolController' | 'threadToolController' | 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack'
 	| 'lofting' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'moveToolController' | 'number'
-	| 'parametersOpen' | 'pathPatternToolController' | 'patternToolController' | 'primitives'
+	| 'modalOpen' | 'pathPatternToolController' | 'patternToolController' | 'primitives'
 	| 'pullToolController' | 'removeToolController' | 'requestDeletion' | 'revolution'
 	| 'scaleToolController' | 'selectTreeTarget' | 'selectedFeatureId' | 'selectedSketch'
 	| 'shellToolController' | 'show' | 'sketchSession' | 'sketchVisibilityOverrides' | 'splitBodyToolController'
@@ -464,7 +464,7 @@ export class TimelineBarController {
 		y: number,
 		options?: { anchorEl?: HTMLElement | null; highlightEl?: HTMLElement | null; focusFirst?: boolean },
 	): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.parametersOpen()) return;
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.modalOpen()) return;
 		this.clearHover();
 		this.workspace.finishInlineRename(true, false);
 		const name = this.entryCurrentName(entry);

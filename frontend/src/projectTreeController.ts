@@ -17,7 +17,7 @@ import { selectionMenu, selectionNoun } from './browserSelectionMenu';
 import { BrowserTreeView } from './browserTreeView';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'parametersOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyMaterials' | 'bodyName'
+	| 'modalOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyMaterials' | 'bodyName'
 	| 'chooseSketch' | 'combine' | 'confirmDialog' | 'construction' | 'currentId' | 'deleteProjectItems' | 'documents'
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
@@ -856,7 +856,7 @@ export class ProjectTreeController {
 	}
 
 	private openGroupMenu(button: HTMLButtonElement, x: number, y: number, focusFirst = false): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.parametersOpen()) return;
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.modalOpen()) return;
 		const group = this.groupEntry(Number(button.dataset.group));
 		const members = this.groupMembers(button);
 		if (!group || !members.length) return;
@@ -941,7 +941,7 @@ export class ProjectTreeController {
 		y: number,
 		options?: { anchorEl?: HTMLElement | null; highlightEl?: HTMLElement | null; focusFirst?: boolean },
 	): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.parametersOpen()) return;
+		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || this.workspace.confirmDialog.open || this.workspace.modalOpen()) return;
 		this.finishInlineRename(true, false);
 		this.workspace.timelineBar.finishRename(true, false);
 		const name = this.targetCurrentName(target);
