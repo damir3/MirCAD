@@ -16,6 +16,7 @@ import type { ViewportCamera } from './camera';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
 import { faceSnaps, partSnaps } from './jointSnaps';
 import type { BodyMaterial } from './materials';
+import type { TriplanarTextureManager, TriplanarUniforms } from './textures';
 import type { ModelMesh } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
@@ -31,6 +32,8 @@ export interface AssemblyViewContext {
 	render(): void;
 	pointerNdc(x: number, y: number): Vector2 | undefined;
 	theme(): Theme;
+	/** Shares the model viewport's textures, for textured materials. */
+	textures: TriplanarTextureManager;
 }
 
 export type AssemblyPickMode = 'replace' | 'add' | 'toggle';
@@ -170,6 +173,13 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	};
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
+	/** The textured ones' shader uniforms, set again when their textures load. */
+	const texturedMaterials = new Map<string, { uniforms: TriplanarUniforms; spec: BodyMaterial }>();
+	context.textures.onTextureLoaded(() => {
+		if (!texturedMaterials.size) return;
+		for (const { uniforms, spec } of texturedMaterials.values()) context.textures.applyUniforms(uniforms, spec);
+		context.render();
+	});
 	// Trails: dashes of a fixed size on screen, brighter where they show and faint where parts hide them.
 	const trailLine = (opacity: number, depthTest: boolean) => new LineMaterial({
 		linewidth: trailStyle.linewidth, dashed: true, dashSize: trailStyle.dash, gapSize: trailStyle.gap,
@@ -192,6 +202,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
 		for (const material of customMaterials.values()) material.dispose();
 		customMaterials.clear();
+		texturedMaterials.clear();
 	}
 	syncThemeColors();
 
@@ -200,7 +211,16 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const key = `${highlight}:${JSON.stringify(spec)}`;
 		let material = customMaterials.get(key);
 		if (!material) {
-			material = baseMaterial.clone();
+			if (spec.texture) {
+				// Textures sit on the part, in its own coordinates, so they move with the component.
+				const textured = context.textures.createMaterial();
+				material = textured.material;
+				material.color.copy(baseMaterial.color);
+				context.textures.applyUniforms(textured.uniforms, spec);
+				texturedMaterials.set(key, { uniforms: textured.uniforms, spec });
+			} else {
+				material = baseMaterial.clone();
+			}
 			applySpec(material, spec);
 			if (highlight !== 'none') {
 				material.emissive.copy(defaultMaterials[highlight].color);

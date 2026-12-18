@@ -5029,7 +5029,7 @@ export function createViewport(
 
 	/** What an overlay needs to draw, pick and place gizmos in this viewport. */
 	function overlayContext() {
-		return { host, canvas: renderer.domElement, gizmoScene, controls, getCamera, render, pointerNdc, theme: () => theme };
+		return { host, canvas: renderer.domElement, gizmoScene, controls, getCamera, render, pointerNdc, theme: () => theme, textures: triplanarTextures };
 	}
 
 	function setTheme(value: Theme): void {

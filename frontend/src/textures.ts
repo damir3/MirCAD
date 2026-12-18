@@ -72,13 +72,13 @@ function makeSolidTexture(rgba: [number, number, number, number], srgb: boolean)
 export class TriplanarTextureManager {
 	private readonly loader = new TextureLoader();
 	private readonly anisotropy: number;
-	private readonly onTextureLoaded: () => void;
+	private readonly listeners = new Set<() => void>();
 	private readonly fallbacks: TextureSet;
 	private readonly cache = new Map<BodyTextureId, TextureSet>();
 
 	constructor(maxAnisotropy: number, onTextureLoaded: () => void) {
 		this.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
-		this.onTextureLoaded = onTextureLoaded;
+		this.listeners.add(onTextureLoaded);
 		this.fallbacks = {
 			diff: makeSolidTexture([255, 255, 255, 255], true),
 			rough: makeSolidTexture([255, 255, 255, 255], false),
@@ -108,7 +108,7 @@ export class TriplanarTextureManager {
 					loaded.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
 					loaded.needsUpdate = true;
 					entry[key] = loaded;
-					this.onTextureLoaded();
+					for (const listener of this.listeners) listener();
 				},
 				undefined,
 				error => console.warn(`Could not load texture "${id}" (${key})`, error),
@@ -119,6 +119,12 @@ export class TriplanarTextureManager {
 		loadMap(urls.rough, 'rough', false);
 		loadMap(urls.normal, 'normal', false);
 		return entry;
+	}
+
+	/** Calls `listener` whenever a texture finishes loading; returns a call that stops it. */
+	onTextureLoaded(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
 	}
 
 	createMaterial(): { material: MeshPhysicalMaterial; uniforms: TriplanarUniforms } {

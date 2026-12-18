@@ -34,6 +34,8 @@ export type MaterialPresetId =
 	| 'glossy-plastic'
 	| 'aluminum'
 	| 'steel'
+	| 'stainless-steel'
+	| 'chrome'
 	| 'brass'
 	| 'copper'
 	| 'rubber'
@@ -168,6 +170,20 @@ export const MATERIAL_PRESETS: readonly MaterialPreset[] = [
 		label: 'Steel',
 		category: 'solid',
 		material: { color: '#9aa3ad', opacity: 1, metalness: 0.95, roughness: 0.35, specularIntensity: 1, ior: 1.5 },
+	},
+	{
+		id: 'stainless-steel',
+		density: 7.93,
+		label: 'Stainless Steel',
+		category: 'solid',
+		material: { color: '#c3c8cd', opacity: 1, metalness: 0.95, roughness: 0.22, specularIntensity: 1, ior: 1.5 },
+	},
+	{
+		id: 'chrome',
+		density: 7.19,
+		label: 'Chrome',
+		category: 'solid',
+		material: { color: '#e8ebee', opacity: 1, metalness: 1, roughness: 0.04, specularIntensity: 1, ior: 1.5 },
 	},
 	{
 		id: 'brass',
