@@ -550,6 +550,7 @@ export class RectangularPatternController {
 			this.workspace.view?.setPatternGizmos(
 				makeArrow(1, u1, validPatternSpacing(spacing1) ? spacing1 : 0),
 				makeArrow(2, u2, validPatternSpacing(spacing2) ? spacing2 : 0),
+				anchor,
 			);
 		} else {
 			if (this.workspace.tool !== 'pathPattern') {

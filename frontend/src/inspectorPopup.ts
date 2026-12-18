@@ -3,7 +3,8 @@ import { createToolPopup } from './toolPopup';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Tool = WorkspaceBindings['tool'];
-export type PopupTool = 'extrude' | 'revolve' | 'fillet' | 'chamfer' | 'pull' | 'draft' | 'shell' | 'move' | 'scale' | 'align';
+export type PopupTool = 'extrude' | 'revolve' | 'fillet' | 'chamfer' | 'pull' | 'draft' | 'shell' | 'move' | 'scale' | 'align'
+	| 'pattern' | 'circularPattern' | 'pathPattern';
 export type InspectorPopup = ReturnType<typeof createInspectorPopup>;
 
 export function createInspectorPopup(tool: () => Tool, parameters: () => ReadonlyMap<string, number>) {

@@ -4668,7 +4668,8 @@ export function createViewport(
 		render();
 	}
 
-	function setPatternGizmos(arrow1?: TransformGizmoState, arrow2?: TransformGizmoState): void {
+	function setPatternGizmos(arrow1?: TransformGizmoState, arrow2?: TransformGizmoState, anchor?: Point3): void {
+		popupOrigins.pattern = anchor;
 		patternSpacing1Gizmo.setState(arrow1);
 		patternSpacing2Gizmo.setState(arrow2);
 		syncCursor();
@@ -4677,11 +4678,14 @@ export function createViewport(
 
 	function setCircularPatternGizmo(state?: CircularPatternGizmoState): void {
 		circularPatternGizmo.setState(state);
+		// Full circles have a quantity editor but no angle handle.
+		popupOrigins.circularPattern = circularPatternGizmo.center() ?? state?.anchor;
 		syncCursor();
 		render();
 	}
 
-	function setPathPatternGizmo(state?: PathPatternGizmoState): void {
+	function setPathPatternGizmo(state?: PathPatternGizmoState, anchor = state?.anchor): void {
+		popupOrigins.pathPattern = anchor;
 		pathPatternGizmo.setState(state);
 		syncCursor();
 		render();

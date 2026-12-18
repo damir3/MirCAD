@@ -840,7 +840,8 @@ export class PathPatternController {
 			};
 			this.workspace.view?.setPatternGizmos(spacingArrow, undefined);
 		} else {
-			this.workspace.view?.setPathPatternGizmo(undefined);
+			// Keep the editor anchored while a start value is incomplete.
+			this.workspace.view?.setPathPatternGizmo(undefined, ready && sampled ? anchor : undefined);
 			this.workspace.view?.setPatternGizmos(undefined, undefined);
 		}
 

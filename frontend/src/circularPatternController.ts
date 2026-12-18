@@ -572,7 +572,7 @@ export class CircularPatternController {
 		const activeInstances = instances.filter(item => !item.suppressed);
 
 		const anchor = hasObjects && !missingObject ? this.selectionAnchor(edit, resolvedFeatureResult.faces) : undefined;
-		if (anchor && resolvedAxis && ready && edit.distribution !== 'full') {
+		if (anchor && resolvedAxis && ready) {
 			this.workspace.view?.setCircularPatternGizmo({
 				axisOrigin: resolvedAxis.origin,
 				axisDirection: resolvedAxis.direction,

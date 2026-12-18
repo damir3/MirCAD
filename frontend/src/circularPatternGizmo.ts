@@ -371,5 +371,6 @@ export function createCircularPatternGizmo(
 		setState,
 		sync,
 		isDragging: () => Boolean(drag),
+		center: () => basis?.center.toArray(),
 	};
 }
