@@ -2,7 +2,8 @@ import type { InspectorPopup, PopupTool } from './inspectorPopup';
 import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
 import { datumFrame, sameFace } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
-import { bodyPointReference, bodySnapPoints, profileMeshCenter, resolveBodyPoint, resolveSketchPoint, sketchSnapPoints, triangleCenter } from './constructionSnap';
+import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
+import { bodyPointReference, bodySnapPoints, isCircularLoop, meshEdgePoints, profileMeshCenter, resolveBodyPoint, resolveSketchPoint, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import { createMeasureOverlay } from './measureOverlay';
 import { alignSnapFrame, alignSnapLabel, type AlignFrameSources } from './align';
 import { faceCandidate, nearestCandidate, type AlignCandidate } from './alignSnapPicker';
@@ -306,6 +307,8 @@ export function createViewport(
 	};
 	let measureState: MeasureState | undefined;
 	let measureHover: Point3 | undefined;
+	/** A center the pointer is inside the circle of, but not near enough to pick. */
+	let centerGuide: Point3 | undefined;
 	let measureFaces: BodyPick[] = [];
 	let measureEdges: EdgePick[] = [];
 	let theme = initialTheme;
@@ -1321,7 +1324,7 @@ export function createViewport(
 		return pointNearAny(points[0], pathPickFilter.openEndpoints) || pointNearAny(points[points.length - 1], pathPickFilter.openEndpoints);
 	}
 
-	function edgeEndpoints(pick: EdgePick): [Point3, Point3] | undefined {
+	function edgeEndpoints(pick: EdgePick, forMeasure = false): [Point3, Point3] | undefined {
 		const model = models.get(pick.body);
 		if (!model) return undefined;
 		const idx = model.edgeKeys.findIndex(key => key && sameEdgePick({ body: pick.body, edge: key }, pick));
@@ -1330,6 +1333,7 @@ export function createViewport(
 		const startIdx = edgeOffsets[idx];
 		const endIdx = edgeOffsets[idx + 1] - 1;
 		if (endIdx < startIdx) return undefined;
+		if (forMeasure && isCircularLoop(meshEdgePoints(model.mesh, idx))) return undefined;
 		const s = startIdx * 3;
 		const e = endIdx * 3;
 		return [
@@ -1411,21 +1415,43 @@ export function createViewport(
 		return geometry?.kind === 'point' && !isPointClipped(tempClipPoint.set(...geometry.point)) ? geometry.point : undefined;
 	}
 
-	function pickMeasureAt(x: number, y: number, radius: number): { target: MeasureTarget; point?: Point3; face?: BodyPick } | undefined {
+	function* measureCenterSources() {
+		for (const [body, model] of models) {
+			if (model.surface.visible) yield { body, mesh: model.mesh, arcCenters: model.arcCenters, keys: model.edgeKeys };
+		}
+	}
+
+	/** The center to lead the pointer to: of the edge under it, or of the circle it is inside. */
+	function measureGuideAt(hit: { target: MeasureTarget; point?: Point3 } | undefined, x: number, y: number): Point3 | undefined {
+		if (hit?.point) return hit.target.kind === 'edge' ? hit.point : undefined;
+		const filter = measureState?.filter ?? 'auto';
+		if (filter === 'edge' || filter === 'face' || filter === 'body') return;
+		return enclosingMeasureCenter(measureCenterSources(), camera, renderer.domElement.getBoundingClientRect(), x, y,
+			point => !isPointClipped(point), filter === 'center' ? undefined : (sx, sy) => pickSurfaceAt(sx, sy)?.point);
+	}
+
+	function pickMeasureAt(x: number, y: number, radius: number, preview = false): { target: MeasureTarget; point?: Point3; face?: BodyPick } | undefined {
 		const filter = measureState?.filter ?? 'auto';
 		if (filter === 'auto' || filter === 'vertex') {
 			const id = constructionGizmo.pick(x, y, 'point', new Set(), radius);
 			const point = id === undefined ? undefined : measureConstructionPoint(id);
 			if (id !== undefined && point) return { target: { kind: 'construction', id }, point };
 		}
-		const edge = filter === 'auto' || filter === 'edge' || filter === 'vertex'
+		if (filter === 'auto' || filter === 'vertex' || filter === 'center') {
+			const hit = pickMeasureCenter(measureCenterSources(), camera, renderer.domElement.getBoundingClientRect(),
+				x, y, filter === 'auto' ? radius * 0.8 : radius, point => !isPointClipped(point),
+				filter === 'center' ? undefined : (sx, sy) => pickSurfaceAt(sx, sy)?.point);
+			if (hit) return { target: { kind: 'center', body: hit.source.body, index: hit.edge, key: hit.source.keys[hit.edge] }, point: hit.point };
+			if (filter === 'center' && !preview) return;
+		}
+		const edge = filter === 'auto' || filter === 'edge' || filter === 'vertex' || filter === 'center'
 			? pickEdgeAt(x, y, radius, false, undefined, true) : undefined;
 		if (edge && (filter === 'auto' || filter === 'vertex')) {
 			const rect = renderer.domElement.getBoundingClientRect();
 			const pointer = new Vector2(x - rect.left, y - rect.top);
 			let best = (radius * (filter === 'vertex' ? 1 : 0.8)) ** 2;
 			let hit: { target: MeasureTarget; point: Point3 } | undefined;
-			for (const [i, point] of (edgeEndpoints(edge) ?? []).entries()) {
+			for (const [i, point] of (edgeEndpoints(edge, true) ?? []).entries()) {
 				if (isPointClipped(tempClipPoint.set(...point))) continue;
 				const screen = projectViewportSegment([point, point], rect.width, rect.height)?.[0];
 				if (!screen) continue;
@@ -1441,7 +1467,13 @@ export function createViewport(
 			}
 			if (hit) return hit;
 		}
-		if (filter === 'vertex') return;
+		if (edge && preview) {
+			const model = models.get(edge.body)!;
+			const index = model.edgeKeys.findIndex(key => key && sameEdge(key, edge.edge));
+			const point = measureCenterPreview(model, index, point => !isPointClipped(point));
+			if (point) return { target: { kind: 'edge', ...edge }, point };
+		}
+		if (filter === 'vertex' || filter === 'center') return;
 		if (edge) return { target: { kind: 'edge', ...edge } };
 		if (filter === 'edge') return;
 		const pick = pickSurfaceAt(x, y)?.pick;
@@ -2443,8 +2475,9 @@ export function createViewport(
 	function clearHover(): void {
 		hoverPosition = undefined;
 		draftPlaneHover = undefined;
-		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined || movePointHover !== undefined || patternHoveredConstruction !== undefined || holeHover !== undefined || measureHover !== undefined;
+		const constructionChanged = constructionHover !== undefined || hoveredSketchPlane !== undefined || movePointHover !== undefined || patternHoveredConstruction !== undefined || holeHover !== undefined || measureHover !== undefined || centerGuide !== undefined;
 		measureHover = undefined;
+		centerGuide = undefined;
 		hoveredSketchPlane = undefined;
 		constructionHover = undefined;
 		movePointHover = undefined;
@@ -2497,10 +2530,11 @@ export function createViewport(
 			let alignHoverChanged = false;
 			if (pickMode === 'measure') {
 				const oldBody = hoveredBody();
-				const hit = pickMeasureAt(x, y, 9);
+				const hit = pickMeasureAt(x, y, 9, true);
 				hovered = hit?.face;
 				hoveredEdge = hit?.target.kind === 'edge' ? hit.target : undefined;
-				measureHover = hit?.point;
+				measureHover = hit?.target.kind === 'edge' ? undefined : hit?.point;
+				centerGuide = measureGuideAt(hit, x, y);
 				if (oldBody !== hoveredBody()) syncSelection();
 				else syncFaceHighlights();
 				syncEdgeHighlights();
@@ -3056,7 +3090,7 @@ export function createViewport(
 		else if (overlay && cameraFrame === undefined) ensureCameraClipRange();
 		const renderCamera = activeCamera();
 		const measurement = pickMode === 'measure' ? measureState : undefined;
-		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measureHover);
+		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measureHover, centerGuide);
 		const renderTarget = sketchTransition ? transitionTarget : controls.target;
 		if (navigationCubeVisible) navigationCube.render(renderCamera);
 		grid.render(renderCamera, renderTarget, width, height, primitivePlane);
@@ -3973,6 +4007,7 @@ export function createViewport(
 	}
 
 	function update(bodies: DisplayBody[]): void {
+		centerGuide = undefined;
 		const preservedPattern = isPatternMode() && (patternPreview?.kind === 'pending' || patternPreview?.kind === 'clones')
 			? patternPreview.request : undefined;
 		releaseHeldPreviews();
@@ -4225,6 +4260,7 @@ export function createViewport(
 		if (mode !== pickMode && (mode === 'measure' || pickMode === 'measure')) {
 			hoveredEdge = undefined;
 			measureHover = undefined;
+			centerGuide = undefined;
 			hovered = undefined;
 		}
 		if (mode === 'axis' || pickMode === 'axis' || (mode !== pickMode && (hoveredBody() !== undefined || mode === 'remove' || pickMode === 'remove'))) hovered = undefined;
@@ -5303,6 +5339,7 @@ export function createViewport(
 			hovered = undefined;
 			hoveredEdge = undefined;
 			measureHover = undefined;
+			centerGuide = undefined;
 		}
 		measureState = state;
 		measureFaces = [];

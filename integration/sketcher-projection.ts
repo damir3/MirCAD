@@ -89,7 +89,7 @@ function projectionCurves(edges: readonly ProjectedEdge[], construction: readonl
 			case 'arc': {
 				const center = point(segment.center);
 				const { radius, start, sweep } = segment;
-				const centerId = `${id}:c`;
+				const centerId = `${id}:center`;
 				if (Math.abs(sweep) >= 2 * Math.PI - 1e-8) {
 					return { type: 'circle', id, isConstruction, center, centerId, radius };
 				}
@@ -123,11 +123,17 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 	}
 
 	// A vertex keeps its ID when its incident named edges move during a rebuild.
+	const positionKey = (x: number, y: number) => `${Math.round(x * 1e8)},${Math.round(y * 1e8)}`;
+	const visiblePositions = new Set<string>();
 	const joints = new Map<string, { position: Vec2; incidents: Map<string, number> }>();
 	for (const edge of edges) {
 		const endpoints = edge.line ? [edge.line.a, edge.line.b] : edge.vertices;
+		// Keep circle seams addressable by saved constraints, but hide them from rendering and snapping.
+		const seam = edge.segments.length > 0 && edge.segments.every(segment => segment.type === 'arc')
+			&& positionKey(...endpoints[0]) === positionKey(...endpoints[1]);
 		endpoints.forEach(([x, y], index) => {
-			const coordinates = `${Math.round(x * 1e8)},${Math.round(y * 1e8)}`;
+			const coordinates = positionKey(x, y);
+			if (!seam) visiblePositions.add(coordinates);
 			let joint = joints.get(coordinates);
 			if (!joint) {
 				joint = { position: new Vec2(x, y), incidents: new Map() };
@@ -144,7 +150,19 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 	const countNames = new Map<string, number>();
 	for (const { name } of jointNames) countNames.set(name, (countNames.get(name) ?? 0) + 1);
 	const vertices = jointNames.map(({ name, position, end }) =>
-		fixedPoint(countNames.get(name) === 1 ? name : `${name}:${end}`, position));
+		fixedPoint(countNames.get(name) === 1 ? name : `${name}:${end}`, position))
+		.filter(point => visiblePositions.has(positionKey(point.x, point.y)));
+
+	// Keep each curve's fixed center for constraints, but show only one snap target per position.
+	function fixedCenter(curve: Extract<GeoCurve, { type: 'circle' | 'arc' }>): string {
+		const center = fixedPoint(curve.centerId, curve.center);
+		const key = positionKey(center.x, center.y);
+		if (!visiblePositions.has(key)) {
+			visiblePositions.add(key);
+			vertices.push(center);
+		}
+		return center.id;
+	}
 
 	const edgeCurves = new Map<string, string[]>();
 	let curveIndex = 0;
@@ -166,12 +184,12 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 					break;
 				}
 				case 'circle': {
-					const centerId = pointId('center', curve.center);
+					const centerId = fixedCenter(curve);
 					primitive = new SketchCircle({ id, centerId, radius: curve.radius, lineType });
 					break;
 				}
 				case 'arc': {
-					const centerId = pointId('center', curve.center);
+					const centerId = fixedCenter(curve);
 					const startPointId = pointId('a', curve.start);
 					const endPointId = pointId('b', curve.end);
 					primitive = new SketchArc({ id, centerId, startPointId, endPointId,

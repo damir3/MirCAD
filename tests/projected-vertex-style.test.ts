@@ -305,6 +305,7 @@ test('SVGRenderer and HighlightManager render and highlight fixed reference poin
 			segments: [{ type: 'arc', center: [10, 5], radius: 5, start: -Math.PI / 2, sweep: Math.PI }],
 		}];
 		const geometry = projectionGeometry(edges, []);
+		assert.ok(geometry.vertices.some(point => point.x === 10 && point.y === 10));
 		const vertex = geometry.vertices[0];
 		const lineId = geometry.edgeCurves.get('edge-line')![0];
 		const arcId = geometry.edgeCurves.get('edge-arc')![0];
@@ -328,6 +329,8 @@ test('SVGRenderer and HighlightManager render and highlight fixed reference poin
 
 		const [vertexG] = svg.querySelectorAll(`[data-id="${vertex.id}"]`);
 		const [lineG] = svg.querySelectorAll(`[data-id="${lineId}"]`);
+		const [centerG] = refPointLayer.querySelectorAll(`[data-id="${arcId}:center"]`);
+		assert.equal(centerG.querySelectorAll('.visible-point')[0].getAttribute('stroke'), COLORS.fixed);
 		const [arcG] = svg.querySelectorAll(`[data-id="${arcId}"]`);
 		assert.ok(vertexG?.classList.contains('sketch-point'));
 		assert.ok(lineG?.classList.contains('sketch-line'));
@@ -418,4 +421,22 @@ test('construction gizmo deduplicates coincident markers and keeps hovered and s
 test('svg-sketcher disables pointer events on reference layers so select tool does not capture them', () => {
 	const css = readFileSync(resolve(process.cwd(), 'vendor/svg-sketcher/src/style.css'), 'utf8');
 	assert.match(css, /#cad-svg\s+\.reference-layer,\s*#cad-svg\s+\.reference-layer\s+\*\s*\{[^}]*pointer-events:\s*none\s*!important/s);
+});
+
+test('projected circles expose a shared fixed snap target for coincident centers', () => {
+	const edges = [2, 4].map((radius): ProjectedEdge => ({
+		key: String(radius), approximate: false, line: null, points: [], vertices: [[3 + radius, 5], [3 + radius, 5]],
+		segments: [{ type: 'arc', center: [3, 5], radius, start: 0, sweep: 2 * Math.PI }],
+	}));
+	const geometry = projectionGeometry(edges, ['2']);
+	assert.deepEqual(geometry.vertices.map(point => [point.x, point.y]), [[3, 5]]);
+	const centers = geometry.vertices;
+	assert.ok(centers[0].fixed);
+	const sketch = new SketchDocument();
+	sketch.setFixedReferences(geometry.primitives);
+	assert.equal(sketch.points.get(centers[0].id), centers[0]);
+	for (const curve of geometry.curves) {
+		assert.equal(curve.type, 'circle');
+		assert.ok(sketch.points.get(curve.centerId)?.fixed);
+	}
 });

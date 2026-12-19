@@ -19,7 +19,7 @@ export interface AssemblyMeasureContext {
 	setView(state: AssemblyMeasureState | undefined): void;
 }
 
-const kinds = { face: 'Face', edge: 'Edge', vertex: 'Vertex', body: 'Body' } as const;
+const kinds = { face: 'Face', edge: 'Edge', vertex: 'Vertex', center: 'Center', body: 'Body' } as const;
 
 /**
  * Measure in Assembly: two selections on placed components, measured where the components stand,
@@ -117,6 +117,7 @@ export class AssemblyMeasure {
 		const part = this.context.shown().get(target.occurrence)?.part;
 		const body = part === undefined ? undefined : this.context.build(part)?.build.bodies.find(entry => entry.id === target.body);
 		if (!body?.mesh || !this.context.matrix(target.occurrence)) return false;
+		if (target.kind === 'center') return !!body.arcCenters?.[target.edge];
 		if (target.kind === 'face') return target.face < body.faceKeys.length;
 		if (target.kind === 'edge' || target.kind === 'vertex') return target.edge < body.edges.length;
 		return true;
@@ -143,7 +144,14 @@ export class AssemblyMeasure {
 		const missing: string[] = [];
 		for (const target of targets) {
 			const part = this.context.shown().get(target.occurrence)!.part;
-			const record = this.context.build(part)?.build.records?.get(target.body);
+			const build = this.context.build(part)?.build;
+			if (target.kind === 'center') {
+				const center = build?.bodies.find(body => body.id === target.body)?.arcCenters?.[target.edge];
+				if (!center) missing.push(this.name(target));
+				else picks.push({ kind: 'point', point: new Vector3(...center).applyMatrix4(this.context.matrix(target.occurrence)!).toArray() });
+				continue;
+			}
+			const record = build?.records?.get(target.body);
 			if (!record) {
 				missing.push(this.name(target));
 				continue;
@@ -160,7 +168,7 @@ export class AssemblyMeasure {
 						: { kind, body: placement, edge: target.edge, end: target.end });
 		}
 		const selection = JSON.stringify([this.targets, building, records.map(record => record.byteLength), missing]);
-		const key = JSON.stringify([selection, placements]);
+		const key = JSON.stringify([selection, placements, picks]);
 		if (key === this.requestKey) {
 			this.render();
 			return;

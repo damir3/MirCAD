@@ -151,6 +151,10 @@ test('snap frames on a cylinder: the end faces, the axis and the end circles', a
 	near(axis.z.map(Math.abs), [0, 0, 1], 1e-6);
 
 	// The circle at the top, picked through the round face, points out of that face's end.
+	for (const face of [top, round]) {
+		const snaps = faceSnaps({ bodies }, cylinder.id, face);
+		assert.ok(snaps.every(({ reference }) => reference.kind !== 'edgePoint' || reference.at === 'center'));
+	}
 	const circles = faceSnaps({ bodies }, cylinder.id, round).filter(snap => snap.reference.kind === 'edgePoint' && snap.reference.at === 'center');
 	assert.equal(circles.length, 2);
 	for (const circle of circles) {

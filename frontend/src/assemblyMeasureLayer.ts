@@ -1,6 +1,8 @@
 import { BufferAttribute, BufferGeometry, Group, type Intersection, type Matrix4, Mesh, MeshBasicMaterial, Sphere, Vector2, Vector3 } from 'three';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { type ViewportCamera, worldPerPixelAt } from './camera';
+import { isCircularLoop, meshEdgePoints } from './constructionSnap';
+import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
 import { createMeasureOverlay } from './measureOverlay';
 import type { MeasureAnnotation, MeasureFilter } from './measureProtocol';
 import type { ModelMesh, Point3 } from './modelProtocol';
@@ -12,6 +14,7 @@ export type AssemblyMeasureTarget =
 	| { kind: 'body'; occurrence: number; body: number }
 	| { kind: 'face'; occurrence: number; body: number; face: number }
 	| { kind: 'edge'; occurrence: number; body: number; edge: number }
+	| { kind: 'center'; occurrence: number; body: number; edge: number }
 	| { kind: 'vertex'; occurrence: number; body: number; edge: number; end: boolean };
 
 export interface AssemblyMeasureState {
@@ -26,6 +29,7 @@ export interface PlacedMesh {
 	occurrence: number;
 	body: number;
 	mesh: ModelMesh;
+	arcCenters?: readonly (Point3 | null)[];
 	matrix: Matrix4;
 	/** In the part's coordinates. */
 	sphere: Sphere | null;
@@ -50,6 +54,7 @@ export function sameMeasureTarget(a: AssemblyMeasureTarget | undefined, b: Assem
 	switch (a.kind) {
 		case 'body': return true;
 		case 'face': return a.face === (b as typeof a).face;
+		case 'center':
 		case 'edge': return a.edge === (b as typeof a).edge;
 		case 'vertex': return a.edge === (b as typeof a).edge && a.end === (b as typeof a).end;
 	}
@@ -57,17 +62,6 @@ export function sameMeasureTarget(a: AssemblyMeasureTarget | undefined, b: Assem
 
 const point = new Vector3();
 const other = new Vector3();
-
-/** An edge's points in the part's coordinates: its polyline in the mesh. */
-function edgePoints(mesh: ModelMesh, edge: number): Vector3[] {
-	const { edgeOffsets, edgePoints: points } = mesh;
-	if (edge < 0 || edge + 1 >= edgeOffsets.length) return [];
-	const result: Vector3[] = [];
-	for (let index = edgeOffsets[edge]; index < edgeOffsets[edge + 1]; index++) {
-		result.push(new Vector3(points[index * 3], points[index * 3 + 1], points[index * 3 + 2]));
-	}
-	return result;
-}
 
 /**
  * Measure in the assembly view: picks faces, edges, edge ends and bodies of placed components
@@ -78,6 +72,8 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 	root.name = 'assembly-measure';
 	const overlay = createMeasureOverlay(context.host);
 	let state: AssemblyMeasureState | undefined;
+	/** A center the pointer is inside the circle of, but not near enough to pick. */
+	let centerGuide: Point3 | undefined;
 	let hover: { target: AssemblyMeasureTarget; point?: Point3 } | undefined;
 
 	const faceMaterial = (opacity: number) => new MeshBasicMaterial({
@@ -139,7 +135,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 			if (target.kind !== 'edge') continue;
 			const entry = placed(target);
 			if (!entry) continue;
-			const points = edgePoints(entry.mesh, target.edge).map(entry_ => entry_.applyMatrix4(entry.matrix));
+			const points = meshEdgePoints(entry.mesh, target.edge).map(entry_ => entry_.applyMatrix4(entry.matrix));
 			for (let index = 1; index < points.length; index++) positions.push(...points[index - 1].toArray(), ...points[index].toArray());
 		}
 		line.setPositions(positions);
@@ -183,7 +179,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 			}
 			const count = entry.mesh.edgeOffsets.length - 1;
 			for (let edge = 0; edge < count; edge++) {
-				const points = edgePoints(entry.mesh, edge).map(local => local.applyMatrix4(entry.matrix));
+				const points = meshEdgePoints(entry.mesh, edge).map(local => local.applyMatrix4(entry.matrix));
 				const screen = points.map(toScreen);
 				for (let index = 1; index < points.length; index++) {
 					const a = screen[index - 1], b = screen[index];
@@ -207,11 +203,27 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		return found;
 	}
 
-	/** What a click at the pointer measures, with the filter: an edge end, an edge, a face or a body. */
-	function pickAt(x: number, y: number, radius: number): { target: AssemblyMeasureTarget; point?: Point3 } | undefined {
+	/** The center to lead the pointer to: of the edge under it, or of the circle it is inside. */
+	function guideAt(hit: { target: AssemblyMeasureTarget; point?: Point3 } | undefined, x: number, y: number): Point3 | undefined {
+		if (hit?.point) return hit.target.kind === 'edge' ? hit.point : undefined;
 		const filter = state?.filter ?? 'auto';
-		const edge = filter === 'auto' || filter === 'edge' || filter === 'vertex' ? edgeAt(x, y, radius) : undefined;
-		if (edge && (filter === 'auto' || filter === 'vertex')) {
+		if (filter === 'edge' || filter === 'face' || filter === 'body') return;
+		return enclosingMeasureCenter(context.meshes(), context.getCamera(), context.canvas.getBoundingClientRect(), x, y, context.kept,
+			filter === 'center' ? undefined : (sx, sy) => context.hitAt(sx, sy)?.point);
+	}
+
+	/** What a click at the pointer measures, with the filter: a center, an edge end, an edge, a face or a body. */
+	function pickAt(x: number, y: number, radius: number, preview = false): { target: AssemblyMeasureTarget; point?: Point3 } | undefined {
+		const filter = state?.filter ?? 'auto';
+		if (filter === 'auto' || filter === 'vertex' || filter === 'center') {
+			const hit = pickMeasureCenter(context.meshes(), context.getCamera(), context.canvas.getBoundingClientRect(),
+				x, y, filter === 'auto' ? radius * 0.8 : radius, context.kept,
+				filter === 'center' ? undefined : (sx, sy) => context.hitAt(sx, sy)?.point);
+			if (hit) return { target: { kind: 'center', occurrence: hit.source.occurrence, body: hit.source.body, edge: hit.edge }, point: hit.point };
+			if (filter === 'center' && !preview) return;
+		}
+		const edge = filter === 'auto' || filter === 'edge' || filter === 'vertex' || filter === 'center' ? edgeAt(x, y, radius) : undefined;
+		if (edge && (filter === 'auto' || filter === 'vertex') && !isCircularLoop(edge.points)) {
 			const rect = context.canvas.getBoundingClientRect();
 			const pointer = new Vector2(x - rect.left, y - rect.top);
 			const ends = [0, edge.points.length - 1] as const;
@@ -230,7 +242,12 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 				return { target: { ...edge.target, kind: 'vertex', end: end === 1 }, point: [at.x, at.y, at.z] };
 			}
 		}
-		if (filter === 'vertex') return;
+		if (edge && preview) {
+			const source = placed(edge.target);
+			const point = source && measureCenterPreview(source, edge.target.edge, context.kept);
+			if (point) return { target: edge.target, point };
+		}
+		if (filter === 'vertex' || filter === 'center') return;
 		if (edge) return { target: edge.target };
 		if (filter === 'edge') return;
 		const hit = context.hitAt(x, y);
@@ -249,13 +266,18 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		setTheme,
 		/** Measure starts, changes or ends (undefined). */
 		setState(next: AssemblyMeasureState | undefined): void {
+			if (next?.filter !== state?.filter) {
+				hover = undefined;
+				centerGuide = undefined;
+			}
 			state = next;
-			if (!next) hover = undefined;
 			sync();
 		},
 		/** What the pointer would pick; whether that changed. */
-		setHover(next: { target: AssemblyMeasureTarget; point?: Point3 } | undefined): boolean {
-			if (sameMeasureTarget(next?.target, hover?.target)) return false;
+		setHover(next: { target: AssemblyMeasureTarget; point?: Point3 } | undefined, pointer?: { x: number; y: number }): boolean {
+			const previous = centerGuide;
+			centerGuide = pointer ? guideAt(next, pointer.x, pointer.y) : undefined;
+			if (sameMeasureTarget(next?.target, hover?.target)) return previous?.join() !== centerGuide?.join();
 			hover = next;
 			sync();
 			return true;
@@ -263,7 +285,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		/** Shapes follow components that moved. */
 		sync,
 		beforeRender(): void {
-			overlay.render(context.getCamera(), state?.annotation, state?.markers ?? [], hover?.point);
+			overlay.render(context.getCamera(), state?.annotation, state?.markers ?? [], hover?.target.kind === 'edge' ? undefined : hover?.point, centerGuide);
 		},
 		active: () => Boolean(state),
 	};

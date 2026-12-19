@@ -72,8 +72,9 @@ export function createMeasureOverlay(host: HTMLElement) {
 	host.append(svg);
 	svg.style.display = 'none';
 
-	function render(camera: ViewportCamera, annotation: MeasureAnnotation | undefined, markers: readonly Point3[], hover?: Point3): void {
-		const visible = Boolean(annotation || markers.length || hover);
+	/** `hover` is the point a click picks; `guide`, drawn smaller, is one the pointer has yet to reach. */
+	function render(camera: ViewportCamera, annotation: MeasureAnnotation | undefined, markers: readonly Point3[], hover?: Point3, guide?: Point3): void {
+		const visible = Boolean(annotation || markers.length || hover || guide);
 		if (!visible) {
 			if (layer.firstChild) layer.replaceChildren();
 			svg.style.display = 'none';
@@ -110,6 +111,8 @@ export function createMeasureOverlay(host: HTMLElement) {
 			const screen = project(point);
 			if (screen) createSvgCircle(screen, 3.5, { class: 'mircad-measure-point' }, parent);
 		}
+		const guided = guide && project(guide);
+		if (guided) createSvgCircle(guided, 2, { class: 'mircad-measure-point is-hovered' }, parent);
 		const hovered = hover && project(hover);
 		if (hovered) createSvgCircle(hovered, 3.5, { class: 'mircad-measure-point is-hovered' }, parent);
 

@@ -8,7 +8,7 @@ import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
 import { computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, evaluateSampledPath, isIdentityScale, perpendicularPatternAxis, resolvedScaleFactors, reverseSampledPath, validScaleFactors, type SampledPath } from '../frontend/src/modelProtocol';
 import { closestArcLengthOnPath } from '../frontend/src/pathPatternGizmo';
-import { bodySnapPoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
+import { bodySnapPoints, isCircularLoop, meshEdgePoints, sketchSnapPoints } from '../frontend/src/constructionSnap';
 import { constructionPickMode, readConstruction, resolveConstruction } from '../frontend/src/construction';
 import { datumFrame, resolveSplitBodyTool, sketchPlaneFacingCamera } from '../frontend/src/modelInputs';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
@@ -980,6 +980,10 @@ test('point snapping includes arc and circle centers on bodies and sketches', ()
 		samples.some(({ point }) => Math.hypot(point[0] - target[0], point[1] - target[1], point[2] - target[2]) < 1e-3);
 	assert.equal(hasPoint(sketchSnaps, [0, 0, 5]), true);
 	assert.equal(hasPoint(sketchSnaps, [20, 4, 5]), true);
+	assert.equal(hasPoint(sketchSnaps, [25, 4, 5]), false);
+	assert.equal(hasPoint(sketchSnaps, [15, 4, 5]), false);
+	assert.equal(hasPoint(sketchSnaps, [10, 0, 5]), true);
+	assert.equal(hasPoint(sketchSnaps, [0, 10, 5]), true);
 
 	// 2. Body face with an exact arcCenter AND a tessellated circular arc fallback
 	const arcPts: number[] = [];
@@ -999,6 +1003,17 @@ test('point snapping includes arc and circle centers on bodies and sketches', ()
 	const bodySnaps = bodySnapPoints(mesh, [0], [0, 1], [[5, 6, 0], null]);
 	assert.equal(hasPoint(bodySnaps, [5, 6, 0]), true);
 	assert.equal(hasPoint(bodySnaps, [10, 20, 0]), true);
+	assert.equal(isCircularLoop(meshEdgePoints(mesh, 1)), false);
+
+	const circleMesh = {
+		...mesh, edgeOffsets: new Uint32Array([0, 5]),
+		edgePoints: new Float32Array([7, 6, 0, 5, 8, 0, 3, 6, 0, 5, 4, 0, 7, 6, 0]),
+	};
+	assert.ok(isCircularLoop(meshEdgePoints(circleMesh, 0)));
+	const circleSnaps = bodySnapPoints(circleMesh, [0], [0]);
+	assert.ok(hasPoint(circleSnaps, [5, 6, 0]));
+	assert.ok(!hasPoint(circleSnaps, [7, 6, 0]));
+	assert.ok(!hasPoint(circleSnaps, [3, 6, 0]));
 });
 
 test('section analysis resolves plane transforms, bbox-adaptive bounds, expressions, persistence, and deletion', () => {

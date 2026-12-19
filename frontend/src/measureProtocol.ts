@@ -1,4 +1,4 @@
-import type { EdgePick, FacePick, Point3 } from './modelProtocol';
+import type { EdgeKey, EdgePick, FacePick, Point3 } from './modelProtocol';
 
 export type MeasurePick =
 	| ({ kind: 'vertex'; end: boolean } & EdgePick)
@@ -7,7 +7,9 @@ export type MeasurePick =
 	| { kind: 'point'; point: Point3 }
 	| { kind: 'body'; body: number };
 
-export type MeasureTarget = Exclude<MeasurePick, { kind: 'point' }> | { kind: 'construction'; id: number };
+export type MeasureTarget = Exclude<MeasurePick, { kind: 'point' }>
+	| { kind: 'construction'; id: number }
+	| { kind: 'center'; body: number; index: number; key: EdgeKey | null };
 
 /** A body of an assembly placed where its component stands: a body record's index, and 16 numbers of a column-major matrix. */
 export interface MeasurePlacement {
@@ -15,14 +17,15 @@ export interface MeasurePlacement {
 	pose: number[];
 }
 
-/** What is measured in an assembly: a placement's body, or one of its faces or edges by its index in the body's record. */
+/** Points use assembly coordinates. Faces and edges use indices in the placed body's record. */
 export type PlacedMeasurePick =
+	| { kind: 'point'; point: Point3 }
 	| { kind: 'body'; body: number }
 	| { kind: 'face'; body: number; face: number }
 	| { kind: 'edge'; body: number; edge: number }
 	| { kind: 'vertex'; body: number; edge: number; end: boolean };
 
-export type MeasureFilter = 'auto' | 'vertex' | 'edge' | 'face' | 'body';
+export type MeasureFilter = 'auto' | 'center' | 'vertex' | 'edge' | 'face' | 'body';
 
 export interface MeasureItem {
 	position: Point3 | null;

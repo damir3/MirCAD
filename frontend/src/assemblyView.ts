@@ -521,8 +521,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			if (!object.group.visible) continue;
 			const build = state.parts.get(object.part)?.build;
 			for (const [index, body] of object.geometry.bodies.entries()) {
-				const mesh = build?.bodies.find(entry => entry.id === body.id)?.mesh;
-				if (mesh) yield { occurrence, body: body.id, mesh, matrix: object.group.matrixWorld, sphere: object.surfaces[index]?.geometry.boundingSphere ?? null };
+				const source = build?.bodies.find(entry => entry.id === body.id);
+				if (source?.mesh) yield { occurrence, body: body.id, mesh: source.mesh, arcCenters: source.arcCenters, matrix: object.group.matrixWorld, sphere: object.surfaces[index]?.geometry.boundingSphere ?? null };
 			}
 		}
 	}
@@ -750,10 +750,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 				return;
 			}
 			if (measuring()) {
-				const hit = measure.pickAt(hoverPoint.x, hoverPoint.y, 9);
+				const hit = measure.pickAt(hoverPoint.x, hoverPoint.y, 9, true);
 				measureHovered = Boolean(hit);
 				syncCursor();
-				if (measure.setHover(hit)) context.render();
+				if (measure.setHover(hit, hoverPoint)) context.render();
 				return;
 			}
 			if (snapping) {

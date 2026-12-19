@@ -15,6 +15,7 @@ function sameTarget(a: MeasureTarget | undefined, b: MeasureTarget | undefined):
 	if (!a || !b || a.kind !== b.kind) return a === b;
 	if (a.kind === 'construction' && b.kind === 'construction') return a.id === b.id;
 	if (!('body' in a) || !('body' in b) || a.body !== b.body) return false;
+	if (a.kind === 'center' && b.kind === 'center') return a.key && b.key ? sameEdge(a.key, b.key) : a.index === b.index;
 	if (a.kind === 'face' && b.kind === 'face') return sameFace(a.face, b.face);
 	if (a.kind === 'edge' && b.kind === 'edge') return sameEdge(a.edge, b.edge);
 	if (a.kind === 'vertex' && b.kind === 'vertex') return a.end === b.end && sameEdge(a.edge, b.edge);
@@ -124,6 +125,12 @@ export class MeasureController {
 		const visibility = this.workspace.visibility.bodies;
 		const body = this.workspace.modelBuild.bodies.find(candidate => candidate.id === target.body);
 		if (!body || !visibility.group || visibility.hidden.has(target.body)) return;
+		if (target.kind === 'center') {
+			const key = target.key;
+			const index = key ? body.edges.findIndex(edge => edge && sameEdge(edge, key)) : target.index;
+			const point = body.arcCenters?.[index];
+			return point ? { kind: 'point', point } : undefined;
+		}
 		if (target.kind === 'face' && !body.faceKeys.some(face => sameFace(face, target.face))) return;
 		if ((target.kind === 'edge' || target.kind === 'vertex')
 			&& !body.edges.some(edge => edge && sameEdge(edge, target.edge))) return;

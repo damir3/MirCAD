@@ -16,9 +16,17 @@ function midpoint(path: readonly Vector3[]): Vector3 | undefined {
 	}
 }
 
+function closedPath(path: readonly Vector3[]): boolean {
+	return path.length > 1 && path[0].distanceToSquared(path[path.length - 1]) < 1e-10;
+}
+
+export function isCircularLoop(path: readonly Vector3[]): boolean {
+	return closedPath(path) && !!fitArcCenter(path);
+}
+
 function fitArcCenter(path: readonly Vector3[]): Vector3 | undefined {
 	if (path.length < 4) return;
-	const closed = path[0].distanceToSquared(path[path.length - 1]) < 1e-10;
+	const closed = closedPath(path);
 	const count = closed ? path.length - 1 : path.length;
 	if (count < 3) return;
 	const p0 = path[0];
@@ -70,17 +78,25 @@ function meshTriangle(mesh: ModelMesh, offset: number): Triangle {
 	return new Triangle(vertex(0), vertex(1), vertex(2));
 }
 
-function bodyEdgePoints(mesh: ModelMesh, edge: number, arcCenter?: Point3 | null): Partial<Record<Extract<BodyPointReference, { kind: 'edgePoint' }>['at'], Vector3>> {
+export function meshEdgePoints(mesh: ModelMesh, edge: number): Vector3[] {
 	const path: Vector3[] = [];
 	for (let i = mesh.edgeOffsets[edge]; i < mesh.edgeOffsets[edge + 1]; i++) {
 		path.push(new Vector3().fromArray(mesh.edgePoints, i * 3));
 	}
+	return path;
+}
+
+function bodyEdgePoints(mesh: ModelMesh, edge: number, arcCenter?: Point3 | null, resolving = false): Partial<Record<Extract<BodyPointReference, { kind: 'edgePoint' }>['at'], Vector3>> {
+	const path = meshEdgePoints(mesh, edge);
 	if (!path.length) return {};
+	const center = arcCenter ? new Vector3(...arcCenter) : fitArcCenter(path);
+	// A circle's start and halfway point depend on its seam. Keep old references resolvable.
+	if (!resolving && center && closedPath(path)) return { center };
 	return {
 		start: path[0],
 		end: path[path.length - 1],
 		midpoint: midpoint(path),
-		center: arcCenter ? new Vector3(...arcCenter) : fitArcCenter(path),
+		center,
 	};
 }
 
@@ -181,7 +197,7 @@ export function resolveBodyPoint(reference: BodyPointReference, mesh: ModelMesh,
 		const indices = body.edges.flatMap((key, i) => key && sameEdge(key, reference.edge) ? [i] : []);
 		if (indices.length !== 1) return;
 		const [index] = indices;
-		point = bodyEdgePoints(mesh, index, body.arcCenters?.[index])[reference.at];
+		point = bodyEdgePoints(mesh, index, body.arcCenters?.[index], true)[reference.at];
 	} else if (reference.kind === 'faceCenter') {
 		point = triangleCenter(facets);
 	} else if (reference.kind === 'faceAxisCenter') {
@@ -223,6 +239,10 @@ function sketchSamples(data: SketchSnapSource, add: (point: Vector3, key?: strin
 		}
 		const vertices = path.points.map(toWorld);
 		if (!vertices.length) return;
+		const segment = path.segments?.length === 1 ? path.segments[0] : undefined;
+		if (!requested && (segment?.type === 'arc'
+			? Math.abs(segment.sweep) >= 2 * Math.PI - 1e-8
+			: !segment && isCircularLoop(vertices))) return;
 		add(vertices[0], key('start'));
 		add(vertices[vertices.length - 1], key('end'));
 		const middle = midpoint(vertices);
