@@ -6437,6 +6437,47 @@ fn extrude_straight_region(plane: &Plane, region: &Region2, start: f64, end: f64
     Some(body)
 }
 
+// Planar union can rotate a full circle's start into the middle of a contact arc.
+// Preserve the sketch seam so joining the extrusion does not split that arc in two.
+fn normalize_extrusion_region(region: Region2, profiles: &[Region2]) -> Region2 {
+    use std::f64::consts::TAU;
+    let mut region = normalize_region(region);
+    for boundary in std::iter::once(&mut region.outer).chain(&mut region.holes) {
+        let [
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            },
+        ] = boundary.segs.as_mut_slice()
+        else {
+            continue;
+        };
+        if (sweep.abs() - TAU).abs() > 1e-8 {
+            continue;
+        }
+        for source in profiles.iter().flat_map(|profile| profile.loops()) {
+            if let [
+                Seg2::Arc {
+                    center: c,
+                    radius: r,
+                    start: angle,
+                    sweep: span,
+                },
+            ] = source.segs.as_slice()
+                && (span.abs() - TAU).abs() <= 1e-8
+                && (*radius - r).abs() <= EXTRUDE_TOLERANCE
+                && (center.x - c.x).hypot(center.y - c.y) <= EXTRUDE_TOLERANCE
+            {
+                *start = *angle;
+                break;
+            }
+        }
+    }
+    region
+}
+
 fn extrude_straight_regions(
     plane: &Plane,
     profiles: &[Region2],
@@ -6460,7 +6501,10 @@ fn extrude_straight_regions(
         };
         if let Ok(regions) = united {
             if !regions.is_empty() {
-                let normalized: Vec<Region2> = regions.into_iter().map(normalize_region).collect();
+                let normalized: Vec<_> = regions
+                    .into_iter()
+                    .map(|region| normalize_extrusion_region(region, profiles))
+                    .collect();
                 if let Some(solids) = normalized
                     .iter()
                     .map(|region| extrude_straight_region(plane, region, start, end))
@@ -6613,7 +6657,10 @@ fn build_extrusion_tool(
         EXTRUDE_TOLERANCE,
     ) {
         if !regions.is_empty() {
-            let normalized: Vec<Region2> = regions.into_iter().map(normalize_region).collect();
+            let normalized: Vec<_> = regions
+                .into_iter()
+                .map(|region| normalize_extrusion_region(region, profiles))
+                .collect();
             if let Ok(mut solids) = normalized
                 .iter()
                 .map(|region| build_single_tapered_tool(plane, region, end, depth, pull, draft_rad))
@@ -9906,6 +9953,63 @@ mod tests {
             side_count, 4,
             "expected 4 named tapered side faces, got {side_count}"
         );
+    }
+
+    #[test]
+    fn joining_three_rings_keeps_one_contact_arc_per_cylinder() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
+
+        // Each corner of the plate wraps around a ring through 240 degrees.
+        let corners = [
+            (Vec2::new(0.0, 30.0 * 3.0_f64.sqrt()), FRAC_PI_6),
+            (Vec2::new(-30.0, 0.0), 5.0 * FRAC_PI_6),
+            (Vec2::new(30.0, 0.0), -FRAC_PI_2),
+        ];
+        let arc = |center, start, sweep| Seg2::Arc {
+            center,
+            radius: 10.0,
+            start,
+            sweep,
+        };
+        let mut segs = Vec::new();
+        let mut rings = Vec::new();
+        for (i, (center, start)) in corners.into_iter().enumerate() {
+            let (next, angle) = corners[(i + 1) % corners.len()];
+            let offset = Vec2::new(10.0 * angle.cos(), 10.0 * angle.sin());
+            segs.push(arc(center, start, -2.0 * TAU / 3.0));
+            segs.push(Seg2::Line {
+                a: center + offset,
+                b: next + offset,
+            });
+            rings.push(Region2 {
+                outer: Loop2 {
+                    segs: vec![arc(center, start, TAU)],
+                },
+                holes: vec![circle_loop(center.x, center.y, 5.0, false)],
+            });
+        }
+        let plate = Region2 {
+            outer: Loop2 { segs },
+            holes: vec![],
+        };
+        let Step::Extrusion(mut join) = new_solid(2, rings.pop().unwrap(), 15.0) else {
+            unreachable!()
+        };
+        join.profiles = rings;
+        join.operation = Operation::Join;
+        join.target = Some(1);
+        let part = Part::build(vec![new_solid(1, plate, 10.0), Step::Extrusion(join)]).unwrap();
+        let (record, _) = part.body(1).unwrap().solid.body.to_record().unwrap();
+        for (center, _) in corners {
+            let expected = Vec3::new(center.x, center.y, 10.0);
+            let count = record
+                .edges
+                .iter()
+                .filter_map(edge_arc_center)
+                .filter(|c| magnitude(*c - expected) < 1e-6)
+                .count();
+            assert_eq!(count, 1);
+        }
     }
 
     #[test]
