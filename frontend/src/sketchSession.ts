@@ -33,6 +33,7 @@ interface SketchWorkspace {
 
 export class SketchSession {
 	readonly states = new Map<number, SketchState>();
+	private pendingModelUpdate: number | undefined;
 	private loadedId: number | undefined;
 	private loadedSnapshot: unknown;
 	private loadedParameterValues: ReadonlyMap<string, number> | undefined;
@@ -75,10 +76,12 @@ export class SketchSession {
 	}
 
 	discardEdit(): void {
+		this.pendingModelUpdate = undefined;
 		this.edit = undefined;
 	}
 
 	reset(): void {
+		this.pendingModelUpdate = undefined;
 		this.loadedId = undefined;
 		this.states.clear();
 	}
@@ -359,6 +362,7 @@ export class SketchSession {
 		this.finishEdit();
 		this.workspace.selectSketch(this.workspace.currentSketch()?.id);
 		this.setMode('model', exitTarget);
+		this.flushModelUpdate();
 		this.workspace.historyChanged();
 	}
 
@@ -372,17 +376,33 @@ export class SketchSession {
 		sketch.snapshot = data.state.snapshot;
 		this.loadedSnapshot = sketch.snapshot;
 		this.states.set(sketch.id, data.state);
-		this.workspace.refreshSketches();
 		if (this.edit?.id === sketch.id && !replaced && data.edited && snapshotChanged) {
 			this.edit.changed = true;
 		}
-		if (replaced && this.phase !== 'model') void this.showProjection(sketch);
+		if (this.phase !== 'model') {
+			// Keep the draft current. Selecting the sketch on exit refreshes the inspector and viewport.
+			if (!data.parametersApplied) this.pendingModelUpdate = sketch.id;
+			if (replaced) void this.showProjection(sketch);
+			return;
+		}
 		if (sketch.id === this.workspace.currentSketch()?.id) this.workspace.refresh();
-		if (data.parametersApplied) return;
-		if (this.workspace.sketchFeatureIndex(sketch.id) >= 0) this.model.rebuild();
-		else if (data.state.projectionError) this.workspace.show(data.state.projectionError, true);
-		else this.workspace.show(data.state.regions.length ? 'Choose a profile to extrude, revolve, loft or sweep.'
-			: data.state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
+		else this.workspace.refreshSketches();
+		if (!data.parametersApplied) this.updateModel(sketch.id, data.state);
+	}
+
+	private flushModelUpdate(): void {
+		const id = this.pendingModelUpdate;
+		this.pendingModelUpdate = undefined;
+		if (id === undefined) return;
+		const state = this.states.get(id);
+		if (state) this.updateModel(id, state);
+	}
+
+	private updateModel(id: number, state: SketchState): void {
+		if (this.workspace.sketchFeatureIndex(id) >= 0) this.model.rebuild();
+		else if (state.projectionError) this.workspace.show(state.projectionError, true);
+		else this.workspace.show(state.regions.length ? 'Choose a profile to extrude, revolve, loft or sweep.'
+			: state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
 				: 'Draw a closed profile in the sketch.');
 	}
 
@@ -390,6 +410,7 @@ export class SketchSession {
 		if (this.phase === 'preparing' && this.pendingEntry?.fitRequest === undefined) {
 			this.finishEdit();
 			this.setMode('model');
+			this.flushModelUpdate();
 			this.workspace.historyChanged();
 		}
 		this.workspace.show(data.message, true);
