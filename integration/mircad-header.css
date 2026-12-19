@@ -18,6 +18,13 @@
   height: 100%;
 }
 
+.mircad-version {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .mircad-finish-btn svg {
   width: 16px;
   height: 16px;

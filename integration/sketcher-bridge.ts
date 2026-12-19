@@ -382,6 +382,8 @@ export function connectMirCAD({
 	document.querySelector('.header-start')!.append(finishDivider, finishButton);
 	const github = headerActions.querySelector<HTMLAnchorElement>('a[aria-label="GitHub"]')!;
 	github.href = 'https://github.com/damir3/MirCAD';
+	const version = window.frameElement?.ownerDocument.querySelector('.mircad-version');
+	if (version) headerActions.append(version.cloneNode(true));
 	onThemeChange(theme => send({ type: 'sketcher:theme', themeId: theme.id }));
 	let timer = 0;
 	let restoring = false;
