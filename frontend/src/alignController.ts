@@ -294,8 +294,8 @@ export class AlignController {
 		else if (toMoves) this.workspace.show('The To snap is on a body being aligned. Pick a target that does not move.', true);
 		else if (!valid) this.workspace.show(`Enter an angle within ±${maxAlignAngle}° and offsets within ±${maxAlignOffset} mm.`, true);
 		else if (edit.pickSlot === 'bodies') this.workspace.show('Select bodies to align in the viewport or tree.');
-		else if (edit.pickSlot === 'from') this.workspace.show('Click the snap to move from: a face center, an axis, an edge point, a sketch or construction point, the origin or its planes.');
-		else if (edit.pickSlot === 'to') this.workspace.show('Click the snap to align to.');
+		else if (edit.pickSlot === 'from') this.workspace.show('Click the snap to move from (hold Alt to show all of a body\'s): a face center, an axis, an edge point, a sketch or construction point, the origin or its planes.');
+		else if (edit.pickSlot === 'to') this.workspace.show('Click the snap to align to. Hold Alt to show all of a body\'s snaps.');
 		else if (!edit.bodies.length) this.workspace.show('Select bodies to align in the viewport or tree.');
 		else if (canSubmit) this.workspace.show(hasExpression ? 'Select OK to keep the preview.' : 'Flip, turn or offset the bodies, then select OK.');
 	}

@@ -3,6 +3,7 @@ import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
 import type { WorkspaceMode } from './assembly';
 import { mircadIcons } from './icons';
+import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 
 export interface PartsHeaderElements {
 	mode: HTMLButtonElement;
@@ -84,6 +85,7 @@ export class PartsHeaderController {
 		if (!this.workspace.available()) return;
 		const { documents } = this.workspace;
 		const active = documents.activePartId;
+		const blocked = partDeletionBlocked(documents);
 		const items: ContextMenuEntry[] = documents.parts.map(part => ({
 			kind: 'action',
 			id: `part-${part.id}`,
@@ -99,8 +101,8 @@ export class PartsHeaderController {
 			{ kind: 'separator' },
 			{
 				kind: 'action', id: 'delete-part', label: 'Delete Part', icon: mircadIcons.remove, tone: 'danger',
-				disabled: documents.parts.length < 2,
-				title: documents.parts.length < 2 ? 'A document keeps at least one part' : undefined,
+				disabled: blocked !== undefined,
+				title: blocked,
 				onSelect: () => void this.deletePart(),
 			},
 		);
@@ -128,19 +130,8 @@ export class PartsHeaderController {
 	private async deletePart(): Promise<void> {
 		const { documents } = this.workspace;
 		const id = documents.activePartId;
-		const name = documents.activePartName;
-		const answer = await this.workspace.confirmDialog.ask({
-			title: 'Delete Part',
-			message: documents.usage(id)
-				? `Delete ${name}, everything in it and its ${documents.usage(id) === 1 ? 'component' : `${documents.usage(id)} components`} in the assembly? You can undo this.`
-				: `Delete ${name} and everything in it? You can undo this.`,
-			buttons: [
-				{ id: 'cancel', label: 'Cancel', autofocus: true },
-				{ id: 'delete', label: 'Delete', tone: 'danger' },
-			],
-			cancelValue: 'cancel',
-		});
-		if (answer !== 'delete' || documents.activePartId !== id || !this.workspace.available()) return;
+		if (!await confirmPartDeletion(this.workspace.confirmDialog, documents, id)) return;
+		if (documents.activePartId !== id || !this.workspace.available()) return;
 		documents.deletePart(id);
 	}
 

@@ -6,6 +6,7 @@ import { bodyPointReference, bodySnapPoints, profileMeshCenter, resolveBodyPoint
 import { createMeasureOverlay } from './measureOverlay';
 import { alignSnapFrame, alignSnapLabel, type AlignFrameSources } from './align';
 import { faceCandidate, nearestCandidate, type AlignCandidate } from './alignSnapPicker';
+import { createSnapPoints } from './snapPoints';
 import { identityFrame, type Frame } from './assembly';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
 import { planeFrame, referenceFrame, type MeshBody } from './snapFrames';
@@ -947,6 +948,9 @@ export function createViewport(
 	const alignFrameMarkers = createFrameMarkers({ getCamera: () => activeCamera(), canvas: renderer.domElement });
 	alignFrameMarkers.root.name = 'align-markers';
 	gizmoScene.add(alignFrameMarkers.root);
+	// In the model's scene, so that bodies hide the dots behind them.
+	const alignPoints = createSnapPoints(render);
+	scene.add(alignPoints.root);
 	const extrudeGizmo = createExtrudeGizmo(host, scene, getCamera, controls, {
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
@@ -2010,6 +2014,18 @@ export function createViewport(
 		return [a.origin, a.x, a.z].every((vector, index) => vector.every((value, axis) => value === [b.origin, b.x, b.z][index][axis]));
 	}
 
+	/** While Alt is held, mark every snap of the body under the pointer, also while a sketch point or the origin in front of it is nearer. */
+	function showAlignPoints(pick: BodyPick | undefined): boolean {
+		if (!altHeld || !pick || pick.face === undefined || !alignState || alignState.exclude.has(pick.body)) return alignPoints.set(undefined);
+		alignPoints.setClipping(activeClipPlanes.length ? activeClipPlanes : null);
+		return alignPoints.set({ build: { bodies: snapBodies }, bodies: [pick.body], face: { body: pick.body, face: pick.face } });
+	}
+
+	function alignSurfaceAt(x: number, y: number): BodyPick | undefined {
+		const hit = pickSurfaceAt(x, y);
+		return hit && !hit.movedPreview ? hit.pick : undefined;
+	}
+
 	function syncAlignMarkers(): void {
 		alignFrameMarkers.set([...alignMarkers, ...alignHover ? [{ frame: alignHover.candidate.frame, tone: 'hover' as const }] : []]);
 		renderer.domElement.title = alignHover ? alignSnapLabel(alignHover.candidate.snap) : '';
@@ -2018,6 +2034,7 @@ export function createViewport(
 	/** Show a snap the pointer is over elsewhere, such as an origin item in the tree. */
 	function showAlignHover(candidate: AlignCandidate | undefined): void {
 		alignHover = candidate && alignState ? { candidate } : undefined;
+		showAlignPoints(undefined);
 		syncAlignMarkers();
 		render();
 	}
@@ -2027,6 +2044,7 @@ export function createViewport(
 		alignState = next;
 		alignMarkers = markers;
 		if (!next) alignHover = undefined;
+		if (!next || (alignHover?.face && next.exclude.has(alignHover.face.body))) showAlignPoints(undefined);
 		syncAlignMarkers();
 		syncCursor();
 		render();
@@ -2433,6 +2451,12 @@ export function createViewport(
 		holeHover = undefined;
 		holeHoverMarkers = [];
 		constructionGizmo.setMarkers([]);
+		if (alignHover) {
+			alignHover = undefined;
+			syncAlignMarkers();
+			render();
+		}
+		if (showAlignPoints(undefined)) render();
 		const lineChanged = hoveredLine !== undefined || hoveredEdge !== undefined || hoveredSweepCurve !== undefined;
 		hoveredLine = undefined;
 		hoveredEdge = undefined;
@@ -2558,6 +2582,7 @@ export function createViewport(
 				alignHover = pickAlignAt(x, y, 12);
 				// The snap moves within one face, which changes no highlight: draw the new one.
 				alignHoverChanged = !sameFrame(previous?.frame, alignHover?.candidate.frame);
+				if (showAlignPoints(altKey ? alignHover?.face ?? alignSurfaceAt(x, y) : undefined)) alignHoverChanged = true;
 				hovered = alignHover?.face;
 				hoveredPlane = hoveredProfile = undefined;
 				syncAlignMarkers();
@@ -2752,6 +2777,7 @@ export function createViewport(
 	function setAltHeld(held: boolean): void {
 		if (altHeld === held) return;
 		altHeld = held;
+		if (!held && showAlignPoints(undefined)) render();
 		if (originPlanes.visible) {
 			syncOriginPlaneStyles();
 			render();
@@ -3950,6 +3976,7 @@ export function createViewport(
 		releaseHeldPreviews();
 		releaseFaceToolPreviews();
 		releaseModels(new Set(bodies.filter(body => !body.mesh).map(body => body.id)));
+		showAlignPoints(undefined);
 		const kept = new Map(snapBodies.map(body => [body.id, body.mesh]));
 		snapBodies = bodies.map(body => body.mesh ? body : { ...body, mesh: kept.get(body.id) });
 		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys, threads } of bodies) {
@@ -4202,6 +4229,7 @@ export function createViewport(
 		pickMode = mode;
 		originPlanes.visible = mode === 'sketch' || mode === 'draftPlane' || mode === 'mirrorPlane' || mode === 'splitTool' || mode === 'sectionPlane' || (mode === 'construction' && (constructionMode === 'plane' || constructionMode === 'midplane'));
 		if (mode !== 'sketch' && mode !== 'construction' && mode !== 'draftPlane' && mode !== 'mirrorPlane' && mode !== 'splitTool' && mode !== 'sectionPlane') hoveredPlane = undefined;
+		if (mode !== 'alignSnap') showAlignPoints(undefined);
 		if (mode !== 'alignSnap' && alignHover) {
 			alignHover = undefined;
 			syncAlignMarkers();

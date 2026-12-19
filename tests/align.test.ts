@@ -11,7 +11,7 @@ import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { bodyIdsBefore, emptyProject, planDeletion, readProject, type AlignFeature, type PrimitiveFeature, type Project } from '../frontend/src/project';
 import { frameMatrix, transformFrame, type Frame, type Vec3 } from '../frontend/src/assembly';
 import { jointTransform } from '../frontend/src/assemblySolver';
-import { faceSnaps } from '../frontend/src/jointSnaps';
+import { bodySnapPositions, faceSnaps } from '../frontend/src/jointSnaps';
 import type { BodySummary, DisplayBody, ModelMesh, ModelStep, MoveStep, PointSource, PointSourceResult } from '../frontend/src/modelProtocol';
 import { constructionFrame, referenceFrame, type MeshBody } from '../frontend/src/snapFrames';
 
@@ -387,4 +387,18 @@ test('the Align snap under the pointer is the nearest on screen, and To skips th
 	assert.equal(snapOnBodies(picked.snap, [body.id]), true);
 	assert.equal(snapOnBodies(picked.snap, [body.id + 1]), false);
 	assert.equal(snapOnBodies({ kind: 'origin' }, [body.id]), false);
+});
+
+test('every snap of a body is found once, some faces at a time', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const [body] = buildBodies([box()]);
+	const build = { bodies: [body] };
+	let faces = 0;
+	const first = bodySnapPositions(build, body.id, () => faces++ >= 1);
+	assert.equal(first.done, false);
+	assert.equal(first.positions.length / 3, 9, 'One face: its centre, four corners and four edge middles');
+	const all = bodySnapPositions(build, body.id);
+	assert.equal(all.done, true);
+	assert.equal(all.positions.length / 3, 26, 'Eight corners, twelve edge middles and six face centres');
+	assert.deepEqual(bodySnapPositions(build, 99), { positions: [], done: true });
 });

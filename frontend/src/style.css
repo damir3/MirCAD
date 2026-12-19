@@ -352,6 +352,7 @@
   outline-offset: -2px;
 }
 
+#model-shell .mircad-tree-row[data-part]:focus-within .tree-item,
 #model-shell .mircad-tree-row.is-context-open .tree-item:not(.selected) {
   background-color: var(--bg-surface-hover);
   border-color: var(--cad-blue-border);
@@ -2917,6 +2918,26 @@
   margin: 4px 0 8px;
   max-height: 240px;
   overflow: auto;
+}
+
+.assembly-component-joints {
+  margin: 4px 0 8px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* The other component's name may be long: it shortens before the joint's own name does. */
+#model-shell .assembly-component-joints .tree-item-info {
+  flex: 1 0 auto;
+  max-width: 60%;
+}
+
+#model-shell .assembly-component-joints .tree-meta {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .assembly-step-components {

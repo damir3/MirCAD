@@ -28,6 +28,8 @@ interface BodyIndex {
 	/** Triangle offsets into the index buffer, by face. */
 	faces: Map<number, number[]>;
 	snaps: Map<number, SnapCandidate[]>;
+	/** Where the snaps of the faces before `next` are, each place once. */
+	places: { next: number; seen: Set<string>; positions: number[] };
 }
 
 const indexes = new WeakMap<readonly DisplayBody[], Map<number, BodyIndex>>();
@@ -45,7 +47,7 @@ function bodyIndex(build: SnapBodies, id: number): BodyIndex | undefined {
 				if (list) list.push(triangle * 3);
 				else faces.set(face, [triangle * 3]);
 			});
-			bodies.set(body.id, { body: body as BodyIndex['body'], faces, snaps: new Map() });
+			bodies.set(body.id, { body: body as BodyIndex['body'], faces, snaps: new Map(), places: { next: 0, seen: new Set(), positions: [] } });
 		}
 		indexes.set(build.bodies, bodies);
 	}
@@ -70,6 +72,26 @@ export function faceSnaps(build: SnapBodies, bodyId: number, face: number): Snap
 	});
 	index.snaps.set(face, snaps);
 	return snaps;
+}
+
+/**
+ * Where the snaps on all of a body's faces are, as x, y, z triples in part coordinates. Faces are
+ * read until `stop` says so; `done` is false while some are left for the next call.
+ */
+export function bodySnapPositions(build: SnapBodies, bodyId: number, stop: () => boolean = () => false): { positions: readonly number[]; done: boolean } {
+	const index = bodyIndex(build, bodyId);
+	if (!index) return { positions: [], done: true };
+	const { places, body } = index;
+	while (places.next < body.faceKeys.length && !stop()) {
+		for (const { frame } of faceSnaps(build, bodyId, places.next++)) {
+			// Faces that meet share their edges' snaps.
+			const key = frame.origin.map(value => Math.round(value * 1e5)).join();
+			if (places.seen.has(key)) continue;
+			places.seen.add(key);
+			places.positions.push(...frame.origin);
+		}
+	}
+	return { positions: places.positions, done: places.next >= body.faceKeys.length };
 }
 
 /** The face of the build with this name, when exactly one body has it. */

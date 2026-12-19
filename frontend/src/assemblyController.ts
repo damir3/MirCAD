@@ -37,12 +37,13 @@ import { resolveSnap } from './jointSnaps';
 import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import { resolveBodyMaterials, type DocumentMaterial } from './materials';
 import type { PartRecord } from './mircadDocument';
+import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
 import type { Project } from './project';
 
 export interface AssemblyWorkspace {
 	documents: Pick<DocumentController,
-		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'canEdit' | 'isOpening' | 'isSaving'
+		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
 		| 'parameterValues' | 'readFile' | 'insertDocument'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
@@ -270,7 +271,8 @@ export class AssemblyController {
 		rx: input('assembly-rx'), ry: input('assembly-ry'), rz: input('assembly-rz'),
 	};
 	private readonly grounded = input('assembly-grounded');
-	private readonly editPartButton = button('assembly-edit-part');
+	private readonly componentJointsSection = element('assembly-component-joints-section');
+	private readonly componentJoints = element('assembly-component-joints');
 	private readonly insertButton = button('assembly-insert');
 	private readonly newPartButton = button('assembly-new-part');
 	private readonly insertFileButton = button('assembly-insert-file');
@@ -525,10 +527,6 @@ export class AssemblyController {
 			this.openStepMenu(Number(row.dataset.step), event.clientX, event.clientY, row);
 		});
 		this.animateSpeed.onchange = () => this.retimeAnimation();
-		this.editPartButton.onclick = () => {
-			const occurrence = this.single();
-			if (occurrence) this.workspace.editPart(occurrence.part);
-		};
 		this.settings.onsubmit = event => event.preventDefault();
 		for (const field of Object.values(this.poseFields)) field.addEventListener('change', () => this.applyPoseFields());
 		this.grounded.onchange = () => {
@@ -1372,7 +1370,9 @@ export class AssemblyController {
 			const { row, main } = this.treeRow(part.name, mircadIcons.body, false, count ? `×${count}` : 'Not used');
 			row.dataset.part = String(part.id);
 			main.title = `Double-click to insert ${part.name}`;
-			// A click only picks the row: inserting takes a double click, or Enter.
+			// A click only picks the row, for Delete: inserting takes a double click, or Enter.
+			// Safari does not focus a clicked button by itself.
+			main.onclick = () => main.focus({ preventScroll: true });
 			main.ondblclick = event => {
 				event.preventDefault();
 				void this.insert(part.id);
@@ -1442,7 +1442,8 @@ export class AssemblyController {
 	/**
 	 * Browser keys while a row or folder has focus: arrows move (and on components select, with
 	 * Shift a range), Left and Right fold, Space shows or hides the selected components, and the
-	 * menu key opens the row's menu. Enter inserts a part, and clicks any other row.
+	 * menu key opens the row's menu. Enter inserts a part, and clicks any other row. Delete, in
+	 * `keydown`, asks to delete a part.
 	 */
 	private treeKeydown(event: KeyboardEvent): boolean {
 		const active = document.activeElement;
@@ -1587,14 +1588,43 @@ export class AssemblyController {
 		}
 		this.grounded.checked = Boolean(occurrence.grounded);
 		this.grounded.disabled = !this.workspace.documents.canEdit;
-		this.editPartButton.disabled = !this.workspace.documents.canEdit;
 		const failure = occurrence.suppressed ? undefined : this.partStates.get(occurrence.part)?.build?.failure;
 		this.componentStatus.hidden = !occurrence.suppressed && !failure && !occurrence.grounded && !placed;
 		this.componentStatus.textContent = occurrence.suppressed ? 'Suppressed: left out of the assembly with its joints. Unsuppress it from its menu.'
 			: failure ?? (occurrence.grounded ? 'Grounded components stay where they are.'
 			: this.solution?.fixed.has(occurrence.id) ? 'Joints hold this component to a grounded one.'
 				: 'Joints place this component. Move the component they start from.');
+		this.updateComponentJoints(occurrence.id);
 		this.workspace.refreshFields();
+	}
+
+	/** List the joints a component takes part in, each with the component at its other end. */
+	private updateComponentJoints(id: number): void {
+		const parts = this.workspace.documents.parts;
+		const joints = (this.assembly?.joints ?? []).filter(joint => joint.child.occurrence === id || joint.parent.occurrence === id);
+		this.componentJointsSection.hidden = !joints.length;
+		this.componentJoints.replaceChildren(...joints.map(joint => {
+			const other = this.occurrence(joint.child.occurrence === id ? joint.parent.occurrence : joint.child.occurrence);
+			const otherName = other ? occurrenceName(other, parts) : 'Missing component';
+			const state = this.solution?.joints.get(joint.id);
+			const { row, main } = this.treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, false,
+				this.jointProblem(joint) ?? otherName);
+			row.setAttribute('role', 'listitem');
+			row.toggleAttribute('data-blocked', state === 'lost' || state === 'conflict');
+			row.toggleAttribute('data-suppressed', Boolean(joint.suppressed) || state === 'suppressed');
+			const warning = jointWarning(joint, state);
+			main.title = `Edit ${jointName(joint)} with ${otherName}${warning ? `\n${warning}` : ''}`;
+			main.disabled = !this.workspace.documents.canEdit;
+			main.onclick = () => this.editJoint(joint.id);
+			return row;
+		}));
+	}
+
+	/** Why a joint does not hold its components now, in a word or two. */
+	private jointProblem(joint: Joint): string | undefined {
+		const state = this.solution?.joints.get(joint.id);
+		return state === 'lost' ? 'Lost reference' : state === 'conflict' ? 'Conflict'
+			: state === 'suppressed' || joint.suppressed ? 'Suppressed' : undefined;
 	}
 
 	/** Whether joints or a rigid group place this component from another one. */
@@ -1929,13 +1959,42 @@ export class AssemblyController {
 
 	private openPartMenu(part: number, x: number, y: number, row: HTMLElement): void {
 		const editable = this.available;
+		const blocked = partDeletionBlocked(this.workspace.documents);
 		this.workspace.menu.open({
 			x, y, label: 'Part', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
 				{ kind: 'action', id: 'insert', label: 'Insert', icon: mircadIcons.insertPart, disabled: !editable, onSelect: () => void this.insert(part) },
 				{ kind: 'action', id: 'edit-part', label: 'Edit Part', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.workspace.editPart(part) },
+				{ kind: 'separator' },
+				{
+					kind: 'action', id: 'delete-part', label: 'Delete Part', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger',
+					disabled: !editable || blocked !== undefined, title: blocked, onSelect: () => void this.deletePart(part),
+				},
 			],
 		});
+	}
+
+	/** Delete a part and its components, once confirmed. */
+	private async deletePart(part: number): Promise<void> {
+		if (!this.available) return;
+		const { documents, confirmDialog } = this.workspace;
+		const blocked = partDeletionBlocked(documents);
+		if (blocked) {
+			this.workspace.show(`${blocked}.`, true);
+			return;
+		}
+		if (!await confirmPartDeletion(confirmDialog, documents, part) || !this.available) return;
+		// Keep the keyboard in the list: the part that takes the deleted one's place gets the focus.
+		const index = documents.parts.findIndex(entry => entry.id === part);
+		const next = documents.parts[index + 1] ?? documents.parts[index - 1];
+		if (next) this.treeFocus = `part:${next.id}`;
+		documents.deletePart(part);
+	}
+
+	/** The part whose row in the browser has the focus. */
+	private focusedPart(): number | undefined {
+		const part = document.activeElement?.closest<HTMLElement>('[data-part]');
+		return part && this.partList.contains(part) ? Number(part.dataset.part) : undefined;
 	}
 
 	private startRename(id: number): void {
@@ -2260,6 +2319,9 @@ export class AssemblyController {
 			: tool.stage === 'parent'
 				? tool.kind === 'asBuilt' ? 'Click the component to join it to.' : 'Pick a point on the component to join it to.'
 				: tool.kind === 'asBuilt' ? 'The components stay where they are.' : 'The first component moves so the two points meet.';
+		if (tool.stage === 'child' || (tool.stage === 'parent' && tool.kind !== 'asBuilt')) {
+			this.jointHint.textContent += ' Hold Alt to show all of a component\'s points.';
+		}
 		this.jointOptions.hidden = !draft;
 		if (draft) {
 			this.jointType.value = draft.type;
@@ -3678,6 +3740,7 @@ export class AssemblyController {
 			case 'Backspace': {
 				const editing = this.tool?.editing;
 				const link = this.linkTool?.editing;
+				const part = this.focusedPart();
 				if (link !== undefined) {
 					this.closeLinkTool(false);
 					this.deleteLink(link);
@@ -3686,6 +3749,7 @@ export class AssemblyController {
 					this.closeTool(false);
 					this.deleteJoint(editing);
 				} else if (this.tool) return;
+				else if (part !== undefined) void this.deletePart(part);
 				else if (this.selectedGroup !== undefined) this.deleteGroup(this.selectedGroup);
 				else if (this.selectedStep !== undefined) this.deleteSteps([this.selectedStep]);
 				else this.remove(ids);

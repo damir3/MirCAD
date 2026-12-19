@@ -15,6 +15,7 @@ import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMea
 import type { ViewportCamera } from './camera';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
 import { faceSnaps, partSnaps } from './jointSnaps';
+import { createSnapPoints } from './snapPoints';
 import type { BodyMaterial } from './materials';
 import type { TriplanarTextureManager, TriplanarUniforms } from './textures';
 import type { ModelMesh } from './modelProtocol';
@@ -64,6 +65,8 @@ export interface SnapPick {
 	frame: Frame;
 	/** In assembly coordinates. */
 	world: Frame;
+	/** The face it was found on, for a snap on a body. */
+	face?: { body: number; face: number };
 }
 
 export type { FrameMarker, MarkerTone } from './frameMarkers';
@@ -509,6 +512,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	/** While a tool picks snaps; it never offers ones on the excluded components. */
 	let snapping: { exclude?: ReadonlySet<number> } | undefined;
 	let snapHover: SnapPick | undefined;
+	/** Every snap of the component under the pointer, shown while Alt is held. */
+	let altHeld = false;
+	const snapPoints = createSnapPoints(context.render);
+	root.add(snapPoints.root);
 	const projected = new Vector3();
 
 	/** Origins and construction items of the shown components, where they stand. */
@@ -550,7 +557,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const build = object && state.parts.get(object.part)?.build;
 		const mesh = build?.bodies.find(entry => entry.id === body)?.mesh;
 		if (!object || !build || !mesh) return;
-		const candidates = faceSnaps(build, body, mesh.faces[hit.faceIndex]);
+		const face = mesh.faces[hit.faceIndex];
+		const candidates = faceSnaps(build, body, face);
 		const size = new Vector2(width, height);
 		let best: (typeof candidates)[number] | undefined;
 		let distance = Infinity;
@@ -563,7 +571,18 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			}
 		}
 		if (!best) return;
-		return { occurrence, snap: { kind: 'point', reference: best.reference }, frame: best.frame, world: transformFrame(best.frame, object.group.matrixWorld) };
+		return {
+			occurrence, snap: { kind: 'point', reference: best.reference }, frame: best.frame,
+			world: transformFrame(best.frame, object.group.matrixWorld), face: { body, face },
+		};
+	}
+
+	function syncSnapPoints(): void {
+		const object = snapping && altHeld && snapHover ? objects.get(snapHover.occurrence) : undefined;
+		const build = object && state.parts.get(object.part)?.build;
+		snapPoints.set(object && build ? {
+			build, bodies: object.geometry.bodies.map(body => body.id), face: snapHover?.face, matrix: object.group.matrixWorld,
+		} : undefined);
 	}
 
 	function setSnapping(next: { exclude?: ReadonlySet<number> } | undefined): void {
@@ -574,6 +593,14 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		syncMarkers();
 	}
 
+	function setAltHeld(held: boolean): void {
+		if (altHeld === held) return;
+		altHeld = held;
+		if (!snapping) return;
+		syncSnapPoints();
+		context.render();
+	}
+
 	// Joint frame markers, a fixed size on screen.
 	const frameMarkers = createFrameMarkers({ getCamera: context.getCamera, canvas: context.canvas });
 	frameMarkers.root.name = 'joint-markers';
@@ -581,6 +608,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	let markers: FrameMarker[] = [];
 
 	function syncMarkers(): void {
+		syncSnapPoints();
 		const options = partOptions().map(option => ({ frame: option.world, tone: 'option' as const }));
 		frameMarkers.set([...options, ...markers, ...snapHover ? [{ frame: snapHover.world, tone: 'hover' as const }] : []]);
 		context.render();
@@ -748,8 +776,16 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		pointerStart = event.button === 0 ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
 	});
 
+	const updateAlt = (event: KeyboardEvent) => {
+		if (active && event.key === 'Alt') setAltHeld(event.altKey);
+	};
+	window.addEventListener('keydown', updateAlt);
+	window.addEventListener('keyup', updateAlt);
+	window.addEventListener('blur', () => setAltHeld(false));
+
 	context.canvas.addEventListener('pointermove', event => {
 		if (!active || !event.isPrimary) return;
+		setAltHeld(event.altKey);
 		if (componentDrag) {
 			moveComponent(event);
 			return;

@@ -369,9 +369,10 @@
                 <input id="assembly-grounded" type="checkbox">
               </label>
               <p id="assembly-component-status" class="mircad-hint" hidden></p>
-              <div class="mircad-inspector-actions">
-                <button id="assembly-edit-part" class="btn-header" type="button">Edit Part</button>
-              </div>
+              <section id="assembly-component-joints-section" aria-labelledby="assembly-component-joints-label" hidden>
+                <span id="assembly-component-joints-label" class="inspector-param-label">Joints</span>
+                <div id="assembly-component-joints" class="mircad-tree assembly-component-joints" role="list" aria-labelledby="assembly-component-joints-label"></div>
+              </section>
             </form>
             <form id="assembly-step-settings" class="inspector-card assembly-only" hidden>
               <h2 class="inspector-card-title">
