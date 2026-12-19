@@ -12,7 +12,7 @@ import type { SketchState } from './sketchProtocol';
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
-	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'body'
+	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
 
 export interface TimelineItemPresentation {
@@ -114,7 +114,7 @@ export function describeFeature(
 			? `${context.number.format(feature.xScale)} × ${context.number.format(feature.yScale)} × ${context.number.format(feature.zScale)}`
 			: `${context.number.format(feature.scaleFactor)}×`;
 	} else if (feature.kind === 'remove') {
-		icon = 'remove';
+		icon = 'removeFeature';
 		detail = context.removeSelectionLabel(feature.selection);
 	} else if (feature.kind === 'shell') {
 		icon = 'shell';

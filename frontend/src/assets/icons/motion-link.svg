@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <circle cx="8" cy="9" r="5" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.3"/>
-  <circle cx="16.5" cy="16" r="4" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.3"/>
-  <circle cx="8" cy="9" r="1.4" fill="var(--cad-icon-stroke, #2f4054)"/>
-  <circle cx="16.5" cy="16" r="1.2" fill="var(--cad-icon-stroke, #2f4054)"/>
-  <path d="M4.5 4.5A5.5 5.5 0 0 1 10.5 3.6M20.5 13A4.5 4.5 0 0 1 19.6 19.6" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M13.77 7.32L15.74 7.59L15.74 9.41L13.77 9.68L13.06 11.39L14.27 12.97L12.97 14.27L11.39 13.06L9.68 13.77L9.41 15.74L7.59 15.74L7.32 13.77L5.61 13.06L4.03 14.27L2.73 12.97L3.94 11.39L3.23 9.68L1.26 9.41L1.26 7.59L3.23 7.32L3.94 5.61L2.73 4.03L4.03 2.73L5.61 3.94L7.32 3.23L7.59 1.26L9.41 1.26L9.68 3.23L11.39 3.94L12.97 2.73L14.27 4.03L13.06 5.61Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="8.5" cy="8.5" r="2.41" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15"/>
+  <path d="M21.22 16.87L22.67 17.54L22.18 19.37L20.58 19.22L19.22 20.58L19.37 22.18L17.54 22.67L16.87 21.22L15.01 20.72L13.7 21.65L12.35 20.3L13.28 18.99L12.78 17.13L11.33 16.46L11.82 14.63L13.42 14.78L14.78 13.42L14.63 11.82L16.46 11.33L17.13 12.78L18.99 13.28L20.3 12.35L21.65 13.7L20.72 15.01Z" fill="var(--cad-icon-base-mid, #bcc5cf)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="17" cy="17" r="1.88" fill="var(--cad-icon-base-light, #e8edf2)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15"/>
 </svg>

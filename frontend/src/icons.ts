@@ -26,6 +26,7 @@ import explode from './assets/icons/explode.svg?raw';
 import autoExplode from './assets/icons/auto-explode.svg?raw';
 import bom from './assets/icons/bom.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
+import circularPattern from './assets/icons/circular-pattern.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
@@ -36,6 +37,7 @@ import cellGrid from './assets/icons/cell-grid.svg?raw';
 import thread from './assets/icons/thread.svg?raw';
 import shuffle from './assets/icons/shuffle.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
+import mirror from './assets/icons/mirror.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newPart from './assets/icons/new-part.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
@@ -50,6 +52,8 @@ import point from './assets/icons/point.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
 import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
 import pull from './assets/icons/pull.svg?raw';
+import rectangularPattern from './assets/icons/rectangular-pattern.svg?raw';
+import removeFeature from './assets/icons/remove-feature.svg?raw';
 import edit from './assets/icons/rename.svg?raw';
 import rename from './assets/icons/text-rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
@@ -62,6 +66,7 @@ import scale from './assets/icons/scale.svg?raw';
 import section from './assets/icons/section.svg?raw';
 import measure from './assets/icons/measure.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
+import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineEnd from './assets/icons/timeline-end.svg?raw';
@@ -70,15 +75,11 @@ import timelineNext from './assets/icons/timeline-next.svg?raw';
 import timelinePrev from './assets/icons/timeline-prev.svg?raw';
 import timelineStart from './assets/icons/timeline-start.svg?raw';
 
-import circularPattern from '../../vendor/svg-sketcher/src/assets/icons/circular-pattern.svg?raw';
 import exportStep from '../../vendor/svg-sketcher/src/assets/icons/export.svg?raw';
 import home from './assets/icons/home.svg?raw';
 import fit from '../../vendor/svg-sketcher/src/assets/icons/fit-view.svg?raw';
 import github from '../../vendor/svg-sketcher/src/assets/icons/github.svg?raw';
-import mirror from '../../vendor/svg-sketcher/src/assets/icons/mirror.svg?raw';
 import open from '../../vendor/svg-sketcher/src/assets/icons/open.svg?raw';
-import rectangularPattern from '../../vendor/svg-sketcher/src/assets/icons/rectangular-pattern.svg?raw';
-import sketch from '../../vendor/svg-sketcher/src/assets/icons/rectangle.svg?raw';
 import redo from '../../vendor/svg-sketcher/src/assets/icons/redo.svg?raw';
 import select from '../../vendor/svg-sketcher/src/assets/icons/select.svg?raw';
 import themeDark from '../../vendor/svg-sketcher/src/assets/icons/theme-dark.svg?raw';
@@ -140,6 +141,7 @@ export const mircadIcons = {
 	scale,
 	section,
 	measure,
+	removeFeature,
 	remove,
 	shell,
 	save,

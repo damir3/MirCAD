@@ -1,4 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M2.4 21.6L8.8 15.2M10.9 13.1L13.1 10.9M15.2 8.8L21.6 2.4"
-    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2.25" stroke-linecap="butt"/>
+  <path d="M4.3 9.5L10 3.8C13 0.8 23.2 11 20.2 14L14.5 19.7Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M4.3 9.5L10 3.8C11 2.8 13 3.3 15.3 5L9.6 10.7Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M4.3 9.5L10 3.8C13 0.8 23.2 11 20.2 14L14.5 19.7"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="9.4" cy="14.6" rx="7.2" ry="3.7" transform="rotate(45 9.4 14.6)" fill="var(--cad-icon-base-light, #e8edf2)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2"/>
+  <path d="M2 22L7.4 16.6M10 14L10.6 13.4M13.2 10.8L22 2"
+    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
