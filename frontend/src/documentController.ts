@@ -15,7 +15,7 @@ import { ProjectHistory, type DocumentParts, type HistoryDirection, type History
 import type { EditorRequest, SketchState } from './sketchProtocol';
 
 type OpenSource =
-	| { fileName: string; scene?: ProjectScene; imported?: true; restore?: never; partChanged?: never }
+	| { fileName: string; scene?: ProjectScene; assemblyCamera?: ProjectScene['camera']; imported?: true; restore?: never; partChanged?: never }
 	| {
 		fileName?: never; imported?: never;
 		restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
@@ -52,6 +52,7 @@ interface DocumentWorkspace {
 	beginSave(): () => void;
 	confirmReplace(action: string, canSave: boolean): Promise<'save' | 'cancel' | 'discard' | undefined>;
 	captureScene(): ProjectScene;
+	captureAssemblyCamera?(): ProjectScene['camera'];
 	selectedSketch(): number | undefined;
 	changed(): void;
 	opened(source: OpenSource, sketches: readonly { id: number; state: SketchState }[]): void;
@@ -120,10 +121,12 @@ export class DocumentController {
 
 	/** The whole document as it stands, with `scene` as the active part's scene. */
 	snapshot(scene?: ProjectScene): MircadDocument {
+		const assemblyCamera = this.assemblyState && this.workspace.captureAssemblyCamera?.();
 		return {
 			parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId,
 			...(this.current.materials?.length ? { materials: structuredClone(this.current.materials) } : {}),
 			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
+			...(assemblyCamera ? { assemblyCamera } : {}),
 			mode: this.mode,
 		};
 	}
@@ -183,7 +186,7 @@ export class DocumentController {
 			// A file with a single part names that part after itself.
 			const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
 			const part = activePartRecord({ ...document, parts });
-			this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, imported: imported || undefined },
+			this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
 				{ parts, activePart: document.activePart }, document.assembly, undefined, document.mode);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);

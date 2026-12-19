@@ -3,7 +3,7 @@ import { identityFrame, type Frame, type JointSnap } from './assembly';
 import { planeFromNormal, resolveConstruction, type BodyPointReference, type ConstructionSources } from './construction';
 import { bodySnapPoints, resolveBodyPoint, triangleCenter } from './constructionSnap';
 import { datumFrame, sameFace } from './modelInputs';
-import { sameEdge, type DisplayBody, type FaceKey } from './modelProtocol';
+import { sameEdge, type DisplayBody, type FaceKey, type SketchPlane } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
 import { constructionFrame, facets, snapFrame, type MeshBody } from './snapFrames';
 
@@ -12,6 +12,7 @@ export type SnapBodies = Pick<PartBuild, 'bodies'>;
 
 /** The part's origin or one of its construction items, which a joint can attach to. */
 export interface PartSnap {
+	plane?: SketchPlane;
 	snap: Extract<JointSnap, { kind: 'origin' | 'construction' }>;
 	label: string;
 	frame: Frame;
@@ -122,6 +123,14 @@ function bodyPoint(build: SnapBodies, reference: BodyPointReference) {
 	return sample && { index, face, sample };
 }
 
+export function planarFace(build: SnapBodies, body: number, face: number) {
+	const index = bodyIndex(build, body);
+	const axis = index?.body.faceAxes[face];
+	if (!index || !axis?.planar) return;
+	const center = triangleCenter(facets(index.body.mesh, index.faces.get(face) ?? []));
+	return { axis, center: center?.toArray() ?? axis.origin };
+}
+
 /** Construction inputs from the build's bodies; sketch lines and points and faces' sketches are not available here. */
 function bodySources(build: PartBuild): ConstructionSources {
 	return {
@@ -129,10 +138,8 @@ function bodySources(build: PartBuild): ConstructionSources {
 		sketch: id => build.sketchPlanes?.[id],
 		face: key => {
 			const found = findFace(build, key);
-			const axis = found?.index.body.faceAxes[found.face];
-			if (!found || !axis?.planar) return;
-			const center = triangleCenter(facets(found.index.body.mesh, found.index.faces.get(found.face) ?? []));
-			return planeFromNormal(center ? center.toArray() : axis.origin, axis.direction);
+			const face = found && planarFace(build, found.index.body.id, found.face);
+			return face && planeFromNormal(face.center, face.axis.direction);
 		},
 		axis: input => {
 			if (input.kind === 'edge') {
@@ -174,7 +181,7 @@ export function partSnaps(build: PartBuild): PartSnap[] {
 			const geometry = resolved.item(item.id)?.geometry;
 			const frame = geometry && constructionFrame(geometry);
 			if (!frame) continue;
-			snaps.push({ snap: { kind: 'construction', id: item.id }, label: item.name, frame });
+			snaps.push({ snap: { kind: 'construction', id: item.id }, label: item.name, frame, plane: geometry?.kind === 'plane' ? geometry.plane : undefined });
 		}
 	}
 	partSnapCache.set(build, snaps);

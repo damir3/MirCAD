@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { type Box3, Vector3 } from 'three';
 import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import { datumFrame, roundCoord, sameFace } from './modelInputs';
@@ -16,6 +16,7 @@ import {
 	type SectionDefinition,
 	type SectionItem,
 } from './section';
+import type { TransformGizmoState } from './transformGizmo';
 import type { SketchPickTarget } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -27,10 +28,24 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'view' | 'visibility'
 >;
 
+export interface PlacedSectionPlane {
+	plane: PlaneInput;
+	base: SketchPlane;
+	label: string;
+}
+
+/** Assembly supplies world-space references and displays a temporary cut. */
+interface AssemblySectionContext {
+	bounds(): Box3 | undefined;
+	changed(): void;
+	close(): void;
+}
+
 export interface SectionDraft extends Omit<SectionDefinition, 'plane'> {
 	id?: number;
 	name?: string;
 	plane?: PlaneInput;
+	placed?: { basePlane: SketchPlane; pivot?: Point3; label?: string };
 	pickingPlane: boolean;
 }
 
@@ -41,6 +56,9 @@ function formatInputValue(value: number): string {
 export class SectionController {
 	readonly sectionTool = button('section-tool');
 	readonly sectionSettings = element<HTMLFormElement>('section-settings');
+	private readonly sectionCancel = button('section-cancel');
+	private readonly sectionReset = button('section-reset');
+	private assembly?: AssemblySectionContext;
 	readonly sectionApply = button('section-apply');
 	private readonly sectionTitle = element('section-title');
 	private readonly sectionHint = element('section-hint');
@@ -66,18 +84,17 @@ export class SectionController {
 		this.sectionPlaneStatus.onclick = () => {
 			if (!this.sectionDraft) return;
 			this.sectionDraft.pickingPlane = this.sectionDraft.plane ? !this.sectionDraft.pickingPlane : true;
-			this.workspace.updateInspector(false);
+			this.planeChanged();
 		};
-		this.sectionPlaneClear.onclick = () => {
-			if (!this.sectionDraft) return;
-			this.sectionDraft.plane = undefined;
-			this.sectionDraft.anchorOffset = undefined;
-			this.sectionDraft.pickingPlane = true;
-			this.syncForm();
+		this.sectionPlaneClear.onclick = () => this.setPlane(undefined);
+		this.sectionCancel.onclick = () => this.cancelSection();
+		this.sectionReset.onclick = () => {
+			const draft = this.sectionDraft;
+			if (!draft) return;
+			Object.assign(draft, { distance: 0, angle1: 0, angle2: 0, flip: false, anchorOffset: undefined, expressions: undefined });
+			this.populateFormFromDraft();
 			this.refreshSections();
-			this.workspace.updateInspector(false);
 		};
-		button('section-cancel').onclick = () => this.cancelSection();
 
 		const onNumericInput = () => this.handleNumericInput();
 		for (const field of [this.sectionDistance, this.sectionAngle1, this.sectionAngle2]) {
@@ -114,13 +131,46 @@ export class SectionController {
 		}
 	}
 
+	get assemblyActive(): boolean {
+		return Boolean(this.assembly);
+	}
+
+	get pickingPlane(): boolean {
+		return Boolean(this.sectionDraft?.pickingPlane);
+	}
+
+	beginAssembly(context: AssemblySectionContext): void {
+		this.assembly = context;
+		this.sectionSettings.classList.add('assembly-only');
+		this.sectionCancel.hidden = true;
+		this.sectionReset.hidden = false;
+		this.sectionApply.textContent = 'Close';
+		this.sectionDraft = this.newDraft();
+		this.populateFormFromDraft();
+		this.refreshSections();
+	}
+
+	endAssembly(): void {
+		this.sectionDraft = undefined;
+		this.assembly = undefined;
+		this.sectionSettings.hidden = true;
+		this.sectionSettings.classList.remove('assembly-only');
+		this.sectionCancel.hidden = false;
+		this.sectionReset.hidden = true;
+		this.sectionApply.textContent = 'OK';
+	}
+
+	private newDraft(plane?: PlaneInput): SectionDraft {
+		return { plane, pickingPlane: !plane, distance: 0, angle1: 0, angle2: 0, flip: false, showHatch: true, showPlane: true };
+	}
+
 	sectionEntry(id: number | undefined): SectionItem | undefined {
 		if (id === undefined) return undefined;
 		return (this.workspace.documents.project.sections ?? []).find(item => item.id === id);
 	}
 
 	private visibleBodiesCenter(): Point3 | undefined {
-		const bounds = this.workspace.view?.visibleBodyBounds();
+		const bounds = this.assembly ? this.assembly.bounds() : this.workspace.view?.visibleBodyBounds();
 		if (!bounds || bounds.isEmpty()) return undefined;
 		return bounds.getCenter(new Vector3()).toArray();
 	}
@@ -212,17 +262,7 @@ export class SectionController {
 				expressions: entry.expressions ? { ...entry.expressions } : undefined,
 			};
 		} else {
-			const plane = this.initialPlaneFromSelection();
-			this.sectionDraft = {
-				plane,
-				pickingPlane: !plane,
-				distance: 0,
-				angle1: 0,
-				angle2: 0,
-				flip: false,
-				showHatch: true,
-				showPlane: true,
-			};
+			this.sectionDraft = this.newDraft(this.initialPlaneFromSelection());
 		}
 		this.workspace.tool = 'section';
 		this.populateFormFromDraft();
@@ -254,6 +294,7 @@ export class SectionController {
 	}
 
 	cancelSection(): void {
+		if (this.assembly) return this.assembly.close();
 		this.closeDraft(false, this.sectionDraft?.id);
 	}
 
@@ -271,11 +312,39 @@ export class SectionController {
 			const key = this.workspace.planarFaceKey(body, target.pick.face);
 			if (key) nextPlane = { kind: 'face', face: key };
 		}
-		if (!nextPlane) return;
-		draft.plane = nextPlane;
+		if (nextPlane) this.setPlane(nextPlane);
+	}
+
+	setPlane(target: PlaneInput | PlacedSectionPlane | undefined): void {
+		const draft = this.sectionDraft;
+		if (!draft) return;
+		const plane = target && 'plane' in target ? target.plane : target;
+		// Freeze the picked reference in assembly coordinates, including the exploded pose.
+		let placed: SectionDraft['placed'];
+		if (this.assembly && target) {
+			if ('plane' in target) {
+				const pivot = target.plane.kind === 'face' ? undefined : this.visibleBodiesCenter();
+				placed = { basePlane: target.base, pivot, label: target.label };
+			} else if (target.kind === 'datum') {
+				placed = this.resolveBasePlane(target);
+			} else return;
+		}
+		draft.plane = plane;
+		draft.placed = placed;
 		draft.anchorOffset = undefined;
-		draft.pickingPlane = false;
-		this.workspace.updateInspector(false);
+		draft.pickingPlane = !plane;
+		this.planeChanged();
+	}
+
+	private draftBase(draft: SectionDraft) {
+		if (!draft.plane) return;
+		return draft.placed ?? this.resolveBasePlane(draft.plane);
+	}
+
+	private planeChanged(): void {
+		if (!this.assembly) return this.workspace.updateInspector(false);
+		this.syncForm();
+		this.refreshSections();
 	}
 
 	private populateFormFromDraft(): void {
@@ -338,7 +407,7 @@ export class SectionController {
 	private updateDraftAngles(draft: SectionDraft, nextAngle1: number, nextAngle2: number): void {
 		if (Math.abs(nextAngle1 - draft.angle1) <= 1e-6 && Math.abs(nextAngle2 - draft.angle2) <= 1e-6) return;
 		if (draft.plane) {
-			const resolved = this.resolveBasePlane(draft.plane);
+			const resolved = this.draftBase(draft);
 			if (resolved) {
 				draft.anchorOffset = adjustAnchorOffsetForAngles(
 					{ ...draft, plane: draft.plane },
@@ -372,7 +441,7 @@ export class SectionController {
 		_commit: boolean,
 	): void {
 		const draft = this.sectionDraft;
-		if (!draft || this.workspace.tool !== 'section') return;
+		if (!draft || draft.pickingPlane) return;
 		const mapped = gizmoToSectionValues(next, draft.flip);
 		const nextDist = roundCoord(mapped.distance);
 
@@ -395,27 +464,27 @@ export class SectionController {
 
 	syncForm(): void {
 		const draft = this.sectionDraft;
-		if (this.workspace.tool !== 'section' || !draft) return;
+		if (!draft) return;
 
 		this.sectionTitle.textContent = draft.id === undefined ? 'Section Analysis' : (draft.name ?? 'Section Analysis');
 		this.sectionHint.textContent = draft.pickingPlane || !draft.plane
-			? 'Select an origin plane, construction plane or planar face.'
+			? 'Select an origin plane, construction plane or planar face. Hold Alt to pick through origin planes.'
 			: 'Drag the arrow or angle handles in 3D, or enter values below.';
 
 		const hasPlane = Boolean(draft.plane);
-		this.sectionPlaneStatus.textContent = this.planeInputLabel(draft.plane);
+		this.sectionPlaneStatus.textContent = draft.placed?.label ?? this.planeInputLabel(draft.plane);
 		this.sectionPlaneStatus.classList.toggle('empty', !hasPlane);
 		this.sectionPlaneStatus.setAttribute('aria-pressed', String(draft.pickingPlane));
 		this.sectionPlaneClear.hidden = !hasPlane;
 
 		const { valid } = this.readFormValues();
-		const resolved = draft.plane ? this.resolveBasePlane(draft.plane) : undefined;
+		const resolved = this.draftBase(draft);
 		let error = '';
 		if (draft.plane && !resolved) error = 'Selected plane reference is no longer available.';
 		else if (!valid) error = 'Enter valid numeric values or parameter expressions.';
 		this.sectionError.textContent = error;
 		this.sectionError.hidden = !error;
-		this.sectionApply.disabled = !draft.plane || !resolved || !valid;
+		this.sectionApply.disabled = !this.assembly && (!draft.plane || !resolved || !valid);
 	}
 
 	private nextSectionName(list: readonly SectionItem[]): string {
@@ -424,7 +493,8 @@ export class SectionController {
 		return `Section ${suffix}`;
 	}
 
-	applySection(): void {
+	private applySection(): void {
+		if (this.assembly) return this.assembly.close();
 		const draft = this.sectionDraft;
 		if (!draft?.plane) return;
 		const form = this.readFormValues();
@@ -447,7 +517,35 @@ export class SectionController {
 		this.closeDraft(true, id);
 	}
 
+	preview(): ResolvedSection | undefined {
+		const draft = this.sectionDraft;
+		if (!draft?.plane) return;
+		const base = this.draftBase(draft);
+		if (!base) return;
+		const item = this.draftToSectionItem({ ...draft, plane: draft.plane }, draft.id ?? -1, draft.name ?? 'Section Preview');
+		return { ...resolveSectionPlane(item, base.basePlane, base.pivot), isPreview: true, selected: true };
+	}
+
+	gizmo(preview = this.preview()): TransformGizmoState | undefined {
+		if (!preview || this.pickingPlane) return;
+		const frame = sectionGizmoFrame(preview);
+		return {
+			origin: preview.origin,
+			axes: frame.axes,
+			rotateRingBases: frame.rotateRingBases,
+			translation: frame.translation,
+			rotation: frame.rotation,
+			translateAxes: ['z'],
+			translatePlanes: [],
+			rotateAxes: ['x', 'y'],
+			axisLabels: ['', '', ''],
+			rotateLabels: ['', '', ''],
+			arrowAnchor: 'tail',
+		};
+	}
+
 	refreshSections(): void {
+		if (this.assembly) return this.assembly.changed();
 		const view = this.workspace.view;
 		if (!view) return;
 		const draft = this.workspace.tool === 'section' && !this.workspace.documents.isOpening ? this.sectionDraft : undefined;
@@ -464,38 +562,9 @@ export class SectionController {
 			}
 		}
 
-		let draftResolved: ResolvedSection | undefined;
-		if (draft?.plane) {
-			const previewItem = this.draftToSectionItem({ ...draft, plane: draft.plane }, draft.id ?? -1, draft.name ?? 'Section Preview');
-			draftResolved = this.resolveSectionItem(previewItem, new Map());
-			if (draftResolved) {
-				draftResolved.isPreview = true;
-				draftResolved.selected = true;
-				active.push(draftResolved);
-			}
-		}
-
+		const preview = draft && this.preview();
+		if (preview) active.push(preview);
 		view.setSections(active);
-
-		if (this.workspace.tool === 'section') {
-			if (draftResolved && !draft?.pickingPlane) {
-				const gizmo = sectionGizmoFrame(draftResolved);
-				view.setTransformGizmo({
-					origin: draftResolved.origin,
-					axes: gizmo.axes,
-					rotateRingBases: gizmo.rotateRingBases,
-					translation: gizmo.translation,
-					rotation: gizmo.rotation,
-					translateAxes: ['z'],
-					translatePlanes: [],
-					rotateAxes: ['x', 'y'],
-					axisLabels: ['', '', ''],
-					rotateLabels: ['', '', ''],
-					arrowAnchor: 'tail',
-				});
-			} else {
-				view.setTransformGizmo(undefined);
-			}
-		}
+		if (this.workspace.tool === 'section') view.setTransformGizmo(preview && this.gizmo(preview));
 	}
 }

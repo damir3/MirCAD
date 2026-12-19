@@ -14,17 +14,32 @@ import type { DragView } from './assemblyDrag';
 import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMeasureTarget, type PlacedMesh } from './assemblyMeasureLayer';
 import type { ViewportCamera } from './camera';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
-import { faceSnaps, partSnaps } from './jointSnaps';
+import { planeFromNormal } from './construction';
+import type { PlacedSectionPlane } from './sectionController';
+import { faceSnaps, partSnaps, planarFace } from './jointSnaps';
 import { createSnapPoints } from './snapPoints';
 import type { BodyMaterial } from './materials';
 import type { TriplanarTextureManager, TriplanarUniforms } from './textures';
-import type { ModelMesh } from './modelProtocol';
+import type { DatumAxis, FaceAxis, ModelMesh, Point3 } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
 import type { ViewportOverlay } from './viewport';
 
+export function sectionFacePlane(axis: FaceAxis, center: Point3, matrix: Matrix4): PlacedSectionPlane {
+	const origin = new Vector3(...center).applyMatrix4(matrix);
+	const normal = new Vector3(...axis.direction).transformDirection(matrix);
+	return {
+		plane: { kind: 'face', face: axis.key },
+		base: planeFromNormal(origin.toArray(), normal.toArray()),
+		label: 'Planar face',
+	};
+}
+
 export interface AssemblyViewContext {
+	fitImmediately(bounds: Box3): void;
+	pickOriginPlaneAt(x: number, y: number): DatumAxis | undefined;
+	hoverOriginPlane(axis: DatumAxis | undefined): void;
 	host: HTMLElement;
 	canvas: HTMLCanvasElement;
 	gizmoScene: Scene;
@@ -279,7 +294,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		objects.delete(id);
 	}
 
-	function update(next: AssemblyViewState): void {
+	function update(next: AssemblyViewState, initialFit = false): void {
 		state = next;
 		for (const entry of geometries.values()) entry.used = false;
 		const present = new Set<number>();
@@ -331,6 +346,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		root.updateMatrixWorld(true);
 		syncTrails();
 		measure.sync();
+		if (initialFit) context.fitImmediately(bounds());
 		context.render();
 	}
 
@@ -460,7 +476,19 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		});
 	}
 
-	function setSection(next: ResolvedSection | undefined): void {
+	type SectionPick = (plane: DatumAxis | PlacedSectionPlane) => void;
+	let pickSection: SectionPick | undefined;
+
+	function setSection(next: ResolvedSection | undefined, pick?: SectionPick): void {
+		if (Boolean(pickSection) !== Boolean(pick)) {
+			// Share Measure's face hit testing and highlight while selecting a section.
+			measure.setState(pick ? { filter: 'face', targets: [], markers: [] } : undefined);
+			measureHovered = false;
+			setHovered(undefined);
+			context.hoverOriginPlane(undefined);
+			syncCursor();
+		}
+		pickSection = pick;
 		section = next;
 		clipPlanes = next ? [sectionClipPlane(next)] : null;
 		syncClipping();
@@ -507,6 +535,28 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	root.add(measure.root);
 	const measuring = () => measure.active();
 	const measureRadius = (event: PointerEvent) => event.pointerType === 'touch' ? 17 : 9;
+
+	function sectionTarget(x: number, y: number, preferFace: boolean) {
+		const axis = preferFace ? undefined : context.pickOriginPlaneAt(x, y);
+		if (axis) return axis;
+		const target = measure.pickAt(x, y, 0)?.target;
+		if (target?.kind !== 'face') return;
+		const object = objects.get(target.occurrence);
+		const build = object && state.parts.get(object.part)?.build;
+		if (!build?.bodies.find(body => body.id === target.body)?.faceAxes[target.face]?.planar) return;
+		return { target, build };
+	}
+
+	function pickSectionAt(x: number, y: number, preferFace: boolean): void {
+		const hit = sectionTarget(x, y, preferFace);
+		if (!hit || !pickSection) return;
+		if (typeof hit === 'string') return pickSection(hit);
+		const { occurrence, body, face } = hit.target;
+		const matrix = occurrenceMatrix(occurrence);
+		const local = planarFace(hit.build, body, face);
+		if (!matrix || !local) return;
+		pickSection(sectionFacePlane(local.axis, local.center, matrix));
+	}
 
 	// Joint snaps: the snap on the face under the pointer nearest to it on screen.
 	/** While a tool picks snaps; it never offers ones on the excluded components. */
@@ -596,6 +646,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	function setAltHeld(held: boolean): void {
 		if (altHeld === held) return;
 		altHeld = held;
+		if (pickSection) scheduleHover();
 		if (!snapping) return;
 		syncSnapPoints();
 		context.render();
@@ -690,6 +741,14 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
 			if (!active || !hoverPoint || gizmo.isDragging() || componentDrag) return;
+			if (pickSection) {
+				const hit = sectionTarget(hoverPoint.x, hoverPoint.y, altHeld);
+				measureHovered = Boolean(hit);
+				syncCursor();
+				context.hoverOriginPlane(typeof hit === 'string' ? hit : undefined);
+				if (measure.setHover(typeof hit === 'string' ? undefined : hit)) context.render();
+				return;
+			}
 			if (measuring()) {
 				const hit = measure.pickAt(hoverPoint.x, hoverPoint.y, 9);
 				measureHovered = Boolean(hit);
@@ -809,6 +868,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		hoverPoint = undefined;
 		setHovered(undefined);
 		measureHovered = false;
+		if (pickSection) context.hoverOriginPlane(undefined);
 		if (measure.setHover(undefined)) context.render();
 		if (snapHover) {
 			snapHover = undefined;
@@ -842,6 +902,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			if (pick) callbacks.snap?.(pick);
 			return;
 		}
+		if (pickSection) return pickSectionAt(event.clientX, event.clientY, event.altKey);
 		if (measuring()) {
 			const pick = measure.pickAt(event.clientX, event.clientY, measureRadius(event));
 			if (pick) callbacks.measurePick?.(pick.target);
@@ -859,6 +920,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	});
 
 	const overlay: ViewportOverlay = {
+		get pickingOriginPlane() { return Boolean(pickSection); },
 		root,
 		bounds: () => bounds(),
 		orbitPoint: (x, y) => hitAt(x, y)?.point,

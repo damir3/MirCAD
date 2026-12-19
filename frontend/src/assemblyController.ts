@@ -30,10 +30,10 @@ import type { HistoryDirection } from './projectHistory';
 import type { AssemblyExportFormat, AssemblyExportSpec, InterferencePair, InterferenceResult } from './modelProtocol';
 import { AssemblyMeasure } from './assemblyMeasure';
 import type { AssemblyMeasureTarget } from './assemblyMeasureLayer';
-import { AssemblySection } from './assemblySection';
+import type { SectionController } from './sectionController';
 import { BrowserTreeView, markTreeItem } from './browserTreeView';
 import { mircadIcons } from './icons';
-import { resolveSnap } from './jointSnaps';
+import { partSnaps, resolveSnap } from './jointSnaps';
 import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import { resolveBodyMaterials, type DocumentMaterial } from './materials';
 import type { PartRecord } from './mircadDocument';
@@ -42,6 +42,7 @@ import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildSer
 import type { Project } from './project';
 
 export interface AssemblyWorkspace {
+	sections: SectionController;
 	documents: Pick<DocumentController,
 		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
 		| 'parameterValues' | 'readFile' | 'insertDocument'>;
@@ -349,7 +350,7 @@ export class AssemblyController {
 	private readonly measureButton = button('assembly-measure');
 	private readonly measureTool: AssemblyMeasure;
 	private readonly sectionButton = button('assembly-section');
-	private readonly sectionTool: AssemblySection;
+	private readonly sectionTool: SectionController;
 	private readonly bomDialog = element('assembly-bom-dialog') as HTMLDialogElement;
 	private readonly bomPanel = element('assembly-bom-panel') as HTMLFormElement;
 	private readonly bomStatus = element('assembly-bom-status');
@@ -474,14 +475,8 @@ export class AssemblyController {
 			setView: state => this.workspace.view()?.setMeasure(state),
 		}, () => this.closeMeasure());
 		this.measureButton.onclick = () => this.measureTool.active ? this.closeMeasure() : this.openMeasure();
-		this.sectionTool = new AssemblySection({
-			bounds: () => this.workspace.view()?.bounds() ?? new Box3(),
-			changed: () => this.showSection(),
-			number: field => this.workspace.number(field),
-			refreshFields: () => this.workspace.refreshFields(),
-			close: () => this.closeSection(),
-		});
-		this.sectionButton.onclick = () => this.sectionTool.active ? this.closeSection() : this.openSection();
+		this.sectionTool = workspace.sections;
+		this.sectionButton.onclick = () => this.sectionTool.assemblyActive ? this.closeSection() : this.openSection();
 		this.bomClose.onclick = () => this.closeBom();
 		this.bomPanel.onsubmit = event => {
 			event.preventDefault();
@@ -554,6 +549,20 @@ export class AssemblyController {
 		return this.active;
 	}
 
+	/** Part and occurrence ids are local to the file. Discard old builds before the first frame. */
+	resetDocument(): void {
+		this.partStates.clear();
+		this.selected.clear();
+		this.selectedGroup = undefined;
+		this.selectedStep = undefined;
+		if (this.tween?.frame) cancelAnimationFrame(this.tween.frame);
+		this.tween = undefined;
+	}
+
+	get waitingForInitialFit(): boolean {
+		return this.fitPending;
+	}
+
 	/** Start showing the assembly. The view should already be in the viewport. */
 	enter(fit: boolean): void {
 		this.active = true;
@@ -577,6 +586,7 @@ export class AssemblyController {
 		this.closeTool(false);
 		this.setMoving(false);
 		this.active = false;
+		this.fitPending = false;
 		this.isolated = undefined;
 		this.drag = undefined;
 	}
@@ -678,6 +688,7 @@ export class AssemblyController {
 				if (this.partStates.get(part) !== next) return;
 				next.build = build;
 				next.done = true;
+				if (!this.active) return;
 				this.updateView();
 				this.updateStatus();
 				this.updateTree();
@@ -815,6 +826,11 @@ export class AssemblyController {
 	private updateView(): void {
 		const view = this.workspace.view();
 		if (!view) return;
+		// Without a saved view, wait for the complete bounds before showing the first frame.
+		if (this.fitPending && this.pending()) {
+			view.update({ parts: new Map(), occurrences: [], selected: new Set() });
+			return;
+		}
 		const solution = this.solve();
 		let poses: ReadonlyMap<number, Pose> | undefined = solution?.poses;
 		if (this.tween && solution) {
@@ -844,14 +860,11 @@ export class AssemblyController {
 			trails = explodeTrails(poses, shown);
 			poses = explodedPoses(poses, shown);
 		}
-		view.update({ parts: this.viewParts(), occurrences: this.included, selected: this.shownSelection(), isolated: this.isolated, poses, trails });
+		view.update({ parts: this.viewParts(), occurrences: this.included, selected: this.shownSelection(), isolated: this.isolated, poses, trails }, this.fitPending);
+		this.fitPending = false;
 		view.setMarkers(this.markers());
 		if (this.measureTool.active && !this.measureTool.panel.hidden) this.measureTool.refresh();
 		if (solution) this.saveSolved(solution);
-		if (this.fitPending && !this.pending()) {
-			this.fitPending = false;
-			this.workspace.fit();
-		}
 		this.updateGizmo();
 	}
 
@@ -941,7 +954,7 @@ export class AssemblyController {
 	private updateGizmo(): void {
 		const view = this.workspace.view();
 		if (!view || this.drag || this.explodeDraft) return;
-		if (this.sectionTool.active) {
+		if (this.sectionTool.assemblyActive) {
 			view.setGizmo(this.sectionTool.gizmo());
 			return;
 		}
@@ -970,8 +983,8 @@ export class AssemblyController {
 	transform({ translation, rotation }: { translation: Vec3; rotation: Vec3 }, commit: boolean): void {
 		const view = this.workspace.view();
 		if (!view || !this.active) return;
-		if (this.sectionTool.active) {
-			this.sectionTool.drag({ translation, rotation });
+		if (this.sectionTool.assemblyActive) {
+			this.sectionTool.dragGizmo({ translation, rotation }, commit);
 			return;
 		}
 		if (this.exploded) {
@@ -1282,7 +1295,7 @@ export class AssemblyController {
 		this.measureButton.disabled = !this.included.length;
 		this.measureButton.setAttribute('aria-pressed', String(this.measureTool.active));
 		this.sectionButton.disabled = !this.included.length;
-		this.sectionButton.setAttribute('aria-pressed', String(this.sectionTool.active));
+		this.sectionButton.setAttribute('aria-pressed', String(this.sectionTool.assemblyActive));
 		this.workspace.exportChanged();
 		this.bomButton.setAttribute('aria-pressed', String(this.bomOpen));
 		this.explodeButton.disabled = !this.occurrences.length;
@@ -1347,7 +1360,7 @@ export class AssemblyController {
 		const parts = documents.parts;
 		this.componentsEmpty.hidden = this.occurrences.length > 0;
 		const selected = this.shownSelection();
-		this.components.replaceChildren(...this.occurrences.map(occurrence => {
+		this.components.replaceChildren(...this.occurrences.flatMap(occurrence => {
 			const name = occurrenceName(occurrence, parts);
 			const failure = occurrence.suppressed ? undefined : this.partStates.get(occurrence.part)?.build?.failure;
 			const meta = occurrence.suppressed ? 'Suppressed' : failure ? 'Build failed' : occurrence.grounded ? 'Grounded' : undefined;
@@ -1360,7 +1373,31 @@ export class AssemblyController {
 			main.ondblclick = () => this.workspace.editPart(occurrence.part);
 			row.append(this.eye(name, !occurrence.hidden, () => this.setHidden([occurrence.id], !occurrence.hidden)));
 			markTreeItem(main, 2);
-			return row;
+			const rows = [row];
+			if (!this.sectionTool.pickingPlane) return rows;
+			const build = this.partStates.get(occurrence.part)?.build;
+			const view = this.workspace.view();
+			if (!build || !view?.occurrenceMatrix(occurrence.id)) return rows;
+			for (const { snap, label, plane } of partSnaps(build)) {
+				if (!plane || snap.kind !== 'construction') continue;
+				const child = this.treeRow(label, mircadIcons.plane, false);
+				child.main.title = name + ' / ' + label;
+				child.main.onclick = () => {
+					const matrix = view.occurrenceMatrix(occurrence.id);
+					if (!matrix) return;
+					this.sectionTool.setPlane({
+						plane: snap, label,
+						base: {
+							origin: new Vector3(...plane.origin).applyMatrix4(matrix).toArray(),
+							x_dir: new Vector3(...plane.x_dir).transformDirection(matrix).toArray(),
+							y_dir: new Vector3(...plane.y_dir).transformDirection(matrix).toArray(),
+						},
+					});
+				};
+				markTreeItem(child.main, 3);
+				rows.push(child.row);
+			}
+			return rows;
 		}));
 		this.updateOriginTree();
 		this.updateJointTree();
@@ -1390,22 +1427,26 @@ export class AssemblyController {
 		}
 	}
 
-	/**
-	 * The assembly's origin, its axes and planes, offered while Align picks To. They are not drawn
-	 * in the view, where they would cover the components, as Model keeps them in its browser too.
-	 */
+	/** Align offers all origin items. Section Analysis uses just the planes. */
 	private updateOriginTree(): void {
-		const picking = this.tool?.kind === 'align' && this.tool.stage === 'parent';
+		const section = this.sectionTool.pickingPlane;
+		const picking = section || (this.tool?.kind === 'align' && this.tool.stage === 'parent');
 		this.originSection.hidden = !picking;
-		this.originList.replaceChildren(...!picking ? [] : originSnaps.map(({ snap, icon }) => {
+		this.originList.replaceChildren(...!picking ? [] : originSnaps.flatMap(({ snap, icon }) => {
+			if (section && snap.kind !== 'datum') return [];
 			const label = alignSnapLabel(snap);
 			const frame = fixedSnapFrame(snap)!;
 			const { row, main } = this.treeRow(label, mircadIcons[icon], false);
 			row.dataset.origin = label;
-			main.title = `Align to the ${label}`;
-			main.onclick = () => this.snapOrigin(snap);
-			main.onmouseenter = () => this.hoverOrigin(frame);
-			main.onmouseleave = () => this.hoverOrigin(undefined);
+			if (section && snap.kind === 'datum') {
+				main.title = 'Section on ' + label;
+				main.onclick = () => this.sectionTool.setPlane(snap);
+			} else {
+				main.title = `Align to the ${label}`;
+				main.onclick = () => this.snapOrigin(snap);
+				main.onmouseenter = () => this.hoverOrigin(frame);
+				main.onmouseleave = () => this.hoverOrigin(undefined);
+			}
 			markTreeItem(main, 2);
 			return row;
 		}));
@@ -1547,9 +1588,9 @@ export class AssemblyController {
 		const tool = this.tool;
 		this.jointForm.hidden = !tool;
 		this.linkForm.hidden = !this.linkTool;
-		const measuring = this.measureTool.active || this.sectionTool.active;
+		const measuring = this.measureTool.active || this.sectionTool.assemblyActive;
 		this.measureTool.panel.hidden = Boolean(tool || this.linkTool) || !this.measureTool.active;
-		this.sectionTool.form.hidden = Boolean(tool || this.linkTool) || !this.sectionTool.active;
+		this.sectionTool.sectionSettings.hidden = Boolean(tool || this.linkTool) || !this.sectionTool.assemblyActive;
 		this.interferencePanel.hidden = Boolean(tool || this.linkTool || measuring) || !this.interference;
 		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
 		this.stepForm.hidden = Boolean(tool || this.linkTool || measuring || this.interference) || !step;
@@ -3291,13 +3332,17 @@ export class AssemblyController {
 		this.closeMeasure(false);
 		this.setMoving(false);
 		this.lastStatus = '';
-		this.sectionTool.start();
+		this.sectionTool.beginAssembly({
+			bounds: () => this.workspace.view()?.bounds(),
+			changed: () => this.showSection(),
+			close: () => this.closeSection(),
+		});
 		this.refresh();
 	}
 
 	private closeSection(refresh = true): void {
-		if (!this.sectionTool.active) return;
-		this.sectionTool.stop();
+		if (!this.sectionTool.assemblyActive) return;
+		this.sectionTool.endAssembly();
 		this.workspace.view()?.setSection(undefined);
 		this.workspace.view()?.setGizmo(undefined);
 		if (refresh) this.refresh();
@@ -3306,9 +3351,15 @@ export class AssemblyController {
 	/** Show the cut and its handles. */
 	private showSection(): void {
 		const view = this.workspace.view();
-		if (!view || !this.sectionTool.active) return;
-		view.setSection(this.sectionTool.resolved());
-		view.setGizmo(this.sectionTool.gizmo());
+		if (!view || !this.sectionTool.assemblyActive) return;
+		const picking = this.sectionTool.pickingPlane;
+		if (picking !== view.overlay.pickingOriginPlane) this.updateTree();
+		const preview = this.sectionTool.preview();
+		view.setSection(preview, picking ? target => {
+			if (typeof target === 'string') this.sectionTool.setPlane({ kind: 'datum', axis: target });
+			else this.sectionTool.setPlane(target);
+		} : undefined);
+		view.setGizmo(this.sectionTool.gizmo(preview));
 	}
 
 	// Interference.
@@ -3729,7 +3780,7 @@ export class AssemblyController {
 				if (this.animation) this.stopAnimation(false);
 				else if (this.linkTool) this.closeLinkTool();
 				else if (this.measureTool.active && !this.tool) this.closeMeasure();
-				else if (this.sectionTool.active && !this.tool) this.closeSection();
+				else if (this.sectionTool.assemblyActive && !this.tool) this.closeSection();
 				else if (this.interference && !this.tool) this.closeInterference();
 				else if (this.bomOpen && !this.tool && !this.linkTool) this.closeBom();
 				else if (this.tool) this.closeTool();

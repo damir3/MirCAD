@@ -158,9 +158,9 @@ test('part names count up and copies take the next free number', () => {
 	assert.equal(emptyDocument().parts[0].name, 'Part 1');
 });
 
-function partsController() {
+function partsController(assemblyCamera?: ProjectScene['camera']) {
 	const requests: Extract<EditorRequest, { type: 'mircad:resolve' }>[] = [];
-	const opened: { partChanged?: true; scene?: ProjectScene; restore?: unknown }[] = [];
+	const opened: { partChanged?: true; assemblyCamera?: ProjectScene['camera']; scene?: ProjectScene; restore?: unknown }[] = [];
 	let marker: number | null = null;
 	const controller = new DocumentController({ pickProjectFile: async () => null, download: noop }, {
 		editorReady: () => true,
@@ -172,6 +172,7 @@ function partsController() {
 		beginSave: () => noop,
 		confirmReplace: async () => 'discard',
 		captureScene: () => scene(marker),
+		captureAssemblyCamera: () => assemblyCamera,
 		selectedSketch: () => undefined,
 		changed: noop,
 		opened: source => opened.push(source),
@@ -181,6 +182,37 @@ function partsController() {
 	const complete = () => controller.completeOpen(requests.at(-1)!.request, []);
 	return { controller, requests, opened, complete, setMarker: (value: number | null) => { marker = value; } };
 }
+
+test('opening a file delivers its assembly camera independently of the part camera and previous file', async () => {
+	const camera: ProjectScene['camera'] = {
+		projection: 'perspective', position: [40, -20, 35], target: [5, 3, 2], center: [0.1, -0.2],
+		near: 0.1, far: 1000, zoom: 1.5, framingPlaneZ: 2,
+	};
+	const partCamera: ProjectScene['camera'] = { ...camera, projection: 'orthographic', halfHeight: 12, position: [0, 0, 100] };
+	const { controller, opened, complete } = partsController(camera);
+	controller.editAssembly(() => {});
+	controller.mode = 'assembly';
+	const snapshot = controller.snapshot({ ...scene(null), camera: partCamera });
+	assert.deepEqual(snapshot.assemblyCamera, camera);
+	const open = async (document: MircadDocument) => {
+		await controller.open(new File([await writeDocumentFile(document)], 'Assembly.mircad'));
+		complete();
+		return opened.at(-1);
+	};
+	const first = await open(snapshot);
+	assert.equal(controller.mode, 'assembly');
+	assert.deepEqual(first?.assemblyCamera, camera);
+	assert.deepEqual(first?.scene?.camera, partCamera);
+	const second = await open({ ...snapshot, assemblyCamera: undefined });
+	assert.equal(controller.mode, 'assembly');
+	assert.equal(second?.assemblyCamera, undefined);
+	assert.deepEqual(second?.scene?.camera, partCamera);
+	const model = await open({ ...snapshot, mode: 'model' });
+	assert.equal(controller.mode, 'model');
+	assert.deepEqual(model?.assemblyCamera, camera);
+	const invalid = await writeDocumentFile({ ...snapshot, assemblyCamera: { ...camera, zoom: 0 } });
+	await assert.rejects(readDocumentFile(invalid, unexpectedRecordConversion), /Invalid saved camera/);
+});
 
 test('switching parts stores the active part and carries the document parameters', () => {
 	const { controller, requests, opened, complete, setMarker } = partsController();

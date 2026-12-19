@@ -1,7 +1,7 @@
 import { readAssembly, type Assembly, type WorkspaceMode } from './assembly';
 import { readMaterials, type DocumentMaterial } from './materials';
 import { readParameters, type ProjectParameter } from './parameters';
-import { emptyProject, readProjectData, type Project, type ProjectFile, type ProjectScene } from './project';
+import { emptyProject, readProjectData, readSceneCamera, type Project, type ProjectFile, type ProjectScene } from './project';
 
 /**
  * One part of a document. A record is never changed in place: renaming a part or storing the
@@ -24,6 +24,8 @@ export interface MircadDocument {
 	activePart: number;
 	/** Where the parts are placed. A document has no assembly until Assembly mode is first used. */
 	assembly?: Assembly;
+	/** View of the whole assembly, independent of every part's scene. */
+	assemblyCamera?: ProjectScene['camera'];
 	/** The workspace the document was saved in. */
 	mode?: WorkspaceMode;
 }
@@ -183,6 +185,7 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 		parameters, parts, activePart,
 		...(materials.length ? { materials } : {}),
 		...(data.assembly === undefined ? {} : { assembly: readAssembly(data.assembly, ids) }),
+		...(data.assemblyCamera === undefined ? {} : { assemblyCamera: readSceneCamera(data.assemblyCamera) }),
 		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
 	};
 }
@@ -199,6 +202,7 @@ export function documentMetadata(document: MircadDocument, addRecord: (record: s
 		...(document.materials?.length ? { materials: document.materials } : {}),
 		activePart: document.activePart,
 		...(document.assembly ? { assembly: document.assembly } : {}),
+		...(document.assemblyCamera ? { assemblyCamera: document.assemblyCamera } : {}),
 		...(document.mode === 'assembly' ? { mode: 'assembly' } : {}),
 		parts: document.parts.map(({ id, name, project, scene }) => {
 			const { format: _format, version: _version, parameters: _parameters, materials: _materials, ...data } = project;

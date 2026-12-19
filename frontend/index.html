@@ -782,59 +782,7 @@
                 <button id="assembly-joint-cancel" class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
             </form>
-            <form id="assembly-section-settings" class="inspector-card assembly-only" hidden>
-              <h2 class="inspector-card-title">
-                <span class="mircad-icon" data-icon="section"></span>
-                <span>Section Analysis</span>
-              </h2>
-              <p class="mircad-hint">Drag the arrow or angle handles in 3D, or enter values below.</p>
-              <label class="inspector-param-row" for="assembly-section-plane">
-                <span class="inspector-param-label">Plane</span>
-                <select id="assembly-section-plane" class="mircad-field">
-                  <option value="XY">XY plane</option>
-                  <option value="XZ" selected>XZ plane</option>
-                  <option value="YZ">YZ plane</option>
-                </select>
-              </label>
-              <div class="inspector-param-row">
-                <label class="inspector-param-label" for="assembly-section-distance">Distance</label>
-                <span class="inspector-value-group mircad-unit-input">
-                  <input id="assembly-section-distance" class="mircad-field" type="number" step="any" value="0" required>
-                  <span>mm</span>
-                </span>
-              </div>
-              <div class="inspector-param-row">
-                <label class="inspector-param-label" for="assembly-section-angle-1">Angle 1</label>
-                <span class="inspector-value-group mircad-unit-input">
-                  <input id="assembly-section-angle-1" class="mircad-field" type="number" step="any" value="0" required>
-                  <span>°</span>
-                </span>
-              </div>
-              <div class="inspector-param-row">
-                <label class="inspector-param-label" for="assembly-section-angle-2">Angle 2</label>
-                <span class="inspector-value-group mircad-unit-input">
-                  <input id="assembly-section-angle-2" class="mircad-field" type="number" step="any" value="0" required>
-                  <span>°</span>
-                </span>
-              </div>
-              <label class="inspector-param-row" for="assembly-section-flip">
-                <span class="inspector-param-label">Flip</span>
-                <input id="assembly-section-flip" type="checkbox">
-              </label>
-              <label class="inspector-param-row" for="assembly-section-show-hatch">
-                <span class="inspector-param-label">Show Hatch</span>
-                <input id="assembly-section-show-hatch" type="checkbox" checked>
-              </label>
-              <label class="inspector-param-row" for="assembly-section-show-plane">
-                <span class="inspector-param-label">Show Plane</span>
-                <input id="assembly-section-show-plane" type="checkbox" checked>
-              </label>
-              <div class="mircad-inspector-actions">
-                <button id="assembly-section-close" class="btn-header primary" type="submit" data-tool-cancel>Close</button>
-                <button id="assembly-section-reset" class="btn-header" type="button">Reset</button>
-              </div>
-            </form>
-            <section id="assembly-measure-settings" class="inspector-card assembly-only" aria-labelledby="assembly-measure-title" hidden>
+           <section id="assembly-measure-settings" class="inspector-card assembly-only" aria-labelledby="assembly-measure-title" hidden>
               <h2 id="assembly-measure-title" class="inspector-card-title">
                 <span class="mircad-icon" data-icon="measure"></span>Measure
               </h2>
@@ -1039,6 +987,7 @@
               </label>
               <div class="mircad-inspector-actions">
                 <button id="section-apply" class="btn-header primary" type="submit" disabled>OK</button>
+                <button id="section-reset" class="btn-header" type="button" hidden>Reset</button>
                 <button id="section-cancel" class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
               <p id="section-error" class="mircad-hint" role="status" hidden></p>

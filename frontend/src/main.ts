@@ -166,6 +166,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		],
 		cancelValue: 'cancel',
 	}),
+	captureAssemblyCamera: () => shownMode === 'assembly' && !assembly?.waitingForInitialFit ? view?.captureCamera() : assemblyCamera,
 	captureScene: () => ({
 		camera: shownMode === 'assembly' ? modelCamera : view?.captureCamera(),
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: [...sceneVisibility.visibility.bodies.hidden] },
@@ -179,10 +180,11 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		workspaceRefresh.updateInspector(...args);
 		assembly?.scheduleRefresh();
 	},
-	opened: ({ restore, scene, imported, partChanged, fileName }, sketches) => {
+	opened: (source, sketches) => {
+		const { restore, scene, imported, partChanged, fileName } = source;
 		// A file or another part brings its own scene. Undo within the same part keeps the current one.
 		const newScene = !restore || partChanged === true;
-		fitImportedBodies = imported === true;
+		fitImportedBodies = imported === true && documents.mode === 'model';
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
 		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
@@ -197,22 +199,19 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		const restoredSketch = documents.project.sketches.some(sketch => sketch.id === candidate) ? candidate : documents.project.sketches.at(-1)?.id;
 		selection.chooseSketch(restoredSketch);
 		sketchSession.setMode('model');
-		if (view && newScene && scene?.camera) {
+		if (fileName !== undefined) {
+			syncWorkspace({ model: scene?.camera, assembly: source.assemblyCamera });
+		} else if (view && newScene && scene?.camera) {
 			// The assembly keeps its own camera: the part's waits until the Model workspace returns.
 			if (shownMode === 'assembly') modelCamera = scene.camera;
 			else view.restoreCamera(scene.camera);
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
 		else if (shownMode === 'model') show('Part opened.');
-		if (fileName !== undefined) {
-			assemblyCamera = undefined;
-			syncWorkspace();
-		}
 		assembly?.scheduleRefresh();
 	},
 	created: () => {
-		modelCamera = assemblyCamera = undefined;
-		syncWorkspace();
+		syncWorkspace({});
 		fitImportedBodies = false;
 		timeline.timelineMarkerAfterId = undefined;
 		sketchSession.discardEdit();
@@ -1016,6 +1015,7 @@ modelWorker.connect(data => {
 });
 
 assembly = new AssemblyController({
+	sections,
 	documents,
 	builds: partBuilds,
 	activeMarker: () => timeline.timelineMarkerAfterId,
@@ -1097,25 +1097,34 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 }
 
 /** Show the workspace the document asks for. */
-function syncWorkspace(): void {
+function syncWorkspace(opened?: { model?: ModelCameraState; assembly?: ModelCameraState }): void {
 	const mode = view && assemblyView && assembly ? documents.mode : 'model';
-	if (mode !== shownMode && view && assemblyView && assembly) {
+	if (opened) {
+		// A new file replaces both views, even when the workspace stays the same.
+		modelCamera = opened.model;
+		assemblyCamera = opened.assembly;
+	}
+	if ((opened || mode !== shownMode) && view && assemblyView && assembly) {
+		if (shownMode === 'assembly') {
+			if (!opened && !assembly.waitingForInitialFit) assemblyCamera = view.captureCamera();
+			assembly.leave();
+			assemblyView.setActive(false);
+		} else if (!opened) modelCamera = view.captureCamera();
+		if (opened) assembly.resetDocument();
 		shownMode = mode;
 		modelShell.dataset.workspace = mode;
 		if (mode === 'assembly') {
-			modelCamera = view.captureCamera();
+			if (assemblyCamera) view.restoreCamera(assemblyCamera);
+			else if (modelCamera) view.restoreCamera(modelCamera);
+			else view.resetCamera();
 			view.setOverlay(assemblyView.overlay);
 			assemblyView.setActive(true);
-			if (assemblyCamera) view.restoreCamera(assemblyCamera);
 			assembly.enter(!assemblyCamera);
 		} else {
-			assembly.leave();
-			assemblyView.setActive(false);
-			assemblyCamera = view.captureCamera();
 			view.setOverlay(undefined);
 			if (modelCamera) view.restoreCamera(modelCamera);
 			modelCamera = undefined;
-			show(modelBuild.bodies.length ? 'Part built.' : 'Ready.');
+			if (!opened) show(modelBuild.bodies.length ? 'Part built.' : 'Ready.');
 		}
 		workspaceRefresh.updateInspector();
 	}

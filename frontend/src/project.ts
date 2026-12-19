@@ -977,7 +977,7 @@ function readLinks(value: unknown): PointLink[] {
 	});
 }
 
-function readSceneCamera(value: unknown): ModelCameraState {
+export function readSceneCamera(value: unknown): ModelCameraState {
 	const data = object(value);
 	const number = (entry: unknown): number => {
 		if (typeof entry !== 'number' || !Number.isFinite(entry)) throw new Error('Invalid saved camera.');

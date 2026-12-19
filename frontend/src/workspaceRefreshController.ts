@@ -61,7 +61,7 @@ export class WorkspaceRefreshController {
 		const aligning = this.workspace.tool === 'align';
 		const pickingSketchPlane = this.workspace.tool === 'sketch';
 		if (!constructing) this.workspace.construction.constructionDraft = undefined;
-		if (!sectioning) this.workspace.sections.sectionDraft = undefined;
+		if (!sectioning && !this.workspace.sections.assemblyActive) this.workspace.sections.sectionDraft = undefined;
 		if (this.workspace.tool !== 'primitive') this.workspace.primitives.primitiveDraft = undefined;
 		this.workspace.combine.setActive(combining);
 		if (this.workspace.tool !== 'select' && !constructing) this.workspace.construction.selectedConstructionId = undefined;
@@ -122,6 +122,7 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.threadToolController.toolButton, panel: this.workspace.threadToolController.form, active: threading,
 					available: available && (threading || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
+					showPanel: sectioning || this.workspace.sections.assemblyActive,
 					available: available && Boolean(this.workspace.view) },
 				{ button: this.workspace.measurements.toolButton, panel: this.workspace.measurements.panel, active: measuring,
 					available: available && Boolean(this.workspace.view) && this.workspace.sketchSession.phase === 'model',

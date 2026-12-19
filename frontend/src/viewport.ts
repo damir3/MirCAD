@@ -70,6 +70,7 @@ type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
  * bodies, sketches and tool previews stay loaded but are not drawn or picked.
  */
 export interface ViewportOverlay {
+	readonly pickingOriginPlane?: boolean;
 	readonly root: Object3D;
 	/** World bounds of everything the overlay draws. */
 	bounds(): Box3;
@@ -3059,6 +3060,7 @@ export function createViewport(
 		const renderTarget = sketchTransition ? transitionTarget : controls.target;
 		if (navigationCubeVisible) navigationCube.render(renderCamera);
 		grid.render(renderCamera, renderTarget, width, height, primitivePlane);
+		if (overlay) originPlanes.visible = Boolean(overlay.pickingOriginPlane);
 		syncOriginPlanes();
 		syncOriginAxes();
 		extrudeGizmo.sync();
@@ -3235,7 +3237,7 @@ export function createViewport(
 		if (overlay) {
 			overlay.beforeRender?.();
 			for (const child of scene.children) {
-				if (child === overlay.root || child === fallbackLights || !child.visible) continue;
+				if (child === overlay.root || child === originPlanes || child === fallbackLights || !child.visible) continue;
 				child.visible = false;
 				overlaid.push(child);
 			}
@@ -5063,7 +5065,11 @@ export function createViewport(
 
 	function setOverlay(next: ViewportOverlay | undefined): void {
 		if (overlay === next) return;
-		if (overlay) scene.remove(overlay.root);
+		if (overlay) {
+			scene.remove(overlay.root);
+			originPlanes.visible = false;
+			hoveredPlane = undefined;
+		}
 		overlay = next;
 		if (overlay) {
 			clearHover();
@@ -5078,7 +5084,24 @@ export function createViewport(
 
 	/** What an overlay needs to draw, pick and place gizmos in this viewport. */
 	function overlayContext() {
-		return { host, canvas: renderer.domElement, gizmoScene, controls, getCamera, render, pointerNdc, theme: () => theme, textures: triplanarTextures };
+		return {
+			host, canvas: renderer.domElement, gizmoScene, controls, getCamera, render, pointerNdc, theme: () => theme, textures: triplanarTextures,
+			fitImmediately(bounds: Box3) {
+				cancelCameraAnimation();
+				const fit = fitCamera(camera, controls.target, viewportAspect(), boxPositions(bounds), bounds);
+				if (!fit) return;
+				controls.target.copy(fit.target);
+				framingPlaneZ = fit.planeZ;
+				controls.update();
+			},
+			pickOriginPlaneAt,
+			hoverOriginPlane(axis: DatumAxis | undefined) {
+				if (hoveredPlane === axis) return;
+				hoveredPlane = axis;
+				syncOriginPlaneStyles();
+				render();
+			},
+		};
 	}
 
 	function setTheme(value: Theme): void {
