@@ -825,6 +825,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const overlay: ViewportOverlay = {
 		root,
 		bounds: () => bounds(),
+		orbitPoint: (x, y) => hitAt(x, y)?.point,
 		fitBounds: () => overlapFocus?.clone() ?? bounds(state.selected),
 		beforeRender: () => {
 			gizmo.sync();

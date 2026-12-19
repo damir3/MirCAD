@@ -23,7 +23,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
 import { OutlinedLineSegments, type OutlinedLineStyle } from './outlinedLines';
-import { applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
+import { anchorCameraOrbit, applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createCircularPatternGizmo, type CircularPatternGizmoState } from './circularPatternGizmo';
@@ -74,6 +74,7 @@ export interface ViewportOverlay {
 	bounds(): Box3;
 	/** What Fit frames when something is selected; empty to frame everything. */
 	fitBounds?(): Box3;
+	orbitPoint?(x: number, y: number): Vector3 | undefined;
 	beforeRender?(): void;
 	setTheme?(theme: Theme): void;
 	/** Section cuts the overlay shows: the planes, and the bodies to cap where they are cut. */
@@ -2769,6 +2770,18 @@ export function createViewport(
 		setAltHeld(false);
 	});
 
+	let anchorOrbit: (() => void) | undefined;
+	renderer.domElement.addEventListener('pointerdown', event => {
+		anchorOrbit = undefined;
+		if (!event.isPrimary || !controls.enabled || !controls.enableRotate) return;
+		// OrbitControls swaps left-button rotation and right-button pan with a modifier.
+		const modified = event.ctrlKey || event.metaKey || event.shiftKey;
+		if (event.pointerType !== 'touch' && event.button !== (modified ? 2 : 0)) return;
+		const { clientX: x, clientY: y } = event;
+		const point = overlay ? overlay.orbitPoint?.(x, y) : pickSurfaceAt(x, y)?.point;
+		if (point) anchorOrbit = anchorCameraOrbit(camera, controls.target, point);
+	});
+	controls.addEventListener('end', () => { anchorOrbit = undefined; });
 	renderer.domElement.addEventListener('pointerdown', event => {
 		if (!event.isPrimary) return;
 		setAltHeld(event.altKey);
@@ -3798,6 +3811,10 @@ export function createViewport(
 	controls.addEventListener('change', () => {
 		if (rotatingFromCube) return;
 		cancelCameraAnimation();
+		if (anchorOrbit) {
+			anchorOrbit();
+			if (!overlay) ensureCameraClipRange();
+		}
 		render();
 		scheduleHover();
 	});

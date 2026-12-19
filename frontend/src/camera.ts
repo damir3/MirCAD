@@ -6,6 +6,19 @@ export type CameraProjection = 'orthographic' | 'perspective';
 export type ViewportCamera = PerspectiveCamera | OrthographicCamera;
 export type FitPositions = BufferAttribute | InterleavedBufferAttribute;
 
+/** Keep a surface point fixed on screen as OrbitControls rotates about its centered target. */
+export function anchorCameraOrbit(camera: ViewportCamera, target: Vector3, point: Vector3): () => void {
+	// Preserve the pivot's offset from the target in camera coordinates throughout the drag.
+	const offset = point.clone().sub(target).applyQuaternion(camera.quaternion.clone().invert());
+	const shift = new Vector3();
+	return () => {
+		shift.copy(offset).applyQuaternion(camera.quaternion).negate().add(point).sub(target);
+		camera.position.add(shift);
+		target.add(shift);
+		camera.updateMatrixWorld();
+	};
+}
+
 export type ModelCameraState = {
 	position: Point3;
 	target: Point3;
