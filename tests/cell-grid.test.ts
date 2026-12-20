@@ -251,7 +251,7 @@ test('Cell Grid Voronoi cells match the native build and repeat with their seed'
 		const base = rebuild_part(JSON.stringify(steps.slice(0, 1)));
 		try { return JSON.parse(base.preview_cell_grid(JSON.stringify(steps[1]))) as CellGridPreview; } finally { base.free(); }
 	};
-	// The same layout the native planner gives the plate (src/timeline.rs, cell_grid_cuts_and_raises_voronoi_cells).
+	// The same layout the native planner gives the plate (src/timeline/tests/cells.rs, cell_grid_cuts_and_raises_voronoi_cells).
 	const defaults = await preview({});
 	assert.equal(defaults.count, 149);
 	assert.ok(Math.abs(defaults.openArea - 2503.203445366) < 1e-6, `${defaults.openArea}`);

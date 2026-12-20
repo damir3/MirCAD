@@ -1,0 +1,433 @@
+//! The steps a timeline is made of, and the keys they use to refer to geometry.
+
+use serde::{Deserialize, Serialize};
+use solidcore_record::{Plane, Region2, Seg2, Vec3};
+
+use crate::cell_grid::step::CellGridStep;
+use crate::chamfer::{ChamferCornerType, ChamferParameters};
+use crate::draft::DraftStep;
+use crate::fillet::{FilletCornerType, FilletParameters};
+use crate::hole::HoleStep;
+use crate::mirror::MirrorStep;
+use crate::move_copy::MoveStep;
+use crate::pattern::{CircularPatternStep, PathPatternStep, RectangularPatternStep};
+use crate::primitive::{PipeStep, PrimitiveStep};
+use crate::remove::RemoveStep;
+use crate::scale::ScaleStep;
+use crate::shell::ShellParameters;
+use crate::split_body::SplitBodyStep;
+use crate::thread::ThreadOperation;
+
+use super::BodyId;
+use super::math::{cross, dot, magnitude};
+use super::profile::{CircularSide, Side};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FaceKey {
+    pub feature: u32,
+    pub role: String,
+}
+
+/// A blendable edge, identified by its adjacent faces or by its operation and topology.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EdgeKey {
+    Faces {
+        faces: [FaceKey; 2],
+    },
+    Topology {
+        feature: u32,
+        signature: String,
+        index: usize,
+    },
+}
+
+#[derive(Clone, Deserialize)]
+pub struct FilletEdge {
+    pub body: BodyId,
+    pub edge: EdgeKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FacePick {
+    pub body: BodyId,
+    pub face: FaceKey,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullStep {
+    pub id: u32,
+    pub faces: Vec<FacePick>,
+    pub distance: f64,
+}
+
+#[derive(Deserialize)]
+pub struct ShellStep {
+    pub id: u32,
+    pub target: BodyId,
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
+    #[serde(flatten)]
+    pub parameters: ShellParameters,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilletStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    pub parameters: FilletParameters,
+    pub tangent_chain: bool,
+    #[serde(default)]
+    pub corner_type: FilletCornerType,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChamferStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    pub parameters: ChamferParameters,
+    pub tangent_chain: bool,
+    #[serde(default)]
+    pub corner_type: ChamferCornerType,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    New,
+    Join,
+    Cut,
+    Intersect,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DatumAxis {
+    Xy,
+    Xz,
+    Yz,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct DatumPlane {
+    pub axis: DatumAxis,
+    pub offset: f64,
+    #[serde(default)]
+    pub z_up: bool,
+}
+
+impl DatumPlane {
+    pub(super) fn frame(self) -> Result<Plane, String> {
+        if !self.offset.is_finite() {
+            return Err("Sketch plane offset must be finite.".into());
+        }
+        let mut plane = match self.axis {
+            DatumAxis::Xy => Plane::XY,
+            DatumAxis::Xz => Plane::XZ,
+            DatumAxis::Yz => Plane::YZ,
+        };
+        // Datum offsets keep their world-axis sign when the sketch axes turn.
+        plane.origin = cross(plane.x, plane.y) * self.offset;
+        if matches!(self.axis, DatumAxis::Xz) && self.z_up {
+            plane.y = Vec3::Z;
+        }
+        Ok(plane)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ProfilePlane {
+    Datum(DatumPlane),
+    Frame(Plane),
+}
+
+impl ProfilePlane {
+    pub(super) fn frame(self) -> Result<Plane, String> {
+        let plane = match self {
+            Self::Datum(datum) => return datum.frame(),
+            Self::Frame(plane) => plane,
+        };
+        let finite = [plane.origin, plane.x, plane.y]
+            .iter()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+        let orthonormal = (magnitude(plane.x) - 1.0).abs() <= 1e-8
+            && (magnitude(plane.y) - 1.0).abs() <= 1e-8
+            && dot(plane.x, plane.y).abs() <= 1e-8;
+        if finite && orthonormal {
+            Ok(plane)
+        } else {
+            Err("Sketch plane must have a finite origin and orthonormal axes.".into())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtrudeDirection {
+    #[default]
+    One,
+    Two,
+    Symmetric,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtrusionExtents {
+    pub direction: ExtrudeDirection,
+    pub depth2: f64,
+    pub taper_angle2: f64,
+    pub offset: f64,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtrusionStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    #[serde(default)]
+    pub profile: Option<Region2>,
+    #[serde(default)]
+    pub profiles: Vec<Region2>,
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
+    pub depth: f64,
+    #[serde(default)]
+    pub taper_angle: f64,
+    #[serde(flatten)]
+    pub extents: ExtrusionExtents,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+    pub reverse: bool,
+    #[serde(default)]
+    pub sides: Vec<Side>,
+    #[serde(default)]
+    pub circular_sides: Vec<CircularSide>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevolutionStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub profiles: Vec<Region2>,
+    pub faces: Vec<FaceKey>,
+    pub axis: RevolutionAxis,
+    pub start_angle: f64,
+    pub sweep_angle: f64,
+    #[serde(default)]
+    pub profile_sides: Vec<Vec<Side>>,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RevolutionAxis {
+    Line {
+        a: Vec3,
+        b: Vec3,
+    },
+    Edge {
+        body: BodyId,
+        edge: EdgeKey,
+    },
+    Face {
+        face: FaceKey,
+        #[serde(default)]
+        intersection: bool,
+        #[serde(default)]
+        boundary: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LoftProfile {
+    Sketch {
+        support: Option<FaceKey>,
+        plane: Option<ProfilePlane>,
+        profile: Region2,
+    },
+    Face {
+        face: FaceKey,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoftStep {
+    pub id: u32,
+    pub profiles: Vec<LoftProfile>,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SweepOrientation {
+    #[default]
+    Parallel,
+    Perpendicular,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SweepPathItem {
+    Sketch {
+        support: Option<FaceKey>,
+        plane: Option<ProfilePlane>,
+        segments: Vec<Seg2>,
+    },
+    Edge {
+        body: BodyId,
+        edge: EdgeKey,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    #[serde(default)]
+    pub profiles: Vec<Region2>,
+    #[serde(default)]
+    pub faces: Vec<FaceKey>,
+    pub path: Vec<SweepPathItem>,
+    #[serde(default = "default_true")]
+    pub chain_selection: bool,
+    #[serde(default)]
+    pub orientation: SweepOrientation,
+    #[serde(default)]
+    pub twist: f64,
+    #[serde(default = "default_one")]
+    pub end_scale: f64,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombineOperation {
+    Join,
+    Cut,
+    #[serde(alias = "intersection")]
+    Intersect,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombineStep {
+    pub id: u32,
+    pub target: BodyId,
+    pub tools: Vec<BodyId>,
+    pub operation: CombineOperation,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub keep_tools: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Step {
+    #[serde(rename = "step_import")]
+    StepImport {
+        id: u32,
+        record: String,
+    },
+    /// Imported solids as native records, one body each: the first takes the operation's id,
+    /// the rest are its extra bodies. The records travel beside the JSON, `count` of them.
+    #[serde(rename = "native_import")]
+    NativeImport {
+        id: u32,
+        #[serde(default = "one")]
+        count: usize,
+        #[serde(skip)]
+        records: Vec<Vec<u8>>,
+    },
+    Extrusion(ExtrusionStep),
+    Revolution(RevolutionStep),
+    Loft(LoftStep),
+    Sweep(SweepStep),
+    Primitive(PrimitiveStep),
+    Pipe(PipeStep),
+    Fillet(FilletStep),
+    Chamfer(ChamferStep),
+    Pull(PullStep),
+    Shell(ShellStep),
+    Hole(HoleStep),
+    Thread(ThreadOperation),
+    Draft(DraftStep),
+    Move(MoveStep),
+    Scale(ScaleStep),
+    Mirror(MirrorStep),
+    #[serde(rename = "rectangular_pattern")]
+    RectangularPattern(RectangularPatternStep),
+    #[serde(rename = "circular_pattern")]
+    CircularPattern(CircularPatternStep),
+    #[serde(rename = "path_pattern")]
+    PathPattern(PathPatternStep),
+    Remove(RemoveStep),
+    Combine(CombineStep),
+    #[serde(rename = "split_body")]
+    SplitBody(SplitBodyStep),
+    #[serde(rename = "cell_grid")]
+    CellGrid(CellGridStep),
+    Union {
+        id: u32,
+        target: BodyId,
+        source: BodyId,
+    },
+}
+
+impl Step {
+    pub(super) fn id(&self) -> u32 {
+        match self {
+            Self::StepImport { id, .. } | Self::NativeImport { id, .. } => *id,
+            Self::Extrusion(step) => step.id,
+            Self::Revolution(step) => step.id,
+            Self::Loft(step) => step.id,
+            Self::Sweep(step) => step.id,
+            Self::Primitive(step) => step.id,
+            Self::Pipe(step) => step.id,
+            Self::Fillet(step) => step.id,
+            Self::Chamfer(step) => step.id,
+            Self::Pull(step) => step.id,
+            Self::Shell(step) => step.id,
+            Self::Hole(step) => step.id,
+            Self::Thread(step) => step.id(),
+            Self::Draft(step) => step.id,
+            Self::Move(step) => step.id,
+            Self::Scale(step) => step.id,
+            Self::Mirror(step) => step.id,
+            Self::RectangularPattern(step) => step.id,
+            Self::CircularPattern(step) => step.id,
+            Self::PathPattern(step) => step.id,
+            Self::Remove(step) => step.id,
+            Self::Combine(step) => step.id,
+            Self::SplitBody(step) => step.id,
+            Self::CellGrid(step) => step.id,
+            Self::Union { id, .. } => *id,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+pub(super) fn one() -> usize {
+    1
+}
