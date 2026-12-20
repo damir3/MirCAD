@@ -282,6 +282,10 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			const padding = Math.max(extent * 0.04, 1);
 			return [point.clone().addScalar(-padding).toArray(), point.addScalar(padding).toArray()];
 		}),
+		setVisible: (visible: boolean) => {
+			svg.style.display = visible ? '' : 'none';
+			if (!visible) finishDrag();
+		},
 		setItems: (next: readonly ConstructionDisplay[]) => { items = next; },
 		setPreview: (next: ConstructionGeometry | undefined, nextHandles: readonly ConstructionHandle[], callback?: typeof onDrag) => {
 			preview = next;

@@ -3385,7 +3385,8 @@ export function createViewport(
 		} else {
 			moveVectorLine.style.display = 'none';
 		}
-		constructionGizmo.sync(sceneExtent);
+		constructionGizmo.setVisible(!overlay);
+		if (!overlay) constructionGizmo.sync(sceneExtent);
 	}
 
 	function visibleBodyBounds(): Box3 {
