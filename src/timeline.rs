@@ -625,6 +625,33 @@ pub struct ProjectedEdge {
     vertices: [[f64; 2]; 2],
     points: Vec<[f64; 2]>,
     line: Option<ProjectedLine>,
+    /// Projected on its own, not as a boundary edge of the supporting face.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reference: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    construction: bool,
+}
+
+impl ProjectedEdge {
+    pub(crate) fn reference(
+        key: String,
+        construction: bool,
+        segments: Vec<Seg2>,
+        approximate: bool,
+        vertices: [[f64; 2]; 2],
+        points: Vec<[f64; 2]>,
+    ) -> Self {
+        Self {
+            key,
+            segments,
+            approximate,
+            vertices,
+            points,
+            line: None,
+            reference: true,
+            construction,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -952,7 +979,10 @@ impl Part {
         match operation {
             Operation::New => Ok(MirrorResult {
                 updated: Vec::new(),
-                sources: copies.iter().map(|(source, body)| (body.id, *source)).collect(),
+                sources: copies
+                    .iter()
+                    .map(|(source, body)| (body.id, *source))
+                    .collect(),
                 created: copies.into_iter().map(|(_, body)| body).collect(),
             }),
             Operation::Join => {
@@ -5231,6 +5261,8 @@ impl ModelBody {
                 line,
                 segments,
                 approximate,
+                reference: false,
+                construction: false,
             });
         }
         let mut counts = HashMap::new();
@@ -6184,7 +6216,7 @@ fn fit_circular_face_edge(record: &Brep, edge: &Edge, plane: &Plane) -> Option<V
     .collect()
 }
 
-fn editable_segments(piece: PlanarPiece) -> Option<Vec<Seg2>> {
+pub(crate) fn editable_segments(piece: PlanarPiece) -> Option<Vec<Seg2>> {
     match piece {
         PlanarPiece::Seg(segment @ (Seg2::Line { .. } | Seg2::Arc { .. } | Seg2::Cubic { .. })) => {
             Some(vec![segment])

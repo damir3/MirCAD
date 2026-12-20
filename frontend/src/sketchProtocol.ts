@@ -23,6 +23,15 @@ export interface ProjectedEdge {
 	vertices: [Coordinates, Coordinates];
 	points: Coordinates[];
 	line: ProjectedLine | null;
+	/** Projected on its own by the Project tool. Its key is the ID of the external reference. */
+	reference?: true;
+	construction?: true;
+}
+
+/** An external reference of a sketch, as the host sees it. */
+export interface SketchReferenceKey {
+	id: string;
+	source: unknown;
 }
 
 export interface PointLink {
@@ -112,6 +121,9 @@ export interface SketchViewport {
 	viewBox: ViewRect;
 }
 
+/** Starts the error of a sketch whose references have lost their source. */
+export const MISSING_REFERENCES = 'Projected geometry is missing from the model';
+
 export const SKETCH_EXPRESSION_FIELDS = ['expression', 'distance1Expression', 'distance2Expression', 'totalAngleExpression'] as const;
 
 export type EditorRequest =
@@ -120,7 +132,10 @@ export type EditorRequest =
 	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }
 	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number>; reattach?: true }
-	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string; copy?: true }
+	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string; copy?: true; references?: SketchReferenceKey[]; keepView?: true }
+	| { type: 'mircad:reference-hover'; points: Coordinates[] }
+	| { type: 'mircad:add-reference'; session: number; source: unknown; construction: boolean; edge: ProjectedEdge }
+	| { type: 'mircad:reference-rejected'; message: string }
 	| { type: 'mircad:fit'; session?: number; request?: number }
 	| { type: 'mircad:name'; name: string }
 	| { type: 'mircad:grid'; visible: boolean }
@@ -132,6 +147,8 @@ export type EditorEvent =
 	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }
 	| { type: 'sketcher:show-parameters'; session: number }
+	| { type: 'sketcher:project-hover'; client: Coordinates | null }
+	| { type: 'sketcher:project-pick'; client: Coordinates; construction: boolean }
 	| { type: 'sketcher:grid'; visible: boolean }
 	| { type: 'sketcher:theme'; themeId: string }
 	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean; parametersApplied?: boolean }

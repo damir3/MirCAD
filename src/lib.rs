@@ -20,6 +20,8 @@ mod pull;
 mod remove;
 mod scale;
 mod shell;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod sketch_reference;
 mod split_body;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod step_import;
@@ -77,7 +79,11 @@ mod browser {
     #[wasm_bindgen]
     impl PrintMesh {
         pub fn positions(&self) -> Vec<f64> {
-            self.0.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect()
+            self.0
+                .positions
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .collect()
         }
 
         pub fn indices(&self) -> Vec<u32> {
@@ -281,19 +287,10 @@ mod browser {
         }
 
         pub fn projection(&self, reference: &str) -> Result<String, JsError> {
-            #[derive(serde::Deserialize)]
-            struct ProjectionRequest {
-                #[serde(flatten)]
-                face: crate::FaceKey,
-                #[serde(default)]
-                z_up: bool,
-            }
-            let request: ProjectionRequest = serde_json::from_str(reference)
+            let request = serde_json::from_str(reference)
                 .map_err(model::at("Read face reference"))
                 .map_err(js_error)?;
-            let projection = self
-                .part()?
-                .sketch_projection(&request.face, request.z_up)
+            let projection = crate::sketch_reference::project_sketch(self.part.as_ref(), &request)
                 .map_err(js_error)?;
             serde_json::to_string(&projection)
                 .map_err(model::at("Write face projection"))
@@ -366,7 +363,10 @@ mod browser {
             let pick: crate::FacePick = serde_json::from_str(pick)
                 .map_err(model::at("Read Thread pick"))
                 .map_err(js_error)?;
-            let info = self.part()?.thread_face(pick.body, &pick.face).map_err(js_error)?;
+            let info = self
+                .part()?
+                .thread_face(pick.body, &pick.face)
+                .map_err(js_error)?;
             serde_json::to_string(&info)
                 .map_err(model::at("Write Thread face"))
                 .map_err(js_error)
@@ -686,7 +686,11 @@ mod browser {
                 .map_err(js_error)
         }
 
-        pub fn chamfer_frame(&self, edges: &str, tangent_chain: bool) -> Result<Option<String>, JsError> {
+        pub fn chamfer_frame(
+            &self,
+            edges: &str,
+            tangent_chain: bool,
+        ) -> Result<Option<String>, JsError> {
             let edges: Vec<crate::FilletEdge> = serde_json::from_str(edges)
                 .map_err(model::at("Read chamfer edges"))
                 .map_err(js_error)?;
@@ -1171,7 +1175,9 @@ mod browser {
                 .iter()
                 .map(|placement| {
                     let pose = crate::pose(&placement.pose)?;
-                    let body = self.body(placement.body).map_err(|_| "Unknown body".to_string())?;
+                    let body = self
+                        .body(placement.body)
+                        .map_err(|_| "Unknown body".to_string())?;
                     crate::interference::placed(body, &pose)
                 })
                 .collect::<Result<Vec<_>, String>>()

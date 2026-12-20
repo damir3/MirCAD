@@ -4,7 +4,7 @@ import type { ContextMenuEntry } from './contextMenu';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
-import { datumFrame, defaultPlane, sameFace } from './modelInputs';
+import { isPlacedBy, staticPlane } from './sketchReferences';
 import type { DisplayRegion, DisplaySketch, FaceProjection, SketchPlane } from './modelProtocol';
 import type { Feature, SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
@@ -60,13 +60,11 @@ export class WorkspaceViewport {
 
 	projection(sketch: SketchFeature): FaceProjection | undefined {
 		const placement = this.model.placements.get(sketch.id);
-		return placement && sameFace(sketch.support, placement.support) ? placement.projection : undefined;
+		return placement && isPlacedBy(sketch, placement.support) ? placement.projection : undefined;
 	}
 
 	planeFrame(sketch: SketchFeature): SketchPlane | undefined {
-		if (sketch.support) return this.projection(sketch)?.frame;
-		const plane = sketch.plane ?? defaultPlane;
-		return 'axis' in plane ? datumFrame(plane) : plane;
+		return sketch.support ? this.projection(sketch)?.frame : staticPlane(sketch);
 	}
 
 	private displayRegions(state: SketchState): DisplayRegion[] {

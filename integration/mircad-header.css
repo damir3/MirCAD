@@ -57,3 +57,33 @@
     margin: 0;
   }
 }
+
+.mircad-missing-references {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  transform: translateX(-50%);
+}
+
+.mircad-missing-references[hidden] {
+  display: none;
+}
+
+.mircad-missing-references button {
+  padding: 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

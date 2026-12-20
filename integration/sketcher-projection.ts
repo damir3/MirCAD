@@ -29,6 +29,12 @@ export function reattachSketchReferences(
 ) {
 	const available = new Set(projected.primitives.map(primitive => primitive.id));
 	const missingReferences: string[] = [];
+	const keys = new Set(edges.map(edge => edge.key));
+	const externalReferences = snapshot.externalReferences?.filter(({ id }) => {
+		if (keys.has(id)) return true;
+		missingReferences.push(`Projected geometry (${id})`);
+		return false;
+	});
 	const constraints = snapshot.constraints.filter(constraint => {
 		if (!constraint.entityIds.some(id => isFixedReferenceId(id) && !available.has(id))) return true;
 		missingReferences.push(`${constraint.name} (${constraint.id})`);
@@ -46,7 +52,7 @@ export function reattachSketchReferences(
 		const fixed = detachedPoints.get(point.id);
 		return fixed === undefined ? point : { ...point, fixed };
 	});
-	return { snapshot: { ...snapshot, constraints, points }, links: retainedLinks, missingReferences };
+	return { snapshot: { ...snapshot, constraints, points, ...(externalReferences && { externalReferences }) }, links: retainedLinks, missingReferences };
 }
 
 export function solveLinkedSketch(
@@ -77,12 +83,32 @@ export function solveLinkedSketch(
 	return document;
 }
 
+type Cubic = Extract<ProjectedEdge['segments'][number], { type: 'cubic' }>;
+
+const allCubic = (segments: ProjectedEdge['segments']): segments is Cubic[] => segments.every(segment => segment.type === 'cubic');
+
+/** The spans of a reference curve, which is one spline in the sketch however many spans it takes. */
+function referenceSpans(edge: ProjectedEdge): Cubic[] | undefined {
+	return edge.reference && edge.segments.length > 1 && allCubic(edge.segments) ? edge.segments : undefined;
+}
+
+/** Knots of a clamped cubic B-spline through all the Bézier points of its spans. */
+function bezierKnots(spans: number): number[] {
+	return [0, ...Array.from({ length: spans + 1 }, (_, i) => [i / spans, i / spans, i / spans]).flat(), 1];
+}
+
 function projectionCurves(edges: readonly ProjectedEdge[], construction: readonly string[]): GeoCurve[] {
 	const disabled = new Set(construction);
 	const point = ([x, y]: Coordinates) => new Vec2(x, y);
-	return edges.flatMap(edge => edge.segments.map((segment, index): GeoCurve => {
+	const spline = (id: string, isConstruction: boolean, spans: readonly Cubic[]): GeoCurve => {
+		const bezierSegments = spans.map(({ p0, p1, p2, p3 }): [Vec2, Vec2, Vec2, Vec2] => [point(p0), point(p1), point(p2), point(p3)]);
+		const control = bezierSegments.flatMap((span, i) => i ? span.slice(1) : span);
+		return { type: 'spline', id, isConstruction, splineType: 'control',
+			points: control, pointIds: control.map((_, i) => `${id}:${i}`), bezierSegments };
+	};
+	const curveOf = (edge: ProjectedEdge, segment: ProjectedEdge['segments'][number], index: number): GeoCurve => {
 		const id = `projection:${edge.key}:${index}`;
-		const isConstruction = disabled.has(edge.key);
+		const isConstruction = edge.construction ?? disabled.has(edge.key);
 		switch (segment.type) {
 			case 'line':
 				return { type: 'segment', id, isConstruction, p1: point(segment.a), p2: point(segment.b) };
@@ -97,14 +123,15 @@ function projectionCurves(edges: readonly ProjectedEdge[], construction: readonl
 				return { type: 'arc', id, isConstruction, center, centerId, radius,
 					start: at(start), end: at(start + sweep), startPointId: `${id}:a`, endPointId: `${id}:b`, clockwise: sweep < 0 };
 			}
-			case 'cubic': {
-				const control = [segment.p0, segment.p1, segment.p2, segment.p3].map(point);
-				return { type: 'spline', id, isConstruction, splineType: 'control',
-					points: control, pointIds: control.map((_, i) => `${id}:${i}`),
-					bezierSegments: [[control[0], control[1], control[2], control[3]]] };
-			}
+			case 'cubic':
+				return spline(id, isConstruction, [segment]);
 		}
-	}));
+	};
+	return edges.flatMap(edge => {
+		const spans = referenceSpans(edge);
+		return spans ? [spline(`projection:${edge.key}:0`, edge.construction ?? false, spans)]
+			: edge.segments.map((segment, index) => curveOf(edge, segment, index));
+	});
 }
 
 export interface ProjectionGeometry extends SnapReferences {
@@ -124,13 +151,15 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 
 	// A vertex keeps its ID when its incident named edges move during a rebuild.
 	const positionKey = (x: number, y: number) => `${Math.round(x * 1e8)},${Math.round(y * 1e8)}`;
+	const isArcSeam = (edge: ProjectedEdge, [a, b]: readonly Coordinates[]) => edge.segments.length > 0
+		&& edge.segments.every(segment => segment.type === 'arc') && positionKey(...a) === positionKey(...b);
 	const visiblePositions = new Set<string>();
 	const joints = new Map<string, { position: Vec2; incidents: Map<string, number> }>();
 	for (const edge of edges) {
+		if (edge.reference) continue;
 		const endpoints = edge.line ? [edge.line.a, edge.line.b] : edge.vertices;
 		// Keep circle seams addressable by saved constraints, but hide them from rendering and snapping.
-		const seam = edge.segments.length > 0 && edge.segments.every(segment => segment.type === 'arc')
-			&& positionKey(...endpoints[0]) === positionKey(...endpoints[1]);
+		const seam = isArcSeam(edge, endpoints);
 		endpoints.forEach(([x, y], index) => {
 			const coordinates = positionKey(x, y);
 			if (!seam) visiblePositions.add(coordinates);
@@ -153,6 +182,19 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 		fixedPoint(countNames.get(name) === 1 ? name : `${name}:${end}`, position))
 		.filter(point => visiblePositions.has(positionKey(point.x, point.y)));
 
+	// A reference names its ends after itself: the geometry it meets does not depend on the reference.
+	for (const edge of edges) {
+		if (!edge.reference || isArcSeam(edge, edge.vertices)) continue;
+		const [a, b] = edge.vertices;
+		const closed = positionKey(...a) === positionKey(...b);
+		for (const [end, position] of closed ? [['start', a] as const] : [['start', a] as const, ['end', b] as const]) {
+			const point = fixedPoint(`${FIXED_REFERENCE_PREFIX}${edge.key}:${end}`, new Vec2(...position));
+			if (visiblePositions.has(positionKey(...position))) continue;
+			visiblePositions.add(positionKey(...position));
+			vertices.push(point);
+		}
+	}
+
 	// Keep each curve's fixed center for constraints, but show only one snap target per position.
 	function fixedCenter(curve: Extract<GeoCurve, { type: 'circle' | 'arc' }>): string {
 		const center = fixedPoint(curve.centerId, curve.center);
@@ -168,7 +210,8 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 	let curveIndex = 0;
 	for (const edge of edges) {
 		const ids: string[] = [];
-		for (const segment of edge.segments) {
+		const spans = referenceSpans(edge);
+		for (const segment of spans ? [spans[0]] : edge.segments) {
 			const curve = curves[curveIndex++];
 			const id = curve.id;
 			const lineType = curve.isConstruction ? 'construction' : 'solid';
@@ -198,7 +241,8 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 				}
 				case 'spline': {
 					const pointIds = curve.points.map((point, i) => pointId(String(i), point));
-					primitive = new SketchSpline({ id, splineType: 'control', pointIds, isConstruction: curve.isConstruction });
+					primitive = new SketchSpline({ id, splineType: 'control', pointIds, isConstruction: curve.isConstruction,
+						...(spans && { knots: bezierKnots(spans.length) }) });
 					break;
 				}
 				default:
@@ -214,7 +258,8 @@ export function projectionGeometry(edges: readonly ProjectedEdge[], construction
 
 /** Copies the projected edges into the sketch as its own fixed geometry, joined where their ends meet.
  * The primitives go straight into the sketch's maps and are solved once: adding them one by one solves after each. */
-export function copyProjection(sketch: SketchDocument, edges: readonly ProjectedEdge[]): number {
+export function copyProjection(sketch: SketchDocument, projected: readonly ProjectedEdge[]): number {
+	const edges = projected.filter(edge => !edge.reference);
 	const points = new Map<string, string>();
 	const add = ({ x, y }: Vec2) => {
 		const id = sketch.nextId('Point');
@@ -236,8 +281,7 @@ export function copyProjection(sketch: SketchDocument, edges: readonly Projected
 	for (const edge of edges) {
 		// An edge of cubics joined with matching tangents is one B-spline: copy it whole, with its own
 		// control points and knots, instead of as a spline for each span.
-		const bspline = edge.segments.length > 1 && edge.segments.every(segment => segment.type === 'cubic')
-			? joinCubics(edge.segments as Extract<ProjectedEdge['segments'][number], { type: 'cubic' }>[]) : undefined;
+		const bspline = edge.segments.length > 1 && allCubic(edge.segments) ? joinCubics(edge.segments) : undefined;
 		if (bspline) {
 			const last = bspline.points.length - 1;
 			spline(bspline.points.map((p, i) => i === 0 || i === last ? point(p) : add(p)), bspline.knots);
@@ -283,7 +327,6 @@ export function copyProjection(sketch: SketchDocument, edges: readonly Projected
 	return count;
 }
 
-type Cubic = { p0: Coordinates; p1: Coordinates; p2: Coordinates; p3: Coordinates };
 type P = readonly [number, number];
 const minus = (a: P, b: P): P => [a[0] - b[0], a[1] - b[1]];
 const plus = (a: P, b: P): P => [a[0] + b[0], a[1] + b[1]];
@@ -292,7 +335,7 @@ const size = (a: P) => Math.hypot(a[0], a[1]);
 
 /** The clamped cubic B-spline whose Bézier spans are `cubics`, when they join with continuous
  * curvature (as the spans of one B-spline do); otherwise undefined. */
-export function joinCubics(cubics: readonly Cubic[]): { points: Vec2[]; knots: number[] } | undefined {
+export function joinCubics(cubics: readonly Omit<Cubic, 'type'>[]): { points: Vec2[]; knots: number[] } | undefined {
 	const n = cubics.length;
 	// Span lengths in the knots, from the tangent lengths at each joint (C1).
 	const h = [1];

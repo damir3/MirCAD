@@ -11,7 +11,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceKey, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
+import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -50,7 +50,7 @@ function send(message: ModelResult, transfer: Transferable[] = []): void {
 	scope.postMessage(message, transfer);
 }
 
-function projectFace(part: Model, support: FaceKey): FaceProjection {
+function projectFace(part: Model, support: ProjectionSupport): FaceProjection {
 	return JSON.parse(part.projection(JSON.stringify(support))) as FaceProjection;
 }
 
@@ -410,12 +410,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				? current.part : undefined;
 			const { part, failure } = cached ? { part: cached, failure: undefined } : replayFromProjection(steps);
 			try {
-				if (!part.has_part()) throw new Error(failure ?? 'No supporting solid.');
+				const needsBody = data.type !== 'projection' || !('plane' in data.support);
+				if (!part.has_part() && needsBody) throw new Error(failure ?? 'No supporting solid.');
 				if (data.type === 'body-ids' && data.validate !== undefined && Array.from(part.blocked_fillets()).includes(data.validate)) {
 					throw new Error('The operation could not resolve a unique edge or face.');
 				}
 				// Consecutive face projections often need successively longer prefixes of the timeline.
-				if (!cached && !failure && requested === generation) projectionBase = { part, steps };
+				if (!cached && !failure && part.has_part() && requested === generation) projectionBase = { part, steps };
 				if (data.type === 'projection') {
 					send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
 				} else if (data.type === 'point-source') {

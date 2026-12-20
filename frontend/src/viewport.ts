@@ -3,6 +3,7 @@ import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, typ
 import { datumFrame, sameFace } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
+import type { SketchReferenceSource } from './sketchReferences';
 import { bodyPointReference, bodySnapPoints, isCircularLoop, meshEdgePoints, profileMeshCenter, resolveBodyPoint, resolveSketchPoint, sketchSnapPoints, triangleCenter } from './constructionSnap';
 import { createMeasureOverlay } from './measureOverlay';
 import { alignSnapFrame, alignSnapLabel, type AlignFrameSources } from './align';
@@ -181,6 +182,7 @@ const CAMERA_ANIMATION_DURATION = 700;
 const NAVIGATION_CUBE_ROTATE_SPEED = 4;
 const EDGE_PICK_RADIUS_PX = 6;
 const EDGE_TOUCH_PICK_RADIUS_PX = 18;
+const PROJECT_PICK_RADIUS_PX = 8;
 const easeInOut = (t: number, power: number) =>
 	t < 0.5 ? Math.pow(2 * t, power) / 2 : 1 - Math.pow(-2 * t + 2, power) / 2;
 const ORIGIN_PLANE_PX = VIEWPORT_STYLES.originPlanes.sizePx;
@@ -1546,7 +1548,7 @@ export function createViewport(
 		let nearest = radius * radius;
 		let hit: { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[] } | undefined;
 		for (const { data, group, curves } of sketches.values()) {
-			if (!group.visible) continue;
+			if (!group.visible || data.id === sketchView?.id) continue;
 			for (const { id, points } of curves) {
 				if (!pathCurveAllowed(data.id, id, points)) continue;
 				for (let i = 1; i < points.length; i++) {
@@ -1566,6 +1568,59 @@ export function createViewport(
 			}
 		}
 		return hit;
+	}
+
+	/** Geometry under the pointer that can be projected into the open sketch: a vertex or a sketch point
+	 * first, then a body's edge or another sketch's curve. `points` outline it in the open sketch. */
+	function pickSketchReference(x: number, y: number): { source: SketchReferenceSource; points: Coordinates[] } | undefined {
+		if (!sketchView) return;
+		const { id, plane } = sketchView;
+		const outline = (points: readonly Point3[]): Coordinates[] => {
+			const flat = points.map(point => {
+				const offset = point.map((value, i) => value - plane.origin[i]);
+				const along = (axis: Point3) => axis.reduce((sum, value, i) => sum + value * offset[i], 0);
+				return [along(plane.x_dir), along(plane.y_dir)] as Coordinates;
+			});
+			return flat.every(([u, v]) => Math.hypot(u - flat[0][0], v - flat[0][1]) < 1e-6) ? flat.slice(0, 1) : flat;
+		};
+		// The sketch camera has drawn what the pointer is over.
+		const modelCamera = camera;
+		camera = sketchCamera;
+		try {
+			const rect = renderer.domElement.getBoundingClientRect();
+			const pointer = new Vector2(x - rect.left, y - rect.top);
+			const distanceTo = (point: Point3) => projectViewportSegment([point, point], rect.width, rect.height)?.[0].distanceTo(pointer) ?? Infinity;
+			const edge = pickEdgeAt(x, y, PROJECT_PICK_RADIUS_PX);
+			let nearest = PROJECT_PICK_RADIUS_PX;
+			let hit: { source: SketchReferenceSource; points: Coordinates[] } | undefined;
+			for (const [i, point] of ((edge && edgeEndpoints(edge, true)) ?? []).entries()) {
+				const distance = distanceTo(point);
+				if (distance >= nearest || isPointClipped(tempClipPoint.set(...point))) continue;
+				nearest = distance;
+				hit = { source: { kind: 'vertex', body: edge!.body, edge: edge!.edge, end: i === 1 }, points: outline([point]) };
+			}
+			for (const view of sketches.values()) {
+				if (!view.group.visible || view.data.id === id) continue;
+				for (const { point, reference } of view.snapPoints) {
+					// Profile centers and midpoints are not points of the sketch.
+					if (reference?.kind !== 'sketchPoint' || !/^\["(?:point"|curve",.*"(?:start|end|center)")/.test(reference.sample)) continue;
+					const distance = distanceTo(point);
+					if (distance >= nearest) continue;
+					nearest = distance;
+					hit = { source: { kind: 'sketchPoint', sketch: reference.id, sample: reference.sample }, points: outline([point]) };
+				}
+			}
+			if (hit) return hit;
+			if (edge) {
+				const { mesh, edgeKeys } = models.get(edge.body)!;
+				const index = edgeKeys.findIndex(key => key && sameEdge(key, edge.edge));
+				return { source: { kind: 'edge', ...edge }, points: outline(meshEdgePoints(mesh, index).map(point => point.toArray())) };
+			}
+			const curve = pickSketchCurveAt(x, y, PROJECT_PICK_RADIUS_PX);
+			return curve && { source: { kind: 'sketchCurve', sketch: curve.target.sketchId, curve: curve.target.curveId }, points: outline(curve.points) };
+		} finally {
+			camera = modelCamera;
+		}
 	}
 
 	function setEdgeSelection(next: readonly EdgePick[]): void {
@@ -4086,7 +4141,7 @@ export function createViewport(
 		}
 		for (const path of data.drawing.paths) addPath(path.points, path.construction);
 		const constructionEdges = new Set(data.constructionEdges);
-		for (const edge of data.projection?.edges ?? []) addPath(edge.points, constructionEdges.has(edge.key));
+		for (const edge of data.projection?.edges ?? []) addPath(edge.points, edge.construction ?? constructionEdges.has(edge.key));
 		for (const point of data.drawing.points) append(pointPositions, point);
 		function makeLineSegments(positions: number[], material: LineMaterial, dashed = false): LineSegments2 {
 			const geometry = new LineSegmentsGeometry();
@@ -5403,5 +5458,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

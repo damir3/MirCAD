@@ -1,6 +1,8 @@
 import { defaultPlane, sameFace, sketchPlaneFacingCamera } from './modelInputs';
-import type { FaceKey, FaceProjection, ProfilePlane } from './modelProtocol';
+import { inReferenceOrder, isPlacedBy, needsProjection, projectionSupport, sketchReferences, sketchResolver } from './sketchReferences';
+import type { FaceKey, FaceProjection, ProfilePlane, ProjectionSupport } from './modelProtocol';
 import type { SketchFeature } from './project';
+import type { SketchState } from './sketchProtocol';
 import { type SketchPickTarget } from './viewport';
 import { button } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -69,22 +71,43 @@ export class SketchCommands {
 		else this.workspace.show('Select an origin plane, construction plane or planar face.', true);
 	}
 
+	private showDraft(sketch: SketchFeature, state: SketchState): void {
+		const { states } = this.workspace.sketchSession;
+		const markChanged = states.get(sketch.id)?.projectionError !== state.projectionError;
+		states.set(sketch.id, state);
+		// The tree and the timeline mark sketches with an error.
+		if (markChanged) this.workspace.updateInspector();
+		else this.workspace.updateSketchViewport();
+	}
+
 	async updateDraftProjection(): Promise<void> {
-		if (this.workspace.sketchSession.phase !== 'model' || this.workspace.documents.isOpening || this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence) return;
+		if (this.workspace.sketchSession.phase !== 'model' || this.workspace.documents.isOpening || (this.workspace.documents.project.features.length > 0 && this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence)) return;
 		const sequence = this.workspace.modelBuild.buildSequence;
-		for (const sketch of this.workspace.documents.project.sketches) {
-			if (!sketch.support || sketch.snapshot === undefined || this.workspace.sketchFeatureIndex(sketch.id) >= 0) continue;
-			const placement = this.workspace.modelBuild.placements.get(sketch.id);
-			if (!placement || !sameFace(placement.support, sketch.support)) continue;
+		for (const sketch of inReferenceOrder(this.workspace.documents.project.sketches)) {
+			if (!needsProjection(sketch) || sketch.snapshot === undefined || this.workspace.sketchFeatureIndex(sketch.id) >= 0) continue;
 			const snapshot = sketch.snapshot;
+			const referencing = sketchReferences(sketch).length > 0;
 			try {
+				let placement = this.workspace.modelBuild.placements.get(sketch.id);
+				// A build places drafts before the sketches they refer to are solved.
+				const support = referencing ? this.workspace.modelBuild.projectionSupport(sketch) : undefined;
+				if (support && JSON.stringify(placement?.support) !== JSON.stringify(support)) {
+					const steps = this.workspace.sketchProjectionSteps(sketch.id, this.workspace.modelBuild.builtSteps);
+					placement = { support, projection: await this.workspace.modelWorker.projectFace(support, steps) };
+					if (sequence !== this.workspace.modelBuild.buildSequence || this.workspace.documents.isOpening) return;
+					if (sketch.snapshot !== snapshot) continue;
+					this.workspace.modelBuild.setPlacement(sketch.id, placement);
+				}
+				if (!placement || !isPlacedBy(sketch, placement.support)) continue;
 				const state = await this.workspace.sketchSession.solveProjectedState(snapshot, sketch.links, placement.projection.edges, sketch.constructionEdges);
 				if (sequence !== this.workspace.modelBuild.buildSequence || this.workspace.documents.isOpening) return;
 				if (sketch.snapshot !== snapshot) continue;
-				this.workspace.sketchSession.states.set(sketch.id, state);
-				this.workspace.updateSketchViewport();
-			} catch {
+				this.showDraft(sketch, state);
+			} catch (error) {
 				if (sequence !== this.workspace.modelBuild.buildSequence) return;
+				const state = this.workspace.sketchSession.states.get(sketch.id);
+				if (!referencing || !state || sketch.snapshot !== snapshot) continue;
+				this.showDraft(sketch, { ...state, projectionError: error instanceof Error ? error.message : String(error) });
 			}
 		}
 	}
@@ -135,14 +158,19 @@ export class SketchCommands {
 			&& !this.workspace.documents.isOpening && this.workspace.currentSketch() === sketch && sketch.snapshot === snapshot;
 		try {
 			let projection: FaceProjection | undefined;
-			if (newSupport) {
+			const projects = needsProjection({ support: newSupport, snapshot });
+			let placedSupport: ProjectionSupport | undefined;
+			if (projects) {
 				await this.workspace.modelBuild.whenPrepared;
 				if (!isCurrent()) return;
-				const steps = this.workspace.sketchProjectionSteps(sketch.id, this.workspace.modelBuild.builtSteps);
-				if (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence || !steps.some(step => step.id === newSupport.feature)) {
+				const { modelBuild, documents, sketchSession } = this.workspace;
+				const steps = this.workspace.sketchProjectionSteps(sketch.id, modelBuild.builtSteps);
+				placedSupport = projectionSupport({ support: newSupport, plane, snapshot },
+					sketchResolver(documents.project.sketches, sketchSession.states, ({ id }) => modelBuild.placements.get(id)?.projection));
+				if (newSupport && (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence || !steps.some(step => step.id === newSupport.feature))) {
 					throw new Error('Select a planar face available before the first operation that uses this sketch.');
 				}
-				projection = await this.workspace.modelWorker.projectFace(newSupport, steps);
+				if (placedSupport) projection = await this.workspace.modelWorker.projectFace(placedSupport, steps);
 				if (!isCurrent()) return;
 			}
 			const edges = projection?.edges ?? [];
@@ -168,7 +196,7 @@ export class SketchCommands {
 			sketch.links = reattachment.links;
 			sketch.constructionEdges = constructionEdges;
 			this.workspace.sketchSession.states.set(sketch.id, state);
-			if (newSupport && projection) this.workspace.modelBuild.setPlacement(sketch.id, { support: newSupport, projection });
+			if (placedSupport && projection) this.workspace.modelBuild.setPlacement(sketch.id, { support: placedSupport, projection });
 			else this.workspace.modelBuild.removePlacement(sketch.id);
 			this.workspace.history.record(before);
 			this.workspace.show(`Changed the plane of ${sketch.name}.`);

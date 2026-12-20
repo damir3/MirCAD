@@ -7,14 +7,16 @@ import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
-import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { alignStep, circularPatternStep, datumFrame, defaultPlane, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
+import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
+import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { Feature, Project } from './project';
+import type { Feature, Project, SketchFeature } from './project';
+import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
+import { MISSING_REFERENCES } from './sketchProtocol';
 import type { NamedCircle, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
 
-export type Placement = { support: FaceKey; projection: FaceProjection };
+export type Placement = { support: ProjectionSupport; projection: FaceProjection };
 
 interface PlanInput {
 	project: Project;
@@ -31,7 +33,7 @@ interface PlanContext {
 	setSketchState(id: number, state: SketchState): void;
 	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
 	pointSource(source: PointSource, steps: ModelStep[]): Promise<PointSourceResult>;
-	projectFace(support: FaceKey, steps: ModelStep[]): Promise<FaceProjection>;
+	projectFace(support: ProjectionSupport, steps: ModelStep[]): Promise<FaceProjection>;
 	bodyIds(steps: ModelStep[], validate?: number): Promise<number[]>;
 	isCurrent(): boolean;
 	preparing(kind: 'projection' | 'body-ids'): void;
@@ -52,6 +54,9 @@ export async function prepareModelSteps(
 	for (const step of steps) chain.add(step, splitBodies.get(step.id));
 	const blocked = new Map<number, string>();
 	const hasSuppression = project.features.some(feature => feature.suppressed);
+	/** A suppressed feature took the input away: only the features that use it are blocked. */
+	const lostToSuppression = (message: string) => hasSuppression
+		&& (message.includes('supporting face is missing or ambiguous') || message.startsWith(MISSING_REFERENCES));
 	let incomplete: string | undefined;
 	let resolvingProjection = false;
 	let resolvingSplitBodies = false;
@@ -89,6 +94,65 @@ export async function prepareModelSteps(
 		}
 		chain.add(feature, splitBodies.get(feature.id));
 	};
+	const projecting = new Set<number>();
+	/** A sketch that another one takes geometry from, as it stands after the steps so far. */
+	async function referencedSketch(id: number): Promise<ReferencedSketch | undefined> {
+		const sketch = project.sketches.find(entry => entry.id === id);
+		let state = context.sketchStates.get(id);
+		if (!sketch || !state || projecting.has(id) || state.parameterSolveError
+			|| sketchResults.get(id)?.some(result => typeof result === 'string')) return;
+		let projection = applied.get(id)?.projection;
+		if (needsProjection(sketch) && !projection) {
+			try {
+				const placed = await projectSketch(sketch);
+				if (!placed) return;
+				({ state, projection } = placed);
+			} catch {
+				// The reference is reported as missing from the sketch that uses it.
+				return;
+			}
+		}
+		return { id, plane: projection?.frame ?? staticPlane(sketch), drawing: state.drawing, projection, projectionError: state.projectionError };
+	}
+	/** Projects the sketch's face and references. Undefined once the build is out of date. */
+	async function placeSketch(sketch: SketchFeature): Promise<Placement | undefined> {
+		const sources = new Map<number, ReferencedSketch>();
+		projecting.add(sketch.id);
+		try {
+			for (const id of referencedSketchIds(sketch)) {
+				const source = await referencedSketch(id);
+				if (!context.isCurrent()) return;
+				if (source) sources.set(id, source);
+			}
+		} finally {
+			projecting.delete(sketch.id);
+		}
+		const support = projectionSupport(sketch, id => sources.get(id));
+		if (!support) throw new Error('Restore the linked sketch to a supported face.');
+		const projection = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+		if (!context.isCurrent()) return;
+		const placement = { support, projection };
+		applied.set(sketch.id, placement);
+		return placement;
+	}
+	/** Places the sketch and solves it against its projected geometry. Undefined once the build is out of date. */
+	async function projectSketch(sketch: SketchFeature): Promise<{ state: SketchState; projection: FaceProjection } | undefined> {
+		if (!resolvingProjection) {
+			resolvingProjection = true;
+			context.preparing('projection');
+		}
+		if (sketch.links.length && !sketch.support) throw new Error('Restore the linked sketch to a supported face.');
+		const placement = await placeSketch(sketch);
+		if (!placement) return;
+		const { projection } = placement;
+		const state = await context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges);
+		if (!context.isCurrent()) return;
+		if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
+			context.setSketchState(sketch.id, state);
+			sketch.snapshot = state.snapshot;
+		}
+		return { state, projection };
+	}
 	async function pointResolver(feature: Feature) {
 		const sketches = new Map<number, DisplaySketch>();
 		const bodySources = new Map<string, PointSourceResult>();
@@ -99,24 +163,13 @@ export async function prepareModelSteps(
 				let state = context.sketchStates.get(input.id);
 				if (!sketch || !state || state.parameterSolveError || sketchResults.get(input.id)?.some(value => typeof value === 'string')) continue;
 				let projection = applied.get(sketch.id)?.projection;
-				if (sketch.support && !projection) {
-					if (!resolvingProjection) {
-						resolvingProjection = true;
-						context.preparing('projection');
-					}
-					projection = await context.projectFace(sketch.support, sketchProjectionSteps(project, sketch.id, steps));
-					if (!context.isCurrent()) return;
-					state = await context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges);
-					if (!context.isCurrent()) return;
-					applied.set(sketch.id, { support: sketch.support, projection });
-					if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
-						context.setSketchState(sketch.id, state);
-						sketch.snapshot = state.snapshot;
-					}
+				if (needsProjection(sketch) && !projection) {
+					const placed = await projectSketch(sketch);
+					if (!placed) return;
+					({ state, projection } = placed);
 				}
 				if (state.projectionError || (sketch.support && !projection)) continue;
-				const profilePlane = projection?.frame ?? sketch.plane ?? defaultPlane;
-				const plane = 'axis' in profilePlane ? datumFrame(profilePlane) : profilePlane;
+				const plane = projection?.frame ?? staticPlane(sketch);
 				sketches.set(sketch.id, { id: sketch.id, plane, drawing: state.drawing, projection,
 					regions: state.regions.map((region, index) => ({ ...region, index })), constructionEdges: sketch.constructionEdges });
 			} else if (input.kind === 'edgePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter' || input.kind === 'facePoint'
@@ -186,12 +239,9 @@ export async function prepareModelSteps(
 			if (hasSketchInputs(feature)) {
 				for (const id of featureSketchIds(feature)) {
 					const sketch = project.sketches.find(entry => entry.id === id);
-					if (sketch?.support && chain.solids.has(sketch.support.feature)) {
+					if (sketch && needsProjection(sketch) && (!sketch.support || chain.solids.has(sketch.support.feature))) {
 						try {
-							const support = sketch.support;
-							const projection = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
-							if (!context.isCurrent()) return;
-							applied.set(sketch.id, { support, projection });
+							if (!await placeSketch(sketch)) return;
 						} catch {
 							if (!context.isCurrent()) return;
 						}
@@ -364,31 +414,18 @@ export async function prepareModelSteps(
 				const sketch = project.sketches.find(entry => entry.id === sketchTool.sketch);
 				let state = sketch ? context.sketchStates.get(sketch.id) : undefined;
 				let projection = sketch ? applied.get(sketch.id)?.projection : undefined;
-				if (sketch && state && (sketch.support || sketch.links.length) && !projection) {
-					if (!resolvingProjection) {
-						resolvingProjection = true;
-						context.preparing('projection');
-					}
-					if (sketch.support) {
-						try {
-							projection = await context.projectFace(sketch.support, sketchProjectionSteps(project, sketch.id, steps));
-							if (!context.isCurrent()) return;
-							state = await context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges);
-							if (!context.isCurrent()) return;
-							applied.set(sketch.id, { support: sketch.support, projection });
-							if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
-								context.setSketchState(sketch.id, state);
-								sketch.snapshot = state.snapshot;
-							}
-						} catch {
-							if (!context.isCurrent()) return;
-							projection = undefined;
-						}
+				if (sketch && state && needsProjection(sketch) && !projection) {
+					try {
+						const placed = await projectSketch(sketch);
+						if (!placed) return;
+						({ state, projection } = placed);
+					} catch {
+						if (!context.isCurrent()) return;
+						state = undefined;
 					}
 				}
 				if (sketch && state && !state.projectionError) {
-					const placement = projection?.frame ?? sketch.plane ?? defaultPlane;
-					const plane = 'axis' in placement ? datumFrame(placement) : placement;
+					const plane = projection?.frame ?? staticPlane(sketch);
 					const entry = sketchCurves(state.drawing, projection).get(sketchTool.curve);
 					if (entry) {
 						stepTool = { kind: 'sketch', support: null, plane, segments: entry.segments };
@@ -521,7 +558,7 @@ export async function prepareModelSteps(
 					} catch (error) {
 						if (!context.isCurrent()) return;
 						const message = error instanceof Error ? error.message : String(error);
-						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+						if (lostToSuppression(message)) {
 							block(feature, message);
 							blockedHere = true;
 							break;
@@ -539,45 +576,21 @@ export async function prepareModelSteps(
 				let state = solved?.state ?? context.sketchStates.get(sketch.id);
 				let plane = solved?.plane ?? sketch.plane;
 				if (!state) return;
-				if (!solved && (sketch.support || sketch.links.length)) {
-					if (!resolvingProjection) {
-						resolvingProjection = true;
-						context.preparing('projection');
-					}
-					const support = sketch.support;
-					if (!support) {
-						incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
-						failed = true;
-						break;
-					}
-					let projected: FaceProjection;
+				if (!solved && (needsProjection(sketch) || sketch.links.length)) {
 					try {
-						projected = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
-						if (!context.isCurrent()) return;
+						const placed = await projectSketch(sketch);
+						if (!placed) return;
+						state = placed.state;
+						plane = placed.projection.frame;
 					} catch (error) {
 						if (!context.isCurrent()) return;
 						const message = error instanceof Error ? error.message : String(error);
-						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+						if (lostToSuppression(message)) {
 							block(feature, message);
 							blockedHere = true;
 							break;
 						}
 						incomplete = `${sketch.name}: ${message}`;
-						failed = true;
-						break;
-					}
-					applied.set(sketch.id, { support, projection: projected });
-					plane = projected.frame;
-					try {
-						state = await context.solveProjection(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
-						if (!context.isCurrent()) return;
-						if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
-							context.setSketchState(sketch.id, state);
-							sketch.snapshot = state.snapshot;
-						}
-					} catch (error) {
-						if (!context.isCurrent()) return;
-						incomplete = `${sketch.name}: ${error instanceof Error ? error.message : String(error)}`;
 						failed = true;
 						break;
 					}
@@ -663,7 +676,7 @@ export async function prepareModelSteps(
 					} catch (error) {
 						if (!context.isCurrent()) return;
 						const message = error instanceof Error ? error.message : String(error);
-						if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+						if (lostToSuppression(message)) {
 							block(feature, message);
 							blockedHere = true;
 							break;
@@ -685,25 +698,16 @@ export async function prepareModelSteps(
 			let sketchFrame: SketchPlane;
 			if (solved) {
 				sketchFrame = solved.frame;
-			} else if (sketch.support || sketch.links.length) {
-				if (!resolvingProjection) {
-					resolvingProjection = true;
-					context.preparing('projection');
-				}
-				const support = sketch.support;
-				if (!support) {
-					incomplete = `${sketch.name}: Restore the linked sketch to a supported face.`;
-					failed = true;
-					break;
-				}
-				let projected: FaceProjection;
+			} else if (needsProjection(sketch) || sketch.links.length) {
 				try {
-					projected = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
-					if (!context.isCurrent()) return;
+					const placed = await projectSketch(sketch);
+					if (!placed) return;
+					state = placed.state;
+					sketchFrame = placed.projection.frame;
 				} catch (error) {
 					if (!context.isCurrent()) return;
 					const message = error instanceof Error ? error.message : String(error);
-					if (hasSuppression && message.includes('supporting face is missing or ambiguous')) {
+					if (lostToSuppression(message)) {
 						block(feature, message);
 						blockedHere = true;
 						break;
@@ -712,24 +716,8 @@ export async function prepareModelSteps(
 					failed = true;
 					break;
 				}
-				applied.set(sketch.id, { support, projection: projected });
-				sketchFrame = projected.frame;
-				try {
-					state = await context.solveProjection(sketch.snapshot, sketch.links, projected.edges, sketch.constructionEdges);
-					if (!context.isCurrent()) return;
-					if (JSON.stringify(context.sketchStates.get(sketch.id)) !== JSON.stringify(state)) {
-						context.setSketchState(sketch.id, state);
-						sketch.snapshot = state.snapshot;
-					}
-				} catch (error) {
-					if (!context.isCurrent()) return;
-					incomplete = `${sketch.name}: ${error instanceof Error ? error.message : String(error)}`;
-					failed = true;
-					break;
-				}
 			} else {
-				const placement = sketch.plane ?? defaultPlane;
-				sketchFrame = 'axis' in placement ? datumFrame(placement) : placement;
+				sketchFrame = staticPlane(sketch);
 			}
 			if (state.projectionError) {
 				incomplete = `${sketch.name}: ${state.projectionError}`;
@@ -814,8 +802,7 @@ export async function prepareModelSteps(
 					const projection = applied.get(sketch.id)?.projection;
 					if (solved) return { state: solved.state, plane: solved.frame, projection };
 					const state = context.sketchStates.get(sketch.id);
-					const placement = sketch.plane ?? defaultPlane;
-					const plane = sketch.support ? projection?.frame : 'axis' in placement ? datumFrame(placement) : placement;
+					const plane = sketch.support ? projection?.frame : staticPlane(sketch);
 					return state && plane ? { state, plane, projection } : undefined;
 				});
 			if (!pathSteps.length) {
@@ -895,8 +882,7 @@ export async function prepareModelSteps(
 					const projection = applied.get(sketch.id)?.projection;
 					if (solved) return { state: solved.state, plane: solved.frame, projection };
 					const state = context.sketchStates.get(sketch.id);
-					const placement = sketch.plane ?? defaultPlane;
-					const plane = sketch.support ? projection?.frame : 'axis' in placement ? datumFrame(placement) : placement;
+					const plane = sketch.support ? projection?.frame : staticPlane(sketch);
 					return state && plane ? { state, plane, projection } : undefined;
 				});
 			if (!pathSteps.length) {

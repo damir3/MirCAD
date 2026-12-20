@@ -1377,9 +1377,22 @@ export function faceAxisSegment(axis: FaceAxis, length: number, profilePlane?: S
 	return [origin.clone().addScaledVector(direction, -length).toArray(), origin.addScaledVector(direction, length).toArray()];
 }
 
+/** Geometry the kernel projects into a sketch besides the boundary of its face. */
+export type SketchReferenceStep = { id: string; construction?: true } & (
+	| ({ kind: 'edge' } & EdgePick)
+	| ({ kind: 'vertex'; end: boolean } & EdgePick)
+	| { kind: 'curve'; plane: SketchPlane; segments: Segment[] }
+	| { kind: 'point'; point: Point3 }
+);
+
+/** Where a sketch lies and what it takes from the model: a face, or a fixed plane with references. */
+export type ProjectionSupport =
+	| (FaceKey & { z_up?: true; references?: SketchReferenceStep[] })
+	| { plane: SketchPlane; references: SketchReferenceStep[] };
+
 export interface SketchSupport {
 	id: number;
-	support: FaceKey;
+	support: ProjectionSupport;
 }
 
 export interface SketchPlacement extends SketchSupport {
@@ -1457,7 +1470,7 @@ export type ModelRequest =
 	| { type: 'assembly-volumes'; request: number; records: Uint8Array[] }
 	| { type: 'assembly-export'; request: number; format: AssemblyExportFormat; spec: AssemblyExportSpec }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
-	| { type: 'projection'; request: number; support: FaceKey; steps: ModelStep[] }
+	| { type: 'projection'; request: number; support: ProjectionSupport; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }

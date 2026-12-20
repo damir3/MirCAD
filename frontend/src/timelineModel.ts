@@ -1,5 +1,6 @@
 import { constructionReferences, type ConstructionItem } from './construction';
 import { bodyOwner, type BodyPick, type BodySummary, type EdgeKey, type ModelStep } from './modelProtocol';
+import { referenceDependencies } from './sketchReferences';
 import { featurePointInputs, featureSketchIds, hasSketchInputs, type Feature, type Project, type SketchFeature } from './project';
 
 export type TimelineEntryKind = 'feature' | 'sketch' | 'construction';
@@ -89,6 +90,7 @@ export function deriveTimelineOrder(project: Pick<Project, 'sketches' | 'constru
 
 	for (const sketch of project.sketches) {
 		if (sketch.support) addDependency(deps, dependents, validIds, sketch.support.feature, sketch.id);
+		for (const id of referenceDependencies(sketch)) addDependency(deps, dependents, validIds, id, sketch.id);
 	}
 
 	for (const item of project.construction) {
@@ -195,6 +197,14 @@ export function ensureTimelineOrder(project: Project): number[] {
 		project.timelineOrder = deriveTimelineOrder(project);
 	}
 	return project.timelineOrder!;
+}
+
+/** Moves the sketch behind what its references are taken from, when the timeline has them later. */
+export function placeAfterReferences(project: Project, sketch: SketchFeature): void {
+	const order = project.timelineOrder;
+	if (!order) return;
+	const index = order.indexOf(sketch.id);
+	if (referenceDependencies(sketch).some(id => order.indexOf(id) > index)) project.timelineOrder = deriveTimelineOrder(project);
 }
 
 export function insertTimelineOrderId(project: Project, id: number, slotIndex: number): void {

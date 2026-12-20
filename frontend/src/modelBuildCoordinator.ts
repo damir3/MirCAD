@@ -1,9 +1,10 @@
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
-import type { BodySummary, DisplayBody, ExportFormat, FaceKey, FaceProjection, ModelResult, ModelStep, SketchSupport } from './modelProtocol';
+import type { BodySummary, DisplayBody, ExportFormat, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
-import { sameFace, sketchFeatureIndex } from './modelInputs';
-import type { Feature, Project } from './project';
+import { sketchFeatureIndex } from './modelInputs';
+import { isPlacedBy, needsProjection, projectionSupport, sketchResolver } from './sketchReferences';
+import type { Feature, Project, SketchFeature } from './project';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 
 interface BuildTimeline {
@@ -94,6 +95,11 @@ export class ModelBuildCoordinator {
 		this.sketchPlacements.delete(id);
 	}
 
+	/** What to project into a sketch, given where the other sketches are placed. */
+	projectionSupport(sketch: SketchFeature, placements: ReadonlyMap<number, Placement> = this.sketchPlacements): ProjectionSupport | undefined {
+		return projectionSupport(sketch, sketchResolver(this.project().sketches, this.sketches.states, ({ id }) => placements.get(id)?.projection));
+	}
+
 	clearDiagnostics(): void {
 		this.blocked.clear();
 	}
@@ -171,7 +177,7 @@ export class ModelBuildCoordinator {
 			this.display.clearSelection();
 			for (const placed of data.placements) {
 				const sketch = this.project().sketches.find(candidate => candidate.id === placed.id);
-				if (!sketch || sketchFeatureIndex(this.project(), placed.id) >= 0 || !sameFace(sketch.support, placed.support)) continue;
+				if (!sketch || sketchFeatureIndex(this.project(), placed.id) >= 0 || !isPlacedBy(sketch, placed.support)) continue;
 				if (placed.projection) this.sketchPlacements.set(placed.id, { support: placed.support, projection: placed.projection });
 				else this.sketchPlacements.delete(placed.id);
 			}
@@ -248,11 +254,12 @@ export class ModelBuildCoordinator {
 		if (!this.project().features.length) {
 			this.display.syncSketchVisibility([]);
 			this.clear();
+			void this.sketches.updateDrafts();
 			return;
 		}
 		const steps = append ? [...this.steps] : [];
 		const splitBodies = append ? new Map(this.splitBodies) : new Map<number, number[]>();
-		const applied = append || rollingBack ? new Map(this.sketchPlacements) : new Map<number, { support: FaceKey; projection: FaceProjection }>();
+		const applied = append || rollingBack ? new Map(this.sketchPlacements) : new Map<number, Placement>();
 		const { message: priorStatus, error: priorError } = this.display.status();
 		const targetFeatures = append ? [append] : this.project().features.slice(0, targetCount);
 		const reusableSteps = this.completeRevision === this.currentRevision ? this.steps : [];
@@ -314,23 +321,29 @@ export class ModelBuildCoordinator {
 				this.display.show(markerCount === 0
 					? (this.timeline.status() ?? 'Timeline rolled back to start.')
 					: 'All active operations before the timeline marker are suppressed.');
+				void this.sketches.updateDrafts();
 				return;
 			}
 			this.display.syncSketchVisibility([]);
 			this.clear();
+			this.prepared = this.sequence;
 			if (this.project().features.every(feature => feature.suppressed)) this.display.show('All operations are suppressed.');
 			else {
 				this.display.show(incomplete ?? 'Choose a closed profile first.', true);
 				this.showBuildTime(startedAt);
 			}
+			void this.sketches.updateDrafts();
 			return;
 		}
-		const drafts = this.project().sketches.flatMap((sketch): SketchSupport[] =>
-			sketch.support && sketchFeatureIndex(this.project(), sketch.id) < 0 ? [{ id: sketch.id, support: sketch.support }] : []);
-		for (const draft of drafts) {
-			const placement = this.sketchPlacements.get(draft.id);
-			if (placement && sameFace(draft.support, placement.support)) applied.set(draft.id, placement);
+		const draftSketches = this.project().sketches.filter(sketch => needsProjection(sketch) && sketchFeatureIndex(this.project(), sketch.id) < 0);
+		for (const sketch of draftSketches) {
+			const placement = this.sketchPlacements.get(sketch.id);
+			if (placement && !applied.has(sketch.id) && isPlacedBy(sketch, placement.support)) applied.set(sketch.id, placement);
 		}
+		const drafts = draftSketches.flatMap((sketch): SketchSupport[] => {
+			const support = this.projectionSupport(sketch, applied);
+			return support ? [{ id: sketch.id, support }] : [];
+		});
 		this.sketchPlacements = applied;
 		this.steps = steps;
 		this.prepared = sequence;

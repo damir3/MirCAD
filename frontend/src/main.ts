@@ -207,7 +207,10 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 			else view.restoreCamera(scene.camera);
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
-		else if (shownMode === 'model') show('Part opened.');
+		else {
+			if (shownMode === 'model') show('Part opened.');
+			void sketchCommands.updateDraftProjection();
+		}
 		assembly?.scheduleRefresh();
 	},
 	created: () => {
@@ -314,6 +317,7 @@ const sketchSession: SketchSession = new SketchSession(
 		planeFrame: (...args) => workspaceViewport.planeFrame(...args),
 		sketchFeatureIndex: id => sketchFeatureIndex(id),
 		projectionSteps: sketchProjectionSteps,
+		updateDrafts: () => { void sketchCommands.updateDraftProjection(); },
 		finishRename: () => {
 			timelineBar.closeInteractions();
 			projectTree.finishInlineRename(true, false);
@@ -870,6 +874,12 @@ sketchEditor.connect(data => {
 			if (theme && theme !== getTheme()) setTheme(theme, false);
 			break;
 		}
+		case 'sketcher:project-hover':
+			sketchSession.hoverReference(data.client);
+			break;
+		case 'sketcher:project-pick':
+			void sketchSession.pickReference(data.client, data.construction);
+			break;
 		case 'sketcher:grid':
 			workspaceViewport.setGridVisible(data.visible);
 			break;

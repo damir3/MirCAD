@@ -4,6 +4,7 @@ import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameter
 import type { SketchState } from './sketchProtocol';
 import { resolveSectionValues } from './section';
 import { resolvedRegion } from './project';
+import { dependentSketches, needsProjection } from './sketchReferences';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -70,7 +71,9 @@ export class ProjectParametersController {
 		const activeSketch = this.workspace.sketchSession.phase === 'sketch' ? this.workspace.currentSketch() : undefined;
 		if (activeSketch) this.workspace.sketchSession.finishEdit();
 		const before = this.workspace.checkpoint();
-		let needsRebuild = solved.some(({ id }) => this.workspace.sketchFeatureIndex(id) >= 0);
+		const { sketches } = this.workspace.documents.project;
+		let needsRebuild = solved.some(({ id }) => [id, ...dependentSketches(sketches, id).map(sketch => sketch.id)]
+			.some(used => this.workspace.sketchFeatureIndex(used) >= 0));
 		for (const feature of this.workspace.documents.project.features) {
 			if (!feature.expressions) continue;
 			const previous = resolveFeature(feature, this.workspace.documents.parameterValues);
@@ -100,9 +103,9 @@ export class ProjectParametersController {
 		for (const { id, state } of solved) {
 			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === id);
 			if (!sketch) continue;
-			sketch.snapshot = sketch.support ? mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames)) : state.snapshot;
+			sketch.snapshot = needsProjection(sketch) ? mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames)) : state.snapshot;
 			this.workspace.sketchSession.states.set(id, state);
-			if (!sketch.support) {
+			if (!needsProjection(sketch)) {
 				this.workspace.profiles.profileSelection = this.workspace.profiles.profileSelection.flatMap(item => {
 					if (item.kind !== 'profile' || item.sketchId !== id) return [item];
 					const region = resolvedRegion(state, this.workspace.profiles.regionReference(item));
@@ -123,8 +126,9 @@ export class ProjectParametersController {
 		this.workspace.updateInspector();
 		if (needsRebuild) {
 			this.workspace.modelBuild.track();
-			if (activeSketch?.support) void this.workspace.modelBuild.whenPrepared.then(() => this.workspace.sketchSession.showProjection(activeSketch));
+			if (activeSketch && needsProjection(activeSketch)) void this.workspace.modelBuild.whenPrepared.then(() => this.workspace.sketchSession.showProjection(activeSketch));
 		} else {
+			if (activeSketch && solved.length && needsProjection(activeSketch)) void this.workspace.sketchSession.showProjection(activeSketch, true);
 			void this.workspace.updateDraftProjection();
 		}
 

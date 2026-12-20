@@ -1,6 +1,7 @@
 import './mircad-header.css';
 import { copyProjection, projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
 import type { SketcherApp } from './app';
+import type { ProjectionHost } from './canvas/tools/types';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
 import { getGeometryKernel } from './kernel';
@@ -10,7 +11,7 @@ import { isQueryableCurve } from './math/queries';
 import type { GeoArc, GeoCircle, GeoCurve } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import { SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
+import { MISSING_REFERENCES, SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -319,7 +320,16 @@ export function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []):
 		hasProjectionConstraints, parameterSolveError, projectionError: projectionConstraintError(sketch) };
 }
 
+/** The external references whose source is no longer in the model. */
+function missingExternalReferences(sketch: SketchDocument): string[] {
+	if (!sketch.externalReferences.size) return [];
+	const present = new Set([...sketch.points.references.keys()].map(id => sketch.getExternalReference(id)?.id));
+	return [...sketch.externalReferences.keys()].filter(id => !present.has(id));
+}
+
 function projectionConstraintError(sketch: SketchDocument): string | undefined {
+	const lost = missingExternalReferences(sketch);
+	if (lost.length) return `${MISSING_REFERENCES} (${lost.join(', ')}). Edit the sketch to remove it.`;
 	const constraints = [...sketch.constraints.values()]
 		.filter(c => c.entityIds.some(isFixedReferenceId));
 	const missing = constraints.filter(c => sketch.hasMissingFixedReference(c));
@@ -338,8 +348,21 @@ export function reportGridVisibility(visible: boolean): void {
 	parent.postMessage(event, location.origin);
 }
 
+/** Lets the model under the sketch answer what the Project tool points at. */
+export const projectionHost: ProjectionHost = {
+	hover(client) {
+		const event: EditorEvent = { type: 'sketcher:project-hover', client: client && coordinates(client) };
+		parent.postMessage(event, location.origin);
+	},
+	pick(client, construction) {
+		const event: EditorEvent = { type: 'sketcher:project-pick', client: coordinates(client), construction };
+		parent.postMessage(event, location.origin);
+	},
+};
+
 export function connectMirCAD({
 	sketch, fit, setSketchName, canvas: svg, viewport, redraw, setGridVisible, setReferenceGeometry,
+	setProjectionCandidate, showToast,
 }: SketcherApp): void {
 	if (parent === window) return;
 	const send = (data: EditorEvent) => parent.postMessage(data, location.origin);
@@ -434,11 +457,49 @@ export function connectMirCAD({
 	new ResizeObserver(publishView).observe(svg);
 	window.addEventListener('resize', publishView);
 	let boundary: ProjectedEdge[] = [];
+	let constructionEdges: string[] = [];
+	// Projections by source: undo brings a reference back before the host projects it again.
+	let referenceEdges = new Map<string, ProjectedEdge>();
+	const sourceKey = (source: unknown) => JSON.stringify(source);
+	function currentReferences(): ProjectedEdge[] {
+		return [...sketch.externalReferences.values()].flatMap(({ id, source, construction }) => {
+			const edge = referenceEdges.get(sourceKey(source));
+			return edge ? [{ ...edge, key: id, reference: true as const, construction }] : [];
+		});
+	}
 	let geometry = projectionGeometry([], []);
-	function setTypes(types: string[]): void {
-		geometry = projectionGeometry(boundary, types);
+	function applyGeometry(): void {
+		geometry = projectionGeometry([...boundary, ...currentReferences()], constructionEdges);
 		sketch.setFixedReferences(geometry.primitives);
 		setReferenceGeometry(geometry);
+	}
+	sketch.onExternalReferencesChange = applyGeometry;
+
+	const missingNotice = document.createElement('div');
+	missingNotice.className = 'mircad-missing-references';
+	missingNotice.hidden = true;
+	missingNotice.setAttribute('role', 'status');
+	const missingText = document.createElement('span');
+	const removeMissing = document.createElement('button');
+	removeMissing.type = 'button';
+	removeMissing.textContent = 'Remove';
+	removeMissing.onclick = () => {
+		sketch.beginTransaction();
+		for (const id of missingExternalReferences(sketch)) sketch.removeExternalReference(id);
+		sketch.commitTransaction(false);
+		redraw();
+	};
+	missingNotice.append(missingText, removeMissing);
+	svg.parentElement!.append(missingNotice);
+	let projected = false;
+	function updateMissingNotice(): void {
+		const count = projected ? missingExternalReferences(sketch).length : 0;
+		missingNotice.hidden = !count;
+		missingText.textContent = count === 1 ? '1 projected item is missing from the model.' : `${count} projected items are missing from the model.`;
+	}
+
+	function solveReferences(): void {
+		applyGeometry();
 		const wasRestoring = restoring;
 		restoring = true;
 		try {
@@ -447,6 +508,7 @@ export function connectMirCAD({
 			restoring = wasRestoring;
 		}
 		redraw();
+		updateMissingNotice();
 	}
 
 	function publish(replaced: boolean, edited = false, parametersApplied = false): void {
@@ -460,6 +522,7 @@ export function connectMirCAD({
 	}
 	sketch.onChange(() => {
 		if (restoring) return;
+		updateMissingNotice();
 		clearTimeout(timer);
 		timer = window.setTimeout(() => { timer = 0; publish(false, true); }, 130);
 	});
@@ -471,7 +534,15 @@ export function connectMirCAD({
 				const edited = Boolean(timer);
 				clearTimeout(timer);
 				timer = 0;
-				boundary = request.supported ? request.edges : [];
+				const edges = request.supported ? request.edges : [];
+				boundary = edges.filter(edge => !edge.reference);
+				const references = new Map(edges.flatMap(edge => edge.reference ? [[edge.key, edge] as const] : []));
+				for (const { id, source } of request.references ?? []) {
+					const edge = references.get(id);
+					if (edge) referenceEdges.set(sourceKey(source), edge);
+					else referenceEdges.delete(sourceKey(source));
+				}
+				projected = !request.error;
 				if (request.copy && boundary.length) {
 					restoring = true;
 					try {
@@ -481,11 +552,29 @@ export function connectMirCAD({
 						restoring = false;
 					}
 				}
-				setTypes(request.constructionEdges);
-				if (boundary.length) scheduleFit();
+				constructionEdges = request.constructionEdges;
+				solveReferences();
+				if (edges.length && !request.keepView) scheduleFit();
 				publish(false, edited || Boolean(request.copy && boundary.length));
 				if (request.error) send({ type: 'sketcher:error', message: request.error });
 			}
+			return;
+		}
+		if (request?.type === 'mircad:reference-hover') {
+			setProjectionCandidate(request.points.map(([x, y]) => ({ x, y })));
+			return;
+		}
+		if (request?.type === 'mircad:reference-rejected') {
+			showToast(request.message);
+			return;
+		}
+		if (request?.type === 'mircad:add-reference') {
+			if (session !== request.session) return;
+			const key = sourceKey(request.source);
+			if ([...sketch.externalReferences.values()].some(({ source }) => sourceKey(source) === key)) return;
+			referenceEdges.set(key, request.edge);
+			sketch.addExternalReference(request.source, request.construction);
+			redraw();
 			return;
 		}
 		if (request?.type === 'mircad:resolve-projection') {
@@ -577,6 +666,11 @@ export function connectMirCAD({
 		if (request?.type !== 'mircad:restore' && request?.type !== 'mircad:reset') return;
 		const previous = sketch.takeSnapshot();
 		const previousSession = session;
+		const previousGeometry = { boundary, constructionEdges, referenceEdges, projected };
+		boundary = [];
+		constructionEdges = [];
+		referenceEdges = new Map();
+		projected = false;
 		clearTimeout(timer);
 		timer = 0;
 		restoring = true;
@@ -590,12 +684,12 @@ export function connectMirCAD({
 			}
 			sketch.clearHistory();
 			session = request.session;
-			boundary = [];
-			setTypes([]);
+			solveReferences();
 			publish(true);
 			scheduleFit();
 		} catch (error) {
-			sketch.setFixedReferences(geometry.primitives);
+			({ boundary, constructionEdges, referenceEdges, projected } = previousGeometry);
+			applyGeometry();
 			sketch.restoreSnapshot(previous);
 			session = previousSession;
 			send({ type: 'sketcher:error', message: String(error) });

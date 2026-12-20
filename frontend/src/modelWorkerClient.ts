@@ -1,5 +1,5 @@
 import type {
-	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceKey, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult,
+	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport,
 } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
@@ -267,7 +267,7 @@ export class ModelWorkerClient {
 		});
 	}
 
-	projectFace(support: FaceKey, steps: ModelStep[]): Promise<FaceProjection> {
+	projectFace(support: ProjectionSupport, steps: ModelStep[]): Promise<FaceProjection> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
 			this.worker.postMessage({ type: 'projection', request, support, steps } satisfies ModelRequest);

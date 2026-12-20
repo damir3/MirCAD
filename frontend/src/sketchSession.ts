@@ -1,12 +1,13 @@
 import type { DocumentController } from './documentController';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
-import { sameFace } from './modelInputs';
 import type { ModelStep, SketchPlane } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import type { SketchFeature } from './project';
+import { dependentSketches, isAlreadyProjected, isPlacedBy, needsProjection, projectionSupport, sketchPrecedes, sketchReferences, sketchResolver } from './sketchReferences';
+import { placeAfterReferences } from './timelineModel';
 import type { HistoryEntry } from './projectHistory';
 import type { ProjectionInput, SketchEditorClient, SketchEditorEvent } from './sketchEditorClient';
-import type { EditorRequest, PointLink, ProjectedEdge, ProjectionResolution, SketchState, SketchViewport } from './sketchProtocol';
+import type { Coordinates, EditorRequest, PointLink, ProjectedEdge, ProjectionResolution, SketchState, SketchViewport } from './sketchProtocol';
 import type { createViewport, SketchTransitionTarget } from './viewport';
 
 interface SketchElements {
@@ -22,6 +23,7 @@ interface SketchWorkspace {
 	planeFrame(sketch: SketchFeature): SketchPlane | undefined;
 	sketchFeatureIndex(id: number): number;
 	projectionSteps(id: number, steps: ModelStep[]): ModelStep[];
+	updateDrafts(): void;
 	finishRename(): void;
 	closeMenu(): void;
 	historyChanged(): void;
@@ -48,7 +50,7 @@ export class SketchSession {
 	constructor(
 		private readonly editor: Pick<SketchEditorClient, 'send' | 'resolveProjection' | 'load'>,
 		private readonly worker: Pick<ModelWorkerClient, 'projectFace'>,
-		private readonly model: Pick<ModelBuildCoordinator, 'builtSteps' | 'setPlacement' | 'removePlacement' | 'rebuild'>,
+		private readonly model: Pick<ModelBuildCoordinator, 'builtSteps' | 'placements' | 'setPlacement' | 'removePlacement' | 'rebuild'>,
 		private readonly documents: Pick<DocumentController, 'project' | 'parameterValues' | 'isOpening' | 'history'>,
 		private readonly elements: SketchElements,
 		private readonly viewport: () => ReturnType<typeof createViewport> | undefined,
@@ -92,7 +94,7 @@ export class SketchSession {
 		for (const { id, state } of sketches) {
 			this.states.set(id, state);
 			const sketch = this.documents.project.sketches.find(entry => entry.id === id);
-			if (sketch && !sketch.support) sketch.snapshot = state.snapshot;
+			if (sketch && !needsProjection(sketch)) sketch.snapshot = state.snapshot;
 		}
 	}
 
@@ -271,10 +273,17 @@ export class SketchSession {
 		return (await this.resolveProjection({ snapshot, links, edges, constructionEdges })).state;
 	}
 
-	async showProjection(sketch: SketchFeature): Promise<void> {
+	private support(sketch: Pick<SketchFeature, 'support' | 'plane' | 'snapshot'>) {
+		return projectionSupport(sketch, sketchResolver(this.documents.project.sketches, this.states,
+			({ id }) => this.model.placements.get(id)?.projection));
+	}
+
+	/** Projects the sketch's face and references into the editor. `keepView` leaves its zoom alone. */
+	async showProjection(sketch: SketchFeature, keepView = false): Promise<void> {
 		const session = this.session;
 		const selected = () => session === this.session && sketch.id === this.loadedId && this.phase !== 'model';
-		if (!sketch.support) {
+		const support = this.support(sketch);
+		if (!support) {
 			this.editor.send({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
 			this.requestEntryFit(session, sketch.id);
 			return;
@@ -282,10 +291,10 @@ export class SketchSession {
 		let edges: ProjectedEdge[] = [];
 		let failure: string | undefined;
 		let positioned = false;
+		const references = sketchReferences(sketch).map(({ id, source }) => ({ id, source }));
 		try {
-			const support = sketch.support;
 			const projected = await this.worker.projectFace(support, this.workspace.projectionSteps(sketch.id, this.model.builtSteps));
-			if (!selected() || !sameFace(sketch.support, support)) return;
+			if (!selected() || !isPlacedBy(sketch, support)) return;
 			edges = projected.edges;
 			this.model.setPlacement(sketch.id, { support, projection: projected });
 			positioned = true;
@@ -310,8 +319,58 @@ export class SketchSession {
 		if (selected()) {
 			const copy = this.pendingCopies.delete(sketch.id) && edges.length > 0;
 			if (copy) sketch.constructionEdges = edges.map(edge => edge.key);
-			this.editor.send({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure, ...(copy ? { copy: true as const } : {}) });
+			this.editor.send({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure,
+				...(copy ? { copy: true as const } : {}), ...(references.length && !failure ? { references } : {}), ...(keepView ? { keepView: true as const } : {}) });
 			this.requestEntryFit(session, sketch.id);
+		}
+	}
+
+	private hoveringReference = false;
+
+	private referenceAt([x, y]: Coordinates) {
+		if (this.phase !== 'sketch') return;
+		const { left, top } = this.elements.frame.getBoundingClientRect();
+		return this.viewport()?.pickSketchReference(left + x, top + y);
+	}
+
+	/** Outlines what the Project tool would take from under the pointer. */
+	hoverReference(client: Coordinates | null): void {
+		const points = client ? this.referenceAt(client)?.points ?? [] : [];
+		if (!points.length && !this.hoveringReference) return;
+		this.hoveringReference = points.length > 0;
+		this.editor.send({ type: 'mircad:reference-hover', points });
+	}
+
+	/** Projects what is under the pointer into the open sketch, as a reference that follows the model. */
+	async pickReference(client: Coordinates, construction: boolean): Promise<void> {
+		const source = this.referenceAt(client)?.source;
+		const { project } = this.documents;
+		const sketch = project.sketches.find(entry => entry.id === this.loadedId);
+		if (!source || !sketch) return;
+		const session = this.session;
+		const reject = (message: string) => this.editor.send({ type: 'mircad:reference-rejected', message });
+		const references = sketchReferences(sketch);
+		if (references.some(reference => JSON.stringify(reference.source) === JSON.stringify(source))) return reject('Already projected.');
+		const steps = this.workspace.projectionSteps(sketch.id, this.model.builtSteps);
+		if ('sketch' in source) {
+			const other = project.sketches.find(entry => entry.id === source.sketch);
+			if (!other || !sketchPrecedes(project, other, sketch.id, new Set(steps.map(step => step.id)))) {
+				return reject(`${other?.name ?? 'That sketch'} depends on this sketch or on later operations.`);
+			}
+		}
+		const id = 'candidate';
+		const support = this.support({ support: sketch.support, plane: sketch.plane,
+			snapshot: { externalReferences: [...references, { id, source, ...(construction ? { construction } : {}) }] } });
+		if (!support) return;
+		try {
+			const { edges } = await this.worker.projectFace(support, steps);
+			if (session !== this.session || this.phase !== 'sketch') return;
+			const edge = edges.find(entry => entry.key === id);
+			if (!edge) reject('That geometry comes after this sketch in the timeline.');
+			else if (isAlreadyProjected(edges, edge)) reject('Already projected.');
+			else this.editor.send({ type: 'mircad:add-reference', session, source, construction, edge });
+		} catch (error) {
+			if (session === this.session) reject(error instanceof Error ? error.message : String(error));
 		}
 	}
 
@@ -373,7 +432,10 @@ export class SketchSession {
 		const replaced = data.replaced;
 		const snapshotChanged = JSON.stringify(data.state.snapshot) !== JSON.stringify(sketch.snapshot);
 		if (!replaced && JSON.stringify(data.state) === JSON.stringify(this.states.get(sketch.id))) return;
+		const references = JSON.stringify(sketchReferences(sketch));
 		sketch.snapshot = data.state.snapshot;
+		const referencesChanged = !replaced && references !== JSON.stringify(sketchReferences(sketch));
+		if (referencesChanged) placeAfterReferences(this.documents.project, sketch);
 		this.loadedSnapshot = sketch.snapshot;
 		this.states.set(sketch.id, data.state);
 		if (this.edit?.id === sketch.id && !replaced && data.edited && snapshotChanged) {
@@ -382,7 +444,7 @@ export class SketchSession {
 		if (this.phase !== 'model') {
 			// Keep the draft current. Selecting the sketch on exit refreshes the inspector and viewport.
 			if (!data.parametersApplied) this.pendingModelUpdate = sketch.id;
-			if (replaced) void this.showProjection(sketch);
+			if (replaced || referencesChanged) void this.showProjection(sketch, referencesChanged);
 			return;
 		}
 		if (sketch.id === this.workspace.currentSketch()?.id) this.workspace.refresh();
@@ -399,8 +461,15 @@ export class SketchSession {
 	}
 
 	private updateModel(id: number, state: SketchState): void {
-		if (this.workspace.sketchFeatureIndex(id) >= 0) this.model.rebuild();
-		else if (state.projectionError) this.workspace.show(state.projectionError, true);
+		const { sketches } = this.documents.project;
+		const dependents = dependentSketches(sketches, id);
+		if ([id, ...dependents.map(sketch => sketch.id)].some(used => this.workspace.sketchFeatureIndex(used) >= 0)) {
+			this.model.rebuild();
+			return;
+		}
+		const sketch = sketches.find(entry => entry.id === id);
+		if (dependents.length || (sketch && sketchReferences(sketch).length)) this.workspace.updateDrafts();
+		if (state.projectionError) this.workspace.show(state.projectionError, true);
 		else this.workspace.show(state.regions.length ? 'Choose a profile to extrude, revolve, loft or sweep.'
 			: state.skippedRegions ? 'No supported closed profile. Try lines, circles or arcs.'
 				: 'Draw a closed profile in the sketch.');
