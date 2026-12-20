@@ -26,9 +26,16 @@ function appVersion(): string {
 }
 
 export default defineConfig({
-	define: { 'import.meta.env.MIRCAD_VERSION': JSON.stringify(appVersion()) },
 	base: './',
-	plugins: [mircadDev()],
+	plugins: [
+		mircadDev(),
+		{
+			name: 'mircad-version',
+			transformIndexHtml(html) {
+				return html.replace('%MIRCAD_VERSION%', appVersion());
+			},
+		},
+	],
 	optimizeDeps: { exclude: ['@bokuweb/zstd-wasm'] },
 	server: { host: '127.0.0.1', port: 5174, strictPort: true },
 	worker: { format: 'es' },
