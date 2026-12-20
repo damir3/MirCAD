@@ -12,6 +12,8 @@ export interface AssemblyMeasureContext {
 	build(part: number): { build: PartBuild; done: boolean } | undefined;
 	/** Where a component stands as it shows. */
 	matrix(occurrence: number): Matrix4 | undefined;
+	/** The density of a body's material in g/cm³, when it has one. */
+	density(part: number, body: number): number | undefined;
 	componentName(occurrence: number): string;
 	/** A body's name in its part, when the part has more than one. */
 	bodyName(part: number, body: number): string | undefined;
@@ -225,6 +227,11 @@ export class AssemblyMeasure {
 		return bounds.getCenter(point).applyMatrix4(matrix).toArray() as Point3;
 	}
 
+	private density(target: AssemblyMeasureTarget): number | undefined {
+		const part = this.context.shown().get(target.occurrence)?.part;
+		return part === undefined ? undefined : this.context.density(part, target.body);
+	}
+
 	private name(target: AssemblyMeasureTarget): string {
 		const part = this.context.shown().get(target.occurrence)?.part;
 		const body = part === undefined ? undefined : this.context.bodyName(part, target.body);
@@ -238,6 +245,7 @@ export class AssemblyMeasure {
 			name: this.name(target),
 			body: target.kind === 'body',
 			anchor: target.kind === 'body' ? this.bodyCenter(target) : undefined,
+			density: target.kind === 'body' ? this.density(target) : undefined,
 		};
 		const shown = this.view.render({
 			slots: [view(this.targets[0]), view(this.targets[1])],
@@ -251,6 +259,7 @@ export class AssemblyMeasure {
 			targets: this.targets.filter((target): target is AssemblyMeasureTarget => Boolean(target)),
 			annotation: shown.annotation,
 			markers: shown.markers,
+			massCenters: shown.massCenters,
 		});
 	}
 }

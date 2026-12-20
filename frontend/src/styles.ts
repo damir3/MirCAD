@@ -95,15 +95,13 @@ export const VIEWPORT_STYLES = {
 			opacity: 0.7,
 			thresholdAngle: 24,
 		},
-		selected: {
-			surfaceColor: (t: Theme) => t.canvas.selected,
-			edgeColor: (t: Theme) => t.canvas.primary,
-			materialEmissiveIntensity: 0.22,
-		},
-		hover: {
-			surfaceColor: (t: Theme) => t.canvas.selectedHover,
-			edgeColor: (t: Theme) => t.canvas.primary,
-			materialEmissiveIntensity: 0.12,
+		/** A hovered or selected body, in Model and in Assembly, whatever its material. */
+		highlight: {
+			color: '#0ea5e9',
+			emissiveIntensity: 0.38,
+			/** Wide lines along the body's edges. */
+			outlineColor: (t: Theme) => t.canvas.primary,
+			outlineWidth: 2,
 		},
 	},
 
@@ -281,6 +279,7 @@ export const VIEWPORT_STYLES = {
 		faceOverlay: 1,
 		bodyEdges: 2,
 		profileIdle: 2,
+		bodyOutline: 3,
 		faceOutline: 3,
 		profileHighlighted: 4,
 		revolveFallbackPreview: 4,

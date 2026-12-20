@@ -44,6 +44,16 @@ function setArrows(drawing: SVGGElement, id: string): void {
 	}
 }
 
+const massCenterRadius = 7;
+
+/** The usual center of mass symbol: a circle with two opposite quarters filled. */
+function drawMassCenter({ x, y }: Vec2, parent: SVGElement): void {
+	const r = massCenterRadius;
+	const symbol = createSvgElement('g', { class: 'mircad-mass-center' }, parent);
+	createSvgCircle(new Vec2(x, y), r, {}, symbol);
+	createSvgPath(`M ${x} ${y} V ${y - r} A ${r} ${r} 0 0 1 ${x + r} ${y} H ${x - r} A ${r} ${r} 0 0 0 ${x} ${y + r} Z`, {}, symbol);
+}
+
 let overlays = 0;
 
 export function createMeasureOverlay(host: HTMLElement) {
@@ -72,9 +82,9 @@ export function createMeasureOverlay(host: HTMLElement) {
 	host.append(svg);
 	svg.style.display = 'none';
 
-	/** `hover` is the point a click picks; `guide`, drawn smaller, is one the pointer has yet to reach. */
-	function render(camera: ViewportCamera, annotation: MeasureAnnotation | undefined, markers: readonly Point3[], hover?: Point3, guide?: Point3): void {
-		const visible = Boolean(annotation || markers.length || hover || guide);
+	/** `massCenters` get the center of mass symbol. `hover` is the point a click picks; `guide`, drawn smaller, is one the pointer has yet to reach. */
+	function render(camera: ViewportCamera, annotation: MeasureAnnotation | undefined, markers: readonly Point3[], massCenters: readonly Point3[], hover?: Point3, guide?: Point3): void {
+		const visible = Boolean(annotation || markers.length || massCenters.length || hover || guide);
 		if (!visible) {
 			if (layer.firstChild) layer.replaceChildren();
 			svg.style.display = 'none';
@@ -91,11 +101,11 @@ export function createMeasureOverlay(host: HTMLElement) {
 				return new Vec2((x + 1) * width / 2, (1 - y) * height / 2);
 			}
 		};
-		const labelAtPoint = (point: Vec2, label: string) => {
+		const labelAtPoint = (point: Vec2, label: string, gap = 12) => {
 			if (point.x < 0 || point.x > width || point.y < 0 || point.y > height) return;
 			const halfWidth = label.length * 4 + 4;
 			const x = Math.max(halfWidth, Math.min(width - halfWidth, point.x));
-			const y = Math.max(10, point.y - 12);
+			const y = Math.max(10, point.y - gap);
 			renderDimensionLabel(parent, new Vec2(x, y), label, COLORS.primary, 'linear');
 		};
 		const linear = (a: Vec2, b: Vec2, label: string) => {
@@ -110,6 +120,10 @@ export function createMeasureOverlay(host: HTMLElement) {
 		for (const point of markers) {
 			const screen = project(point);
 			if (screen) createSvgCircle(screen, 3.5, { class: 'mircad-measure-point' }, parent);
+		}
+		for (const point of massCenters) {
+			const screen = project(point);
+			if (screen) drawMassCenter(screen, parent);
 		}
 		const guided = guide && project(guide);
 		if (guided) createSvgCircle(guided, 2, { class: 'mircad-measure-point is-hovered' }, parent);
@@ -184,7 +198,8 @@ export function createMeasureOverlay(host: HTMLElement) {
 			}
 		} else if (annotation?.point) {
 			const point = project(annotation.point);
-			if (point) labelAtPoint(point, annotation.label);
+			// Clear of the symbol when the label is at a center of mass.
+			if (point) labelAtPoint(point, annotation.label, massCenters.includes(annotation.point) ? massCenterRadius + 10 : undefined);
 		}
 		trimUnderArrows(parent);
 		setArrows(parent, arrowId);

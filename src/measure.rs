@@ -47,6 +47,8 @@ struct Item {
     radius: Option<f64>,
     arc_angle: Option<Angle>,
     volume: Option<f64>,
+    /// Of a body filled evenly.
+    center_of_mass: Option<Vec3>,
     anchor: Option<Vec3>,
     span: Option<[Vec3; 2]>,
     radial: Option<[Vec3; 2]>,
@@ -293,9 +295,17 @@ impl Geometry<'_> {
                 anchor: Some(*point),
                 ..Item::default()
             },
-            Self::Body(body) => Item {
-                volume: Some(body.volume(1e-8).map_err(at("Measure volume"))?),
-                ..Item::default()
+            Self::Body(body) => match body.mass_properties(ACCURACY) {
+                Ok(mass) if mass.volume > 0.0 => Item {
+                    volume: Some(mass.volume),
+                    center_of_mass: Some(mass.centroid.into()),
+                    ..Item::default()
+                },
+                // The volume alone can still be measured where the center cannot.
+                _ => Item {
+                    volume: Some(body.volume(ACCURACY).map_err(at("Measure volume"))?),
+                    ..Item::default()
+                },
             },
             Self::Member {
                 body,
@@ -703,6 +713,31 @@ mod tests {
     }
 
     #[test]
+    fn center_of_mass_moves_away_from_removed_material() {
+        let cylinder = |id, point, diameter, height| {
+            primitive(
+                id,
+                point,
+                serde_json::json!({ "type": "cylinder", "diameter": diameter, "height": height }),
+            )
+        };
+        let mut drill = cylinder(2, [0.0, 0.0, 5.0], 10, 5);
+        if let Step::Primitive(step) = &mut drill {
+            step.operation = crate::Operation::Cut;
+            step.target = Some(1);
+        }
+        let part = Part::build(vec![cylinder(1, [0.0; 3], 20, 10), drill]).unwrap();
+        let report = measure(Some(&part), &[Pick::Body { body: 1 }]).unwrap();
+        let item = &report.items[0];
+        near(item.volume.unwrap(), 875.0 * std::f64::consts::PI);
+        let center = item.center_of_mass.unwrap();
+        near(center.x, 0.0);
+        near(center.y, 0.0);
+        // (1000·5 − 125·7.5) / 875
+        near(center.z, 4062.5 / 875.0);
+    }
+
+    #[test]
     fn minimum_uses_trimmed_faces_and_keeps_the_selection_order() {
         let shape = serde_json::json!({ "type": "box", "length": 10, "width": 20, "height": 30 });
         let part = Part::build(vec![
@@ -874,6 +909,16 @@ mod tests {
         // Axes 50 mm apart, each side 5 mm out from its axis.
         near(sides.center_distance.unwrap().value, 50.0);
         near(sides.minimum.unwrap().value, 40.0);
+
+        let solids = measure_placed(
+            &bodies,
+            &[PlacedPick::Body { body: 0 }, PlacedPick::Body { body: 1 }],
+        )
+        .unwrap();
+        let [a, b] = [0, 1].map(|index| solids.items[index].center_of_mass.unwrap());
+        near(b.x, -a.y + 30.0);
+        near(b.y, a.x + 40.0);
+        near(b.z, a.z);
         assert!(measure_placed(&bodies, &[PlacedPick::Face { body: 0, face: 99 }]).is_err());
     }
 }

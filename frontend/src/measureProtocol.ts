@@ -36,6 +36,8 @@ export interface MeasureItem {
 	radius: number | null;
 	arcAngle: MeasureAngle | null;
 	volume: number | null;
+	/** Of a body filled evenly. */
+	centerOfMass: Point3 | null;
 	anchor: Point3 | null;
 	span: [Point3, Point3] | null;
 	radial: [Point3, Point3] | null;
@@ -85,4 +87,10 @@ export function measureValue(value: number, unit: MeasureUnit = 'mm'): string {
 	const rounded = Math.abs(value) < (angular ? 0.005 : 0.0005) ? 0 : value;
 	const label = (angular ? angles : dimensions).format(rounded);
 	return unit === '°' ? label + unit : label + ' ' + unit;
+}
+
+/** The mass in g, or in kg from a kilogram up, of a volume in mm³ and a density in g/cm³. */
+export function measureMass(volume: number, density: number): string {
+	const grams = volume * density / 1000;
+	return grams >= 1000 ? `${dimensions.format(grams / 1000)} kg` : `${dimensions.format(grams)} g`;
 }

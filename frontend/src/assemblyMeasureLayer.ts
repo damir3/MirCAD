@@ -22,6 +22,7 @@ export interface AssemblyMeasureState {
 	targets: readonly AssemblyMeasureTarget[];
 	annotation?: MeasureAnnotation;
 	markers: readonly Point3[];
+	massCenters: readonly Point3[];
 }
 
 /** A shown body of a component, where it stands. */
@@ -285,7 +286,7 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 		/** Shapes follow components that moved. */
 		sync,
 		beforeRender(): void {
-			overlay.render(context.getCamera(), state?.annotation, state?.markers ?? [], hover?.target.kind === 'edge' ? undefined : hover?.point, centerGuide);
+			overlay.render(context.getCamera(), state?.annotation, state?.markers ?? [], state?.massCenters ?? [], hover?.target.kind === 'edge' ? undefined : hover?.point, centerGuide);
 		},
 		active: () => Boolean(state),
 	};

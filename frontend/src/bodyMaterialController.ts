@@ -8,7 +8,7 @@ import { MaterialsDialog } from './materialsDialog';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'confirmDialog' | 'currentUnion' | 'documents' | 'history' | 'selectedBodyIds' | 'selectedConstructionId'
+	| 'bodyName' | 'checkpoint' | 'confirmDialog' | 'currentUnion' | 'documents' | 'history' | 'measurements' | 'selectedBodyIds' | 'selectedConstructionId'
 	| 'sketchSession' | 'tool' | 'treeContextMenu' | 'updateHistoryButtons' | 'view'
 >;
 
@@ -237,5 +237,6 @@ export class BodyMaterialController {
 		}
 		this.syncViewportBodyMaterials();
 		this.syncBodyMaterialPanel();
+		this.workspace.measurements.refresh();
 	}
 }

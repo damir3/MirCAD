@@ -15,9 +15,7 @@ import { armFollower } from './assemblyArmDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
 import { insertDocument, moveComponents } from './documentInsert';
-import {
-	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
-} from './assemblyInterference';
+import { interferenceKey, type PlacedBody } from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
 import { cylinderPath } from './assemblyLinkage';
 import { driveAssembly, settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
@@ -33,15 +31,18 @@ import type { AssemblyExportFormat, AssemblyExportSpec, InterferencePair, Interf
 import { AssemblyMeasure } from './assemblyMeasure';
 import type { AssemblyMeasureTarget } from './assemblyMeasureLayer';
 import type { SectionController } from './sectionController';
+import { bomMass, bomVolume, type BomColumn, type BomDialog } from './bomDialog';
 import { BrowserTreeView, markTreeItem } from './browserTreeView';
 import { mircadIcons } from './icons';
+import { InterferenceTool, type InterferenceBodies } from './interferenceTool';
 import { partSnaps, resolveSnap } from './jointSnaps';
-import { measureValue, type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
+import { type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import { resolveBodyMaterials, type DocumentMaterial } from './materials';
 import type { PartRecord } from './mircadDocument';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
 import type { Project } from './project';
+import { treeRow } from './treeRow';
 
 export interface AssemblyWorkspace {
 	sections: SectionController;
@@ -54,6 +55,7 @@ export interface AssemblyWorkspace {
 	view(): AssemblyView | undefined;
 	menu: Pick<ContextMenu, 'open' | 'close' | 'isOpen'>;
 	confirmDialog: Pick<ConfirmDialog, 'ask' | 'open'>;
+	bomDialog: BomDialog;
 	editPart(id: number): void;
 	restoreHistory(direction: HistoryDirection): void;
 	fit(): void;
@@ -84,7 +86,10 @@ interface PartState {
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
-const massFormat = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
+const bomColumns: readonly BomColumn[] = [
+	{ title: 'Item', numeric: true }, { title: 'Part' }, { title: 'Qty', numeric: true }, { title: 'Bodies', numeric: true },
+	{ title: 'Volume', numeric: true }, { title: 'Total Volume', numeric: true }, { title: 'Mass', numeric: true }, { title: 'Total Mass', numeric: true },
+];
 
 /**
  * The Joint, As-built Joint and Align tools: pick a point on the moving component, then on the
@@ -144,17 +149,6 @@ interface LinkTool {
 	draft: MotionLink;
 	/** Whether the ratio came from the gears' teeth. */
 	geared?: boolean;
-}
-
-/** The Interference panel: the last check, and one that runs. */
-interface InterferenceState {
-	running?: AbortController;
-	progress?: { done: number; total: number };
-	/** What the check saw, for filtering again when Include touching changes. */
-	checked?: { bodies: PlacedBody[]; pairs: [number, number][]; results: InterferenceResult[]; key: string; skipped: number };
-	found?: Interference[];
-	focused?: number;
-	error?: string;
 }
 
 interface DofSlot {
@@ -248,7 +242,6 @@ export class AssemblyController {
 	private armPreview?: { frame: number; values: Map<number, Joint['values']>; assembly?: Assembly };
 	private animation: Animation | undefined;
 	private linkTool: LinkTool | undefined;
-	private interference: InterferenceState | undefined;
 	/** The explode slider while it moves, or plays after Auto Explode; the saved factor otherwise. */
 	private liveFactor: number | undefined;
 	private factorFrame = 0;
@@ -342,24 +335,12 @@ export class AssemblyController {
 	private readonly animateSpeed = element('assembly-animate-speed') as HTMLSelectElement;
 	private readonly animateKeep = input('assembly-animate-keep');
 	private readonly interferenceButton = button('assembly-interference');
-	private readonly interferencePanel = element('assembly-interference-panel') as HTMLFormElement;
-	private readonly interferenceScope = element('assembly-interference-scope') as HTMLSelectElement;
-	private readonly interferenceTouching = input('assembly-interference-touching');
-	private readonly interferenceStatus = element('assembly-interference-status');
-	private readonly interferenceResults = element('assembly-interference-results');
-	private readonly interferenceRun = button('assembly-interference-run');
-	private readonly interferenceClose = button('assembly-interference-close');
+	private readonly interference: InterferenceTool;
 	private readonly bomButton = button('assembly-bom');
 	private readonly measureButton = button('assembly-measure');
 	private readonly measureTool: AssemblyMeasure;
 	private readonly sectionButton = button('assembly-section');
 	private readonly sectionTool: SectionController;
-	private readonly bomDialog = element('assembly-bom-dialog') as HTMLDialogElement;
-	private readonly bomPanel = element('assembly-bom-panel') as HTMLFormElement;
-	private readonly bomStatus = element('assembly-bom-status');
-	private readonly bomTable = element('assembly-bom-table') as HTMLTableElement;
-	private readonly bomCsvButton = button('assembly-bom-csv');
-	private readonly bomClose = button('assembly-bom-close');
 	private readonly explodeButton = button('assembly-explode');
 	private readonly autoExplodeButton = button('assembly-auto-explode');
 	private readonly explodeSection = element('assembly-explode-section');
@@ -452,15 +433,27 @@ export class AssemblyController {
 			}
 		};
 		this.animateMode.onchange = () => this.retimeAnimation();
-		this.interferenceButton.onclick = () => this.interference ? this.closeInterference() : this.openInterference();
-		this.interferencePanel.onsubmit = event => {
-			event.preventDefault();
-			if (this.interference?.running) this.interference.running.abort();
-			else void this.checkInterference();
-		};
-		this.interferenceClose.onclick = () => this.closeInterference();
-		this.interferenceTouching.onchange = () => this.filterInterference();
-		this.interferenceScope.onchange = () => this.updateInterference();
+		this.interferenceButton.onclick = () => this.interference.active ? this.closeInterference() : this.openInterference();
+		this.interference = new InterferenceTool('assembly-interference', {
+			subject: 'assembly',
+			collect: selected => this.interferenceBodies(selected),
+			currentKey: bodies => {
+				const ids = [...new Set(bodies.map(entry => entry.occurrence))];
+				return ids.some(id => !this.occurrence(id)) ? undefined : this.currentInterferenceKey(ids);
+			},
+			check: (records, pairs, options) => workspace.checkInterference(records, pairs, options),
+			label: end => this.componentLabel(end.occurrence),
+			showOverlaps: overlaps => workspace.view()?.setOverlaps(this.shownExplode() ? [] : overlaps),
+			select: ({ a, b }) => {
+				this.selectedGroup = undefined;
+				this.selected.clear();
+				this.selected.add(a.occurrence);
+				this.selected.add(b.occurrence);
+				this.refresh();
+			},
+			fit: () => workspace.fit(),
+			close: () => this.closeInterference(),
+		});
 		this.bomButton.onclick = () => this.bomOpen ? this.closeBom() : this.openBom();
 		this.measureTool = new AssemblyMeasure('assembly-measure', {
 			shown: () => new Map(this.shown().map(entry => [entry.id, entry])),
@@ -469,6 +462,7 @@ export class AssemblyController {
 				return state?.build && { build: state.build, done: Boolean(state.done) };
 			},
 			matrix: id => this.workspace.view()?.occurrenceMatrix(id),
+			density: (part, body) => this.partMaterials(part)?.[body]?.density,
 			componentName: id => {
 				const occurrence = this.occurrence(id);
 				return occurrence ? occurrenceName(occurrence, this.workspace.documents.parts) : 'Component';
@@ -480,16 +474,6 @@ export class AssemblyController {
 		this.measureButton.onclick = () => this.measureTool.active ? this.closeMeasure() : this.openMeasure();
 		this.sectionTool = workspace.sections;
 		this.sectionButton.onclick = () => this.sectionTool.assemblyActive ? this.closeSection() : this.openSection();
-		this.bomClose.onclick = () => this.closeBom();
-		this.bomPanel.onsubmit = event => {
-			event.preventDefault();
-			this.downloadBom();
-		};
-		// Escape, or a click on the backdrop, closes it.
-		this.bomDialog.addEventListener('close', () => this.closeBom());
-		this.bomDialog.addEventListener('click', event => {
-			if (event.target === this.bomDialog) this.closeBom();
-		});
 		this.explodeButton.onclick = () => this.setExploded(!this.exploded);
 		this.autoExplodeButton.onclick = () => this.autoExplode();
 		this.explodeFactor.addEventListener('input', () => {
@@ -580,7 +564,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeMeasure(false);
 		this.closeSection(false);
 		this.cancelFactor();
@@ -709,7 +693,7 @@ export class AssemblyController {
 		this.updateInspector();
 		this.updateToolbar();
 		this.updateStatus();
-		if (this.interference) this.showOverlaps();
+		if (this.interference.active) this.interference.showOverlaps();
 		if (this.bomOpen) void this.measureBom();
 	}
 
@@ -1370,41 +1354,11 @@ export class AssemblyController {
 		this.explodeButton.setAttribute('aria-pressed', String(this.exploded));
 		this.autoExplodeButton.disabled = !editable || this.included.length < 2;
 		this.updateExplodeBar();
-		this.interferenceButton.setAttribute('aria-pressed', String(Boolean(this.interference)));
+		this.interferenceButton.setAttribute('aria-pressed', String(this.interference.active));
 		this.updateMotionBar();
 		this.moveButton.setAttribute('aria-pressed', String(this.moving));
 		if (this.moving && !editable) this.setMoving(false);
 		if (this.tool && !editable) this.closeTool(false);
-	}
-
-	private treeRow(label: string, icon: string, selected: boolean, meta?: string): { row: HTMLDivElement; main: HTMLButtonElement } {
-		const row = document.createElement('div');
-		row.className = 'mircad-tree-row';
-		const item = document.createElement('div');
-		item.className = 'tree-item';
-		item.classList.toggle('selected', selected);
-		const main = document.createElement('button');
-		main.type = 'button';
-		main.className = 'tree-item-button';
-		const info = document.createElement('span');
-		info.className = 'tree-item-info';
-		const graphic = document.createElement('span');
-		graphic.className = 'tree-icon';
-		graphic.innerHTML = icon;
-		const name = document.createElement('span');
-		name.className = 'tree-name';
-		name.textContent = label;
-		info.append(graphic, name);
-		main.append(info);
-		if (meta) {
-			const detail = document.createElement('span');
-			detail.className = 'tree-meta';
-			detail.textContent = meta;
-			main.append(detail);
-		}
-		item.append(main);
-		row.append(item);
-		return { row, main };
 	}
 
 	private eye(label: string, visible: boolean, onClick: () => void): HTMLButtonElement {
@@ -1432,7 +1386,7 @@ export class AssemblyController {
 			const name = occurrenceName(occurrence, parts);
 			const failure = occurrence.suppressed ? undefined : this.partStates.get(occurrence.part)?.build?.failure;
 			const meta = occurrence.suppressed ? 'Suppressed' : failure ? 'Build failed' : occurrence.grounded ? 'Grounded' : undefined;
-			const { row, main } = this.treeRow(name, occurrence.grounded ? mircadIcons.ground : mircadIcons.body, selected.has(occurrence.id), meta);
+			const { row, main } = treeRow(name, occurrence.grounded ? mircadIcons.ground : mircadIcons.body, selected.has(occurrence.id), meta);
 			row.dataset.occurrence = String(occurrence.id);
 			row.toggleAttribute('data-suppressed', Boolean(occurrence.suppressed));
 			row.toggleAttribute('data-hidden', Boolean(occurrence.hidden) || Boolean(this.isolated && !this.isolated.has(occurrence.id)));
@@ -1448,7 +1402,7 @@ export class AssemblyController {
 			if (!build || !view?.occurrenceMatrix(occurrence.id)) return rows;
 			for (const { snap, label, plane } of partSnaps(build)) {
 				if (!plane || snap.kind !== 'construction') continue;
-				const child = this.treeRow(label, mircadIcons.plane, false);
+				const child = treeRow(label, mircadIcons.plane, false);
 				child.main.title = name + ' / ' + label;
 				child.main.onclick = () => {
 					const matrix = view.occurrenceMatrix(occurrence.id);
@@ -1472,7 +1426,7 @@ export class AssemblyController {
 		this.updateExplodeTree();
 		this.partList.replaceChildren(...parts.map(part => {
 			const count = documents.usage(part.id);
-			const { row, main } = this.treeRow(part.name, mircadIcons.body, false, count ? `×${count}` : 'Not used');
+			const { row, main } = treeRow(part.name, mircadIcons.body, false, count ? `×${count}` : 'Not used');
 			row.dataset.part = String(part.id);
 			main.title = `Double-click to insert ${part.name}`;
 			// A click only picks the row, for Delete: inserting takes a double click, or Enter.
@@ -1504,7 +1458,7 @@ export class AssemblyController {
 			if (section && snap.kind !== 'datum') return [];
 			const label = alignSnapLabel(snap);
 			const frame = fixedSnapFrame(snap)!;
-			const { row, main } = this.treeRow(label, mircadIcons[icon], false);
+			const { row, main } = treeRow(label, mircadIcons[icon], false);
 			row.dataset.origin = label;
 			if (section && snap.kind === 'datum') {
 				main.title = 'Section on ' + label;
@@ -1619,7 +1573,7 @@ export class AssemblyController {
 				const meta = state === 'lost' ? 'Lost reference' : state === 'conflict' ? 'Conflict'
 					: state === 'suppressed' && !joint.suppressed ? 'Suppressed' : jointTypeLabels[joint.type];
 				const editing = this.tool?.editing === joint.id;
-				const { row, main } = this.treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, editing, meta);
+				const { row, main } = treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, editing, meta);
 				row.dataset.joint = String(joint.id);
 				row.toggleAttribute('data-blocked', state === 'lost' || state === 'conflict');
 				row.toggleAttribute('data-suppressed', Boolean(joint.suppressed) || state === 'suppressed');
@@ -1630,7 +1584,7 @@ export class AssemblyController {
 				return row;
 			}),
 			...groups.map(group => {
-				const { row, main } = this.treeRow(rigidGroupName(group), mircadIcons.rigidGroup, this.selectedGroup === group.id, `${group.members.length} components`);
+				const { row, main } = treeRow(rigidGroupName(group), mircadIcons.rigidGroup, this.selectedGroup === group.id, `${group.members.length} components`);
 				row.dataset.group = String(group.id);
 				main.title = group.members.map(member => name(member.occurrence)).join(', ');
 				main.onclick = () => this.selectGroup(group.id);
@@ -1638,7 +1592,7 @@ export class AssemblyController {
 				return row;
 			}),
 			...links.map(link => {
-				const { row, main } = this.treeRow(linkName(link), mircadIcons.motionLink, this.linkTool?.editing === link.id, `×${number.format(link.ratio)}`);
+				const { row, main } = treeRow(linkName(link), mircadIcons.motionLink, this.linkTool?.editing === link.id, `×${number.format(link.ratio)}`);
 				row.dataset.link = String(link.id);
 				const label = (ref: DofRef) => {
 					const joint = joints.find(entry => entry.id === ref.joint);
@@ -1659,10 +1613,10 @@ export class AssemblyController {
 		const measuring = this.measureTool.active || this.sectionTool.assemblyActive;
 		this.measureTool.panel.hidden = Boolean(tool || this.linkTool) || !this.measureTool.active;
 		this.sectionTool.sectionSettings.hidden = Boolean(tool || this.linkTool) || !this.sectionTool.assemblyActive;
-		this.interferencePanel.hidden = Boolean(tool || this.linkTool || measuring) || !this.interference;
+		this.interference.panel.hidden = Boolean(tool || this.linkTool || measuring) || !this.interference.active;
 		const step = this.assembly?.explode?.steps.find(entry => entry.id === this.selectedStep);
-		this.stepForm.hidden = Boolean(tool || this.linkTool || measuring || this.interference) || !step;
-		if (tool || this.linkTool || measuring || this.interference || step) {
+		this.stepForm.hidden = Boolean(tool || this.linkTool || measuring || this.interference.active) || !step;
+		if (tool || this.linkTool || measuring || this.interference.active || step) {
 			this.settings.hidden = true;
 			this.settingsHint.hidden = true;
 			if (step && !this.stepForm.hidden) {
@@ -1673,7 +1627,7 @@ export class AssemblyController {
 			else if (this.linkTool) this.updateLinkForm(this.linkTool);
 			else if (this.measureTool.active) this.measureTool.refresh();
 			else if (measuring) return;
-			else if (this.interference) this.updateInterference();
+			else if (this.interference.active) this.interference.refresh();
 			return;
 		}
 		const group = this.assembly?.rigidGroups.find(entry => entry.id === this.selectedGroup);
@@ -1716,7 +1670,7 @@ export class AssemblyController {
 			const other = this.occurrence(joint.child.occurrence === id ? joint.parent.occurrence : joint.child.occurrence);
 			const otherName = other ? occurrenceName(other, parts) : 'Missing component';
 			const state = this.solution?.joints.get(joint.id);
-			const { row, main } = this.treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, false,
+			const { row, main } = treeRow(jointName(joint), joint.asBuilt ? mircadIcons.asBuiltJoint : mircadIcons.joint, false,
 				this.jointProblem(joint) ?? otherName);
 			row.setAttribute('role', 'listitem');
 			row.toggleAttribute('data-blocked', state === 'lost' || state === 'conflict');
@@ -2195,7 +2149,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeMeasure(false);
 		this.closeSection(false);
 		this.setMoving(false);
@@ -2307,7 +2261,7 @@ export class AssemblyController {
 		this.stopAnimation(false, false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeMeasure(false);
 		this.closeSection(false);
 		this.setMoving(false);
@@ -2720,18 +2674,20 @@ export class AssemblyController {
 		if (!this.active || !this.included.length || this.bomOpen) return;
 		this.finishRename(true);
 		this.bomOpen = true;
-		this.bomDialog.showModal();
-		this.bomClose.focus();
+		this.workspace.bomDialog.open({
+			download: () => this.downloadBom(),
+			closed: () => {
+				this.bomOpen = false;
+				this.updateToolbar();
+			},
+		});
 		this.updateBom();
 		this.updateToolbar();
 		void this.measureBom();
 	}
 
-	private closeBom(refresh = true): void {
-		if (!this.bomOpen) return;
-		this.bomOpen = false;
-		if (this.bomDialog.open) this.bomDialog.close();
-		if (refresh) this.updateToolbar();
+	private closeBom(): void {
+		if (this.bomOpen) this.workspace.bomDialog.close();
 	}
 
 	/** Measure the bodies the BOM lists that have not been measured. */
@@ -2771,44 +2727,21 @@ export class AssemblyController {
 			return record && this.volumes.get(record) === undefined && this.volumes.has(record);
 		}));
 		const total = rows.reduce((sum, row) => sum + row.quantity, 0);
-		this.bomStatus.textContent = pending ? `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`
-			: `${rows.length} ${rows.length === 1 ? 'part' : 'parts'}, ${total} ${total === 1 ? 'component' : 'components'}${measuring ? '. Measuring…' : '.'}`;
-		const body = this.bomTable.tBodies[0];
-		body.replaceChildren(...rows.map(row => {
-			const tr = document.createElement('tr');
-			// Shown in cm³, as Measure shows it; the CSV keeps mm³.
-			const volume = (value: number | undefined) => value === undefined ? '—' : measureValue(value / 1000, 'cm³');
-			// Masses in g, or kg from a kilogram up; the CSV keeps grams.
-			const mass = (value: number | undefined) => value === undefined ? '—'
-				: value >= 1000 ? `${massFormat.format(value / 1000)} kg` : `${massFormat.format(value)} g`;
-			const cells = [String(row.item), row.name, String(row.quantity), String(row.bodies), volume(row.volume),
-				volume(row.volume === undefined ? undefined : row.volume * row.quantity),
-				mass(row.mass), mass(row.mass === undefined ? undefined : row.mass * row.quantity)];
-			for (const text of cells) {
-				const td = document.createElement('td');
-				td.textContent = text;
-				tr.append(td);
-			}
-			tr.children[1].setAttribute('title', row.name);
-			const appearance = document.createElement('td');
-			const materials = this.partMaterials(row.part);
-			const used = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]));
-			const swatch = document.createElement('span');
-			swatch.className = 'assembly-bom-swatch';
-			const [only] = used;
-			if (used.size === 1 && only) swatch.style.background = only.color;
-			else swatch.dataset.appearance = row.appearance === 'Mixed' ? 'mixed' : 'default';
-			swatch.setAttribute('aria-hidden', 'true');
-			const name = document.createElement('span');
-			name.textContent = row.appearance;
-			const cell = document.createElement('span');
-			cell.className = 'assembly-bom-appearance';
-			cell.append(swatch, name);
-			appearance.append(cell);
-			tr.append(appearance);
-			return tr;
-		}));
-		this.bomCsvButton.disabled = Boolean(pending) || !rows.length;
+		this.workspace.bomDialog.render({
+			status: pending ? `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`
+				: `${rows.length} ${rows.length === 1 ? 'part' : 'parts'}, ${total} ${total === 1 ? 'component' : 'components'}${measuring ? '. Measuring…' : '.'}`,
+			columns: bomColumns,
+			rows: rows.map(row => {
+				const materials = this.partMaterials(row.part);
+				const [only, ...others] = new Set((this.usedParts()?.find(part => part.id === row.part)?.bodies ?? []).map(id => materials?.[id]));
+				const all = (value: number | undefined) => value === undefined ? undefined : value * row.quantity;
+				return {
+					cells: [String(row.item), row.name, String(row.quantity), String(row.bodies), bomVolume(row.volume), bomVolume(all(row.volume)), bomMass(row.mass), bomMass(all(row.mass))],
+					appearance: { name: row.appearance, color: only && !others.length ? only.color : row.appearance === 'Mixed' ? 'mixed' : 'default' },
+				};
+			}),
+			ready: !pending && rows.length > 0,
+		});
 	}
 
 	private downloadBom(): void {
@@ -3214,7 +3147,7 @@ export class AssemblyController {
 		const parts = this.workspace.documents.parts;
 		this.explodeList.replaceChildren(...steps.map(step => {
 			const count = step.moves.length;
-			const { row, main } = this.treeRow(explodeStepName(step), mircadIcons.explode, this.selectedStep === step.id, `${count} ${count === 1 ? 'component' : 'components'}`);
+			const { row, main } = treeRow(explodeStepName(step), mircadIcons.explode, this.selectedStep === step.id, `${count} ${count === 1 ? 'component' : 'components'}`);
 			row.dataset.step = String(step.id);
 			main.title = step.moves.map(move => {
 				const occurrence = this.occurrence(move.occurrence);
@@ -3265,7 +3198,7 @@ export class AssemblyController {
 			const occurrence = this.occurrence(move.occurrence);
 			const label = occurrence ? occurrenceName(occurrence, parts) : 'Missing component';
 			const distance = Math.hypot(...move.translation);
-			const { row, main } = this.treeRow(label, mircadIcons.body, false, mixed ? `${number.format(distance)} mm` : undefined);
+			const { row, main } = treeRow(label, mircadIcons.body, false, mixed ? `${number.format(distance)} mm` : undefined);
 			row.setAttribute('role', 'listitem');
 			main.title = occurrence ? `Select ${label}` : label;
 			main.disabled = !occurrence;
@@ -3372,7 +3305,7 @@ export class AssemblyController {
 		this.closeTool(false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeSection(false);
 		this.setMoving(false);
 		this.lastStatus = '';
@@ -3399,7 +3332,7 @@ export class AssemblyController {
 		this.closeTool(false);
 		this.closeLinkTool(false);
 		this.closeInterference(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeMeasure(false);
 		this.setMoving(false);
 		this.lastStatus = '';
@@ -3442,28 +3375,18 @@ export class AssemblyController {
 		this.closeLinkTool(false);
 		this.stopAnimation(false, false);
 		this.setMoving(false);
-		this.closeBom(false);
+		this.closeBom();
 		this.closeMeasure(false);
 		this.closeSection(false);
-		this.interferenceScope.value = this.selected.size > 1 ? 'selected' : 'all';
-		this.interference = {};
+		this.interference.open(this.selected.size > 1);
 		this.refresh();
 	}
 
 	private closeInterference(refresh = true): void {
-		const state = this.interference;
-		if (!state) return;
-		state.running?.abort();
-		this.interference = undefined;
-		this.workspace.view()?.setOverlaps([]);
+		if (!this.interference.active) return;
+		this.interference.close();
 		this.lastStatus = '';
 		if (refresh) this.refresh();
-	}
-
-	/** The components a check covers: the shown ones, or the selected ones among them. */
-	private interferenceScopeIds(): number[] {
-		const ids = this.shown().map(entry => entry.id);
-		return this.interferenceScope.value === 'selected' ? ids.filter(id => this.selected.has(id)) : ids;
 	}
 
 	/** What the results depend on now: the parts as built and where the components stand. */
@@ -3474,20 +3397,11 @@ export class AssemblyController {
 		return interferenceKey(occurrences, poses, keys);
 	}
 
-	private async checkInterference(): Promise<void> {
-		const state = this.interference;
-		if (!state || state.running || !this.active) return;
-		if (this.pending()) {
-			state.error = 'Wait for the parts to build.';
-			this.updateInterference();
-			return;
-		}
-		const ids = this.interferenceScopeIds();
-		if (ids.length < 2) {
-			state.error = this.interferenceScope.value === 'selected' ? 'Select two or more components to check.' : 'Show two or more components to check.';
-			this.updateInterference();
-			return;
-		}
+	/** The bodies of the shown components, or of the selected ones among them. */
+	private interferenceBodies(selected: boolean): InterferenceBodies | string {
+		if (this.pending()) return 'Wait for the parts to build.';
+		const ids = this.shown().map(entry => entry.id).filter(id => !selected || this.selected.has(id));
+		if (ids.length < 2) return selected ? 'Select two or more components to check.' : 'Show two or more components to check.';
 		const bodies: PlacedBody[] = [];
 		let skipped = 0;
 		for (const id of ids) {
@@ -3503,119 +3417,7 @@ export class AssemblyController {
 				bodies.push({ occurrence: id, body: body.id, record, positions: body.mesh.positions, pose });
 			}
 		}
-		const key = this.currentInterferenceKey(ids);
-		const pairs = candidatePairs(bodies);
-		const controller = new AbortController();
-		Object.assign(state, { running: controller, progress: { done: 0, total: pairs.length }, error: undefined, focused: undefined });
-		this.updateInterference();
-		try {
-			const request = interferenceRequest(bodies, pairs);
-			const results = pairs.length ? await this.workspace.checkInterference(request.records, request.pairs, {
-				signal: controller.signal,
-				progress: done => {
-					if (this.interference !== state) return;
-					state.progress = { done, total: pairs.length };
-					this.updateInterference();
-				},
-			}) : [];
-			if (this.interference !== state) return;
-			state.checked = { bodies, pairs, results, key, skipped };
-			this.filterInterference();
-		} catch (error) {
-			if (this.interference !== state) return;
-			if (!(error instanceof DOMException && error.name === 'AbortError')) state.error = error instanceof Error ? error.message : String(error);
-		} finally {
-			if (this.interference === state) {
-				state.running = undefined;
-				state.progress = undefined;
-				this.updateInterference();
-			}
-		}
-	}
-
-	/** Apply Include touching to the last check. */
-	private filterInterference(): void {
-		const state = this.interference;
-		if (!state?.checked) {
-			this.updateInterference();
-			return;
-		}
-		const { bodies, pairs, results } = state.checked;
-		state.found = interferences(bodies, pairs, results, this.interferenceTouching.checked);
-		state.focused = state.found.length && state.found[0].mesh ? 0 : undefined;
-		this.updateInterference();
-		this.showOverlaps();
-	}
-
-	private interferenceStale(): boolean {
-		const checked = this.interference?.checked;
-		if (!checked) return false;
-		const ids = [...new Set(checked.bodies.map(entry => entry.occurrence))];
-		return ids.some(id => !this.occurrence(id)) || this.currentInterferenceKey(ids) !== checked.key;
-	}
-
-	private showOverlaps(): void {
-		const state = this.interference;
-		const view = this.workspace.view();
-		if (!view) return;
-		if (!state?.found || this.interferenceStale() || this.shownExplode()) {
-			view.setOverlaps([]);
-			return;
-		}
-		view.setOverlaps(state.found.flatMap((entry, index) => entry.mesh ? [{ mesh: entry.mesh, focused: index === state.focused }] : []));
-	}
-
-	private focusInterference(index: number): void {
-		const state = this.interference;
-		const entry = state?.found?.[index];
-		if (!state || !entry) return;
-		state.focused = index;
-		this.selectedGroup = undefined;
-		this.selected.clear();
-		this.selected.add(entry.a.occurrence);
-		this.selected.add(entry.b.occurrence);
-		this.refresh();
-		this.showOverlaps();
-		if (entry.mesh && !this.interferenceStale()) this.workspace.fit();
-	}
-
-	private updateInterference(): void {
-		const state = this.interference;
-		if (!state || this.interferencePanel.hidden) return;
-		const stale = this.interferenceStale();
-		let status: string;
-		if (state.running) {
-			const { done, total } = state.progress ?? { done: 0, total: 0 };
-			status = total ? `Checking ${done} of ${total} pairs that come close…` : 'Checking…';
-		} else if (state.error) status = state.error;
-		else if (!state.checked) status = 'Press Compute to check.';
-		else {
-			const found = state.found ?? [];
-			const failed = found.filter(entry => entry.failure).length;
-			const overlapping = found.filter(entry => !entry.failure && entry.volume >= touchVolume).length;
-			const touching = found.length - failed - overlapping;
-			const parts = [
-				...overlapping ? [`${overlapping} ${overlapping === 1 ? 'pair shares' : 'pairs share'} material.`] : [],
-				...touching ? [`${touching} ${touching === 1 ? 'pair touches' : 'pairs touch'}.`] : [],
-			];
-			status = parts.length ? parts.join(' ') : 'No interference.';
-			if (failed) status += ` ${failed} ${failed === 1 ? 'pair' : 'pairs'} could not be checked.`;
-			if (state.checked.skipped) status += ` ${state.checked.skipped} ${state.checked.skipped === 1 ? 'body was' : 'bodies were'} left out.`;
-			if (stale) status = `Out of date: the assembly changed. ${status}`;
-		}
-		this.interferenceStatus.textContent = status;
-		this.interferenceStatus.toggleAttribute('data-stale', stale && !state.running);
-		this.interferenceRun.textContent = state.running ? 'Cancel' : stale || state.checked ? 'Compute Again' : 'Compute';
-		this.interferenceScope.disabled = Boolean(state.running);
-		const label = (id: number) => this.componentLabel(id);
-		this.interferenceResults.replaceChildren(...(state.running ? [] : state.found ?? []).map((entry, index) => {
-			const meta = entry.failure ? 'Not checked' : entry.volume < touchVolume ? 'Touching' : `${number.format(entry.volume)} mm³`;
-			const { row, main } = this.treeRow(`${label(entry.a.occurrence)} ↔ ${label(entry.b.occurrence)}`, mircadIcons.interference, index === state.focused, meta);
-			row.setAttribute('role', 'listitem');
-			main.title = entry.failure ?? (entry.mesh ? 'Show where they overlap' : 'Select the two components');
-			main.onclick = () => this.focusInterference(index);
-			return row;
-		}));
+		return { bodies, key: this.currentInterferenceKey(ids), skipped };
 	}
 
 	// Motion links.
@@ -3827,7 +3629,7 @@ export class AssemblyController {
 
 	private keydown(event: KeyboardEvent): void {
 		const { documents } = this.workspace;
-		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.bomDialog.open || this.workspace.menu.isOpen || documents.isSaving) return;
+		if (!this.active || event.defaultPrevented || this.workspace.confirmDialog.open || this.workspace.bomDialog.isOpen || this.workspace.menu.isOpen || documents.isSaving) return;
 		if (handleToolKey(event, 'assembly')) return;
 		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
 		if (!event.ctrlKey && !event.metaKey && !event.altKey && this.treeKeydown(event)) {
@@ -3852,7 +3654,7 @@ export class AssemblyController {
 				else if (this.linkTool) this.closeLinkTool();
 				else if (this.measureTool.active && !this.tool) this.closeMeasure();
 				else if (this.sectionTool.assemblyActive && !this.tool) this.closeSection();
-				else if (this.interference && !this.tool) this.closeInterference();
+				else if (this.interference.active && !this.tool) this.closeInterference();
 				else if (this.bomOpen && !this.tool && !this.linkTool) this.closeBom();
 				else if (this.tool) this.closeTool();
 				else if (this.moving) this.setMoving(false);
@@ -3890,7 +3692,7 @@ export class AssemblyController {
 				if (event.shiftKey) return;
 				if (event.code === 'KeyA') this.tool?.kind === 'align' ? this.closeTool() : this.startJoint('align');
 				else if (event.code === 'KeyM') this.setMoving(!this.moving);
-				else if (event.code === 'KeyI') this.interference ? this.closeInterference() : this.openInterference();
+				else if (event.code === 'KeyI') this.interference.active ? this.closeInterference() : this.openInterference();
 				else if (event.code === 'KeyE') this.setExploded(!this.exploded);
 				else if (event.code === 'KeyB') this.bomOpen ? this.closeBom() : this.openBom();
 				else if (event.code === 'KeyG') this.toggleGround(ids);

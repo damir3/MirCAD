@@ -2803,6 +2803,16 @@
   fill: var(--canvas-primary);
 }
 
+.mircad-mass-center circle {
+  stroke: var(--canvas-primary);
+  stroke-width: 1.5;
+  fill: #ffffff;
+}
+
+.mircad-mass-center path {
+  fill: var(--canvas-primary);
+}
+
 /* The outline shows 0.5px on each side of the lines, points and labels. */
 .mircad-measure-overlay g :is(line, path) {
   stroke-width: 2px;
@@ -2917,7 +2927,7 @@
   color: var(--cad-red);
 }
 
-.assembly-interference-results {
+.interference-results {
   margin: 4px 0 8px;
   max-height: 240px;
   overflow: auto;
@@ -2953,11 +2963,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.assembly-interference-results .tree-meta {
+.interference-results .tree-meta {
   font-variant-numeric: tabular-nums;
 }
 
-#assembly-interference-status[data-stale] {
+.interference-status[data-stale] {
   color: var(--cad-orange, #f57c00);
 }
 
@@ -3002,40 +3012,40 @@
   box-shadow: 0 1px 4px color-mix(in srgb, var(--cad-blue) 15%, transparent);
 }
 
-.assembly-bom-dialog {
+.bom-dialog {
   width: 900px;
 }
 
-.assembly-bom-scroll {
+.bom-scroll {
   max-height: min(480px, calc(100dvh - 200px));
   overflow: auto;
   border: 1px solid var(--border-color);
   border-radius: 8px;
 }
 
-.assembly-bom-table {
+.bom-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
 }
 
-.assembly-bom-table th,
-.assembly-bom-table td {
+.bom-table th,
+.bom-table td {
   padding: 7px 10px;
   border-bottom: 1px solid var(--border-color);
   text-align: left;
   white-space: nowrap;
 }
 
-.assembly-bom-table tbody tr:last-child td {
+.bom-table tbody tr:last-child td {
   border-bottom: 0;
 }
 
-.assembly-bom-table tbody tr:hover {
+.bom-table tbody tr:hover {
   background: color-mix(in srgb, var(--cad-blue) 6%, transparent);
 }
 
-.assembly-bom-table th {
+.bom-table th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -3044,43 +3054,30 @@
   font-weight: 600;
 }
 
-/* The part's name takes what the other columns leave, and is cut short only when it must be. */
-.assembly-bom-table td:nth-child(2) {
+/* The name takes what the other columns leave, and is cut short only when it must be. */
+.bom-table td:nth-child(2) {
   width: 100%;
   max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.assembly-bom-table td:nth-child(1),
-.assembly-bom-table td:nth-child(3),
-.assembly-bom-table td:nth-child(4),
-.assembly-bom-table td:nth-child(5),
-.assembly-bom-table td:nth-child(6),
-.assembly-bom-table td:nth-child(7),
-.assembly-bom-table td:nth-child(8),
-.assembly-bom-table th:nth-child(1),
-.assembly-bom-table th:nth-child(3),
-.assembly-bom-table th:nth-child(4),
-.assembly-bom-table th:nth-child(5),
-.assembly-bom-table th:nth-child(6),
-.assembly-bom-table th:nth-child(7),
-.assembly-bom-table th:nth-child(8) {
+.bom-table .numeric {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-.assembly-bom-table td:nth-child(1) {
+.bom-table td:nth-child(1) {
   color: var(--text-secondary);
 }
 
-.assembly-bom-appearance {
+.bom-appearance {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.assembly-bom-swatch {
+.bom-swatch {
   display: inline-block;
   width: 10px;
   height: 10px;
@@ -3089,11 +3086,11 @@
   vertical-align: -1px;
 }
 
-.assembly-bom-swatch[data-appearance="default"] {
+.bom-swatch[data-appearance="default"] {
   background: #c5ccd4;
 }
 
-.assembly-bom-swatch[data-appearance="mixed"] {
+.bom-swatch[data-appearance="mixed"] {
   background: linear-gradient(135deg, #e57373 0 50%, #64b5f6 50% 100%);
 }
 

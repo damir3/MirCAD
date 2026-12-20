@@ -3,6 +3,7 @@ import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtoco
 import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
 import { sameEdge, type BodyPick } from './modelProtocol';
 import { sameFace } from './modelInputs';
+import { resolveBodyMaterials } from './materials';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -169,7 +170,11 @@ export class MeasureController {
 			}
 		}
 		const key = JSON.stringify([model.revision, awaitingModel, this.targets, picks]);
-		if (key === this.requestKey) return;
+		if (key === this.requestKey) {
+			// A material, and so the mass, may have changed.
+			this.render();
+			return;
+		}
 		this.requestKey = key;
 		const request = ++this.request;
 		const revision = model.revision;
@@ -200,10 +205,13 @@ export class MeasureController {
 
 	private render(): void {
 		if (!this.active) return;
+		const { project } = this.workspace.documents;
+		const materials = resolveBodyMaterials(project.bodyMaterials, project.materials);
 		const view = (target: MeasureTarget | undefined): MeasureSlotView | undefined => target && {
 			name: this.name(target),
 			body: target.kind === 'body',
 			anchor: target.kind === 'body' ? this.workspace.view?.bodyCenter(target.body) : undefined,
+			density: target.kind === 'body' ? materials?.[target.body]?.density : undefined,
 		};
 		const shown = this.view.render({
 			slots: [view(this.targets[0]), view(this.targets[1])],
@@ -217,6 +225,7 @@ export class MeasureController {
 			targets: this.targets.filter((target): target is MeasureTarget => Boolean(target)),
 			annotation: shown.annotation,
 			markers: shown.markers,
+			massCenters: shown.massCenters,
 		});
 	}
 }

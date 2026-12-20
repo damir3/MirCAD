@@ -1,6 +1,6 @@
 import { button, element, input, select } from './dom';
 import type { MeasureAnnotation, MeasureDistance, MeasureFilter, MeasureReport, MeasureUnit } from './measureProtocol';
-import { measureValue } from './measureProtocol';
+import { measureMass, measureValue } from './measureProtocol';
 import type { Point3 } from './modelProtocol';
 
 export type MeasureSlot = 0 | 1;
@@ -12,6 +12,8 @@ export interface MeasureSlotView {
 	body: boolean;
 	/** Where a body's values point, for a body the report gives no anchor. */
 	anchor?: Point3;
+	/** Of a body's material in g/cm³, when it has one. */
+	density?: number;
 }
 
 export interface MeasurePanelState {
@@ -101,11 +103,13 @@ export class MeasurePanel {
 		this.copyStatus.textContent = '';
 	}
 
-	/** Show the selections and values; gives the dimension to draw and the points to mark. */
-	render(state: MeasurePanelState): { annotation?: MeasureAnnotation; markers: Point3[] } {
+	/** Show the selections and values; gives the dimension to draw, and the points and centers of mass to mark. */
+	render(state: MeasurePanelState): { annotation?: MeasureAnnotation; markers: Point3[]; massCenters: Point3[] } {
 		const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.measureMetric : undefined;
 		const items: Metric[][] = [];
 		const markers: Point3[] = [];
+		const massCenters: Point3[] = [];
+		let unknownMass = false;
 		let index = 0;
 		for (const slot of measureSlots) {
 			const target = state.slots[slot];
@@ -120,7 +124,7 @@ export class MeasurePanel {
 			const values: Metric[] = [];
 			items.push(values);
 			if (!item) continue;
-			const point = item.anchor ?? (target?.body ? target.anchor : undefined);
+			const point = item.centerOfMass ?? item.anchor ?? (target?.body ? target.anchor : undefined);
 			const add = (id: string, label: string, value: number | null, unit?: MeasureUnit, display: Partial<MeasureAnnotation> = {}) => {
 				if (value === null) return;
 				const text = measureValue(value, unit);
@@ -148,6 +152,14 @@ export class MeasurePanel {
 			}
 			if (item.arcAngle) add('arc', 'Arc Angle', item.arcAngle.value, '°', { angle: item.arcAngle });
 			add('volume', 'Volume', item.volume === null ? null : item.volume / 1000, 'cm³');
+			if (target?.body && item.volume !== null) {
+				if (target.density === undefined) unknownMass = true;
+				else {
+					const mass = measureMass(item.volume, target.density);
+					values.push({ id: `${slot}-mass`, label: 'Mass', value: mass, annotation: { label: mass, point } });
+				}
+			}
+			if (item.centerOfMass) massCenters.push(item.centerOfMass);
 		}
 		const results: Metric[] = [];
 		const addDistance = (id: string, label: string, distance: MeasureDistance | null | undefined) => {
@@ -181,10 +193,12 @@ export class MeasurePanel {
 		this.clearButton.disabled = !targets.length;
 		this.status.textContent = state.message || (!targets.length
 			? state.emptyHint
-			: targets.length === 1 && !targets.some(target => target?.body) ? 'Select a second object to compare.' : '');
+			: targets.length === 1 && !targets.some(target => target?.body) ? 'Select a second object to compare.'
+				: unknownMass ? 'To see the mass, give the body a material with a density.' : '');
 		return {
 			annotation: annotation && { ...annotation, axes: this.xyz.checked && distance ? [distance.from, distance.to] : undefined },
 			markers,
+			massCenters,
 		};
 	}
 

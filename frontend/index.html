@@ -103,18 +103,12 @@
           <section class="toolbar-section assembly-only">
             <h2 class="toolbar-title">Inspect</h2>
             <div class="toolbar-grid">
-              <button id="assembly-interference" class="tool-btn" type="button" data-icon="interference"
-                title="Interference (I)" aria-label="Interference" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
-              <button id="assembly-measure" class="tool-btn" type="button" data-icon="measure"
-                title="Measure" aria-label="Measure" aria-pressed="false" disabled></button>
               <button id="assembly-section" class="tool-btn" type="button" data-icon="section"
                 title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
-            </div>
-          </section>
-          <div class="toolbar-divider assembly-only"></div>
-          <section class="toolbar-section assembly-only">
-            <h2 class="toolbar-title">Output</h2>
-            <div class="toolbar-grid">
+              <button id="assembly-measure" class="tool-btn" type="button" data-icon="measure"
+                title="Measure" aria-label="Measure" aria-pressed="false" disabled></button>
+              <button id="assembly-interference" class="tool-btn" type="button" data-icon="interference"
+                title="Interference (I)" aria-label="Interference" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
               <button id="assembly-bom" class="tool-btn" type="button" data-icon="bom"
                 title="Bill of Materials (B)" aria-label="Bill of Materials" aria-keyshortcuts="B" aria-pressed="false" disabled></button>
             </div>
@@ -204,12 +198,16 @@
           </section>
           <div class="toolbar-divider"></div>
           <section class="toolbar-section">
-            <h2 class="toolbar-title">Analysis</h2>
+            <h2 class="toolbar-title">Inspect</h2>
             <div class="toolbar-grid">
-              <button id="measure-tool" class="tool-btn" type="button" data-icon="measure"
-                title="Measure (I)" aria-label="Measure" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
               <button id="section-tool" class="tool-btn" type="button" data-icon="section"
                 title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
+              <button id="measure-tool" class="tool-btn" type="button" data-icon="measure"
+                title="Measure (I)" aria-label="Measure" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
+              <button id="interference-tool" class="tool-btn" type="button" data-icon="interference"
+                title="Interference" aria-label="Interference" aria-pressed="false" disabled></button>
+              <button id="bom-tool" class="tool-btn" type="button" data-icon="bom"
+                title="Bill of Materials (B)" aria-label="Bill of Materials" aria-keyshortcuts="B" aria-pressed="false" disabled></button>
             </div>
           </section>
         </aside>
@@ -450,8 +448,8 @@
                 <span class="inspector-param-label">Include touching</span>
                 <input id="assembly-interference-touching" type="checkbox">
               </label>
-              <p id="assembly-interference-status" class="mircad-hint" role="status"></p>
-              <div id="assembly-interference-results" class="mircad-tree assembly-interference-results" role="list"></div>
+              <p id="assembly-interference-status" class="mircad-hint interference-status" role="status"></p>
+              <div id="assembly-interference-results" class="mircad-tree interference-results" role="list"></div>
               <div class="mircad-inspector-actions">
                 <button id="assembly-interference-run" class="btn-header primary" type="submit">Compute</button>
                 <button id="assembly-interference-close" class="btn-header" type="button" data-tool-cancel>Close</button>
@@ -893,6 +891,30 @@
               <button id="construction-rename" class="btn-header" type="button">Rename</button>
               <button id="construction-delete" class="btn-header" type="button">Delete</button>
             </div>
+            <form id="interference-panel" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="interference"></span>
+                <span>Interference</span>
+              </h2>
+              <p class="mircad-hint">Finds bodies that share material, and how much.</p>
+              <label class="inspector-param-row" for="interference-scope">
+                <span class="inspector-param-label">Check</span>
+                <select id="interference-scope" class="mircad-field">
+                  <option value="all">All bodies</option>
+                  <option value="selected">Selected bodies</option>
+                </select>
+              </label>
+              <label class="inspector-param-row" for="interference-touching">
+                <span class="inspector-param-label">Include touching</span>
+                <input id="interference-touching" type="checkbox">
+              </label>
+              <p id="interference-status" class="mircad-hint interference-status" role="status"></p>
+              <div id="interference-results" class="mircad-tree interference-results" role="list"></div>
+              <div class="mircad-inspector-actions">
+                <button id="interference-run" class="btn-header primary" type="submit">Compute</button>
+                <button id="interference-close" class="btn-header" type="button" data-tool-cancel>Close</button>
+              </div>
+            </form>
             <section id="measure-settings" class="inspector-card" aria-labelledby="measure-title" hidden>
               <h2 id="measure-title" class="inspector-card-title">
                 <span class="mircad-icon" data-icon="measure"></span>Measure
@@ -2811,25 +2833,21 @@
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
   </div>
-  <dialog id="assembly-bom-dialog" class="mircad-dialog assembly-bom-dialog" aria-labelledby="assembly-bom-title" aria-describedby="assembly-bom-status">
-    <form id="assembly-bom-panel" class="mircad-dialog-content" method="dialog">
-      <h2 id="assembly-bom-title" class="mircad-dialog-title">Bill of Materials</h2>
-      <p id="assembly-bom-status" class="mircad-dialog-message" role="status"></p>
-      <div class="assembly-bom-scroll">
-        <table id="assembly-bom-table" class="assembly-bom-table">
+  <dialog id="bom-dialog" class="mircad-dialog bom-dialog" aria-labelledby="bom-title" aria-describedby="bom-status">
+    <form id="bom-panel" class="mircad-dialog-content" method="dialog">
+      <h2 id="bom-title" class="mircad-dialog-title">Bill of Materials</h2>
+      <p id="bom-status" class="mircad-dialog-message" role="status"></p>
+      <div class="bom-scroll">
+        <table id="bom-table" class="bom-table">
           <thead>
-            <tr>
-              <th scope="col">Item</th><th scope="col">Part</th><th scope="col">Qty</th><th scope="col">Bodies</th>
-              <th scope="col">Volume</th><th scope="col">Total Volume</th><th scope="col">Mass</th><th scope="col">Total Mass</th>
-              <th scope="col">Appearance</th>
-            </tr>
+            <tr></tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
       <div class="mircad-dialog-actions">
-        <button id="assembly-bom-close" class="btn-header" type="button">Close</button>
-        <button id="assembly-bom-csv" class="btn-header primary" type="submit">Download CSV</button>
+        <button id="bom-close" class="btn-header" type="button">Close</button>
+        <button id="bom-csv" class="btn-header primary" type="submit">Download CSV</button>
       </div>
     </form>
   </dialog>

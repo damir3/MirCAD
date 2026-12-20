@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
-import { appearanceName, bom, bomCsv } from '../frontend/src/assemblyBom';
+import { appearanceName, bodyBom, bodyBomCsv, bom, bomCsv } from '../frontend/src/assemblyBom';
 import { MATERIAL_PRESETS, type DocumentMaterial } from '../frontend/src/materials';
 import { export3mfParts, placedBodies, printLayout, type PrintablePart } from '../frontend/src/printExport';
 
@@ -29,6 +29,27 @@ test('the BOM lists each used part once with how many components use it', () => 
 		'Item,Part,Quantity,Bodies,Volume (mm³),Total volume (mm³),Mass (g),Total mass (g),Appearance',
 		'1,Pin,3,1,,,,,Aluminum',
 		'2,"Housing, left",1,2,150.500,150.500,0.371,0.371,Mixed',
+		'',
+	].join('\r\n'));
+});
+
+test("a part's BOM lists each body with its volume and mass", () => {
+	const brass: DocumentMaterial = { ...MATERIAL_PRESETS.find(preset => preset.id === 'aluminum')!.material, id: 1, name: 'Brass', color: '#c9a227', density: 8.5 };
+	const rows = bodyBom([
+		{ name: 'Base, upper', material: brass, volume: 2000 },
+		{ name: 'Pin', volume: 10 },
+		{ name: 'Cap', material: { ...brass, density: undefined }, volume: null },
+	]);
+	assert.deepEqual(rows, [
+		{ item: 1, name: 'Base, upper', volume: 2000, mass: 17, appearance: 'Brass', color: '#c9a227' },
+		{ item: 2, name: 'Pin', volume: 10, appearance: 'Default' },
+		{ item: 3, name: 'Cap', appearance: 'Brass', color: '#c9a227' },
+	]);
+	assert.equal(bodyBomCsv(rows), [
+		'Item,Body,Volume (mm³),Mass (g),Appearance',
+		'1,"Base, upper",2000.000,17.000,Brass',
+		'2,Pin,10.000,,Default',
+		'3,Cap,,,Brass',
 		'',
 	].join('\r\n'));
 });

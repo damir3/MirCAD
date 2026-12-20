@@ -8,7 +8,7 @@ import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelecti
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion'
+	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
@@ -65,6 +65,10 @@ export class ModelSelectionController {
 				this.workspace.measurements.pickConstruction(target.id);
 				return;
 			}
+		}
+		if (this.tool === 'interference' && target.kind === 'body') {
+			this.workspace.interference.pickBody(target.id);
+			return;
 		}
 		if (this.tool === 'section' && this.workspace.sections.sectionDraft?.pickingPlane && target.kind === 'construction') {
 			this.workspace.sections.pickPlane({ kind: 'construction', id: target.id });
@@ -323,6 +327,10 @@ export class ModelSelectionController {
 	): void {
 		if (this.tool === 'combine') {
 			if (target?.kind === 'face') this.workspace.combine.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'interference') {
+			if (target?.kind === 'face') this.workspace.interference.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'mirror') {

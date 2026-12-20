@@ -26,6 +26,9 @@ import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
 import { SectionController } from './sectionController';
 import { MeasureController } from './measureController';
+import { InterferenceController } from './interferenceController';
+import { BomController } from './bomController';
+import { BomDialog } from './bomDialog';
 import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
 import { EdgeToolController } from './edgeToolController';
@@ -582,13 +585,16 @@ const workspace: WorkspaceBindings = {
 	get alignToolController() { return alignToolController; },
 	get sections() { return sections; },
 	get measurements() { return measurements; },
+	get interference() { return interference; },
+	get bom() { return bom; },
+	fit: () => workspaceViewport.fit(),
 	get newId() { return newId; },
 	get newSketch() { return newSketch; },
 	get newSketchSettings() { return newSketchSettings; },
 	get nextRequest() { return nextRequest; },
 	normalizeTimelineMarker: (...args) => timeline.normalizeTimelineMarker(...args),
 	get number() { return number; },
-	modalOpen: () => projectParameters.isOpen || bodyMaterials.dialogOpen,
+	modalOpen: () => projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen,
 	get patternToolController() { return patternToolController; },
 	get circularPatternToolController() { return circularPatternToolController; },
 	get pathPatternToolController() { return pathPatternToolController; },
@@ -729,6 +735,9 @@ const sweeping: SweepController = new SweepController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
+const interference: InterferenceController = new InterferenceController(workspace);
+const bomDialog = new BomDialog();
+const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
 const featureValueControls = createFeatureValueControls(
@@ -1032,6 +1041,7 @@ assembly = new AssemblyController({
 	view: () => assemblyView,
 	menu: treeContextMenu,
 	confirmDialog,
+	bomDialog,
 	editPart,
 	restoreHistory,
 	fit: () => workspaceViewport.fit(),
@@ -1158,7 +1168,7 @@ function resetSelection(): void {
 	selection.chooseSketch(selection.currentId);
 }
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
-	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || treeContextMenu.isOpen;
+	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || treeContextMenu.isOpen;
 
 const documentCommands = {
 	new: () => void documents.create(),
@@ -1198,7 +1208,7 @@ bindWorkspaceKeyboard({
 	shortcuts: new Map([
 		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
 		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
-		['KeyI', measurements.toolButton],
+		['KeyI', measurements.toolButton], ['KeyB', bom.toolButton],
 	]),
 });
 

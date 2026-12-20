@@ -13,6 +13,8 @@ import type { SweepController } from './sweepController';
 import type { ConstructionController } from './constructionController';
 import type { SectionController } from './sectionController';
 import type { MeasureController } from './measureController';
+import type { InterferenceController } from './interferenceController';
+import type { BomController } from './bomController';
 import type { BodyMaterialController } from './bodyMaterialController';
 import type { EdgeToolController } from './edgeToolController';
 import type { RemoveController } from './removeController';
@@ -88,6 +90,8 @@ export interface WorkspaceBindings {
 	readonly featureValueControls: { number: (field: HTMLInputElement) => number; refresh(): void; };
 	readonly fieldNumber: (field: HTMLInputElement) => number;
 	readonly findBodyPickForFace: (key: FaceKey) => BodyPick | undefined;
+	/** Frame the selection, or everything. */
+	readonly fit: () => void;
 	readonly finishInlineRename: (commit: boolean, restoreFocus: boolean) => void;
 	readonly hasEdge: (pick: EdgePick) => boolean;
 	readonly hasFace: (ref: FacePick) => boolean;
@@ -116,13 +120,15 @@ export interface WorkspaceBindings {
 	readonly alignToolController: AlignController;
 	readonly sections: SectionController;
 	readonly measurements: MeasureController;
+	readonly interference: InterferenceController;
+	readonly bom: BomController;
 	readonly newId: () => number;
 	readonly newSketch: HTMLButtonElement;
 	readonly newSketchSettings: HTMLElement;
 	readonly nextRequest: () => number;
 	readonly normalizeTimelineMarker: () => void;
 	readonly number: Intl.NumberFormat;
-	/** Whether a modal dialog of the document, Parameters or Materials, is open. */
+	/** Whether a modal dialog of the document, Parameters, Materials or Bill of Materials, is open. */
 	readonly modalOpen: () => boolean;
 	readonly patternToolController: RectangularPatternController;
 	readonly circularPatternToolController: CircularPatternController;
@@ -207,7 +213,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

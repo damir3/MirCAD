@@ -65,6 +65,8 @@ function csvField(value: string | number): string {
 	return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+const csv = (lines: readonly string[][]) => lines.map(line => line.map(csvField).join(',')).join('\r\n') + '\r\n';
+
 /** The BOM as CSV, volumes in mm³ and masses in grams to 3 decimals. */
 export function bomCsv(rows: readonly BomRow[]): string {
 	const lines = [['Item', 'Part', 'Quantity', 'Bodies', 'Volume (mm³)', 'Total volume (mm³)', 'Mass (g)', 'Total mass (g)', 'Appearance']];
@@ -78,5 +80,46 @@ export function bomCsv(rows: readonly BomRow[]): string {
 			row.appearance,
 		]);
 	}
-	return lines.map(line => line.map(csvField).join(',')).join('\r\n') + '\r\n';
+	return csv(lines);
+}
+
+/** A body of a part as the part's own BOM sees it. */
+export interface BomBody {
+	name: string;
+	material?: DocumentMaterial;
+	/** Its volume in mm³; missing or null where it is not known. */
+	volume?: number | null;
+}
+
+export interface BodyBomRow {
+	item: number;
+	name: string;
+	/** In mm³, when known. */
+	volume?: number;
+	/** In grams, when the volume and the material's density are known. */
+	mass?: number;
+	/** Its material's name, or Default. */
+	appearance: string;
+	/** Its material's color; missing for the theme's look. */
+	color?: string;
+}
+
+/** One row per body of a part, in their order. */
+export function bodyBom(bodies: readonly BomBody[]): BodyBomRow[] {
+	return bodies.map(({ name, material, volume }, index) => ({
+		item: index + 1, name,
+		...typeof volume === 'number' ? { volume } : {},
+		// mm³ × g/cm³ / 1000 = g.
+		...typeof volume === 'number' && material?.density !== undefined ? { mass: volume * material.density / 1000 } : {},
+		appearance: appearanceName(material),
+		...material ? { color: material.color } : {},
+	}));
+}
+
+/** The part's BOM as CSV, in the same units as the assembly's. */
+export function bodyBomCsv(rows: readonly BodyBomRow[]): string {
+	return csv([
+		['Item', 'Body', 'Volume (mm³)', 'Mass (g)', 'Appearance'],
+		...rows.map(row => [String(row.item), row.name, row.volume?.toFixed(3) ?? '', row.mass?.toFixed(3) ?? '', row.appearance]),
+	]);
 }

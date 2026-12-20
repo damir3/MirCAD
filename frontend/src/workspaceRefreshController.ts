@@ -4,9 +4,9 @@ import { type ToolPreviewKind, type ViewportPickMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyMaterials' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
+	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'inspector'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'inspector' | 'interference'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
@@ -46,6 +46,7 @@ export class WorkspaceRefreshController {
 		const constructing = this.workspace.tool === 'construct';
 		const sectioning = this.workspace.tool === 'section';
 		const measuring = this.workspace.tool === 'measure' && this.workspace.sketchSession.phase === 'model';
+		const interfering = this.workspace.tool === 'interference';
 		const combining = this.workspace.tool === 'combine';
 		const splitting = this.workspace.tool === 'splitBody';
 		const drilling = this.workspace.tool === 'hole';
@@ -127,6 +128,9 @@ export class WorkspaceRefreshController {
 				{ button: this.workspace.measurements.toolButton, panel: this.workspace.measurements.panel, active: measuring,
 					available: available && Boolean(this.workspace.view) && this.workspace.sketchSession.phase === 'model',
 					showPanel: measuring && !this.workspace.documents.isOpening },
+				{ button: this.workspace.interference.toolButton, panel: this.workspace.interference.panel, active: interfering,
+					available: available && Boolean(this.workspace.view) && (interfering || this.workspace.interference.available),
+					showPanel: interfering && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
 				...this.workspace.primitives.primitiveTools.map(({ control, isActive }) => ({
@@ -213,6 +217,8 @@ export class WorkspaceRefreshController {
 		this.workspace.sections.syncForm();
 		this.workspace.sections.refreshSections();
 		this.workspace.measurements.refresh();
+		this.workspace.interference.refresh();
+		this.workspace.bom.refresh();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
 		this.workspace.timelineBar.update(rebuildFeatures);
 		this.syncFeatureRollback();
@@ -230,6 +236,7 @@ export class WorkspaceRefreshController {
 			case 'construct': return 'construction';
 			case 'section': return this.workspace.sections.sectionDraft?.pickingPlane ? 'sectionPlane' : 'section';
 			case 'measure': return 'measure';
+			case 'interference': return 'patternBody';
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';

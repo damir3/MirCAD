@@ -25,6 +25,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import studioEnvironmentUrl from './assets/sky.hdr?url';
+import { bodyOutlineMaterial, setBodyOutline } from './bodyOutline';
 import { OutlinedLineSegments, type OutlinedLineStyle } from './outlinedLines';
 import { anchorCameraOrbit, applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
@@ -44,6 +45,7 @@ import { GtaoPipeline } from './gtao';
 import type { BodyMaterial } from './materials';
 import { TriplanarTextureManager, type TriplanarUniforms } from './textures';
 import { attachThreadNormals } from './threadNormals';
+import { createOverlapLayer, type Overlap } from './overlapLayer';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
 import { createNavigationCube } from './navigationCube';
@@ -306,6 +308,7 @@ export function createViewport(
 		targets: readonly MeasureTarget[];
 		annotation?: MeasureAnnotation;
 		markers: readonly Point3[];
+		massCenters: readonly Point3[];
 	};
 	let measureState: MeasureState | undefined;
 	let measureHover: Point3 | undefined;
@@ -460,8 +463,8 @@ export function createViewport(
 	const cosmeticThreadPreviews = new Map<number, ThreadGuide[]>();
 	const selectedMaterial = material.clone();
 	const selectedBodyEdges = edgeMaterial.clone();
-	const bodyHoverMaterial = material.clone();
-	const bodyHoverEdges = edgeMaterial.clone();
+	selectedBodyEdges.opacity = 1;
+	const selectedBodyOutline = bodyOutlineMaterial(VIEWPORT_STYLES.body.highlight.outlineWidth);
 	const combineMaterial = material.clone();
 	combineMaterial.polygonOffset = true;
 	combineMaterial.polygonOffsetFactor = -1;
@@ -541,7 +544,7 @@ export function createViewport(
 			const diagonal = bounds ? bounds.min.distanceTo(bounds.max) : 1;
 			entry.threadNormals(guides, Math.max(diagonal * 0.001, 0.001));
 		}
-		if (spec && (highlight === selectedMaterial || highlight === bodyHoverMaterial)) {
+		if (spec && highlight === selectedMaterial) {
 			let variant = entry.highlights.get(highlight);
 			if (!variant) {
 				variant = entry.material.clone();
@@ -552,14 +555,16 @@ export function createViewport(
 				entry.highlights.set(highlight, variant);
 			}
 			applyBodyMaterialSpec(variant, spec);
-			variant.emissive.copy(highlight.color);
-			variant.emissiveIntensity = highlight === selectedMaterial
-				? VIEWPORT_STYLES.body.selected.materialEmissiveIntensity
-				: VIEWPORT_STYLES.body.hover.materialEmissiveIntensity;
+			variant.color.copy(highlight.color);
+			variant.emissive.copy(highlight.emissive);
+			variant.emissiveIntensity = highlight.emissiveIntensity;
 			return variant;
 		}
 		if (entry.threadNormals) {
-			if (highlight) entry.material.color.copy(highlight.color);
+			const { color, emissive, emissiveIntensity } = highlight ?? material;
+			if (highlight) entry.material.color.copy(color);
+			entry.material.emissive.copy(emissive);
+			entry.material.emissiveIntensity = emissiveIntensity;
 			return entry.material;
 		}
 		return highlight ?? entry.material;
@@ -957,6 +962,8 @@ export function createViewport(
 	// In the model's scene, so that bodies hide the dots behind them.
 	const alignPoints = createSnapPoints(render);
 	scene.add(alignPoints.root);
+	const overlaps = createOverlapLayer();
+	scene.add(overlaps.root);
 	const extrudeGizmo = createExtrudeGizmo(host, scene, getCamera, controls, {
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
@@ -3145,7 +3152,7 @@ export function createViewport(
 		else if (overlay && cameraFrame === undefined) ensureCameraClipRange();
 		const renderCamera = activeCamera();
 		const measurement = pickMode === 'measure' ? measureState : undefined;
-		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measureHover, centerGuide);
+		measureOverlay.render(renderCamera, measurement?.annotation, measurement?.markers ?? [], measurement?.massCenters ?? [], measureHover, centerGuide);
 		const renderTarget = sketchTransition ? transitionTarget : controls.target;
 		if (navigationCubeVisible) navigationCube.render(renderCamera);
 		grid.render(renderCamera, renderTarget, width, height, primitivePlane);
@@ -3455,8 +3462,7 @@ export function createViewport(
 			edgeMaterial,
 			selectedMaterial,
 			selectedBodyEdges,
-			bodyHoverMaterial,
-			bodyHoverEdges,
+			selectedBodyOutline,
 			combineMaterial,
 			combineEdges,
 			hoverOverlay.surface.material,
@@ -3786,6 +3792,8 @@ export function createViewport(
 			if (!(selected && framePositions(boxPositions(selected), direction)) && !fitScene(direction) && direction) orientCamera(direction);
 			return;
 		}
+		const overlap = overlaps.focusBounds();
+		if (overlap && framePositions(boxPositions(overlap), direction)) return;
 		const positions: FitPositions[] = [];
 		appendFitPositions(positions, selectedOverlay.surface);
 		appendFitPositions(positions, selectedEdgeLine);
@@ -4250,21 +4258,21 @@ export function createViewport(
 			const externalBodyHovered = externalHover?.kind === 'feature' && externalHover.bodies.includes(id);
 			const bodyHovered = (hoveredBody() === id && !hoveredMovePreview) || externalBodyHovered;
 			const toolSelected = pickMode === 'combine' && combineTools.has(id);
-			const highlight = bodyHovered ? bodyHoverMaterial : bodySelected ? selectedMaterial : toolSelected ? combineMaterial : undefined;
+			const highlight = bodyHovered || bodySelected ? selectedMaterial : toolSelected ? combineMaterial : undefined;
 			surface.material = surfaceMaterialFor(id, highlight);
 			const preview = cosmeticThreadPreviews.has(id) ? faceToolPreviews.get(id) : undefined;
 			if (preview) preview.surface.material = surface.material;
-			edges.material = bodyHovered ? bodyHoverEdges : bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
+			edges.material = bodyHovered || bodySelected ? selectedBodyEdges : toolSelected ? combineEdges : edgeMaterial;
+			setBodyOutline(edges, bodyHovered || bodySelected ? selectedBodyOutline : undefined);
 		}
 		if (moveBodyPreview) {
 			const held = heldPreviews.has('moveBody') && !isTransformPreviewMode();
 			for (const clone of moveBodyPreview.clones) {
-				const cloneHovered = isTransformBodyMode() && hovered?.body === clone.id && (hoveredMovePreview || !moveBodyPreview.createCopy);
-				const highlight = cloneHovered ? bodyHoverMaterial : selectedMaterial;
 				clone.surface.material = held || bodyMaterialSpecs[clone.id]
-					? surfaceMaterialFor(clone.id, held ? undefined : highlight)
-					: highlight;
-				clone.edges.material = held ? edgeMaterial : cloneHovered ? bodyHoverEdges : selectedBodyEdges;
+					? surfaceMaterialFor(clone.id, held ? undefined : selectedMaterial)
+					: selectedMaterial;
+				clone.edges.material = held ? edgeMaterial : selectedBodyEdges;
+				setBodyOutline(clone.edges, held ? undefined : selectedBodyOutline);
 			}
 		}
 		syncFaceHighlights();
@@ -5202,12 +5210,13 @@ export function createViewport(
 		applyViewportCssStyles(host, theme);
 		material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
-		selectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.selected.surfaceColor, theme));
-		selectedBodyEdges.color.set(resolveColor(VIEWPORT_STYLES.body.selected.edgeColor, theme));
+		selectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.color, theme));
+		selectedMaterial.emissive.copy(selectedMaterial.color);
+		selectedMaterial.emissiveIntensity = VIEWPORT_STYLES.body.highlight.emissiveIntensity;
+		selectedBodyEdges.color.copy(selectedMaterial.color);
+		selectedBodyOutline.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.outlineColor, theme));
 		syncCombineColors();
 		syncPatternPendingColor();
-		bodyHoverMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.hover.surfaceColor, theme));
-		bodyHoverEdges.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
 		const faceColor = resolveColor(VIEWPORT_STYLES.faces.color, theme);
 		hoverOverlay.surface.material.color.set(faceColor);
 		selectedOverlay.surface.material.color.set(faceColor);
@@ -5389,6 +5398,17 @@ export function createViewport(
 		return box.getCenter(new Vector3()).toArray();
 	}
 
+	/** A body's mesh positions, x, y and z of each vertex. */
+	function bodyPositions(id: number): ArrayLike<number> | undefined {
+		return models.get(id)?.surface.geometry.getAttribute('position')?.array;
+	}
+
+	/** Show the volumes Interference found. */
+	function setOverlaps(next: readonly Overlap[]): void {
+		overlaps.set(next);
+		render();
+	}
+
 	function setMeasure(state: MeasureState | undefined): void {
 		if (!measureState && !state) return;
 		if (state?.filter !== measureState?.filter) {
@@ -5459,5 +5479,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

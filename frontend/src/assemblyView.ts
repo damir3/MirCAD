@@ -1,6 +1,6 @@
 import {
 	Box3, BufferAttribute, BufferGeometry, CanvasTexture, EdgesGeometry, Float32BufferAttribute, Group, type Intersection, LineBasicMaterial, LineSegments,
-	type Material, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera, type Plane, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
+	type Material, Matrix4, Mesh, MeshPhysicalMaterial, PerspectiveCamera, type Plane, Points, PointsMaterial, type Ray, Raycaster, type Scene, Sphere, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
@@ -11,6 +11,7 @@ import { sectionClipPlane, type ResolvedSection } from './section';
 import type { SectionRenderBody } from './sectionRenderer';
 import { poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import type { DragView } from './assemblyDrag';
+import { bodyOutlineMaterial, setBodyOutline } from './bodyOutline';
 import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMeasureTarget, type PlacedMesh } from './assemblyMeasureLayer';
 import type { ViewportCamera } from './camera';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
@@ -20,7 +21,8 @@ import { faceSnaps, partSnaps, planarFace } from './jointSnaps';
 import { createSnapPoints } from './snapPoints';
 import type { BodyMaterial } from './materials';
 import type { TriplanarTextureManager, TriplanarUniforms } from './textures';
-import type { DatumAxis, FaceAxis, ModelMesh, Point3 } from './modelProtocol';
+import type { DatumAxis, FaceAxis, Point3 } from './modelProtocol';
+import { createOverlapLayer, type Overlap } from './overlapLayer';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
@@ -185,6 +187,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		none: new LineBasicMaterial({ transparent: true, opacity: VIEWPORT_STYLES.body.edges.opacity, toneMapped: false }),
 		selected: new LineBasicMaterial({ transparent: true, opacity: 1, toneMapped: false }),
 	};
+	const selectedOutline = bodyOutlineMaterial(VIEWPORT_STYLES.body.highlight.outlineWidth);
 	const defaultMaterials: Record<Highlight, MeshPhysicalMaterial> = {
 		none: baseMaterial, selected: baseMaterial.clone(),
 	};
@@ -211,11 +214,12 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	function syncThemeColors(): void {
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
-		const blue = resolveColor(VIEWPORT_STYLES.edges.selected.color, theme);
+		const blue = resolveColor(VIEWPORT_STYLES.body.highlight.color, theme);
 		defaultMaterials.selected.color.set(blue);
 		defaultMaterials.selected.emissive.set(blue);
-		defaultMaterials.selected.emissiveIntensity = 0.38;
+		defaultMaterials.selected.emissiveIntensity = VIEWPORT_STYLES.body.highlight.emissiveIntensity;
 		edgeMaterials.selected.color.set(blue);
+		selectedOutline.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.outlineColor, theme));
 		const trailColor = resolveColor(trailStyle.color, theme);
 		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
 		for (const material of customMaterials.values()) material.dispose();
@@ -286,6 +290,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		for (const edges of object.edges) {
 			edges.material = edgeMaterials[highlight];
 			edges.renderOrder = highlight === 'none' ? VIEWPORT_STYLES.renderOrder.bodyEdges : VIEWPORT_STYLES.renderOrder.bodyEdges + 1;
+			setBodyOutline(edges, highlight === 'none' ? undefined : selectedOutline);
 		}
 	}
 
@@ -484,7 +489,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	function setSection(next: ResolvedSection | undefined, pick?: SectionPick): void {
 		if (Boolean(pickSection) !== Boolean(pick)) {
 			// Share Measure's face hit testing and highlight while selecting a section.
-			measure.setState(pick ? { filter: 'face', targets: [], markers: [] } : undefined);
+			measure.setState(pick ? { filter: 'face', targets: [], markers: [], massCenters: [] } : undefined);
 			measureHovered = false;
 			setHovered(undefined);
 			context.hoverOriginPlane(undefined);
@@ -672,31 +677,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		syncMarkers();
 	}
 
-	// Interference: shared volumes in red, seen through the components around them.
-	const overlapRoot = new Group();
-	overlapRoot.name = 'interference';
-	root.add(overlapRoot);
-	const overlapMaterials = {
-		focused: new MeshBasicMaterial({ color: '#e53935', transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, toneMapped: false }),
-		other: new MeshBasicMaterial({ color: '#e53935', transparent: true, opacity: 0.4, depthTest: false, depthWrite: false, toneMapped: false }),
-	};
-	let overlapFocus: Box3 | undefined;
+	const overlaps = createOverlapLayer();
+	root.add(overlaps.root);
 
-	/** Show shared volumes, in assembly coordinates; the focused one is brighter and is what Fit frames. */
-	function setOverlaps(overlaps: readonly { mesh: ModelMesh; focused: boolean }[]): void {
-		for (const child of overlapRoot.children) (child as Mesh).geometry.dispose();
-		overlapRoot.clear();
-		overlapFocus = undefined;
-		for (const { mesh, focused } of overlaps) {
-			const geometry = new BufferGeometry();
-			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
-			geometry.setIndex(new BufferAttribute(mesh.indices, 1));
-			geometry.computeBoundingBox();
-			const object = new Mesh(geometry, focused ? overlapMaterials.focused : overlapMaterials.other);
-			object.renderOrder = focused ? 901 : 900;
-			overlapRoot.add(object);
-			if (focused && geometry.boundingBox) overlapFocus = geometry.boundingBox.clone();
-		}
+	function setOverlaps(next: readonly Overlap[]): void {
+		overlaps.set(next);
 		context.render();
 	}
 
@@ -932,7 +917,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		root,
 		bounds: () => bounds(),
 		orbitPoint: (x, y) => hitAt(x, y)?.point,
-		fitBounds: () => overlapFocus?.clone() ?? bounds(state.selected),
+		fitBounds: () => overlaps.focusBounds() ?? bounds(state.selected),
 		beforeRender: () => {
 			gizmo.sync();
 			frameMarkers.scale();
