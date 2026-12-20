@@ -25,6 +25,7 @@ mod sketch_reference;
 mod split_body;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod step_import;
+mod sweep_follow;
 mod thread;
 mod timeline;
 

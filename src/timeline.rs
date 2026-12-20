@@ -60,6 +60,7 @@ use crate::scale::{
 use crate::shell::ShellFrame;
 use crate::shell::{ShellParameters, hollow};
 use crate::split_body::{self as split_tool, MISSING_SPLIT_TOOL, SplitBodyStep, SplitTool};
+use crate::sweep_follow::{Laws, check_bends, has_corners, start_at_profile, sweep_follow};
 use crate::thread::{
     self, LocatedThreadGuide, MISSING_THREAD_REFERENCE, ThreadFace, ThreadOperation, ThreadSpan,
     ThreadStep, ThreadStock,
@@ -3609,7 +3610,10 @@ impl Part {
         let raw_curves = self.sweep_path(&step.path, step.chain_selection)?;
 
         let centroid = loop_centroid_3d(plane, &profiles[0].outer);
-        let (path_curves, is_closed) = assemble_sweep_path(raw_curves, plane, centroid)?;
+        let (mut path_curves, is_closed) = assemble_sweep_path(raw_curves, plane, centroid)?;
+        if is_closed {
+            path_curves = start_at_profile(path_curves, plane, centroid)?;
+        }
 
         let mut solids = Vec::with_capacity(profiles.len());
         let mut end_plane: Option<Plane> = None;
@@ -7333,7 +7337,7 @@ fn mat_compose(a: &[Vec3; 3], b: &[Vec3; 3]) -> [Vec3; 3] {
     ]
 }
 
-fn rotation_mat(axis: Vec3, angle: f64) -> [Vec3; 3] {
+pub(crate) fn rotation_mat(axis: Vec3, angle: f64) -> [Vec3; 3] {
     [
         rodrigues(Vec3::X, axis, angle),
         rodrigues(Vec3::Y, axis, angle),
@@ -7404,7 +7408,43 @@ fn eval_nurbs_point(degree: usize, points: &[[f64; 4]], knots: &[f64], t: f64) -
     }
 }
 
-fn eval_sweep_curve(curve: &SweepCurve, s: f64) -> (Vec3, Vec3) {
+/// The unit tangent of a rational spline at `t`, from its derivative's control points.
+fn nurbs_tangent(degree: usize, points: &[[f64; 4]], knots: &[f64], t: f64) -> Option<Vec3> {
+    let homogeneous: Vec<[f64; 4]> = points
+        .iter()
+        .map(|&[x, y, z, w]| [x * w, y * w, z * w, w])
+        .collect();
+    let slopes: Vec<[f64; 4]> = (1..points.len())
+        .map(|i| {
+            let span = knots[i + degree] - knots[i];
+            let rate = if span > 0.0 {
+                degree as f64 / span
+            } else {
+                0.0
+            };
+            std::array::from_fn(|k| (homogeneous[i][k] - homogeneous[i - 1][k]) * rate)
+        })
+        .collect();
+    // eval_nurbs_point divides by the weight, so each coordinate is read with weight 1.
+    let component = |values: &[[f64; 4]], degree: usize, knots: &[f64], k: usize| {
+        let plain: Vec<[f64; 4]> = values.iter().map(|v| [v[k], 0.0, 0.0, 1.0]).collect();
+        eval_nurbs_point(degree, &plain, knots, t).x
+    };
+    let inner = &knots[1..knots.len() - 1];
+    let point = eval_nurbs_point(degree, points, knots, t);
+    let slope = |k| component(&slopes, degree - 1, inner, k);
+    let derivative = Vec3::new(slope(0), slope(1), slope(2)) - point * slope(3);
+    let size = points
+        .iter()
+        .map(|&[x, y, z, _]| magnitude(Vec3::new(x, y, z) - point))
+        .fold(0.0, f64::max);
+    let domain = knots[points.len()] - knots[degree];
+    (magnitude(derivative) * domain > size * 1e-6)
+        .then(|| unit(derivative))
+        .flatten()
+}
+
+pub(crate) fn eval_sweep_curve(curve: &SweepCurve, s: f64) -> (Vec3, Vec3) {
     let s = s.clamp(0.0, 1.0);
     match curve {
         SweepCurve::Line { start, end } => {
@@ -7439,6 +7479,10 @@ fn eval_sweep_curve(curve: &SweepCurve, s: f64) -> (Vec3, Vec3) {
             let t1 = knots[points.len()];
             let t = t0 + (t1 - t0) * s;
             let pos = eval_nurbs_point(*degree, points, knots, t);
+            // The secant over a short step serves where the derivative vanishes.
+            if let Some(tangent) = nurbs_tangent(*degree, points, knots, t) {
+                return (pos, tangent);
+            }
             let eps = ((t1 - t0) * 1e-5).max(1e-9);
             let ta = (t - eps).max(t0);
             let tb = (t + eps).min(t1);
@@ -7704,12 +7748,24 @@ fn sweep_loop_along_path(
         }
     }
 
+    let laws = Laws {
+        twist: twist_deg.to_radians(),
+        end_scale,
+    };
+    if has_laws && orientation == SweepOrientation::Perpendicular {
+        if has_corners(path, is_closed) {
+            return sweep_follow(lp, plane, path, is_closed, laws);
+        }
+        check_bends(lp, plane, path, laws)?;
+    }
+
     if !has_laws {
-        let frame = match orientation {
-            SweepOrientation::Parallel => SweepFrame::Translate,
-            SweepOrientation::Perpendicular => SweepFrame::Follow,
-        };
-        if let Ok((body, placed, _)) = sweep_placed(&profile_curves, path, frame, true) {
+        if orientation == SweepOrientation::Perpendicular {
+            return sweep_follow(lp, plane, path, is_closed, laws);
+        }
+        if let Ok((body, placed, _)) =
+            sweep_placed(&profile_curves, path, SweepFrame::Translate, true)
+        {
             let end_plane = (!is_closed)
                 .then(|| plane_from_affine(plane, &placed[2]))
                 .flatten();
@@ -7934,7 +7990,7 @@ fn orient(mut frame: Plane, outward: Vec3) -> Plane {
     frame
 }
 
-fn magnitude(v: Vec3) -> f64 {
+pub(crate) fn magnitude(v: Vec3) -> f64 {
     dot(v, v).sqrt()
 }
 
@@ -11533,6 +11589,232 @@ mod tests {
                 "op={op:?} vol={v}, expected={expected}"
             );
         }
+    }
+
+    fn swept(profile: Loop2, at: Plane, path: Vec<Seg2>, twist: f64, end_scale: f64) -> Body {
+        let custom = |plane: Plane| Some(ProfilePlane::Frame(plane));
+        let mut part = Part::build(vec![Step::Sweep(SweepStep {
+            id: 1,
+            support: None,
+            plane: custom(at),
+            profiles: vec![Region2 {
+                outer: profile,
+                holes: vec![],
+            }],
+            faces: vec![],
+            path: vec![SweepPathItem::Sketch {
+                support: None,
+                plane: custom(Plane {
+                    origin: Vec3::ZERO,
+                    x: Vec3::Y,
+                    y: Vec3::Z,
+                }),
+                segments: path,
+            }],
+            chain_selection: true,
+            orientation: SweepOrientation::Perpendicular,
+            twist,
+            end_scale,
+            operation: Operation::New,
+            target: None,
+        })])
+        .unwrap();
+        let body = part.bodies.remove(0);
+        assert!(body.solid.body.is_manifold_solid().unwrap());
+        assert!(!body.solid.mesh().unwrap().triangles.is_empty());
+        body.solid.body
+    }
+
+    fn path_line(a: [f64; 2], b: [f64; 2]) -> Seg2 {
+        Seg2::Line {
+            a: a.into(),
+            b: b.into(),
+        }
+    }
+
+    fn assert_volume(body: &Body, expected: f64) {
+        let volume = body.volume(1e-8).unwrap();
+        assert!(
+            (volume / expected - 1.0).abs() < 1e-6,
+            "volume={volume}, expected={expected}"
+        );
+    }
+
+    #[test]
+    fn perpendicular_sweep_fills_a_bend_tighter_than_the_profile() {
+        // A fit spline whose radius falls to 12 under a profile reaching 15 to each side.
+        let cubic = |p: [[f64; 2]; 4]| Seg2::Cubic {
+            p0: p[0].into(),
+            p1: p[1].into(),
+            p2: p[2].into(),
+            p3: p[3].into(),
+        };
+        let path = vec![
+            cubic([[0.0, 10.0], [0.0, 23.0], [7.84, 31.81], [15.6, 38.58]]),
+            cubic([[15.6, 38.58], [23.36, 45.35], [40.2, 42.86], [47.89, 49.57]]),
+            cubic([[47.89, 49.57], [55.58, 56.28], [55.1, 65.43], [55.1, 74.04]]),
+        ];
+        let plane = Plane {
+            origin: Vec3::new(0.0, 0.0, 10.0),
+            ..Plane::XY
+        };
+        let outline: Vec<[f64; 2]> = path
+            .iter()
+            .flat_map(|seg| {
+                let curve = SweepCurve::from_seg2(
+                    seg,
+                    &Plane {
+                        origin: Vec3::ZERO,
+                        x: Vec3::Y,
+                        y: Vec3::Z,
+                    },
+                )
+                .unwrap();
+                (0..=400).map(move |i| {
+                    let (p, _) = eval_sweep_curve(&curve, f64::from(i) / 400.0);
+                    [p.y, p.z]
+                })
+            })
+            .collect();
+        let body = swept(
+            rectangle(-10.0, -15.0, 20.0, 30.0).outer,
+            plane,
+            path,
+            0.0,
+            1.0,
+        );
+
+        // Between the end planes the solid is every point within the profile's reach of the path.
+        let mut points = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..40 {
+            for j in 0..32 {
+                let [y, z] = [-18.0 + 2.3 * f64::from(i), 10.5 + 2.0 * f64::from(j)];
+                let distance = outline
+                    .iter()
+                    .map(|p| (p[0] - y).hypot(p[1] - z))
+                    .fold(f64::INFINITY, f64::min);
+                if (distance - 15.0).abs() > 0.05 {
+                    points.push([1.0, y, z]);
+                    expected.push(distance < 15.0);
+                }
+            }
+        }
+        let classes = body.classify_points(&points).unwrap();
+        for ((point, class), inside) in points.iter().zip(classes).zip(expected) {
+            let class = class.unwrap();
+            assert_eq!(class == PointClass::Inside, inside, "{point:?} {class:?}");
+        }
+    }
+
+    #[test]
+    fn perpendicular_sweep_mitres_path_corners() {
+        let square = || rectangle(-10.0, -15.0, 20.0, 30.0).outer;
+        let round = || circle_loop(0.0, 0.0, 3.0, true);
+        let round_area = std::f64::consts::PI * 9.0;
+        let zigzag = || {
+            vec![
+                path_line([0.0, 0.0], [0.0, 60.0]),
+                path_line([0.0, 60.0], [60.0, 60.0]),
+                path_line([60.0, 60.0], [60.0, 120.0]),
+            ]
+        };
+        let body = swept(square(), Plane::XY, zigzag(), 0.0, 1.0);
+        assert_volume(&body, 600.0 * 180.0);
+        assert_eq!(body.counts().unwrap()[0], 10);
+        assert_volume(
+            &swept(round(), Plane::XY, zigzag(), 0.0, 1.0),
+            round_area * 180.0,
+        );
+
+        let grown = swept(square(), Plane::XY, zigzag(), 0.0, 0.5);
+        assert!(grown.volume(1e-8).unwrap() < 600.0 * 180.0 * 0.7);
+        swept(square(), Plane::XY, zigzag(), 45.0, 1.0);
+
+        let pipe = Part::build(vec![Step::Pipe(PipeStep {
+            id: 1,
+            diameter: 10.0,
+            wall: Some(1.0),
+            operation: Operation::New,
+            target: None,
+            chain_selection: true,
+            path: vec![SweepPathItem::Sketch {
+                support: None,
+                plane: None,
+                segments: zigzag(),
+            }],
+        })])
+        .unwrap();
+        let hollow = std::f64::consts::PI * (25.0 - 16.0);
+        assert_volume(&pipe.body(1).unwrap().solid.body, hollow * 180.0);
+    }
+
+    #[test]
+    fn perpendicular_sweep_refuses_a_twist_round_a_bend_tighter_than_the_profile() {
+        let refused = check_bends(
+            &rectangle(-10.0, -15.0, 20.0, 30.0).outer,
+            Plane::XY,
+            &[SweepCurve::Arc {
+                center: [0.0, 10.0, 0.0],
+                axis: [-1.0, 0.0, 0.0],
+                reference: [0.0, -1.0, 0.0],
+                radius: 10.0,
+                start: 0.0,
+                end: 1.0,
+            }],
+            Laws {
+                twist: 0.5,
+                end_scale: 1.0,
+            },
+        );
+        assert!(refused.unwrap_err().contains("folds over itself"));
+    }
+
+    #[test]
+    fn perpendicular_sweep_starts_a_closed_path_at_the_profile() {
+        // The first curve drawn is the side opposite the profile.
+        let path = vec![
+            path_line([100.0, -50.0], [100.0, 50.0]),
+            path_line([100.0, 50.0], [0.0, 50.0]),
+            path_line([0.0, 50.0], [0.0, -50.0]),
+            path_line([0.0, -50.0], [100.0, -50.0]),
+        ];
+        let frame = swept(
+            rectangle(-10.0, -3.0, 20.0, 6.0).outer,
+            Plane::XY,
+            path,
+            0.0,
+            1.0,
+        );
+        assert_volume(&frame, 120.0 * 400.0);
+        let (min, max) = frame.bounds().unwrap();
+        assert!((min[1] + 3.0).abs() < 1e-6 && (max[1] - 103.0).abs() < 1e-6);
+        assert!((min[2] + 53.0).abs() < 1e-6 && (max[2] - 53.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn perpendicular_sweep_takes_joints_a_solver_left_off_tangent() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let path = vec![
+            path_line([0.0, 0.0], [0.0, 20.0]),
+            Seg2::Arc {
+                center: Vec2::new(30.0 + 1e-7, 20.0),
+                radius: 30.0,
+                start: PI + 1e-7,
+                sweep: -FRAC_PI_2 - 1e-7,
+            },
+            path_line([30.0, 50.0], [60.0, 50.0]),
+        ];
+        let body = swept(
+            rectangle(-10.0, -15.0, 20.0, 30.0).outer,
+            Plane::XY,
+            path,
+            0.0,
+            1.0,
+        );
+        assert_volume(&body, 600.0 * (50.0 + 15.0 * PI));
+        // Two caps, two whole flat sides and one wall for each curve of the path on the others.
+        assert_eq!(body.counts().unwrap()[0], 10);
     }
 
     #[test]
