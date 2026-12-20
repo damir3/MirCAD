@@ -58,7 +58,7 @@ export function animationSpeed(dof: Dof, range: { from: number; to: number }): n
  * A joint's degrees of freedom that can be moved: those motion links do not drive, and those that
  * move what drives them back through the links.
  */
-export function freeDofs(joint: Pick<Joint, 'id' | 'type' | 'axis' | 'suppressed'>, links: readonly MotionLink[]): Dof[] {
-	if (joint.suppressed) return [];
+export function freeDofs(joint: Pick<Joint, 'id' | 'type' | 'axis' | 'suppressed' | 'passive'>, links: readonly MotionLink[]): Dof[] {
+	if (joint.suppressed || joint.passive) return [];
 	return jointDofs(joint.type, joint.axis).filter(dof => drivable(links, { joint: joint.id, dof }));
 }

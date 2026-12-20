@@ -1,11 +1,14 @@
 import { Euler, Matrix4, Plane, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	chainLimits, clampDof, drivable, frameMatrix, jointDofs, poseMatrix, matrixPose,
-	type Assembly, type Dof, type Joint, type JointAxis, type Pose, type Vec3,
+	chainLimits, clampDof, frameMatrix, poseMatrix, matrixPose,
+	type Assembly, type Dof, type DofRef, type Joint, type JointAxis, type Pose, type Vec3,
 } from './assembly';
+import { beginArmDrag, beginCylinderDrag } from './assemblyArmDrag';
+import { freeDofs } from './assemblyMotion';
+import { cylinderPath } from './assemblyLinkage';
 import type { AssemblySolution, FrameResolver } from './assemblySolver';
 
-export type DragMode = 'rotate' | 'slide' | 'plane' | 'ball' | 'free';
+export type DragMode = 'rotate' | 'slide' | 'plane' | 'ball' | 'free' | 'reach';
 
 export interface DragView {
 	/** Unit vectors of the camera's right and up directions, in assembly coordinates. */
@@ -18,6 +21,8 @@ export interface DragView {
 export interface DragResult {
 	/** New values of the dragged joint. */
 	joint?: { id: number; values: Joint['values'] };
+	/** Independent pivots moved together by dragging an arm. */
+	chain?: { values: Map<number, Joint['values']>; heads: DofRef[] };
 	/** A free root's new pose. */
 	pose?: { id: number; pose: Pose };
 }
@@ -44,22 +49,22 @@ function column(matrix: Matrix4, index: number): Vector3 {
 export function dragTarget(
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'motionLinks'>, solution: AssemblySolution, occurrence: number,
 ): { joint: Joint; forward: boolean; dofs: Dof[] } | { root: number } | undefined {
+	// Both eyes are placed from their pins, so the slide is outside the tree path to the root.
+	const slide = assembly.joints.find(j => j.passive && j.type === 'slider'
+		&& (j.child.occurrence === occurrence || j.parent.occurrence === occurrence) && cylinderPath(assembly, j));
+	if (slide) return { joint: slide, forward: true, dofs: [`t${slide.axis}`] };
 	let current = occurrence;
 	for (let steps = 0; steps <= assembly.occurrences.length; steps++) {
 		const step = solution.via.get(current);
 		if (!step) return assembly.occurrences.find(entry => entry.id === current)?.grounded ? undefined : { root: current };
 		const joint = step.joint === undefined ? undefined : assembly.joints.find(entry => entry.id === step.joint);
-		const dofs = joint ? jointDofs(joint.type, joint.axis).filter(dof => drivable(assembly.motionLinks, { joint: joint.id, dof })) : [];
+		const dofs = joint ? freeDofs(joint, assembly.motionLinks) : [];
 		if (joint && dofs.length) return { joint, forward: step.forward, dofs };
 		current = step.from;
 	}
 }
 
-/**
- * Start dragging a component from the point `grab` it was picked at. With `alt`, a cylindrical
- * or pin-slot joint slides instead of turning and a planar joint turns instead of sliding.
- */
-export function beginComponentDrag(input: {
+export interface DragInput {
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'motionLinks'>;
 	solution: AssemblySolution;
 	frame: FrameResolver;
@@ -68,7 +73,10 @@ export function beginComponentDrag(input: {
 	alt?: boolean;
 	/** The camera's viewing direction, for free moves in the screen plane. */
 	viewDirection: Vec3;
-}): ComponentDrag | undefined {
+}
+
+/** Alt isolates the grabbed pivot or cylinder, or selects the alternate motion of a multi-axis joint. */
+export function beginComponentDrag(input: DragInput): ComponentDrag | undefined {
 	const { solution } = input;
 	const target = dragTarget(input.assembly, solution, input.occurrence);
 	if (!target) return;
@@ -91,6 +99,14 @@ export function beginComponentDrag(input: {
 	}
 
 	const { joint, forward, dofs } = target;
+	if (!input.alt && joint.passive && joint.type === 'slider') {
+		const cylinder = beginCylinderDrag(input, joint);
+		if (cylinder) return cylinder;
+	}
+	if (!input.alt && forward && joint.type === 'revolute') {
+		const arm = beginArmDrag(input, joint);
+		if (arm) return arm;
+	}
 	const parentPose = solution.poses.get(joint.parent.occurrence);
 	if (!parentPose) return;
 	const values = { ...solution.values.get(joint.id) ?? joint.values };

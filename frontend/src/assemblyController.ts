@@ -1,7 +1,7 @@
 import { handleToolKey } from './workspaceKeyboard';
 import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, chainLimits, dropExplodeMoves, canLink, clampDof, dofLabel, driveBack, drivable, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
+	addOccurrence, addRigidGroup, anglesRotation, chainLimits, dropExplodeMoves, canLink, clampDof, dofLabel, drivable, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
 	isRotation, jointDofs, jointName, jointSuppressed, linkChain, nextExplodeIndex,
 	jointTypeLabels, jointUsesAxis, linkName, movePose, nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix,
 	removeJoints, removeOccurrences, replacePart, rigidGroupName, transformFrame,
@@ -10,7 +10,8 @@ import {
 } from './assembly';
 import { alignSnapLabel, fixedSnapFrame, originSnaps, type OriginSnap } from './align';
 import { alignedPose, alignGroup, applyAlign } from './assemblyAlign';
-import { beginComponentDrag, type ComponentDrag, type DragView } from './assemblyDrag';
+import { beginComponentDrag, type ComponentDrag, type DragResult, type DragView } from './assemblyDrag';
+import { armFollower } from './assemblyArmDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
 import { insertDocument, moveComponents } from './documentInsert';
@@ -18,7 +19,8 @@ import {
 	candidatePairs, interferenceKey, interferenceRequest, interferences, touchVolume, type Interference, type PlacedBody,
 } from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
-import { settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
+import { cylinderPath } from './assemblyLinkage';
+import { driveAssembly, settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
@@ -243,6 +245,7 @@ export class AssemblyController {
 	/** Components gliding into place after a joint is made. */
 	private tween: { from: Map<number, Pose>; start: number; frame: number } | undefined;
 	private motion: Motion | undefined;
+	private armPreview?: { frame: number; values: Map<number, Joint['values']>; assembly?: Assembly };
 	private animation: Animation | undefined;
 	private linkTool: LinkTool | undefined;
 	private interference: InterferenceState | undefined;
@@ -551,6 +554,7 @@ export class AssemblyController {
 
 	/** Part and occurrence ids are local to the file. Discard old builds before the first frame. */
 	resetDocument(): void {
+		this.stopArmPreview();
 		this.partStates.clear();
 		this.selected.clear();
 		this.selectedGroup = undefined;
@@ -582,6 +586,7 @@ export class AssemblyController {
 		this.cancelFactor();
 		this.liveFactor = undefined;
 		this.explodeDraft = undefined;
+		this.stopArmPreview();
 		this.motion = undefined;
 		this.closeTool(false);
 		this.setMoving(false);
@@ -775,12 +780,13 @@ export class AssemblyController {
 	}
 
 	private solve(): AssemblySolution | undefined {
+		if (this.armPreview && this.armPreview.assembly !== this.assembly) this.stopArmPreview();
 		const assembly = this.working();
 		const motionPose = this.motion?.pose ?? this.alignPose();
 		const poses = this.drag?.poses ?? (motionPose ? new Map([[motionPose.id, motionPose.pose]]) : undefined);
 		this.solution = assembly && solveAssembly(assembly, {
 			frame: origin => this.frameOf(origin), poses,
-			values: this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
+			values: this.armPreview?.values ?? this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
 		});
 		return this.solution;
 	}
@@ -874,7 +880,7 @@ export class AssemblyController {
 	 */
 	private saveSolved(solution: AssemblySolution): void {
 		const assembly = this.assembly;
-		if (!assembly || this.tool || this.linkTool || this.drag || this.tween || this.motion || this.animation || this.pending()) return;
+		if (!assembly || this.tool || this.linkTool || this.drag || this.tween || this.motion || this.armPreview || this.animation || this.pending()) return;
 		const poses = new Map<number, Pose>();
 		for (const occurrence of assembly.occurrences) {
 			const pose = solution.poses.get(occurrence.id);
@@ -1020,6 +1026,10 @@ export class AssemblyController {
 
 	// Dragging components along their joints.
 
+	private drive(assembly: Assembly, values: Map<number, Joint['values']>, moved: DofRef[]) {
+		return driveAssembly(assembly, values, moved, origin => this.frameOf(origin, assembly));
+	}
+
 	/** A press on a component: whether a drag would move it, along the joint nearest it or freely. */
 	dragStart(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean {
 		const assembly = this.working();
@@ -1027,6 +1037,7 @@ export class AssemblyController {
 		if (!this.available || this.tool || this.linkTool || this.animation || this.drag || this.exploded || !assembly || !solution || this.pending()) return false;
 		const drag = beginComponentDrag({ assembly, solution, frame: origin => this.frameOf(origin), ...input });
 		if (!drag) return false;
+		this.stopArmPreview();
 		this.motion = { drag };
 		return true;
 	}
@@ -1035,21 +1046,72 @@ export class AssemblyController {
 		const motion = this.motion;
 		if (!motion) return;
 		const result = motion.drag.update(ray, view);
+		if (result.chain) {
+			motion.values = result.chain.values;
+			motion.heads = result.chain.heads;
+			if (this.solution) {
+				if (!this.armPreview) this.followArm(motion, result.chain.heads, this.solution);
+				return;
+			}
+		}
 		const assembly = this.working();
 		if (result.joint && assembly) {
-			// A joint a motion link drives moves what drives it.
 			const moved = motion.drag.dofs.map(dof => ({ joint: result.joint!.id, dof }));
-			const back = driveBack(assembly.joints, assembly.motionLinks, new Map([[result.joint.id, result.joint.values]]), moved);
+			const back = this.drive(assembly, new Map([[result.joint.id, result.joint.values]]), moved);
 			motion.values = back.values;
 			motion.heads = back.heads;
 		}
 		if (result.pose) motion.pose = result.pose;
+		this.showDrag(motion, result, assembly);
+	}
+
+	private stopArmPreview(): void {
+		if (this.armPreview) cancelAnimationFrame(this.armPreview.frame);
+		this.armPreview = undefined;
+	}
+
+	/** Pointer events update the target. Solve and display at most once per frame,
+	 * continuing to the committed position if the mouse was released in motion. */
+	private followArm(motion: Motion, heads: DofRef[], initial: AssemblySolution): void {
+		const advance = armFollower(heads, initial.values);
+		const preview = { frame: 0, values: initial.values, assembly: this.assembly };
+		this.armPreview = preview;
+		let previous = performance.now();
+		const tick = (now: number) => {
+			if (this.armPreview !== preview) return;
+			const target = motion.values!;
+			preview.values = advance(target, now - previous);
+			previous = now;
+			if (preview.values === target) this.armPreview = undefined;
+			else preview.frame = requestAnimationFrame(tick);
+			if (this.motion === motion) this.showDrag(motion, { chain: { values: preview.values, heads } }, this.working());
+			else this.updateView();
+		};
+		preview.frame = requestAnimationFrame(tick);
+	}
+
+	private showDrag(motion: Motion, result: DragResult, assembly: Assembly | undefined): void {
 		this.updateView();
 		this.updateInspector();
 		const joint = result.joint && this.assembly?.joints.find(entry => entry.id === result.joint!.id);
 		if (joint) {
 			const values = result.joint!.values;
 			this.workspace.show(`${jointName(joint)}: ${motion.drag.dofs.map(dof => `${dofLabel(dof)} ${number.format(values[dof] ?? 0)}${dofUnit(dof) === '°' ? '°' : ' mm'}`).join(', ')}`);
+			this.lastStatus = '';
+		} else if (result.chain && assembly) {
+			const { values, heads } = result.chain;
+			const strokes = motion.drag.mode === 'slide' ? assembly.joints.flatMap(slider => {
+				const path = cylinderPath(assembly, slider);
+				if (!path || !values.has(path.pivot.id)) return [];
+				const dof: Dof = `t${slider.axis}`;
+				const stroke = this.solution?.values.get(slider.id)?.[dof];
+				return stroke === undefined ? [] : [`${jointName(slider)} ${number.format(stroke)} mm`];
+			}) : [];
+			const labels = strokes.length ? strokes : heads.map(({ joint, dof }) => {
+				const pivot = assembly.joints.find(entry => entry.id === joint)!;
+				return `${jointName(pivot)} ${number.format(values.get(joint)![dof]!)}°`;
+			});
+			this.workspace.show(labels.join(' · '));
 			this.lastStatus = '';
 		} else if (result.pose) {
 			const start = this.occurrence(result.pose.id)?.pose.position ?? [0, 0, 0];
@@ -1063,6 +1125,7 @@ export class AssemblyController {
 		this.motion = undefined;
 		if (!motion) return;
 		if (!commit || (!motion.values && !motion.pose)) {
+			this.stopArmPreview();
 			this.refresh();
 			return;
 		}
@@ -1076,7 +1139,11 @@ export class AssemblyController {
 			}
 			for (const { ref, value } of settled.values) setJointValue(assembly, ref, value);
 		});
-		if (rested) this.tween = { from: shown, start: performance.now(), frame: 0 };
+		if (this.armPreview) this.armPreview.assembly = this.assembly;
+		if (rested) {
+			this.stopArmPreview();
+			this.tween = { from: shown, start: performance.now(), frame: 0 };
+		}
 		this.refresh();
 	}
 
@@ -1091,7 +1158,7 @@ export class AssemblyController {
 		let values = motion.values, heads = motion.heads ?? [];
 		const rests = dragged ? motion.drag.dofs.filter(dof => dragged.limits?.[dof]?.rest !== undefined) : [];
 		if (dragged && rests.length) {
-			const back = driveBack(assembly.joints, assembly.motionLinks, new Map([...values, [dragged.id, {
+			const back = this.drive(assembly, new Map([...values, [dragged.id, {
 				...values.get(dragged.id) ?? dragged.values, ...Object.fromEntries(rests.map(dof => [dof, dragged.limits![dof]!.rest])),
 			}]]), motion.drag.dofs.map(dof => ({ joint: dragged.id, dof })));
 			values = back.values;
@@ -1109,12 +1176,12 @@ export class AssemblyController {
 	// Animate.
 
 	/** The joints' values with the animated one in its place: one a motion link drives moves what drives it. */
-	private animationDrive(assembly: Assembly): ReturnType<typeof driveBack> | undefined {
+	private animationDrive(assembly: Assembly): ReturnType<typeof driveAssembly> | undefined {
 		const animation = this.animation;
 		const joint = animation && assembly.joints.find(entry => entry.id === animation.joint);
 		if (!animation || !joint) return;
 		const overrides = new Map([[joint.id, { ...joint.values, [animation.dof]: animation.value }]]);
-		return driveBack(assembly.joints, assembly.motionLinks, overrides, [{ joint: joint.id, dof: animation.dof }]);
+		return this.drive(assembly, overrides, [{ joint: joint.id, dof: animation.dof }]);
 	}
 
 	private animationValues(assembly: Assembly): Map<number, Joint['values']> | undefined {
@@ -1126,7 +1193,8 @@ export class AssemblyController {
 		const assembly = this.assembly;
 		if (!assembly) return [];
 		return assembly.joints.flatMap(joint => {
-			const free = jointSuppressed(joint, assembly.occurrences) ? [] : freeDofs(joint, assembly.motionLinks);
+			const free = jointSuppressed(joint, assembly.occurrences) ? [] : cylinderPath(assembly, joint)
+				? jointDofs(joint.type, joint.axis) : freeDofs(joint, assembly.motionLinks);
 			return free.map(dof => ({ ref: { joint: joint.id, dof }, label: free.length > 1 ? `${jointName(joint)} · ${dofLabel(dof)}` : jointName(joint) }));
 		});
 	}
@@ -2419,6 +2487,7 @@ export class AssemblyController {
 			draft.angle = numbers[3];
 			for (const [key, field] of Object.entries(this.jointFields)) this.setExpression(draft, key as JointExpressionKey, field);
 		}
+		if (draft.type !== this.jointType.value) delete draft.passive;
 		draft.type = this.jointType.value as JointType;
 		draft.axis = this.jointAxis.value as JointAxis;
 		if (this.jointFlip.checked) draft.flip = true;
@@ -2469,10 +2538,10 @@ export class AssemblyController {
 		const tool = this.tool;
 		const assembly = this.working();
 		const ref = { joint: draft.id, dof };
-		if (!tool || !assembly || linkChain(assembly.motionLinks, ref).length === 1) return false;
+		if (!tool || !assembly || (!cylinderPath(assembly, draft) && linkChain(assembly.motionLinks, ref).length === 1)) return false;
 		const overrides = new Map(this.drivingValues(assembly));
 		overrides.set(draft.id, { ...draft.values, [dof]: value });
-		const back = driveBack(assembly.joints, assembly.motionLinks, overrides, [ref]);
+		const back = this.drive(assembly, overrides, [ref]);
 		for (const head of back.heads) {
 			const next = back.values.get(head.joint)?.[head.dof] ?? 0;
 			if (head.joint === draft.id) draft.values[head.dof] = next;
@@ -2491,10 +2560,12 @@ export class AssemblyController {
 			if (slot.root.hidden) continue;
 			const value = this.solution?.values.get(draft.id)?.[dof] ?? shown.values[dof] ?? 0;
 			const limit = draft.limits?.[dof];
-			const { driven, locked } = this.driven(draft.id, dof);
+			const cylinder = draft.passive && this.assembly && cylinderPath(this.assembly, draft);
+			const { driven, locked } = draft.passive ? { driven: false, locked: !cylinder } : this.driven(draft.id, dof);
 			if (document.activeElement !== slot.value) slot.value.value = draft.expressions?.[dof] ?? String(round(value));
 			slot.value.disabled = locked;
-			slot.value.title = locked ? 'A motion link drives this.' : driven ? 'A motion link drives this: changing it moves what drives it.' : '';
+			slot.value.title = cylinder ? `Moves ${jointName(cylinder.pivot)}.` : draft.passive ? 'Calculated from the linkage pivots.'
+				: locked ? 'A motion link drives this.' : driven ? 'A motion link drives this: changing it moves what drives it.' : '';
 			// A driven slider stops where what drives it stops.
 			const bounds = driven ? chainLimits(this.working()?.joints ?? [], this.working()?.motionLinks ?? [], { joint: draft.id, dof }) : limit;
 			const span = isRotation(dof) ? 180 : 50;
@@ -3553,7 +3624,7 @@ export class AssemblyController {
 	private linkOptions(): { ref: DofRef; label: string }[] {
 		const occurrences = this.occurrences;
 		return (this.assembly?.joints ?? []).flatMap(joint => {
-			if (jointSuppressed(joint, occurrences)) return [];
+			if (joint.passive || jointSuppressed(joint, occurrences)) return [];
 			const motions = jointDofs(joint.type, joint.axis);
 			return motions.map(dof => ({ ref: { joint: joint.id, dof }, label: `${jointName(joint)} · ${dofLabel(dof)}` }));
 		});

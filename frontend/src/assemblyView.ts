@@ -126,7 +126,7 @@ interface OccurrenceObject {
 	edges: LineSegments<BufferGeometry, LineBasicMaterial>[];
 }
 
-type Highlight = 'none' | 'hover' | 'selected';
+type Highlight = 'none' | 'selected';
 
 function applySpec(target: MeshPhysicalMaterial, spec: BodyMaterial): void {
 	const transparent = spec.opacity < 1;
@@ -183,11 +183,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	const baseMaterial = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial });
 	const edgeMaterials: Record<Highlight, LineBasicMaterial> = {
 		none: new LineBasicMaterial({ transparent: true, opacity: VIEWPORT_STYLES.body.edges.opacity, toneMapped: false }),
-		hover: new LineBasicMaterial({ transparent: true, opacity: 1, toneMapped: false }),
 		selected: new LineBasicMaterial({ transparent: true, opacity: 1, toneMapped: false }),
 	};
 	const defaultMaterials: Record<Highlight, MeshPhysicalMaterial> = {
-		none: baseMaterial, hover: baseMaterial.clone(), selected: baseMaterial.clone(),
+		none: baseMaterial, selected: baseMaterial.clone(),
 	};
 	/** Materials for custom appearances, by their spec and highlight. */
 	const customMaterials = new Map<string, MeshPhysicalMaterial>();
@@ -211,11 +210,12 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 
 	function syncThemeColors(): void {
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
-		defaultMaterials.hover.color.set(resolveColor(VIEWPORT_STYLES.body.hover.surfaceColor, theme));
-		defaultMaterials.selected.color.set(resolveColor(VIEWPORT_STYLES.body.selected.surfaceColor, theme));
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
-		edgeMaterials.hover.color.set(resolveColor(VIEWPORT_STYLES.body.hover.edgeColor, theme));
-		edgeMaterials.selected.color.set(resolveColor(VIEWPORT_STYLES.body.selected.edgeColor, theme));
+		const blue = resolveColor(VIEWPORT_STYLES.edges.selected.color, theme);
+		defaultMaterials.selected.color.set(blue);
+		defaultMaterials.selected.emissive.set(blue);
+		defaultMaterials.selected.emissiveIntensity = 0.38;
+		edgeMaterials.selected.color.set(blue);
 		const trailColor = resolveColor(trailStyle.color, theme);
 		for (const material of [trailMaterials.shown, trailMaterials.hidden, trailStart]) material.color.set(trailColor);
 		for (const material of customMaterials.values()) material.dispose();
@@ -241,8 +241,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			}
 			applySpec(material, spec);
 			if (highlight !== 'none') {
-				material.emissive.copy(defaultMaterials[highlight].color);
-				material.emissiveIntensity = VIEWPORT_STYLES.body[highlight].materialEmissiveIntensity;
+				const selected = defaultMaterials.selected;
+				material.color.copy(selected.color);
+				material.emissive.copy(selected.emissive);
+				material.emissiveIntensity = selected.emissiveIntensity;
 			}
 			customMaterials.set(key, material);
 		}
@@ -270,7 +272,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	}
 
 	function highlightOf(id: number): Highlight {
-		return state.selected.has(id) ? 'selected' : hovered === id ? 'hover' : 'none';
+		return state.selected.has(id) || hovered === id ? 'selected' : 'none';
 	}
 
 	function paint(id: number): void {
@@ -801,6 +803,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		event.preventDefault();
 		context.canvas.setPointerCapture(event.pointerId);
 		componentDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, mode: pickMode(event), occurrence };
+		setHovered(occurrence);
 		pointerStart = undefined;
 		syncCursor();
 	}, { capture: true });
@@ -823,6 +826,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const drag = componentDrag;
 		if (!drag || drag.id !== event.pointerId) return false;
 		componentDrag = undefined;
+		if (drag.moved || cancelled) {
+			hoverPoint = cancelled ? undefined : { x: event.clientX, y: event.clientY };
+			if (hoverPoint) scheduleHover();
+			else setHovered(undefined);
+		}
 		if (context.canvas.hasPointerCapture(event.pointerId)) context.canvas.releasePointerCapture(event.pointerId);
 		callbacks.dragEnd?.(drag.moved && !cancelled);
 		if (!drag.moved && !cancelled) callbacks.pick(drag.occurrence, drag.mode);

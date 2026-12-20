@@ -71,6 +71,8 @@ export interface Joint {
 	flip?: boolean;
 	/** Keeps the components where they were: the frames' Z axes point the same way. */
 	asBuilt?: boolean;
+	/** A planar linkage solves this joint's motion from its two end pivots. */
+	passive?: boolean;
 	/** The axis a revolute, slider, cylindrical or pin-slot joint moves about, or a planar joint's normal. */
 	axis: JointAxis;
 	values: Partial<Record<Dof, number>>;
@@ -784,6 +786,7 @@ function readJoint(value: unknown, occurrences: ReadonlySet<number>): Joint {
 	if (name) joint.name = name;
 	if (data.flip === true) joint.flip = true;
 	if (data.asBuilt === true) joint.asBuilt = true;
+	if (data.passive === true && (joint.type === 'revolute' || joint.type === 'slider')) joint.passive = true;
 	if (data.suppressed === true) joint.suppressed = true;
 	const values = object(data.values ?? {});
 	for (const dof of dofs) {

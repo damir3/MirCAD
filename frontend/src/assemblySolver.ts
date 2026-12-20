@@ -1,8 +1,9 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import {
-	frameMatrix, jointDofs, linkedValues, matrixPose, poseMatrix,
-	type Assembly, type Dof, type Frame, type Joint, type JointOrigin, type Pose,
+	clampDof, driveBack, frameMatrix, jointDofs, linkedValues, matrixPose, poseMatrix,
+	type Assembly, type Dof, type DofRef, type Frame, type Joint, type JointOrigin, type Pose,
 } from './assembly';
+import { cylinderAngle, cylinderPath, solveLinkages, type LinkageFrames, type PassiveJoint } from './assemblyLinkage';
 
 export type JointStatus = 'ok' | 'lost' | 'conflict' | 'suppressed';
 
@@ -67,6 +68,31 @@ export function jointTransform(joint: Pick<Joint, 'type' | 'axis' | 'values' | '
 		.multiply(frameMatrix(child).invert());
 }
 
+function linkageFrames(joint: Joint, parent: Frame, child: Frame): LinkageFrames {
+	return { joint, parent: frameMatrix(parent), child: frameMatrix(child).multiply(jointAlignment(joint).invert()) };
+}
+
+/** Reduce stroke inputs to the pivot values to preview and commit, then follow any motion links. */
+export function driveAssembly(
+	assembly: Pick<Assembly, 'joints' | 'occurrences'> & Partial<Pick<Assembly, 'motionLinks'>>,
+	overrides: ReadonlyMap<number, Joint['values']>, moved: readonly DofRef[], resolve: FrameResolver = savedFrame,
+) {
+	const values = new Map(overrides);
+	const inputs = moved.map(ref => {
+		const slider = assembly.joints.find(j => j.id === ref.joint);
+		if (!slider?.passive || slider.type !== 'slider') return ref;
+		const path = cylinderPath(assembly, slider);
+		if (!path) return ref;
+		const stroke = clampDof(slider, ref.dof, overrides.get(ref.joint)?.[ref.dof] ?? 0);
+		const angle = cylinderAngle(path, slider, stroke, j => linkageFrames(j, resolve(j.parent).frame, resolve(j.child).frame));
+		const pivot = path.pivot, dof = jointDofs(pivot.type, pivot.axis)[0];
+		values.delete(slider.id);
+		values.set(pivot.id, { ...pivot.values, [dof]: clampDof(pivot, dof, angle) });
+		return { joint: pivot.id, dof };
+	});
+	return driveBack(assembly.joints, assembly.motionLinks ?? [], values, inputs);
+}
+
 interface Link {
 	to: number;
 	/** to = from · matrix */
@@ -98,11 +124,22 @@ export function solveAssembly(
 	const links = new Map<number, Link[]>([...occurrences.keys()].map(id => [id, []]));
 	const joints = new Map<number, JointStatus>();
 	const children = new Set<number>();
+	const pending = new Map<number, PassiveJoint>();
 	const link = (from: number, to: number, matrix: Matrix4, joint?: number) => {
+		const inverse = matrix.clone().invert();
 		links.get(from)!.push({ to, matrix, joint, forward: true });
-		links.get(to)!.push({ to: from, matrix: matrix.clone().invert(), joint, forward: false });
+		links.get(to)!.push({ to: from, matrix: inverse, joint, forward: false });
+		return inverse;
 	};
-	const values = linkedValues(assembly.joints, assembly.motionLinks ?? [], options.values);
+	// Direct solver callers can also override a stroke without going through the drag controller.
+	const strokes: DofRef[] = [];
+	if (options.values) for (const joint of assembly.joints) {
+		if (!joint.passive || joint.type !== 'slider') continue;
+		const dof = jointDofs(joint.type, joint.axis)[0];
+		if (options.values.get(joint.id)?.[dof] !== undefined) strokes.push({ joint: joint.id, dof });
+	}
+	const overrides = strokes.length ? driveAssembly(assembly, options.values!, strokes, resolve).values : options.values;
+	const values = linkedValues(assembly.joints, assembly.motionLinks ?? [], overrides);
 
 	for (const joint of assembly.joints) {
 		const { child, parent } = joint;
@@ -116,7 +153,20 @@ export function solveAssembly(
 		}
 		const a = resolve(parent), b = resolve(child);
 		joints.set(joint.id, a.lost || b.lost ? 'lost' : 'ok');
-		link(parent.occurrence, child.occurrence, jointTransform({ ...joint, values: values.get(joint.id) ?? joint.values }, a.frame, b.frame), joint.id);
+		const evaluated = { ...joint, values: values.get(joint.id)! };
+		const matrix = jointTransform(evaluated, a.frame, b.frame);
+		const inverse = link(parent.occurrence, child.occurrence, matrix, joint.id);
+		if (joint.passive) {
+			const dof = jointDofs(joint.type, joint.axis)[0];
+			pending.set(joint.id, {
+				...linkageFrames(joint, a.frame, b.frame),
+				setMotion(value) {
+					evaluated.values[dof] = clampDof(joint, dof, value);
+					matrix.copy(jointTransform(evaluated, a.frame, b.frame));
+					inverse.copy(matrix).invert();
+				},
+			});
+		}
 		children.add(child.occurrence);
 	}
 	for (const group of assembly.rigidGroups) {
@@ -164,6 +214,7 @@ export function solveAssembly(
 		const from = queue[index];
 		const pose = poses.get(from)!;
 		for (const { to, matrix, joint, forward } of links.get(from)!) {
+			if (joint !== undefined && pending.has(joint)) continue;
 			const placed = pose.clone().multiply(matrix);
 			const existing = poses.get(to);
 			if (existing) {
@@ -175,12 +226,25 @@ export function solveAssembly(
 			roots.set(to, roots.get(from)!);
 			queue.push(to);
 		}
+		// Place driven components first, then each layer of passive linkages. Broken chains
+		// fall back to their saved motions and the usual loop conflict check.
+		if (index + 1 === queue.length && pending.size) {
+			const anchors = solveLinkages(pending, poses);
+			if (anchors.length) queue.push(...anchors);
+			else {
+				pending.clear();
+				queue.push(...poses.keys());
+			}
+		}
 	}
 	return { poses: new Map([...poses].map(([id, matrix]) => [id, matrixPose(matrix)])), joints, roots, fixed, via, values };
 }
 
-/** Save solved poses on the components the joints place, so the file shows where they were. */
+/** Save placed components and the passive motions needed to hold this configuration. */
 export function settleAssembly(assembly: Assembly, solution: AssemblySolution): void {
+	for (const joint of assembly.joints) {
+		if (joint.passive && solution.joints.get(joint.id) === 'ok') joint.values = { ...solution.values.get(joint.id) };
+	}
 	for (const occurrence of assembly.occurrences) {
 		const pose = solution.poses.get(occurrence.id);
 		if (pose && solution.roots.get(occurrence.id) !== occurrence.id) occurrence.pose = pose;
