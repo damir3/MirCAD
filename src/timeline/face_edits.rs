@@ -591,7 +591,8 @@ impl ModelBody {
         let (body, history) =
             step.parameters
                 .round(base, &record, &order, &indices, step.corner_type)?;
-        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        let mut body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        body.name_blend_faces(self, &record, &history, &indices, step.id)?;
         let rounded = RoundedBody {
             body,
             #[cfg(any(test, target_arch = "wasm32"))]
@@ -627,7 +628,8 @@ impl ModelBody {
         let (body, history) =
             step.parameters
                 .bevel(base, &record, &order, &indices, step.corner_type)?;
-        let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        let mut body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+        body.name_blend_faces(self, &record, &history, &indices, step.id)?;
         let rounded = RoundedBody {
             body,
             #[cfg(any(test, target_arch = "wasm32"))]

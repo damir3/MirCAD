@@ -178,6 +178,129 @@ impl ModelBody {
         keys
     }
 
+    /// Names the one round wall of each kind a primitive made, which its planes cannot name:
+    /// a cylinder's or cone's `side`, a sphere's or torus's `surface`. A kind the primitive made
+    /// more than one wall of names none of them.
+    pub(super) fn name_round_walls(&mut self, feature: u32) -> Result<(), String> {
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read primitive walls"))?;
+        let mut roles: Vec<(usize, &str)> = Vec::new();
+        for (index, face) in record.faces.iter().enumerate() {
+            let made = self.topology_faces[index]
+                .as_ref()
+                .is_some_and(|key| key.feature == feature)
+                || self.face_axes[index]
+                    .as_ref()
+                    .is_some_and(|axis| axis.key.feature == feature);
+            if !made
+                || self.faces[index].is_some()
+                || self.edge_faces[index].is_some()
+                || self.face_sources[index].is_some()
+            {
+                continue;
+            }
+            let role = match face.surface {
+                Surface::Cylinder { .. } | Surface::Cone { .. } => "side",
+                Surface::Sphere { .. } | Surface::Torus { .. } => "surface",
+                _ => continue,
+            };
+            roles.push((index, role));
+        }
+        for &(index, role) in &roles {
+            if roles.iter().filter(|(_, other)| *other == role).count() == 1 {
+                self.face_sources[index] = Some(FaceKey {
+                    feature,
+                    role: role.into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Names the faces a fillet or chamfer made in place of `edges` of `previous` (its body
+    /// as `before` records it) by the two faces each edge ran between:
+    /// `edge:<feature>:<role>|<feature>:<role>`. The rounded face of an edge then keeps its
+    /// name while other edges are rounded or not, as long as both its faces keep theirs. A face
+    /// made where several edges meet, as a corner patch, stays as it was.
+    pub(super) fn name_blend_faces(
+        &mut self,
+        previous: &ModelBody,
+        before: &Brep,
+        history: &History,
+        edges: &[usize],
+        feature: u32,
+    ) -> Result<(), String> {
+        let (names, named) = previous.face_names();
+        let stable = |index: usize| named[index].then(|| names[index].as_ref()).flatten();
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read blend faces"))?;
+        let source = |index: usize| match history.faces.get(index)?.origins.as_slice() {
+            [FaceOrigin::Face(source)] => Some(*source),
+            _ => None,
+        };
+        let mut roles: Vec<(usize, String)> = Vec::new();
+        for (index, face) in record.faces.iter().enumerate() {
+            let made = history
+                .faces
+                .get(index)
+                .is_some_and(|entry| entry.origins.is_empty());
+            if !made || self.faces[index].is_some() {
+                continue;
+            }
+            let mut neighbours = Vec::new();
+            for ring in &face.loops {
+                let Loop::Edges { edges: links } = ring else {
+                    continue;
+                };
+                for link in links {
+                    for usage in &record.edges[link.edge as usize].uses {
+                        let other = usage.face as usize;
+                        if other != index {
+                            neighbours.extend(source(other));
+                        }
+                    }
+                }
+            }
+            let mut replaced = edges.iter().filter_map(|&edge| {
+                let [a, b] = before.edges.get(edge)?.uses.as_slice() else {
+                    return None;
+                };
+                let (a, b) = (a.face as usize, b.face as usize);
+                (a != b && neighbours.contains(&a) && neighbours.contains(&b)).then_some((a, b))
+            });
+            let (Some((a, b)), None) = (replaced.next(), replaced.next()) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (stable(a), stable(b)) else {
+                continue;
+            };
+            let (a, b) = if (a.feature, &a.role) <= (b.feature, &b.role) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let role = format!("edge:{}:{}|{}:{}", a.feature, a.role, b.feature, b.role);
+            roles.push((index, role));
+        }
+        let mut count = HashMap::new();
+        for (_, role) in &roles {
+            *count.entry(role.clone()).or_insert(0) += 1;
+        }
+        for (index, role) in roles {
+            // A name two faces would share names neither.
+            if count[&role] == 1 {
+                self.face_sources[index] = Some(FaceKey { feature, role });
+            }
+        }
+        Ok(())
+    }
+
     /// The edge `key` names.
     pub(crate) fn edge_index(&self, record: &Brep, key: &EdgeKey) -> Option<usize> {
         key_index(&self.edge_keys(record), key)

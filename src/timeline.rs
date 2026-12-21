@@ -305,7 +305,10 @@ impl Part {
                     |p| plane.origin + plane.x * p.x + plane.y * p.y + normal * p.z,
                 );
                 let (tool, faces) = primitive::build(plane, point, step.shape)?;
-                self.finish_feature(step.id, step.operation, step.target, tool, &faces)?
+                let mut body =
+                    self.finish_feature(step.id, step.operation, step.target, tool, &faces)?;
+                body.name_round_walls(step.id)?;
+                body
             }
             Step::Pipe(step) => self.pipe(step)?,
             Step::Fillet(step) => {

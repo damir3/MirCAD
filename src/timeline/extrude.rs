@@ -63,7 +63,7 @@ impl Part {
                     body.name_generated_faces(id, true)?;
                     body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
                     if !tapered {
-                        body.name_extrusion_curves(id, plane, &curve_sides)?;
+                        body.name_extrusion_curves(id, plane, &curve_sides, &[])?;
                     }
                     Ok(body)
                 })
@@ -77,7 +77,7 @@ impl Part {
             })?;
         body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
         if !tapered {
-            body.name_extrusion_curves(id, plane, &curve_sides)?;
+            body.name_extrusion_curves(id, plane, &curve_sides, &sides)?;
         }
         body.name_extrusion_caps(id, plane, &candidates, &profiles, &sides, &circular_sides)?;
         Ok(vec![body])
@@ -237,16 +237,29 @@ impl ModelBody {
     /// Names the walls a straight extrusion raised on sketch curves that are neither lines nor
     /// circles, as splines and ellipses, by those curves: `side:<id>`, or `side:<id>:<k>` in
     /// order along the curve when it raised several. Their names then outlast edits that add
-    /// or remove other curves, as the walls of lines and circles do.
+    /// or remove other curves, as the walls of lines and circles do. So are the flat walls of
+    /// `lines` that the plane of their line alone could not name, as two sides of a profile
+    /// on one plane raise.
     fn name_extrusion_curves(
         &mut self,
         feature: u32,
         plane: Plane,
         curves: &[CurveSide],
+        lines: &[Side],
     ) -> Result<(), String> {
-        if curves.is_empty() {
+        if curves.is_empty() && lines.is_empty() {
             return Ok(());
         }
+        let lines: Vec<CurveSide> = lines
+            .iter()
+            .map(|side| CurveSide {
+                id: side.id.clone(),
+                segments: vec![Seg2::Line {
+                    a: side.a,
+                    b: side.b,
+                }],
+            })
+            .collect();
         let (record, _) = self
             .solid
             .body
@@ -267,8 +280,8 @@ impl ModelBody {
                 || self.face_axes[index]
                     .as_ref()
                     .is_some_and(|axis| axis.key.feature == feature);
+            let flat = surface_plane(&face.surface).is_some();
             if !made
-                || surface_plane(&face.surface).is_some()
                 || self.faces[index].is_some()
                 || self.edge_faces[index].is_some()
                 || self.face_sources[index].is_some()
@@ -302,7 +315,8 @@ impl ModelBody {
             if samples.is_empty() {
                 continue;
             }
-            let mut holding = curves.iter().enumerate().filter_map(|(curve, side)| {
+            let shapes = if flat { &lines } else { curves };
+            let mut holding = shapes.iter().enumerate().filter_map(|(curve, side)| {
                 let mut along = Vec::with_capacity(samples.len());
                 for &sample in &samples {
                     let (distance, at) = nearest_on_curve(&side.segments, sample);
@@ -314,17 +328,23 @@ impl ModelBody {
                 Some((curve, along.iter().sum::<f64>() / along.len() as f64))
             });
             if let (Some((curve, at)), None) = (holding.next(), holding.next()) {
-                walls.push((index, curve, at));
+                walls.push((index, if flat { curves.len() + curve } else { curve }, at));
             }
         }
         walls.sort_by(|a, b| a.2.total_cmp(&b.2));
+        // A name another face already has, as a piece of a line's wall its plane named, is
+        // left to that face.
+        let taken = self.face_keys();
         for &(index, curve, _) in &walls {
             let raised: Vec<usize> = walls
                 .iter()
                 .filter(|(_, other, _)| *other == curve)
                 .map(|(index, _, _)| *index)
                 .collect();
-            let id = &curves[curve].id;
+            let id = match curve.checked_sub(curves.len()) {
+                Some(line) => &lines[line].id,
+                None => &curves[curve].id,
+            };
             let role = match raised.as_slice() {
                 [_] => format!("side:{id}"),
                 _ => format!(
@@ -332,7 +352,10 @@ impl ModelBody {
                     raised.iter().position(|&i| i == index).unwrap()
                 ),
             };
-            self.face_sources[index] = Some(FaceKey { feature, role });
+            let key = FaceKey { feature, role };
+            if !taken.contains(&Some(key.clone())) {
+                self.face_sources[index] = Some(key);
+            }
         }
         Ok(())
     }

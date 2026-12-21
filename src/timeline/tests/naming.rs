@@ -3,7 +3,7 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use solidcore_record::brep::Surface;
-use solidcore_record::{Loop2, Region2, Seg2, Vec2};
+use solidcore_record::{Loop2, Region2, Seg2, Vec2, Vec3};
 
 use super::{new_solid, rectangle};
 use crate::timeline::math::{dot, magnitude};
@@ -435,4 +435,181 @@ fn a_round_wall_cut_in_two_keeps_its_name_on_the_larger_piece() {
             .unwrap()
     };
     assert!(area(larger) > area(smaller));
+}
+
+#[test]
+fn sides_on_one_plane_are_named_by_their_lines() {
+    // A U: the tops of its two arms lie on one plane.
+    let u = |gap: f64| Region2 {
+        outer: Loop2::polygon(
+            &[
+                [0.0, 0.0],
+                [30.0, 0.0],
+                [30.0, 20.0],
+                [20.0 + gap, 20.0],
+                [20.0 + gap, 10.0],
+                [10.0, 10.0],
+                [10.0, 20.0],
+                [0.0, 20.0],
+            ]
+            .map(Vec2::from),
+        ),
+        holes: vec![],
+    };
+    const U: [&str; 8] = [
+        "Line-1", "Line-2", "Line-3", "Line-4", "Line-5", "Line-6", "Line-7", "Line-8",
+    ];
+    let names = |gap: f64| {
+        let part = Part::build(vec![plate(u(gap), &U, vec![])]).unwrap();
+        let body = body(&part);
+        let keys = body.face_keys();
+        let (record, _) = body.solid.body.to_record().unwrap();
+        // The top of the right arm, Line-3, wherever the arm's inner side lies.
+        let right = (0..keys.len())
+            .find(|&index| keys[index] == Some(key(1, "side:Line-3")))
+            .expect("the right arm's top is named");
+        let center = vertex_center(&record, right);
+        assert!((center.y - 20.0).abs() < 1e-6, "{center:?}");
+        assert!(center.x > 20.0, "{center:?}");
+        let left = (0..keys.len())
+            .find(|&index| keys[index] == Some(key(1, "side:Line-7")))
+            .expect("the left arm's top is named");
+        assert!(vertex_center(&record, left).x < 10.0);
+        let edges = body.edge_keys(&record);
+        edges
+            .into_iter()
+            .flatten()
+            .filter(|edge| serde_json::to_string(edge).unwrap().contains("Line-3"))
+            .count()
+    };
+    assert_eq!(names(0.0), 4);
+    assert_eq!(names(3.0), 4);
+}
+
+/// The mean of the vertices of face `index`.
+fn vertex_center(record: &solidcore_record::brep::Brep, index: usize) -> Vec3 {
+    let mut vertices: Vec<u32> = record.faces[index]
+        .loops
+        .iter()
+        .flat_map(|ring| match ring {
+            solidcore_record::brep::Loop::Edges { edges } => edges
+                .iter()
+                .flat_map(|link| record.edges[link.edge as usize].vertices)
+                .collect::<Vec<_>>(),
+            solidcore_record::brep::Loop::Vertex { vertex } => vec![*vertex],
+        })
+        .collect();
+    vertices.sort_unstable();
+    vertices.dedup();
+    let sum = vertices.iter().fold(Vec3::new(0.0, 0.0, 0.0), |sum, &v| {
+        sum + Vec3::from(record.vertices[v as usize].point)
+    });
+    sum * (1.0 / vertices.len() as f64)
+}
+
+#[test]
+fn rounded_faces_are_named_by_the_edge_they_replaced() {
+    use crate::fillet::{FilletCornerType, FilletParameters};
+    use crate::timeline::steps::{FilletEdge, FilletStep};
+    let base = Part::build(vec![plate(
+        rectangle(0.0, 0.0, 40.0, 30.0),
+        &RECTANGLE,
+        vec![],
+    )])
+    .unwrap();
+    let (record, _) = body(&base).solid.body.to_record().unwrap();
+    // The vertical edges, between two sides each.
+    let corners: Vec<_> = body(&base)
+        .edge_keys(&record)
+        .into_iter()
+        .flatten()
+        .filter(|edge| {
+            matches!(edge, crate::timeline::EdgeKey::Faces { faces }
+                if faces.iter().all(|face| face.role.starts_with("side:")))
+        })
+        .collect();
+    assert_eq!(corners.len(), 4);
+    let rounded = |count: usize| {
+        let part = Part::build(vec![
+            plate(rectangle(0.0, 0.0, 40.0, 30.0), &RECTANGLE, vec![]),
+            Step::Fillet(FilletStep {
+                id: 2,
+                edges: corners[..count]
+                    .iter()
+                    .map(|edge| FilletEdge {
+                        body: 1,
+                        edge: edge.clone(),
+                    })
+                    .collect(),
+                parameters: FilletParameters::Constant { radius: 3.0 },
+                tangent_chain: false,
+                corner_type: FilletCornerType::RollingBall,
+            }),
+        ])
+        .unwrap();
+        let mut names: Vec<_> = body(&part)
+            .face_keys()
+            .into_iter()
+            .flatten()
+            .filter(|key| key.feature == 2)
+            .map(|key| key.role)
+            .collect();
+        names.sort();
+        names
+    };
+    let one = rounded(1);
+    let all = rounded(4);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert!(one[0].starts_with("edge:1:side:"), "{one:?}");
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert!(all.contains(&one[0]), "{one:?} {all:?}");
+}
+
+#[test]
+fn round_walls_of_primitives_are_named() {
+    use crate::primitive::PrimitiveStep;
+    use crate::timeline::steps::{DatumAxis, DatumPlane, ProfilePlane};
+    let primitive = |id: u32, shape: crate::PrimitiveShape, operation: Operation| {
+        Step::Primitive(PrimitiveStep {
+            id,
+            support: None,
+            plane: Some(ProfilePlane::Datum(DatumPlane {
+                axis: DatumAxis::Xy,
+                offset: 0.0,
+                z_up: false,
+            })),
+            point: Vec3::new(0.0, 0.0, 0.0),
+            plane_point: None,
+            point_offset: 0.0,
+            operation,
+            target: (id > 1).then_some(1),
+            shape,
+        })
+    };
+    let part = Part::build(vec![
+        primitive(
+            1,
+            crate::PrimitiveShape::Box {
+                length: 40.0,
+                width: 40.0,
+                height: 10.0,
+            },
+            Operation::New,
+        ),
+        primitive(
+            2,
+            crate::PrimitiveShape::Cylinder {
+                diameter: 10.0,
+                height: 30.0,
+            },
+            Operation::Cut,
+        ),
+    ])
+    .unwrap();
+    let wall = named(&part, &key(2, "side"));
+    let (record, _) = body(&part).solid.body.to_record().unwrap();
+    assert!(matches!(
+        record.faces[wall].surface,
+        Surface::Cylinder { .. }
+    ));
 }
