@@ -1892,6 +1892,18 @@ test('resolveFeatureHoverGeometry and featurePresentation report faces, fallback
 	assert.equal(sketchInfo.detail, 'XY · 10 mm');
 	assert.equal(sketchInfo.status, 'Hidden');
 
+	// A sketch whose face is gone says so, not that its projected geometry is missing.
+	const onLostFace = describeSketch(
+		{ id: 2, name: 'Sketch 2', support: { feature: 1, role: 'end', z_up: true }, snapshot: {}, links: [], constructionEdges: [] },
+		num,
+		{ projectionError: 'Projected targets are missing.' } as never,
+		false,
+		true,
+	);
+	assert.equal(onLostFace.detail, 'Face');
+	assert.equal(onLostFace.status, 'Missing reference');
+	assert.match(onLostFace.blockedReason ?? '', /face this sketch is on is missing.*Double-click/);
+
 	const missingPlane = describeConstruction(
 		{ id: 3, name: 'Plane 1', mode: 'offsetPlane', inputs: [], values: [0] },
 		false,

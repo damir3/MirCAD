@@ -187,14 +187,17 @@ export function describeSketch(
 	number: Intl.NumberFormat,
 	state: SketchState | undefined,
 	hidden: boolean,
+	lostFace = false,
 ): TimelineItemPresentation {
 	const plane = sketch.plane ?? defaultPlane;
 	const detail = sketch.support ? 'Face'
 		: 'axis' in plane
 			? plane.offset ? `${plane.axis} · ${number.format(plane.offset)} mm` : plane.axis
 			: 'Plane';
-	const blockedReason = state?.projectionError;
-	const status = blockedReason ? 'Projection error' : hidden ? 'Hidden' : undefined;
+	// Its projected geometry is missing too, but only because the face is.
+	const blockedReason = lostFace ? 'The face this sketch is on is missing. Double-click to choose a face again.'
+		: state?.projectionError;
+	const status = lostFace ? 'Missing reference' : blockedReason ? 'Projection error' : hidden ? 'Hidden' : undefined;
 	return {
 		icon: 'new',
 		label: sketch.name,

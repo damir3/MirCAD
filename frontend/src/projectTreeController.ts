@@ -722,6 +722,11 @@ export class ProjectTreeController {
 			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === target.id);
 			if (!sketch || sketch.snapshot === undefined) return false;
 			this.workspace.timeline.stopPlayback();
+			// It cannot be drawn on without its face: choose one first.
+			if (this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id)) {
+				this.workspace.beginNewSketch(sketch);
+				return true;
+			}
 			if (this.workspace.selectedSketch() !== sketch.id) this.workspace.chooseSketch(sketch.id, 'all');
 			this.workspace.sketchSession.editSelected();
 			return true;

@@ -6,7 +6,7 @@ import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extr
 import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
-import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
+import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
@@ -47,6 +47,8 @@ interface PlanContext {
 
 interface ModelPlan {
 	blocked: Map<number, string>;
+	/** Sketches on a face the model no longer has. */
+	lostFaces: Set<number>;
 	incomplete?: string;
 	resolvingProjection: boolean;
 	resolvingSplitBodies: boolean;
@@ -59,10 +61,11 @@ export async function prepareModelSteps(
 	const chain = new FeatureChain();
 	for (const step of steps) chain.add(step, splitBodies.get(step.id));
 	const blocked = new Map<number, string>();
+	const lostFaces = new Set<number>();
 	const hasSuppression = project.features.some(feature => feature.suppressed);
 	/** A suppressed feature took the input away: only the features that use it are blocked. */
 	const lostToSuppression = (message: string) => hasSuppression
-		&& (message.includes('supporting face is missing or ambiguous') || message.startsWith(MISSING_REFERENCES));
+		&& (message === LOST_SKETCH_FACE || message.startsWith(MISSING_REFERENCES));
 	let incomplete: string | undefined;
 	let resolvingProjection = false;
 	let resolvingSplitBodies = false;
@@ -143,7 +146,15 @@ export async function prepareModelSteps(
 		}
 		const support = projectionSupport(sketch, id => sources.get(id));
 		if (!support) throw new Error('Restore the linked sketch to a supported face.');
-		const projection = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+		let projection: FaceProjection;
+		try {
+			projection = await context.projectFace(support, sketchProjectionSteps(project, sketch.id, steps));
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (!sketch.support || !message.includes('supporting face is missing or ambiguous')) throw error;
+			lostFaces.add(sketch.id);
+			throw new Error(LOST_SKETCH_FACE);
+		}
 		if (!context.isCurrent()) return;
 		const placement = { support, projection };
 		applied.set(sketch.id, placement);
@@ -923,5 +934,5 @@ export async function prepareModelSteps(
 		if (!context.isCurrent()) return;
 		if (incomplete) break;
 	}
-	return { blocked, incomplete, resolvingProjection, resolvingSplitBodies };
+	return { blocked, lostFaces, incomplete, resolvingProjection, resolvingSplitBodies };
 }

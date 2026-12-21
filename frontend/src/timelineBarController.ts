@@ -449,6 +449,11 @@ export class TimelineBarController {
 			const sketch = this.workspace.documents.project.sketches.find(s => s.id === entry.id);
 			if (!sketch || sketch.snapshot === undefined) return false;
 			this.workspace.timeline.stopPlayback();
+			// It cannot be drawn on without its face: choose one first.
+			if (this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id)) {
+				this.workspace.beginNewSketch(sketch);
+				return true;
+			}
 			if (this.workspace.selectedSketch() !== sketch.id) this.workspace.chooseSketch(sketch.id, 'all');
 			this.workspace.sketchSession.editSelected();
 			return true;
@@ -968,7 +973,8 @@ export class TimelineBarController {
 						const sketch = sketchMap.get(entry.id);
 						if (sketch) {
 							hidden = !this.workspace.visibility.sketches.group || this.workspace.visibility.sketches.hidden.has(sketch.id);
-							info = describeSketch(sketch, this.workspace.number, this.workspace.sketchSession.states.get(sketch.id), hidden);
+							info = describeSketch(sketch, this.workspace.number, this.workspace.sketchSession.states.get(sketch.id), hidden,
+								this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id));
 						}
 					} else {
 						const item = constructionMap.get(entry.id);

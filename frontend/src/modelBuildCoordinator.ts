@@ -60,6 +60,7 @@ export class ModelBuildCoordinator {
 	private blocked = new Map<number, string>();
 	private blockedFillets: readonly number[] = [];
 	private lostEdges = new Map<number, LostEdges>();
+	private lostFaces = new Set<number>();
 	private sketchPlacements = new Map<number, Placement>();
 	private editingFeature: number | undefined;
 	private active: Promise<void> = Promise.resolve();
@@ -86,6 +87,8 @@ export class ModelBuildCoordinator {
 	get kernelBlockedFillets(): readonly number[] { return this.blockedFillets; }
 	/** Fillets and chamfers built without some of their edges, by id. */
 	get kernelLostEdges(): ReadonlyMap<number, LostEdges> { return this.lostEdges; }
+	/** Sketches whose face the model no longer has, by id. */
+	get sketchesWithoutFace(): ReadonlySet<number> { return this.lostFaces; }
 	get placements(): ReadonlyMap<number, Placement> { return this.sketchPlacements; }
 	get rolledBackFeatureId(): number | undefined { return this.editingFeature; }
 	get whenPrepared(): Promise<void> { return this.active; }
@@ -242,6 +245,7 @@ export class ModelBuildCoordinator {
 		this.display.clearEdgeSelection();
 		this.blockedFillets = [];
 		this.lostEdges.clear();
+		this.lostFaces.clear();
 		this.sketchPlacements.clear();
 		this.currentBodies = [];
 		this.editingFeature = undefined;
@@ -300,6 +304,7 @@ export class ModelBuildCoordinator {
 		let incomplete = plan.incomplete;
 		if (!rollingBack) {
 			this.blocked = blocked;
+			this.lostFaces = plan.lostFaces;
 			if (!incomplete && blocked.size) {
 				const [id, message] = blocked.entries().next().value!;
 				incomplete = this.timeline.blockedStatus(id, message);

@@ -1161,6 +1161,9 @@ export interface BodySummary {
 /** Why an operation checked before it is built could not be: a reference it uses is gone. */
 export const UNRESOLVED_REFERENCE = 'The operation could not resolve a unique edge or face.';
 
+/** Why a sketch on a face could not be placed: the model no longer has that one face. */
+export const LOST_SKETCH_FACE = 'The face it is on is missing or ambiguous. Double-click it in the timeline to choose a face again.';
+
 /** A fillet or chamfer built without some of its edges, which were not found. */
 export interface LostEdges {
 	id: number;

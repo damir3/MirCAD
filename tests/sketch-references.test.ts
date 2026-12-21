@@ -13,6 +13,7 @@ import { sketchState } from '../integration/sketcher-bridge.ts';
 import { projectionGeometry, reattachSketchReferences, solveLinkedSketch } from '../integration/sketcher-projection.ts';
 import { emptyProject, readProject, type ExtrusionFeature, type PrimitiveFeature, type Project, type SketchFeature } from '../frontend/src/project.ts';
 import type { BodySummary, EdgeKey, FaceProjection, ModelStep, Point3, ProjectionSupport } from '../frontend/src/modelProtocol.ts';
+import { LOST_SKETCH_FACE } from '../frontend/src/modelProtocol.ts';
 import { partRecord } from '../frontend/src/mircadDocument';
 import { readDocumentFile, writeDocumentFile } from '../frontend/src/projectFile';
 import { prepareModelSteps, type Placement } from '../frontend/src/modelStepPlanner';
@@ -113,6 +114,18 @@ test('a lost reference stops the features that use the sketch with its reason', 
 		sketches: [sketch(2, [{ kind: 'edge', body: 9, edge }])], features: [box(20), extrusion(3, 2)] });
 	assert.match(plan.incomplete ?? '', /^Sketch 2: Projected geometry is missing from the model \(Ref-1\)/);
 	assert.equal(steps.length, 1);
+});
+
+test('a sketch whose face is gone is named so its face can be chosen again', async () => {
+	await ensureKernels();
+	const onFace = (role: string): SketchFeature => ({ ...sketch(2, []), support: { feature: 1, role, z_up: true } });
+	const lost = await build({ ...emptyProject(), sketches: [onFace('gone')], features: [box(20), extrusion(3, 2)] });
+	assert.equal(lost.plan.incomplete, `Sketch 2: ${LOST_SKETCH_FACE}`);
+	assert.deepEqual([...lost.plan.lostFaces], [2]);
+	assert.equal(lost.steps.length, 1);
+
+	const kept = await build({ ...emptyProject(), sketches: [onFace('end')], features: [box(20), extrusion(3, 2)] });
+	assert.equal(kept.plan.lostFaces.size, 0);
 });
 
 test('a sketch takes curves and points of another sketch that itself follows the body', async () => {
