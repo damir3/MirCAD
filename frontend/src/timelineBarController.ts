@@ -6,9 +6,11 @@ import {
 	describeConstruction,
 	describeFeature,
 	describeSketch,
+	lostEdgesMessage,
 	type TimelineItemPresentation,
 } from './featurePresentation';
 import { mircadIcons } from './icons';
+import { UNRESOLVED_REFERENCE } from './modelProtocol';
 import type { Feature, ProjectItem } from './project';
 import {
 	resolveFeatureHoverGeometry,
@@ -264,12 +266,14 @@ export class TimelineBarController {
 			detail.textContent = info.detail;
 			nodes.push(detail);
 		}
-		const statusText = info.blockedReason
+		const warning = editing || rolledBack ? undefined : info.warning;
+		const statusText = info.blockedReason ?? warning
 			?? (editing ? 'Editing' : rolledBack ? 'Rolled back' : info.status);
 		if (statusText) {
 			const status = document.createElement('div');
 			status.className = 'mircad-timeline-tooltip-status';
 			if (info.blockedReason) status.classList.add('is-error');
+			else if (warning) status.classList.add('is-warning');
 			else if (editing) status.classList.add('is-editing');
 			status.textContent = statusText;
 			nodes.push(status);
@@ -328,8 +332,14 @@ export class TimelineBarController {
 
 	private blockedMessage(feature: Feature): string | undefined {
 		const direct = this.workspace.modelBuild.blockedFeatures.get(feature.id);
+		if (direct === UNRESOLVED_REFERENCE) return this.missingReference(feature) ?? direct;
 		if (direct) return direct;
 		if (!this.workspace.modelBuild.kernelBlockedFillets.includes(feature.id)) return undefined;
+		return this.missingReference(feature);
+	}
+
+	/** Why the model could not build `feature`, when a reference it uses is missing. */
+	missingReference(feature: Feature): string | undefined {
 		switch (feature.kind) {
 			case 'chamfer': return this.workspace.edgeTools.missingChamferEdge;
 			case 'pull': return this.workspace.pullToolController.missingPullFace;
@@ -848,6 +858,10 @@ export class TimelineBarController {
 			chamferDetail: this.workspace.edgeTools.chamferDetail.bind(this.workspace.edgeTools),
 			removeSelectionLabel: this.workspace.removeToolController.removeSelectionLabel.bind(this.workspace.removeToolController),
 			blockedMessage: (feature: Feature) => this.blockedMessage(feature),
+			warningMessage: (feature: Feature) => {
+				const lost = this.workspace.modelBuild.kernelLostEdges.get(feature.id);
+				return lost && lostEdgesMessage(feature, lost);
+			},
 		};
 	}
 
@@ -977,6 +991,7 @@ export class TimelineBarController {
 					node.toggleAttribute('data-hidden', hidden && !rolledBack);
 					node.toggleAttribute('data-rolled-back', rolledBack);
 					node.toggleAttribute('data-blocked', Boolean(info.blockedReason));
+					node.toggleAttribute('data-warning', Boolean(info.warning) && !rolledBack);
 					node.toggleAttribute('data-pick-disabled', Boolean(patternFilter && (entry.kind !== 'feature' || !patternFilter.has(entry.id))));
 
 					const btn = document.createElement('button');

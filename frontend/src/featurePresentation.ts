@@ -4,7 +4,7 @@ import { resolveFeature } from './featureParameters';
 import { holeDiameter } from './holeParameters';
 import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
-import type { ChamferParameters, FilletParameters, RemovePick } from './modelProtocol';
+import type { ChamferParameters, FilletParameters, LostEdges, RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
 import { revolutionAngles, type Feature, type SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
@@ -19,8 +19,10 @@ export interface TimelineItemPresentation {
 	icon: TimelineIconName;
 	label: string;
 	detail?: string;
-	status?: 'Suppressed' | 'Blocked' | 'Hidden' | 'Missing reference' | 'Projection error';
+	status?: 'Suppressed' | 'Blocked' | 'Incomplete' | 'Hidden' | 'Missing reference' | 'Projection error';
 	blockedReason?: string;
+	/** Why the feature was built only in part, as a fillet without some of its edges. */
+	warning?: string;
 }
 
 export interface FeaturePresentationContext {
@@ -33,6 +35,14 @@ export interface FeaturePresentationContext {
 	chamferDetail: (parameters: ChamferParameters) => string;
 	removeSelectionLabel: (selection: readonly RemovePick[]) => string;
 	blockedMessage: (feature: Feature) => string | undefined;
+	warningMessage: (feature: Feature) => string | undefined;
+}
+
+/** What to say of a fillet or chamfer built without some of its edges, which were not found. */
+export function lostEdgesMessage(feature: Feature, { missing, total }: LostEdges): string {
+	const tool = feature.kind === 'chamfer' ? 'chamfer' : 'fillet';
+	const edges = `${missing} of ${total} ${total === 1 ? 'edge' : 'edges'}`;
+	return `${edges} ${missing === 1 ? 'was' : 'were'} not found and left out. Edit the ${tool} to select ${missing === 1 ? 'it' : 'them'} again.`;
 }
 
 export function describeFeature(
@@ -43,7 +53,8 @@ export function describeFeature(
 	const feature = resolveFeature(saved, context.parameterValues).feature;
 	const label = context.featureName(saved, index);
 	const blockedReason = context.blockedMessage(feature);
-	const status = saved.suppressed ? 'Suppressed' : blockedReason ? 'Blocked' : undefined;
+	const warning = saved.suppressed || blockedReason ? undefined : context.warningMessage(feature);
+	const status = saved.suppressed ? 'Suppressed' : blockedReason ? 'Blocked' : warning ? 'Incomplete' : undefined;
 
 	let icon: TimelineIconName;
 	let detail: string | undefined;
@@ -167,6 +178,7 @@ export function describeFeature(
 		detail,
 		status,
 		blockedReason,
+		warning,
 	};
 }
 

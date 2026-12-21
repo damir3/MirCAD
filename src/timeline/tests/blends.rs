@@ -76,7 +76,15 @@ fn fillets_the_inner_floor_of_a_shell_from_a_nearly_rectangular_sketch() {
     };
 
     let preview = part.fillet(&step).unwrap().unwrap();
-    assert!(!preview[0].body.solid.mesh().unwrap().triangles.is_empty());
+    assert!(
+        !preview.bodies[0]
+            .body
+            .solid
+            .mesh()
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
     part.apply_step(Step::Fillet(step)).unwrap();
     let rounded = part.body(2).unwrap();
     let (record, _) = rounded.solid.body.to_record().unwrap();
@@ -150,6 +158,7 @@ fn asymmetric_fillet_keeps_both_setbacks_on_circular_and_arc_rims() {
                 })
                 .unwrap()
                 .unwrap()
+                .bodies
                 .pop()
                 .unwrap()
                 .body;
@@ -209,6 +218,7 @@ fn fillet_radius_types_build_distinct_sections_and_flip_swaps_the_rails() {
         })
         .unwrap()
         .unwrap()
+        .bodies
         .pop()
         .unwrap()
         .body
@@ -324,6 +334,7 @@ fn tangent_chain_extends_an_edge_onto_smooth_neighbours() {
         })
         .unwrap()
         .unwrap()
+        .bodies
         .pop()
         .unwrap();
     assert_eq!(rounded.chain.len(), 3);
@@ -574,6 +585,7 @@ fn chamfer_types_build_exact_volumes_and_match_frame_directions() {
         })
         .unwrap()
         .unwrap()
+        .bodies
         .pop()
         .unwrap()
         .body
@@ -695,6 +707,7 @@ fn chamfer_tangent_chain_keeps_consistent_sides() {
         })
         .unwrap()
         .unwrap()
+        .bodies
         .pop()
         .unwrap();
     assert_eq!(bevelled.chain.len(), 3);
@@ -739,6 +752,7 @@ fn chamfer_corner_types_build_distinct_corner_geometries() {
         })
         .unwrap_or_else(|e| panic!("corner_type {corner_type:?} failed: {e}"))
         .unwrap()
+        .bodies
         .pop()
         .unwrap()
         .body
@@ -850,6 +864,7 @@ fn chamfer_corner_types_build_distinct_corner_geometries() {
                 })
                 .unwrap_or_else(|e| panic!("3-edge {corner_type:?} failed: {e}"))
                 .unwrap()
+                .bodies
                 .pop()
                 .unwrap()
                 .body;
@@ -866,6 +881,7 @@ fn chamfer_corner_types_build_distinct_corner_geometries() {
             })
             .unwrap_or_else(|e| panic!("1-edge {corner_type:?} failed: {e}"))
             .unwrap()
+            .bodies
             .pop()
             .unwrap()
             .body;
@@ -917,6 +933,7 @@ fn fillet_corner_types_build_rolling_ball_and_setback() {
             })
             .unwrap_or_else(|e| panic!("fillet {parameters:?} {corner_type:?} failed: {e}"))
             .unwrap()
+            .bodies
             .pop()
             .unwrap()
             .body
@@ -1213,4 +1230,60 @@ fn pulls_fillet_face_and_curved_spline_face() {
         cpulled.body(1).unwrap().solid.volume().unwrap() > cbody.solid.volume().unwrap(),
         "pulling conical face outward should increase volume"
     );
+}
+
+#[test]
+fn a_fillet_that_lost_some_edges_rounds_the_rest() {
+    let base = Part::build(vec![new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0)]).unwrap();
+    let body = base.body(1).unwrap();
+    let (record, _) = body.solid.body.to_record().unwrap();
+    let edge = body
+        .edge_keys(&record)
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
+    let lost = EdgeKey::Topology {
+        feature: 1,
+        signature: "gone".into(),
+        index: 0,
+    };
+    let fillet = |edges: Vec<EdgeKey>| {
+        Step::Fillet(FilletStep {
+            id: 2,
+            edges: edges
+                .into_iter()
+                .map(|edge| FilletEdge { body: 1, edge })
+                .collect(),
+            parameters: FilletParameters::Constant { radius: 2.0 },
+            tangent_chain: false,
+            corner_type: FilletCornerType::RollingBall,
+        })
+    };
+    let volume = |part: &Part| part.body(1).unwrap().solid.volume().unwrap();
+
+    let whole = Part::build(vec![
+        new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0),
+        fillet(vec![edge.clone()]),
+    ])
+    .unwrap();
+    let partial = Part::build(vec![
+        new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0),
+        fillet(vec![edge, lost.clone()]),
+    ])
+    .unwrap();
+    assert!((volume(&partial) - volume(&whole)).abs() < 1e-6);
+    assert!(volume(&partial) < volume(&base));
+    assert_eq!(partial.lost_edges, vec![(2, 1, 2)]);
+    assert!(partial.blocked_fillets.is_empty());
+
+    // With none of its edges left the fillet is blocked, as before.
+    let (none, failure) = Part::replay(vec![
+        new_solid(1, rectangle(0.0, 0.0, 40.0, 30.0), 10.0),
+        fillet(vec![lost]),
+    ]);
+    let none = none.unwrap();
+    assert!(failure.is_none());
+    assert_eq!(none.blocked_fillets, vec![2]);
+    assert!(none.lost_edges.is_empty());
 }

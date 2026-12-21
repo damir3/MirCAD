@@ -432,6 +432,7 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 		bodyIds: () => new Promise(resolve => pending.push(resolve)),
 	}, () => project, () => new Map([['length', length]]), () => false, {
 		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => 1, status: () => undefined,
+		blockedStatus: id => `Operation ${id} is blocked`, lostEdgesStatus: () => 'Part built.',
 	}, {
 		states: new Map(), setState: noop,
 		solveProjection: async () => { throw new Error('Unexpected solve'); }, updateDrafts: async () => {},
@@ -453,12 +454,12 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	assert.equal(sent[0].type, 'rebuild');
 	const step = model.builtSteps[0];
 	assert.equal(step.kind === 'primitive' && step.shape.type === 'box' && step.shape.length, 7);
-	model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [] });
-	model.receive({ type: 'mesh', revision: model.revision - 1, bodies: [], placements: [], blockedFillets: [], failure: 'Outdated error' });
+	model.receive({ type: 'mesh', revision: model.revision, bodies: [], placements: [], blockedFillets: [], lostEdges: [] });
+	model.receive({ type: 'mesh', revision: model.revision - 1, bodies: [], placements: [], blockedFillets: [], lostEdges: [], failure: 'Outdated error' });
 	assert.equal(model.solidRevision, model.revision);
 
 	const body = { id: 1, faces: [], faceKeys: [], faceAxes: [], edges: [], straightEdges: [] };
-	model.receive({ type: 'mesh', revision: model.revision, bodies: [body], placements: [], blockedFillets: [] });
+	model.receive({ type: 'mesh', revision: model.revision, bodies: [body], placements: [], blockedFillets: [], lostEdges: [] });
 	const exported = { type: 'exported', revision: model.revision, format: '3mf', contents: new ArrayBuffer(16) } as const;
 	model.exportModel('3mf', { 1: 'Part' });
 	assert.deepEqual(sent.at(-1), { type: 'export', revision: model.revision, format: '3mf', names: { 1: 'Part' } });
@@ -1599,6 +1600,7 @@ test('split body round-trips all tool kinds, tracks split bodies, resolves tools
 		bodyIds: async () => [],
 	}, () => multiSplit, () => new Map(), () => false, {
 		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => multiSplit.features.length, status: () => undefined,
+		blockedStatus: id => `Operation ${id} is blocked`, lostEdgesStatus: () => 'Part built.',
 	}, {
 		states: new Map(), setState: noop, solveProjection: async () => { throw new Error('Unexpected'); }, updateDrafts: async () => {},
 	}, {
@@ -1617,6 +1619,7 @@ test('split body round-trips all tool kinds, tracks split bodies, resolves tools
 		],
 		placements: [],
 		blockedFillets: [],
+		lostEdges: [],
 	});
 	const liveCtx = { activeFeatureIds: new Set([1, 2, 3]), bodies: coordinator.bodies };
 	assert.equal(projectBodyName(multiSplit, 1, new Map(), liveCtx), 'Body 1-1');
@@ -1874,6 +1877,7 @@ test('resolveFeatureHoverGeometry and featurePresentation report faces, fallback
 		chamferDetail: () => '1 mm',
 		removeSelectionLabel: () => '1 body',
 		blockedMessage: () => undefined,
+		warningMessage: () => undefined,
 	});
 	assert.equal(boxInfo.icon, 'box');
 	assert.equal(boxInfo.label, 'Box 1');

@@ -48,6 +48,12 @@ pub(crate) struct ShelledBody {
     pub face_map: Vec<Option<usize>>,
 }
 
+/// Bodies a fillet or chamfer rounded, and how many of its edges were not found.
+pub(crate) struct Rounded {
+    pub bodies: Vec<RoundedBody>,
+    pub missing: usize,
+}
+
 pub(crate) struct RoundedBody {
     pub body: ModelBody,
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -67,7 +73,8 @@ pub(crate) struct DraftInput<'a> {
 }
 
 impl Part {
-    pub(crate) fn fillet(&self, step: &FilletStep) -> Result<Option<Vec<RoundedBody>>, String> {
+    /// The fillet on the edges still found, or none when none is.
+    pub(crate) fn fillet(&self, step: &FilletStep) -> Result<Option<Rounded>, String> {
         if step.edges.is_empty() {
             return Err("Select edges to fillet.".into());
         }
@@ -81,16 +88,20 @@ impl Part {
             edges.push(&pick.edge);
         }
         let mut results = Vec::with_capacity(groups.len());
+        let mut missing = 0;
         for (id, edges) in groups {
-            let Some(body) = self.body(id)?.fillet(step, &edges)? else {
-                return Ok(None);
-            };
-            results.push(body);
+            let (body, lost) = self.body(id)?.fillet(step, &edges)?;
+            missing += lost;
+            results.extend(body);
         }
-        Ok(Some(results))
+        Ok((!results.is_empty()).then_some(Rounded {
+            bodies: results,
+            missing,
+        }))
     }
 
-    pub(crate) fn chamfer(&self, step: &ChamferStep) -> Result<Option<Vec<RoundedBody>>, String> {
+    /// The chamfer on the edges still found, or none when none is.
+    pub(crate) fn chamfer(&self, step: &ChamferStep) -> Result<Option<Rounded>, String> {
         if step.edges.is_empty() {
             return Err("Select edges to chamfer.".into());
         }
@@ -104,13 +115,16 @@ impl Part {
             edges.push(&pick.edge);
         }
         let mut results = Vec::with_capacity(groups.len());
+        let mut missing = 0;
         for (id, edges) in groups {
-            let Some(body) = self.body(id)?.chamfer(step, &edges)? else {
-                return Ok(None);
-            };
-            results.push(body);
+            let (body, lost) = self.body(id)?.chamfer(step, &edges)?;
+            missing += lost;
+            results.extend(body);
         }
-        Ok(Some(results))
+        Ok((!results.is_empty()).then_some(Rounded {
+            bodies: results,
+            missing,
+        }))
     }
 
     pub fn chamfer_frame(
@@ -550,21 +564,23 @@ impl ModelBody {
         pull_face_frame(base, &record, &order, face_idx).map(Some)
     }
 
+    /// The body with the fillet on the `edges` it still has, and how many it no longer has.
     pub(super) fn fillet(
         &self,
         step: &FilletStep,
         edges: &[&EdgeKey],
-    ) -> Result<Option<RoundedBody>, String> {
+    ) -> Result<(Option<RoundedBody>, usize), String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read fillet target"))?;
         let keys = self.edge_keys(&record);
-        let Some(mut indices) = edges
+        let mut indices: Vec<_> = edges
             .iter()
-            .map(|edge| key_index(&keys, edge))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
+            .filter_map(|edge| key_index(&keys, edge))
+            .collect();
+        let missing = edges.len() - indices.len();
+        if indices.is_empty() {
+            return Ok((None, missing));
+        }
         #[cfg(any(test, target_arch = "wasm32"))]
         let picked = indices.len();
         if step.tangent_chain {
@@ -576,28 +592,31 @@ impl ModelBody {
             step.parameters
                 .round(base, &record, &order, &indices, step.corner_type)?;
         let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
-        Ok(Some(RoundedBody {
+        let rounded = RoundedBody {
             body,
             #[cfg(any(test, target_arch = "wasm32"))]
             chain: indices.into_iter().skip(picked).collect(),
-        }))
+        };
+        Ok((Some(rounded), missing))
     }
 
+    /// The body with the chamfer on the `edges` it still has, and how many it no longer has.
     pub(super) fn chamfer(
         &self,
         step: &ChamferStep,
         edges: &[&EdgeKey],
-    ) -> Result<Option<RoundedBody>, String> {
+    ) -> Result<(Option<RoundedBody>, usize), String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read chamfer target"))?;
         let keys = self.edge_keys(&record);
-        let Some(mut indices) = edges
+        let mut indices: Vec<_> = edges
             .iter()
-            .map(|edge| key_index(&keys, edge))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
+            .filter_map(|edge| key_index(&keys, edge))
+            .collect();
+        let missing = edges.len() - indices.len();
+        if indices.is_empty() {
+            return Ok((None, missing));
+        }
         #[cfg(any(test, target_arch = "wasm32"))]
         let picked = indices.len();
         if step.tangent_chain {
@@ -609,11 +628,12 @@ impl ModelBody {
             step.parameters
                 .bevel(base, &record, &order, &indices, step.corner_type)?;
         let body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
-        Ok(Some(RoundedBody {
+        let rounded = RoundedBody {
             body,
             #[cfg(any(test, target_arch = "wasm32"))]
             chain: indices.into_iter().skip(picked).collect(),
-        }))
+        };
+        Ok((Some(rounded), missing))
     }
 
     pub(super) fn chamfer_frame(

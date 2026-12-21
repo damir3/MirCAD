@@ -767,6 +767,24 @@
   pointer-events: none;
 }
 
+.timeline-node[data-warning] {
+  border-color: color-mix(in srgb, var(--cad-amber) 65%, transparent);
+  background: color-mix(in srgb, var(--cad-amber-soft) 70%, transparent);
+}
+
+.timeline-node[data-warning]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--cad-amber);
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+  pointer-events: none;
+}
+
 .timeline-node[data-suppressed] .timeline-node-icon {
   opacity: 0.45;
   filter: saturate(0.2);
@@ -1001,6 +1019,10 @@
 
 .mircad-timeline-tooltip-status.is-error {
   color: var(--cad-red);
+}
+
+.mircad-timeline-tooltip-status.is-warning {
+  color: var(--cad-amber-text);
 }
 
 .mircad-timeline-tooltip-status.is-editing {

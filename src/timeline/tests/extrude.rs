@@ -892,6 +892,7 @@ fn extruding_example_box_with_split_circular_hole_produces_single_cylinder_face(
                 &[&top_rim],
             )
             .unwrap()
+            .0
             .unwrap();
         assert!(filleted.body.solid.volume().unwrap() < volume);
         let chamfered = body
@@ -909,6 +910,7 @@ fn extruding_example_box_with_split_circular_hole_produces_single_cylinder_face(
                 &[&top_rim],
             )
             .unwrap()
+            .0
             .unwrap();
         assert!(chamfered.body.solid.volume().unwrap() < volume);
     }

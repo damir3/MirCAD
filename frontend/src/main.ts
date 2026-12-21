@@ -60,11 +60,12 @@ import { constructionModes } from './construction';
 import { getTheme, initTheme, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { controlExpression, featureInputIds, projectBodyName, projectDefaultBodyName } from './featureParameters';
+import { lostEdgesMessage } from './featurePresentation';
 import { type Expressions } from './parameters';
 import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
-import type { ImportedStepBody, ModelStep, Point3 } from './modelProtocol';
+import { UNRESOLVED_REFERENCE, type ImportedStepBody, type ModelStep, type Point3 } from './modelProtocol';
 import type { Feature } from './project';
 import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
@@ -264,6 +265,16 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		normalizeMarker: () => timeline.normalizeTimelineMarker(),
 		activeCount: () => timeline.timelineActiveCount(),
 		status: () => timeline.timelineStatusMessage(),
+		blockedStatus: (id, reason) => {
+			const feature = documents.project.features.find(candidate => candidate.id === id);
+			const named = feature && (reason === undefined || reason === UNRESOLVED_REFERENCE) ? timelineBar.missingReference(feature) : undefined;
+			const why = named ?? reason ?? 'A reference it uses is missing.';
+			return `${feature ? featureName(feature) : `Operation ${id}`} is blocked: ${why}`;
+		},
+		lostEdgesStatus: lost => {
+			const feature = documents.project.features.find(candidate => candidate.id === lost.id);
+			return feature ? `${featureName(feature)}: ${lostEdgesMessage(feature, lost)}` : 'Part built.';
+		},
 	},
 	{
 		get states() { return sketchSession.states; },

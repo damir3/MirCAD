@@ -1158,6 +1158,16 @@ export interface BodySummary {
 	arcCenters?: (Point3 | null)[];
 }
 
+/** Why an operation checked before it is built could not be: a reference it uses is gone. */
+export const UNRESOLVED_REFERENCE = 'The operation could not resolve a unique edge or face.';
+
+/** A fillet or chamfer built without some of its edges, which were not found. */
+export interface LostEdges {
+	id: number;
+	missing: number;
+	total: number;
+}
+
 export interface DisplayBody extends BodySummary {
 	/** Omitted when this body can reuse its existing viewport mesh. */
 	mesh?: ModelMesh;
@@ -1552,6 +1562,6 @@ export type ModelResult =
 	| { type: 'sweep-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
-	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; failure?: string }
+	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
 	| { type: 'exported'; revision: number; format: ExportFormat; contents: string | ArrayBuffer }
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

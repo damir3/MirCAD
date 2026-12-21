@@ -1,7 +1,7 @@
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { snapFrame } from './snapFrames';
-import { sameEdge } from './modelProtocol';
+import { sameEdge, UNRESOLVED_REFERENCE } from './modelProtocol';
 import { faceIndices } from './modelInputs';
 import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
@@ -11,7 +11,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
+import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -404,7 +404,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				const needsBody = data.type !== 'projection' || !('plane' in data.support);
 				if (!part.has_part() && needsBody) throw new Error(failure ?? 'No supporting solid.');
 				if (data.type === 'body-ids' && data.validate !== undefined && Array.from(part.blocked_fillets()).includes(data.validate)) {
-					throw new Error('The operation could not resolve a unique edge or face.');
+					throw new Error(UNRESOLVED_REFERENCE);
 				}
 				// Consecutive face projections often need successively longer prefixes of the timeline.
 				if (!cached && !failure && part.has_part() && requested === generation) projectionBase = { part, steps };
@@ -858,8 +858,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
 			const operationFailure = appended ? appendStep(part, steps[steps.length - 1]) : replayFailure;
 			const blockedFillets = Array.from(part.blocked_fillets());
-			const edgeFailure = blockedFillets.length ? `Operation ${blockedFillets[0]} is blocked: No unique edge.` : undefined;
-			const failure = operationFailure ?? data.incomplete ?? edgeFailure;
+			const lost = Array.from(part.lost_edges());
+			const lostEdges: LostEdges[] = [];
+			for (let i = 0; i + 2 < lost.length; i += 3) lostEdges.push({ id: lost[i], missing: lost[i + 1], total: lost[i + 2] });
+			const failure = operationFailure ?? data.incomplete;
 			if (!part.has_part()) throw new Error(failure ?? 'No solid was built');
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
@@ -899,8 +901,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 				return { ...draft, projection: cached.get(key) ?? null };
 			});
-			send({ type: 'mesh', revision: data.revision, bodies, placements, blockedFillets, failure }, transfer);
-			if (!failure) current = { revision: data.revision, part, steps, bodies: [...summaries.values()] };
+			send({ type: 'mesh', revision: data.revision, bodies, placements, blockedFillets, lostEdges, failure }, transfer);
+			if (!failure && !blockedFillets.length) current = { revision: data.revision, part, steps, bodies: [...summaries.values()] };
 		} finally {
 			if (current?.part !== part) part.free();
 		}

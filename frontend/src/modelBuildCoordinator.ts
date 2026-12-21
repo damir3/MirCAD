@@ -1,6 +1,6 @@
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
-import type { BodySummary, DisplayBody, ExportFormat, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
+import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { sketchFeatureIndex } from './modelInputs';
 import { isPlacedBy, needsProjection, projectionSupport, sketchResolver } from './sketchReferences';
@@ -12,6 +12,10 @@ interface BuildTimeline {
 	normalizeMarker(): void;
 	activeCount(): number;
 	status(): string | undefined;
+	/** What the status bar says of operation `id` that could not be built, as `reason` says. */
+	blockedStatus(id: number, reason?: string): string;
+	/** What the status bar says of a fillet or chamfer built without some of its edges. */
+	lostEdgesStatus(lost: LostEdges): string;
 }
 
 interface BuildSketches {
@@ -55,6 +59,7 @@ export class ModelBuildCoordinator {
 	private currentBodies: BodySummary[] = [];
 	private blocked = new Map<number, string>();
 	private blockedFillets: readonly number[] = [];
+	private lostEdges = new Map<number, LostEdges>();
 	private sketchPlacements = new Map<number, Placement>();
 	private editingFeature: number | undefined;
 	private active: Promise<void> = Promise.resolve();
@@ -79,6 +84,8 @@ export class ModelBuildCoordinator {
 	get splitBodiesByFeature(): ReadonlyMap<number, number[]> { return this.splitBodies; }
 	get blockedFeatures(): ReadonlyMap<number, string> { return this.blocked; }
 	get kernelBlockedFillets(): readonly number[] { return this.blockedFillets; }
+	/** Fillets and chamfers built without some of their edges, by id. */
+	get kernelLostEdges(): ReadonlyMap<number, LostEdges> { return this.lostEdges; }
 	get placements(): ReadonlyMap<number, Placement> { return this.sketchPlacements; }
 	get rolledBackFeatureId(): number | undefined { return this.editingFeature; }
 	get whenPrepared(): Promise<void> { return this.active; }
@@ -167,9 +174,13 @@ export class ModelBuildCoordinator {
 			this.display.show(data.message, true);
 		} else if (data.type === 'mesh') {
 			const rolledBack = this.editingFeature !== undefined;
-			this.completeRevision = data.failure || rolledBack ? undefined : data.revision;
-			this.baseRevision = data.failure ? undefined : data.revision;
-			if (!rolledBack) this.blockedFillets = data.blockedFillets;
+			if (!rolledBack) {
+				this.blockedFillets = data.blockedFillets;
+				this.lostEdges = new Map(data.lostEdges.map(lost => [lost.id, lost]));
+			}
+			const failure = data.failure ?? (data.blockedFillets.length ? this.timeline.blockedStatus(data.blockedFillets[0]) : undefined);
+			this.completeRevision = failure || rolledBack ? undefined : data.revision;
+			this.baseRevision = failure ? undefined : data.revision;
 			this.currentBodies = data.bodies.map(({ id, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters }) => ({
 				id, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters,
 			}));
@@ -182,7 +193,7 @@ export class ModelBuildCoordinator {
 				else this.sketchPlacements.delete(placed.id);
 			}
 			this.display.setExportEnabled(this.canExport);
-			if (!data.failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
+			if (!failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
 				this.display.syncSketchVisibility(this.steps);
 			}
 			this.display.releasePreview();
@@ -191,9 +202,11 @@ export class ModelBuildCoordinator {
 			this.display.refreshConstruction();
 			if (!rolledBack) {
 				this.showBuildTime();
-				this.display.show(data.failure ?? this.timeline.status() ?? (this.currentBodies.length ? 'Part built.' : 'No bodies in the model.'), Boolean(data.failure));
-			} else if (data.failure) {
-				this.display.show(data.failure, true);
+				const lost = data.lostEdges[0];
+				const done = this.currentBodies.length ? 'Part built.' : 'No bodies in the model.';
+				this.display.show(failure ?? this.timeline.status() ?? (lost ? this.timeline.lostEdgesStatus(lost) : done), Boolean(failure));
+			} else if (failure) {
+				this.display.show(failure, true);
 			}
 			void this.sketches.updateDrafts();
 		}
@@ -228,6 +241,7 @@ export class ModelBuildCoordinator {
 		this.splitBodies.clear();
 		this.display.clearEdgeSelection();
 		this.blockedFillets = [];
+		this.lostEdges.clear();
 		this.sketchPlacements.clear();
 		this.currentBodies = [];
 		this.editingFeature = undefined;
@@ -288,7 +302,7 @@ export class ModelBuildCoordinator {
 			this.blocked = blocked;
 			if (!incomplete && blocked.size) {
 				const [id, message] = blocked.entries().next().value!;
-				incomplete = `Operation ${id} is blocked: ${message}`;
+				incomplete = this.timeline.blockedStatus(id, message);
 			}
 		}
 		this.splitBodies = splitBodies;

@@ -72,6 +72,9 @@ pub struct Part {
     cosmetic_threads: Vec<ThreadStep>,
     used_ids: HashSet<u32>,
     pub(crate) blocked_fillets: Vec<u32>,
+    /// Fillets and chamfers built without some of their edges, which were not found: the
+    /// operation, and how many of how many edges.
+    pub(crate) lost_edges: Vec<(u32, usize, usize)>,
     pub(crate) split_sources: HashMap<BodyId, BodyId>,
     /// Gears made so far, by step id, for gears that mesh with them.
     pub(crate) gears: HashMap<u32, primitive::PlacedGear>,
@@ -307,7 +310,11 @@ impl Part {
             Step::Pipe(step) => self.pipe(step)?,
             Step::Fillet(step) => {
                 if let Some(results) = self.fillet(&step)? {
-                    for RoundedBody { body: rounded, .. } in results {
+                    if results.missing > 0 {
+                        let total = step.edges.len();
+                        self.lost_edges.push((step.id, results.missing, total));
+                    }
+                    for RoundedBody { body: rounded, .. } in results.bodies {
                         let target = self
                             .bodies
                             .iter_mut()
@@ -322,7 +329,11 @@ impl Part {
             }
             Step::Chamfer(step) => {
                 if let Some(results) = self.chamfer(&step)? {
-                    for RoundedBody { body: bevelled, .. } in results {
+                    if results.missing > 0 {
+                        let total = step.edges.len();
+                        self.lost_edges.push((step.id, results.missing, total));
+                    }
+                    for RoundedBody { body: bevelled, .. } in results.bodies {
                         let target = self
                             .bodies
                             .iter_mut()

@@ -49,6 +49,8 @@ export class EdgeToolController {
 	readonly missingFilletEdge = 'The fillet edge is missing or ambiguous. Select an edge again.';
 	readonly missingChamferEdge = 'The chamfer edge is missing or ambiguous. Select an edge again.';
 	filletFeature: FilletFeature | undefined;
+	/** Edges of the edited operation that the model no longer has, taken out of its selection. */
+	private droppedEdges = 0;
 	filletEdges: EdgePick[] = [];
 	private filletPreviewWanted: { request: number; key: string; feature: FilletFeature } | undefined;
 	private filletPreviewTimer: number | undefined;
@@ -161,6 +163,20 @@ export class EdgeToolController {
 		}
 	}
 
+	/** `edges` without those the model no longer has, as after an edit to the sketch they were made from. */
+	private withoutMissingEdges(edges: EdgePick[]): EdgePick[] {
+		const kept = edges.filter(this.workspace.hasEdge);
+		if (kept.length === edges.length) return edges;
+		this.droppedEdges += edges.length - kept.length;
+		return kept;
+	}
+
+	private withDroppedEdges(message: string): string {
+		const count = this.droppedEdges;
+		if (!count) return message;
+		return `${count} ${count === 1 ? 'edge was' : 'edges were'} not found and removed from the selection. ${message}`;
+	}
+
 	beginFillet(feature?: FilletFeature): void {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'fillet' && this.filletFeature === feature)) return;
 		this.workspace.profileRequestSeq++;
@@ -172,6 +188,7 @@ export class EdgeToolController {
 		this.workspace.tool = 'fillet';
 		this.filletFeature = feature;
 		this.filletEdges = [...(feature?.edges ?? this.workspace.selectedEdges)];
+		this.droppedEdges = 0;
 		this.filletSettings.reset();
 		this.filletTangentChain.checked = feature?.tangentChain ?? true;
 		this.filletCornerType.value = feature?.cornerType ?? 'rolling_ball';
@@ -210,6 +227,12 @@ export class EdgeToolController {
 
 	syncFillet(immediatePreview = false): void {
 		const active = this.workspace.tool === 'fillet' && !this.workspace.documents.isOpening;
+		const ready = active && this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision && this.workspace.modelBuild.rolledBackFeatureId === this.filletFeature?.id;
+		if (ready) {
+			const kept = this.withoutMissingEdges(this.filletEdges);
+			if (kept !== this.filletEdges && !kept.length) this.workspace.show(this.withDroppedEdges('Select edges to fillet.'));
+			this.filletEdges = kept;
+		}
 		const count = this.filletEdges.length;
 		if (active) {
 			this.filletVariableOption.disabled = count !== 1;
@@ -219,7 +242,6 @@ export class EdgeToolController {
 		const parameters = this.readFilletParameters();
 		const tangentChain = this.filletTangentChain.checked;
 		const cornerType = this.filletCornerType.value as FilletCornerType;
-		const ready = active && this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision && this.workspace.modelBuild.rolledBackFeatureId === this.filletFeature?.id;
 		const usable = ready && count > 0 && this.filletEdges.every(this.workspace.hasEdge);
 
 		const nextFrameKey = usable ? JSON.stringify([this.workspace.modelBuild.revision, this.filletFeature?.id, tangentChain, this.filletEdges]) : '';
@@ -245,7 +267,7 @@ export class EdgeToolController {
 			if (key === undefined) {
 				if (!this.workspace.previewHold && this.workspace.tool !== 'chamfer') this.workspace.view?.setFilletPreview();
 				if (usable) this.workspace.show('Enter valid fillet dimensions.', true);
-				else if (ready) this.workspace.show(this.filletEdges.length ? this.missingFilletEdge : 'Select edges to fillet.', Boolean(this.filletEdges.length));
+				else if (ready) this.workspace.show(this.filletEdges.length ? this.missingFilletEdge : this.withDroppedEdges('Select edges to fillet.'), Boolean(this.filletEdges.length));
 			} else {
 				const feature: FilletFeature = {
 					kind: 'fillet', id: this.filletFeature?.id ?? this.workspace.newId(),
@@ -293,7 +315,7 @@ export class EdgeToolController {
 		this.filletTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);
 		this.syncFillet();
-		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? this.withDroppedEdges('Select OK to keep the preview.'), Boolean(data.failure));
 	}
 
 	applyFillet(): void {
@@ -367,6 +389,7 @@ export class EdgeToolController {
 		this.workspace.tool = 'chamfer';
 		this.chamferFeature = feature;
 		this.chamferEdges = [...(feature?.edges ?? this.workspace.selectedEdges)];
+		this.droppedEdges = 0;
 		this.chamferSettings.reset();
 		this.chamferTangentChain.checked = feature?.tangentChain ?? true;
 		this.chamferCornerType.value = feature?.cornerType ?? 'miter';
@@ -385,6 +408,12 @@ export class EdgeToolController {
 
 	syncChamfer(immediatePreview = false): void {
 		const active = this.workspace.tool === 'chamfer' && !this.workspace.documents.isOpening;
+		const ready = active && this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision && this.workspace.modelBuild.rolledBackFeatureId === this.chamferFeature?.id;
+		if (ready) {
+			const kept = this.withoutMissingEdges(this.chamferEdges);
+			if (kept !== this.chamferEdges && !kept.length) this.workspace.show(this.withDroppedEdges('Select edges to chamfer.'));
+			this.chamferEdges = kept;
+		}
 		const count = this.chamferEdges.length;
 		if (active) {
 			for (const row of this.chamferParameterRows) row.hidden = row.dataset.chamferType !== this.chamferType.value;
@@ -392,7 +421,6 @@ export class EdgeToolController {
 		const parameters = this.readChamferParameters();
 		const tangentChain = this.chamferTangentChain.checked;
 		const cornerType = this.chamferCornerType.value as ChamferCornerType;
-		const ready = active && this.workspace.modelBuild.filletBaseRevision === this.workspace.modelBuild.revision && this.workspace.modelBuild.rolledBackFeatureId === this.chamferFeature?.id;
 		const usable = ready && count > 0 && this.chamferEdges.every(this.workspace.hasEdge);
 
 		const nextFrameKey = usable ? JSON.stringify([this.workspace.modelBuild.revision, this.chamferFeature?.id, tangentChain, this.chamferEdges]) : '';
@@ -418,7 +446,7 @@ export class EdgeToolController {
 			if (key === undefined) {
 				if (!this.workspace.previewHold && this.workspace.tool !== 'fillet') this.workspace.view?.setFilletPreview();
 				if (usable) this.workspace.show('Enter valid chamfer dimensions.', true);
-				else if (ready) this.workspace.show(this.chamferEdges.length ? this.missingChamferEdge : 'Select edges to chamfer.', Boolean(this.chamferEdges.length));
+				else if (ready) this.workspace.show(this.chamferEdges.length ? this.missingChamferEdge : this.withDroppedEdges('Select edges to chamfer.'), Boolean(this.chamferEdges.length));
 			} else {
 				const feature: ChamferFeature = {
 					kind: 'chamfer', id: this.chamferFeature?.id ?? this.workspace.newId(),
@@ -469,7 +497,7 @@ export class EdgeToolController {
 		this.chamferTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);
 		this.syncChamfer();
-		this.workspace.show(data.failure ?? 'Select OK to keep the preview.', Boolean(data.failure));
+		this.workspace.show(data.failure ?? this.withDroppedEdges('Select OK to keep the preview.'), Boolean(data.failure));
 	}
 
 	applyChamfer(): void {

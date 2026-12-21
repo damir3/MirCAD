@@ -504,7 +504,8 @@ mod browser {
                 .part()?
                 .fillet(&step)
                 .map_err(js_error)?
-                .ok_or_else(|| JsError::new(crate::timeline::MISSING_FILLET_EDGE))?;
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_FILLET_EDGE))?
+                .bodies;
             let mut part = Part::default();
             let mut fillet_chain = Vec::new();
             for rounded in results {
@@ -532,7 +533,8 @@ mod browser {
                 .part()?
                 .chamfer(&step)
                 .map_err(js_error)?
-                .ok_or_else(|| JsError::new(crate::timeline::MISSING_CHAMFER_EDGE))?;
+                .ok_or_else(|| JsError::new(crate::timeline::MISSING_CHAMFER_EDGE))?
+                .bodies;
             let mut part = Part::default();
             let mut fillet_chain = Vec::new();
             for bevelled in results {
@@ -734,6 +736,17 @@ mod browser {
             self.part
                 .as_ref()
                 .map_or_else(Vec::new, |part| part.blocked_fillets.clone())
+        }
+
+        /// Fillets and chamfers built without some of their edges: for each, its id, how many
+        /// edges were not found and how many it has.
+        pub fn lost_edges(&self) -> Vec<u32> {
+            self.part.as_ref().map_or_else(Vec::new, |part| {
+                part.lost_edges
+                    .iter()
+                    .flat_map(|&(id, missing, total)| [id, missing as u32, total as u32])
+                    .collect()
+            })
         }
 
         pub fn body_ids(&self) -> Vec<BodyId> {
