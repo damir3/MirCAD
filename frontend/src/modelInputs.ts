@@ -49,6 +49,22 @@ export function sameFace(a: FaceKey | null, b: FaceKey): boolean {
 	return a?.feature === b.feature && a.role === b.role;
 }
 
+/** A body's face names, by face index. */
+export interface NamedFaces {
+	faceKeys: readonly (FaceKey | null)[];
+}
+
+/** The faces `key` names on `body`. */
+export function faceIndices(body: NamedFaces, key: FaceKey): number[] {
+	return body.faceKeys.flatMap((name, index) => sameFace(name, key) ? [index] : []);
+}
+
+/** The one face `key` names on `body`, or -1. */
+export function faceIndex(body: NamedFaces, key: FaceKey): number {
+	const faces = faceIndices(body, key);
+	return faces.length === 1 ? faces[0] : -1;
+}
+
 export function removeStep(feature: RemoveFeature): RemoveStep {
 	const { kind, id, selection } = feature;
 	return { kind, id, selection };

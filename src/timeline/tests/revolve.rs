@@ -89,16 +89,16 @@ fn revolves_using_a_cylindrical_face_and_supports_boolean_operations() {
         360.0,
     ))])
     .unwrap();
-    let axis = part
-        .body(2)
-        .unwrap()
+    let body = part.body(2).unwrap();
+    let cylinder = body
         .face_axes
         .iter()
-        .flatten()
-        .find(|axis| axis.key.role.starts_with("axis:cylinder:"))
-        .unwrap()
-        .key
-        .clone();
+        .position(|axis| {
+            axis.as_ref()
+                .is_some_and(|axis| axis.key.role.starts_with("axis:cylinder:"))
+        })
+        .unwrap();
+    let axis = body.face_keys()[cylinder].clone().unwrap();
     let start_volume = part.body(2).unwrap().solid.volume().unwrap();
     for (id, operation, profile, expected) in [
         (

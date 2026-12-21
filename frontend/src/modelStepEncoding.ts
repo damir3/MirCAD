@@ -6,11 +6,7 @@ const recordKeys = new WeakMap<Uint8Array, number>();
 let nextRecordKey = 1;
 
 export function encodeModelStep(step: ModelStep): EncodedModelStep {
-	if (step.kind === 'step_import') {
-		const { id, records } = step;
-		if (records.every(record => record instanceof Uint8Array)) return { id, records: records as Uint8Array[] };
-		return JSON.stringify({ kind: step.kind, id, record: records[0] });
-	}
+	if (step.kind === 'step_import') return { id: step.id, records: step.records };
 	return JSON.stringify(step);
 }
 
@@ -36,7 +32,6 @@ export function modelPreviewKey(steps: readonly ModelStep[], options: unknown): 
 	const keyedSteps = steps.map(step => {
 		if (step.kind !== 'step_import') return step;
 		const records = step.records.map(record => {
-			if (typeof record === 'string') return record;
 			let key = recordKeys.get(record);
 			if (key === undefined) {
 				key = nextRecordKey++;

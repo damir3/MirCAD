@@ -10,7 +10,7 @@ test('a STEP file of one part opens as one part with every body, in one STEP Imp
 		bodies: [{ name: ' Plate ', record: record(1) }, { name: '', record: record(2) }, { name: 'Bolt', record: record(3) }],
 	});
 	assert.equal(document.parts.length, 1);
-	assert.equal(document.legacy, true);
+	assert.equal(document.nameFromFile, true);
 	assert.equal(document.assembly, undefined);
 	const project = document.parts[0].project;
 	assert.deepEqual(project.features, [{ kind: 'step_import', id: 1, records: [record(1), record(2), record(3)] }]);
@@ -38,7 +38,7 @@ test('a STEP assembly opens as its parts placed by components, in Assembly', () 
 		},
 	});
 	assert.equal(document.mode, 'assembly');
-	assert.equal(document.legacy, undefined);
+	assert.equal(document.nameFromFile, undefined);
 	assert.deepEqual(document.parts.map(part => [part.id, part.name]), [[1, 'Pin'], [2, 'Pin (2)'], [3, 'Part 3']]);
 	assert.deepEqual(document.parts[0].project.bodyNames, { 1: 'Rod', [splitBodyId(1, 1)]: 'Cap' });
 	assert.deepEqual(document.parts[0].project.features, [{ kind: 'step_import', id: 1, records: [record(2), record(3)] }]);

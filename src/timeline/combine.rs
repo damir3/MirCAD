@@ -69,11 +69,7 @@ impl Part {
             }
             SplitTool::Face { body, face } => {
                 let reference = self.body(*body)?;
-                let index = reference
-                    .face_keys()
-                    .iter()
-                    .position(|key| key.as_ref() == Some(face))
-                    .ok_or(MISSING_SPLIT_TOOL)?;
+                let index = reference.face_index(face).ok_or(MISSING_SPLIT_TOOL)?;
                 split_tool::face_tool_for_bounds(
                     &reference.solid.body,
                     index,

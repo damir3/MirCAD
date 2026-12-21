@@ -4,7 +4,7 @@ import { button, element, input, select } from './dom';
 import { activeHoleFields, defaultHoleSettings, holeCenterKey, holeDiameter, holeError, holeLocalPoint, holeMetricCatalog, holeNumericFields, holeReferenceNormal, holeStep,
 	type HoleCenterReference, type HoleNumericField, type HoleReference, type HoleSettings } from './holeParameters';
 import { HoleSection } from './holeSection';
-import { sameFace } from './modelInputs';
+import { faceIndices, sameFace } from './modelInputs';
 import { sameEdge, sketchPoint, type BodyPick, type EdgePick, type FaceKey, type HoleStep, type ModelResult, type Point3, type SketchPlane } from './modelProtocol';
 import type { Feature, HoleFeature } from './project';
 import type { Coordinates } from './sketchProtocol';
@@ -204,7 +204,7 @@ export class HoleController {
 		const entry = this.edit?.entry;
 		if (!entry) return;
 		const body = this.workspace.modelBuild.bodies.find(body => body.id === entry.target);
-		const index = body?.faceKeys.findIndex(key => sameFace(key, entry.face)) ?? -1;
+		const index = body ? faceIndices(body, entry.face)[0] ?? -1 : -1;
 		return index >= 0 ? { pick: { body: entry.target, face: index }, face: entry.face } : undefined;
 	}
 

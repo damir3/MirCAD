@@ -3,7 +3,7 @@ import type { BodyPointReference, SurfacePoint } from './construction';
 import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
-import type { Coordinates, FaceKey, NamedCircle, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
+import type { Coordinates, FaceKey, NamedCircle, NamedCurve, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
 
@@ -911,6 +911,8 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	reverse: boolean;
 	sides: NamedSide[];
 	circularSides?: NamedCircle[];
+	/** The profiles' splines and ellipses, so the walls made from them are named by them. */
+	curveSides?: NamedCurve[];
 };
 
 export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi' | 'sketch';
@@ -1084,14 +1086,11 @@ export interface ExtrusionTargets {
 	targets: number[];
 }
 
-/**
- * Imported solids, one body each: the first is body `id`, the rest its extra bodies. A record is
- * native, or a JSON record from before native records, which comes alone.
- */
+/** Imported solids as native records, one body each: the first is body `id`, the rest its extra bodies. */
 export interface StepImportStep {
 	kind: 'step_import';
 	id: number;
-	records: (string | Uint8Array)[];
+	records: Uint8Array[];
 }
 
 export interface ImportedStepBody {
@@ -1460,7 +1459,6 @@ export interface AssemblyExportSpec {
 export type ModelRequest =
 	/** `flat` reads an assembly's bodies placed in its world frame, as one part's. */
 	| { type: 'import-step'; request: number; contents: string; flat?: boolean }
-	| { type: 'encode-import-records'; request: number; records: string[] }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
 	| { type: 'assembly-measure'; request: number; records: Uint8Array[]; placements: MeasurePlacement[]; picks: PlacedMeasurePick[] }
 	| { type: 'body-records'; request: number; revision: number; bodies: number[] }
@@ -1512,8 +1510,6 @@ export type ModelResult =
 	| { type: 'import-step-error'; request: number; message: string }
 	/** How far reading a STEP file has come, in percent; sent each time it rises. */
 	| { type: 'import-step-progress'; request: number; percent: number }
-	| { type: 'encoded-import-records'; request: number; records: Uint8Array[] }
-	| { type: 'encode-import-records-error'; request: number; message: string }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'body-records'; request: number; records: Uint8Array[] }

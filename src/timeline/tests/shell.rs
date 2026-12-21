@@ -103,6 +103,7 @@ fn joins_extrusion_from_shelled_floor_with_spline_corner() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             })
             .unwrap_or_else(|error| panic!("depth={depth}: {error}"));
         let [body] = bodies.as_slice() else {

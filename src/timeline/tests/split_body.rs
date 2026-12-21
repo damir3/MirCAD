@@ -52,6 +52,7 @@ fn split_body_by_planes_and_miss_guard() {
             target: None,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
             reverse: false,
         })
     };
@@ -228,6 +229,7 @@ fn split_body_u_shape_and_own_face_extend() {
         target: None,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
         reverse: false,
     });
 
@@ -313,6 +315,7 @@ fn split_body_u_shape_and_own_face_extend() {
             target: None,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
             reverse: false,
         })
     };

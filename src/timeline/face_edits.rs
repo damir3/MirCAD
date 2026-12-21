@@ -23,7 +23,7 @@ use crate::shell::hollow;
 
 use super::axes::surface_axis;
 use super::math::{cross, dot};
-use super::naming::{finish_body, surface_plane};
+use super::naming::{finish_body, key_index, surface_plane};
 use super::steps::{
     ChamferStep, DatumPlane, EdgeKey, FaceKey, FacePick, FilletEdge, FilletStep, PullStep,
     ShellStep,
@@ -182,17 +182,10 @@ impl Part {
                 return Err("Select either a whole body or individual faces of that body.".into());
             }
             let body = self.body(id)?;
-            let keys = body.face_keys();
+            let names = body.face_keys();
             let indices = faces
                 .iter()
-                .map(|face| {
-                    let mut matches = keys
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, key)| key.as_ref() == Some(face));
-                    let (index, _) = matches.next()?;
-                    matches.next().is_none().then_some(index)
-                })
+                .map(|face| key_index(&names, face))
                 .collect::<Option<Vec<_>>>()
                 .ok_or("A remove face is missing or ambiguous. Select it again.")?;
             let (record, _) = body
@@ -252,13 +245,10 @@ impl Part {
         let source = self.body(step.target)?;
         let base = &source.solid.body;
         let (record, order) = base.to_record().map_err(at("Read shell target"))?;
-        let keys = source.face_keys();
+        let names = source.face_keys();
         let mut indices = Vec::with_capacity(step.faces.len());
         for face in &step.faces {
-            let index = keys
-                .iter()
-                .position(|key| key.as_ref() == Some(face))
-                .ok_or(MISSING_SHELL_FACE)?;
+            let index = key_index(&names, face).ok_or(MISSING_SHELL_FACE)?;
             if indices.contains(&index) {
                 return Err("A face can only be selected once.".into());
             }
@@ -297,13 +287,10 @@ impl Part {
         let source = self.body(step.target)?;
         let base = &source.solid.body;
         let (record, order) = base.to_record().map_err(at("Read draft target"))?;
-        let keys = source.face_keys();
+        let names = source.face_keys();
         let mut indices = Vec::with_capacity(step.faces.len());
         for face in &step.faces {
-            let index = keys
-                .iter()
-                .position(|key| key.as_ref() == Some(face))
-                .ok_or(MISSING_DRAFT_FACE)?;
+            let index = key_index(&names, face).ok_or(MISSING_DRAFT_FACE)?;
             if indices.contains(&index) {
                 return Err("A face can only be selected once.".into());
             }
@@ -326,11 +313,7 @@ impl Part {
             }
             DraftNeutralPlane::Face { body, ref face } => {
                 let reference = self.body(body)?;
-                let index = reference
-                    .face_keys()
-                    .iter()
-                    .position(|key| key.as_ref() == Some(face))
-                    .ok_or(MISSING_DRAFT_FACE)?;
+                let index = reference.face_index(face).ok_or(MISSING_DRAFT_FACE)?;
                 if body == step.target && indices.contains(&index) {
                     return Err("Choose a different face for the neutral plane.".into());
                 }
@@ -440,7 +423,7 @@ impl Part {
             let edge_keys = body.edge_keys(&record);
             let indices: Vec<usize> = keys
                 .iter()
-                .filter_map(|edge| edge_keys.iter().position(|key| key.as_ref() == Some(*edge)))
+                .filter_map(|edge| key_index(&edge_keys, edge))
                 .collect();
             if indices.is_empty() {
                 continue;
@@ -466,10 +449,10 @@ impl ModelBody {
     ) -> Result<Option<PulledBody>, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read pull target"))?;
-        let keys = self.face_keys();
+        let names = self.face_keys();
         let Some(indices) = faces
             .iter()
-            .map(|face| keys.iter().position(|key| key.as_ref() == Some(*face)))
+            .map(|face| key_index(&names, face))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -512,10 +495,10 @@ impl ModelBody {
     ) -> Result<Option<PulledBody>, String> {
         let base = &self.solid.body;
         let (_, order) = base.to_record().map_err(at("Read move target"))?;
-        let keys = self.face_keys();
+        let names = self.face_keys();
         let Some(indices) = faces
             .iter()
-            .map(|face| keys.iter().position(|key| key.as_ref() == Some(*face)))
+            .map(|face| key_index(&names, face))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -561,8 +544,7 @@ impl ModelBody {
     pub(super) fn pull_frame(&self, face: &FaceKey) -> Result<Option<PullFrame>, String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read pull target"))?;
-        let keys = self.face_keys();
-        let Some(face_idx) = keys.iter().position(|key| key.as_ref() == Some(face)) else {
+        let Some(face_idx) = self.face_index(face) else {
             return Ok(None);
         };
         pull_face_frame(base, &record, &order, face_idx).map(Some)
@@ -578,7 +560,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let Some(mut indices) = edges
             .iter()
-            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .map(|edge| key_index(&keys, edge))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -611,7 +593,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let Some(mut indices) = edges
             .iter()
-            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .map(|edge| key_index(&keys, edge))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -644,7 +626,7 @@ impl ModelBody {
         let keys = self.edge_keys(&record);
         let Some(mut indices) = edges
             .iter()
-            .map(|edge| keys.iter().position(|key| key.as_ref() == Some(*edge)))
+            .map(|edge| key_index(&keys, edge))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);

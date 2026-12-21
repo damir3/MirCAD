@@ -10,11 +10,11 @@ import { cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner 
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, resolvedRegion, revolutionAngles, sketchAxis } from './project';
-import type { Feature, Project, SketchFeature } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, reanchorRegion, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import type { Feature, Project, RegionRef, SketchFeature } from './project';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
 import { MISSING_REFERENCES } from './sketchProtocol';
-import type { NamedCircle, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
+import type { NamedCircle, NamedCurve, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
 
 export type Placement = { support: ProjectionSupport; projection: FaceProjection };
 
@@ -37,6 +37,12 @@ interface PlanContext {
 	bodyIds(steps: ModelStep[], validate?: number): Promise<number[]>;
 	isCurrent(): boolean;
 	preparing(kind: 'projection' | 'body-ids'): void;
+	/**
+	 * Point the features' profile references at their regions as the sketches now have them, so
+	 * each edit of a sketch is matched against the last. Only for the part being edited: other
+	 * parts' records are shared and never changed in place.
+	 */
+	reanchorRegions?: boolean;
 }
 
 interface ModelPlan {
@@ -93,6 +99,14 @@ export async function prepareModelSteps(
 			}
 		}
 		chain.add(feature, splitBodies.get(feature.id));
+	};
+	/** Keeps a resolved profile reference, and the saved feature's, up to date with its region. */
+	const anchorRegion = (state: SketchState, region: Region, ref: RegionRef | null, saved?: { kind: string; region?: RegionRef | null }) => {
+		const savedRef = saved?.kind === 'sketch' && saved.region ? saved.region : undefined;
+		for (const target of new Set([ref, savedRef])) {
+			if (!target) continue;
+			if (context.reanchorRegions) reanchorRegion(target, state, region);
+		}
 	};
 	const projecting = new Set<number>();
 	/** A sketch that another one takes geometry from, as it stands after the steps so far. */
@@ -607,13 +621,7 @@ export async function prepareModelSteps(
 					failed = true;
 					break;
 				}
-				if (region.boundary) {
-					if (src.region && !src.region.boundary) src.region.boundary = region.boundary;
-					const savedSrc = savedSources[sourceIndex];
-					if (savedSrc?.kind === 'sketch' && savedSrc.region && !savedSrc.region.boundary) {
-						savedSrc.region.boundary = region.boundary;
-					}
-				}
+				anchorRegion(state, region, src.region, savedSources[sourceIndex]);
 				loftProfiles.push({
 					kind: 'sketch',
 					support: null,
@@ -646,6 +654,7 @@ export async function prepareModelSteps(
 		const faces: FaceKey[] = [];
 		const sidesMap = new Map<string, NamedSide>();
 		const circularSidesMap = new Map<string, NamedCircle>();
+		const curveSidesMap = new Map<string, NamedCurve>();
 		const profileSides: NamedSide[][] = [];
 		let failed = false;
 		let blockedHere = false;
@@ -747,6 +756,7 @@ export async function prepareModelSteps(
 					failed = true;
 					break;
 				}
+				anchorRegion(state, cell, src.region, saved.kind === 'cell_grid' ? saved.cellSource : undefined);
 				cellProfile = cell.profile;
 				continue;
 			}
@@ -756,13 +766,7 @@ export async function prepareModelSteps(
 				failed = true;
 				break;
 			}
-			if (region.boundary) {
-				if (src.region && !src.region.boundary) src.region.boundary = region.boundary;
-				const savedSrc = savedSources[sourceIndex];
-				if (savedSrc?.kind === 'sketch' && savedSrc.region && !savedSrc.region.boundary) {
-					savedSrc.region.boundary = region.boundary;
-				}
-			}
+			anchorRegion(state, region, src.region, savedSources[sourceIndex]);
 			if (seenRegions.has(region)) continue;
 			seenRegions.add(region);
 			if (!anchorFrame) {
@@ -785,6 +789,7 @@ export async function prepareModelSteps(
 			} else if (sketchFrame === anchorFrame) {
 				for (const side of region.sides) sidesMap.set(side.id, side);
 				for (const circle of region.circularSides ?? []) circularSidesMap.set(circle.id, circle);
+				for (const curve of region.curveSides ?? []) curveSidesMap.set(curve.id, curve);
 			}
 		}
 		if (blockedHere) continue;
@@ -909,6 +914,7 @@ export async function prepareModelSteps(
 				...inputsForStep, kind: 'extrusion', operation: feature.operation, depth: feature.depth,
 				taperAngle: feature.taperAngle ?? 0, reverse: feature.reverse, profile: null, sides: [...sidesMap.values()],
 				...(circularSidesMap.size ? { circularSides: [...circularSidesMap.values()] } : {}),
+				...(curveSidesMap.size ? { curveSides: [...curveSidesMap.values()] } : {}),
 				direction: feature.direction, depth2: feature.depth2, taperAngle2: feature.taperAngle2, offset: feature.offset,
 			});
 

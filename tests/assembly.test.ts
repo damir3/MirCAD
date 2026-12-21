@@ -74,10 +74,10 @@ test('a document saves its assembly and the workspace it was in', async () => {
 		parts: [partRecord(1, 'Base', { ...emptyProject(), features: [box(1)] }), partRecord(2, 'Lid', emptyProject())],
 		assembly, mode: 'assembly',
 	};
-	const read = await readDocumentFile(await writeDocumentFile(document), async () => [], []);
+	const read = await readDocumentFile(await writeDocumentFile(document));
 	assert.deepEqual(read.assembly, assembly);
 	assert.equal(read.mode, 'assembly');
-	const model = await readDocumentFile(await writeDocumentFile({ ...emptyDocument(), mode: 'model' }), async () => [], []);
+	const model = await readDocumentFile(await writeDocumentFile({ ...emptyDocument(), mode: 'model' }));
 	assert.equal(model.assembly, undefined);
 	assert.equal(model.mode, undefined);
 });

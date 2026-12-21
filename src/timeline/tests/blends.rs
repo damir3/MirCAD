@@ -1142,6 +1142,7 @@ fn pulls_fillet_face_and_curved_spline_face() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     });
     let cbase = Part::build(vec![cone_step]).unwrap();
     let cbody = cbase.body(1).unwrap();
@@ -1196,6 +1197,7 @@ fn pulls_fillet_face_and_curved_spline_face() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
         Step::Pull(PullStep {
             id: 2,

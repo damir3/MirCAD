@@ -138,7 +138,7 @@ function remapMaterials(project: Project, ids: ReadonlyMap<number, number>): Pro
  *
  * The file's grounded components stay grounded only when this assembly has no components yet;
  * otherwise what comes in is free, to be moved into place. `name` names the part of a single-part
- * file, which is how files from before parts, and STEP parts, are named.
+ * file, which is how STEP parts are named.
  */
 export function insertDocument(target: InsertTarget, source: MircadDocument, options: { name?: string } = {}): Insertion {
 	const { parameters, renames, added } = mergeParameters(target.parameters, source.parameters);

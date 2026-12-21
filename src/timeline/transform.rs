@@ -114,11 +114,7 @@ impl Part {
             }
             MirrorPlane::Face { body, face } => {
                 let reference = self.body(*body)?;
-                let index = reference
-                    .face_keys()
-                    .iter()
-                    .position(|key| key.as_ref() == Some(face))
-                    .ok_or(MISSING_MIRROR_PLANE)?;
+                let index = reference.face_index(face).ok_or(MISSING_MIRROR_PLANE)?;
                 let (record, _) = reference
                     .solid
                     .body
@@ -369,6 +365,8 @@ impl ModelBody {
         let mut faces = Vec::with_capacity(record.faces.len());
         let mut face_axes = Vec::with_capacity(record.faces.len());
         let mut edge_faces = Vec::with_capacity(record.faces.len());
+        let mut face_sources = Vec::with_capacity(record.faces.len());
+        let mut piece_faces = Vec::with_capacity(record.faces.len());
 
         for (index, face) in record.faces.iter().enumerate() {
             let src = match history
@@ -449,14 +447,25 @@ impl ModelBody {
             } else {
                 None
             };
-            let edge_face = if copy_index.is_none() {
-                src.and_then(|i| self.edge_faces[i].clone())
-            } else {
-                None
+            let (edge_face, face_source) = match src.filter(|_| copy_index.is_none()) {
+                Some(i) => (self.edge_faces[i].clone(), self.face_sources[i].clone()),
+                None => (None, None),
+            };
+            let piece = match (copy_index, src.and_then(|i| self.piece_faces[i].as_ref())) {
+                (None, Some(old)) => oriented_face(
+                    &body,
+                    &new_order,
+                    index,
+                    old.key.clone(),
+                    transform_plane(old.frame),
+                )?,
+                _ => None,
             };
             faces.push(named);
             face_axes.push(axis);
             edge_faces.push(edge_face);
+            face_sources.push(face_source);
+            piece_faces.push(piece);
         }
 
         clear_ambiguous_faces(&mut faces);
@@ -488,6 +497,8 @@ impl ModelBody {
             faces,
             face_axes,
             edge_faces,
+            face_sources,
+            piece_faces,
             topology_faces,
             topology_edges,
         })
@@ -521,6 +532,8 @@ impl ModelBody {
         let mut faces = Vec::with_capacity(record.faces.len());
         let mut face_axes = Vec::with_capacity(record.faces.len());
         let mut edge_faces = Vec::with_capacity(record.faces.len());
+        let mut face_sources = Vec::with_capacity(record.faces.len());
+        let mut piece_faces = Vec::with_capacity(record.faces.len());
 
         for (index, _face) in record.faces.iter().enumerate() {
             let src = match history
@@ -568,9 +581,22 @@ impl ModelBody {
                 None
             };
             let edge_face = src.and_then(|i| self.edge_faces[i].clone());
+            let face_source = src.and_then(|i| self.face_sources[i].clone());
+            let piece = match src.and_then(|i| self.piece_faces[i].as_ref()) {
+                Some(old) => oriented_face(
+                    &body,
+                    &new_order,
+                    index,
+                    old.key.clone(),
+                    transform_plane(old.frame),
+                )?,
+                None => None,
+            };
             faces.push(named);
             face_axes.push(axis);
             edge_faces.push(edge_face);
+            face_sources.push(face_source);
+            piece_faces.push(piece);
         }
 
         clear_ambiguous_faces(&mut faces);
@@ -589,6 +615,8 @@ impl ModelBody {
             faces,
             face_axes,
             edge_faces,
+            face_sources,
+            piece_faces,
             topology_faces,
             topology_edges,
         })
@@ -622,6 +650,8 @@ impl ModelBody {
         let mut faces = Vec::with_capacity(record.faces.len());
         let mut face_axes = Vec::with_capacity(record.faces.len());
         let edge_faces = vec![None; record.faces.len()];
+        let face_sources = vec![None; record.faces.len()];
+        let piece_faces = vec![None; record.faces.len()];
 
         for (index, face) in record.faces.iter().enumerate() {
             let src = match history
@@ -699,6 +729,8 @@ impl ModelBody {
             faces,
             face_axes,
             edge_faces,
+            face_sources,
+            piece_faces,
             topology_faces,
             topology_edges,
         })

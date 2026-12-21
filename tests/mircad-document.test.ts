@@ -11,7 +11,6 @@ import type { EditorRequest } from '../frontend/src/sketchProtocol';
 
 const noop = () => {};
 const unexpectedStepImport = async () => assert.fail('Unexpected STEP import');
-const unexpectedRecordConversion = async () => assert.fail('Unexpected imported solid conversion');
 const record = (text: string) => new TextEncoder().encode(`SCBREP05 ${text}`);
 /** Drop the keys a reader leaves undefined, so read features compare with written ones. */
 const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, entry) => entry instanceof Uint8Array ? [...entry] : entry));
@@ -27,8 +26,8 @@ function scene(marker: number | null): ProjectScene {
 	return { bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [], timelineMarkerAfterId: marker };
 }
 
-/** A binary file as MirCAD wrote it before version 6: body blocks named by their feature id. */
-function versionFiveFile(metadata: unknown, bodies: [number, Uint8Array][]): ArrayBuffer {
+/** A binary file of `metadata` and body blocks with the given ids. */
+function documentFile(metadata: unknown, bodies: [number, Uint8Array][]): ArrayBuffer {
 	const blocks: [number, number, Uint8Array][] = [[1, 0, encode(metadata)], ...bodies.map(([id, data]): [number, number, Uint8Array] => [2, id, data])];
 	const size = blocks.reduce((total, [, , data]) => total + 14 + data.length, 10);
 	const bytes = new Uint8Array(size);
@@ -60,8 +59,7 @@ test('a version 6 document keeps every part, its imported solids, its scene and 
 		activePart: 9,
 	};
 	const saved = await writeDocumentFile(document);
-	const read = await readDocumentFile(saved, unexpectedRecordConversion);
-	assert.equal(read.legacy, undefined);
+	const read = await readDocumentFile(saved);
 	assert.equal(read.activePart, 9);
 	assert.deepEqual(read.parameters, [{ name: 'width', expression: '40' }]);
 	assert.deepEqual(read.parts.map(({ id, name }) => ({ id, name })), [{ id: 4, name: 'Base' }, { id: 9, name: 'Lid' }]);
@@ -72,24 +70,19 @@ test('a version 6 document keeps every part, its imported solids, its scene and 
 	assert.deepEqual(plain(read.parts[1].project.features), plain(lid.features));
 	assert.equal(read.parts[1].scene, undefined);
 
-	const active = await readProjectFile(saved, unexpectedRecordConversion);
+	const active = await readProjectFile(saved);
 	assert.deepEqual(plain(active.features), plain(lid.features));
 	assert.deepEqual(active.parameters, [{ name: 'width', expression: '40' }]);
 });
 
-test('a version 5 binary file opens as a document with one part', async () => {
+test('files before version 6 are not read', async () => {
 	const metadata = {
-		format: 'mircad', version: 5, parameters: [{ name: 'depth', expression: '3' }], sketches: [], construction: [],
+		format: 'mircad', version: 5, parameters: [], sketches: [], construction: [],
 		features: [{ kind: 'step_import', id: 7 }, box(8)],
-		scene: scene(7),
 	};
-	const read = await readDocumentFile(versionFiveFile(metadata, [[7, record('legacy')]]), unexpectedRecordConversion);
-	assert.equal(read.legacy, true);
-	assert.equal(read.parts.length, 1);
-	assert.equal(read.activePart, read.parts[0].id);
-	assert.deepEqual(read.parameters, [{ name: 'depth', expression: '3' }]);
-	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 7, records: [record('legacy')] }, box(8)]));
-	assert.equal(read.parts[0].scene?.timelineMarkerAfterId, 7);
+	await assert.rejects(readDocumentFile(documentFile(metadata, [[7, record('old')]])), /Unsupported MirCAD file version/);
+	const json = new TextEncoder().encode(JSON.stringify({ format: 'mircad', version: 5, sketches: [], features: [box(1)] }));
+	await assert.rejects(readDocumentFile(json.buffer), /Unsupported MirCAD file version/);
 });
 
 test('a version 6 document rejects broken parts and solid blocks', async () => {
@@ -107,7 +100,7 @@ test('a version 6 document rejects broken parts and solid blocks', async () => {
 		[valid([{ ...part(1), name: '  ' }]), [], /Invalid part name/],
 	];
 	for (const [metadata, bodies, error] of cases) {
-		await assert.rejects(readDocumentFile(versionFiveFile(metadata, bodies), unexpectedRecordConversion), error);
+		await assert.rejects(readDocumentFile(documentFile(metadata, bodies)), error);
 	}
 });
 
@@ -127,27 +120,22 @@ test('a document keeps its materials once, and its parts refer to them by id', a
 	const document: MircadDocument = { parameters: [], materials: [steel, oak], parts: [partRecord(1, 'Base', base), partRecord(2, 'Lid', lid)], activePart: 1 };
 	assert.equal('materials' in document.parts[0].project, false, 'A stored part leaves the materials to the document');
 	const contents = await writeDocumentFile(document);
-	const read = await readDocumentFile(contents, unexpectedRecordConversion);
+	const read = await readDocumentFile(contents);
 	assert.deepEqual(read.materials, [steel, oak]);
 	assert.deepEqual(read.parts.map(part => part.project.bodyMaterials), [{ 1: 2, 2: 5 }, { 1: 2 }]);
 	assert.equal(read.parts.some(part => 'materials' in part.project), false);
-	const opened = await readProjectFile(contents, unexpectedRecordConversion);
+	const opened = await readProjectFile(contents);
 	assert.deepEqual(opened.materials, [steel, oak], 'The working project carries the document materials');
 });
 
-test('a body with a missing material or an appearance of its own, as older files kept, opens with the default look', async () => {
+test('a body with a missing material opens with the default look, and one with an appearance of its own is invalid', async () => {
 	const part = emptyProject();
 	part.features = [box(1), box(2)];
 	part.bodyMaterials = { 1: 3, 2: 2 };
-	const missing = await readDocumentFile(await writeDocumentFile({ parameters: [], materials: [steel], parts: [partRecord(1, 'Part', part)], activePart: 1 }), unexpectedRecordConversion);
+	const missing = await readDocumentFile(await writeDocumentFile({ parameters: [], materials: [steel], parts: [partRecord(1, 'Part', part)], activePart: 1 }));
 	assert.deepEqual(missing.parts[0].project.bodyMaterials, { 2: 2 });
 	part.bodyMaterials = { 1: { color: '#ff0000', opacity: 1, metalness: 0, roughness: 0.5 } } as unknown as Record<number, number>;
-	const inline = await readDocumentFile(await writeDocumentFile({ parameters: [], parts: [partRecord(1, 'Part', part)], activePart: 1 }), unexpectedRecordConversion);
-	assert.equal(inline.parts[0].project.bodyMaterials, undefined);
-	const json = new TextEncoder().encode(JSON.stringify({
-		format: 'mircad', version: 5, sketches: [], features: [], bodyMaterials: { 1: { color: '#ffffff', opacity: 1, metalness: 0, roughness: 0.5 } },
-	}));
-	assert.equal((await readProjectFile(json.buffer, unexpectedRecordConversion)).bodyMaterials, undefined);
+	await assert.rejects(readDocumentFile(await writeDocumentFile({ parameters: [], parts: [partRecord(1, 'Part', part)], activePart: 1 })), /Invalid body material/);
 });
 
 test('part names count up and copies take the next free number', () => {
@@ -178,7 +166,7 @@ function partsController(assemblyCamera?: ProjectScene['camera']) {
 		opened: source => opened.push(source),
 		created: noop,
 		show: noop,
-	}, () => requests.length + 1, request => requests.push(request), unexpectedStepImport, unexpectedRecordConversion);
+	}, () => requests.length + 1, request => requests.push(request), unexpectedStepImport);
 	const complete = () => controller.completeOpen(requests.at(-1)!.request, []);
 	return { controller, requests, opened, complete, setMarker: (value: number | null) => { marker = value; } };
 }
@@ -211,7 +199,7 @@ test('opening a file delivers its assembly camera independently of the part came
 	assert.equal(controller.mode, 'model');
 	assert.deepEqual(model?.assemblyCamera, camera);
 	const invalid = await writeDocumentFile({ ...snapshot, assemblyCamera: { ...camera, zoom: 0 } });
-	await assert.rejects(readDocumentFile(invalid, unexpectedRecordConversion), /Invalid saved camera/);
+	await assert.rejects(readDocumentFile(invalid), /Invalid saved camera/);
 });
 
 test('switching parts stores the active part and carries the document parameters', () => {
@@ -342,7 +330,7 @@ test('renaming, duplicating and deleting parts are undoable', () => {
 	assert.deepEqual(controller.parts.map(part => part.name), ['Part 1']);
 });
 
-test('a single-part file names its part after the file, and saving writes every part', async () => {
+test('a STEP file of one part names its part after the file, and saving writes every part', async () => {
 	let saved: ArrayBuffer | undefined;
 	const handle = {
 		name: 'Gearbox.mircad',
@@ -354,18 +342,17 @@ test('a single-part file names its part after the file, and saving writes every 
 		closeInteractions: noop, setName: noop, beginSave: () => noop,
 		confirmReplace: async () => 'discard', captureScene: () => scene(null), selectedSketch: () => undefined,
 		changed: noop, opened: noop, created: noop, show: noop,
-	}, () => requests.length + 1, request => requests.push(request), unexpectedStepImport, unexpectedRecordConversion);
-	const legacy = JSON.stringify({ format: 'mircad', version: 5, sketches: [], features: [box(1)] });
-	await controller.open(new File([legacy], 'Housing.mircad'));
-	controller.completeOpen(requests.at(-1)!.request, []);
+	}, () => requests.length + 1, request => requests.push(request), async () => ({ bodies: [{ name: 'Shell', record: record('housing') }] }));
+	await controller.open(new File(['ISO-10303-21;'], 'Housing.step'));
+	controller.completeOpen(requests.at(-1)?.request ?? 1, []);
 	assert.deepEqual(controller.parts.map(part => part.name), ['Housing']);
 
 	controller.createPart();
 	assert.equal(await controller.save(), true);
 	assert.ok(saved);
-	const read = await readDocumentFile(saved, unexpectedRecordConversion);
+	const read = await readDocumentFile(saved);
 	assert.deepEqual(read.parts.map(part => part.name), ['Housing', 'Part 2']);
-	assert.deepEqual(plain(read.parts[0].project.features), plain([box(1)]));
+	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 1, records: [record('housing')] }]));
 
 	await controller.open(new File([saved], 'Gearbox.mircad'));
 	controller.completeOpen(requests.at(-1)!.request, []);

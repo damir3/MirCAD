@@ -26,10 +26,9 @@ impl Part {
     fn cell_grid_fields(&self, step: &CellGridStep) -> Result<(CellGridStep, Plane), String> {
         let curved = step.faces.iter().any(|key| {
             self.bodies.iter().any(|body| {
-                body.face_axes
-                    .iter()
-                    .flatten()
-                    .any(|axis| &axis.key == key && !axis.planar)
+                body.face_index(key)
+                    .and_then(|index| body.face_axes[index].as_ref())
+                    .is_some_and(|axis| !axis.planar)
             })
         });
         if curved {

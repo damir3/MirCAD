@@ -142,7 +142,7 @@ test('Cell Grid features resolve expressions and round-trip through a project fi
 
 	const reread = readProject(JSON.stringify(project));
 	assert.deepEqual(JSON.parse(JSON.stringify(reread.features[1])), feature);
-	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	const saved = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
 	assert.deepEqual([...planDeletion(saved, { kind: 'sketch', id: 2 }, new Map())!.features], [3]);
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, shape: 'star' }] })));
@@ -396,7 +396,7 @@ test('Cell Grid snaps edges to the grid, anchors at a sketch point and suppresse
 	assert.equal(fewer.count, all.count - keys.length);
 	assert.equal(fewer.outlineSuppressed.filter(Boolean).length, keys.length);
 	assert.ok(Math.abs(all.openArea - fewer.openArea - keys.length * all.openArea / all.count) < 1e-6);
-	const saved = await readProjectFile(await writeProjectFile(plateProject(gridFeature({ suppressedCells }))), async () => assert.fail('No imported solids'));
+	const saved = await readProjectFile(await writeProjectFile(plateProject(gridFeature({ suppressedCells }))));
 	assert.deepEqual(saved.features[1].kind === 'cell_grid' && saved.features[1].suppressedCells, suppressedCells);
 	// A different web moves no node: the same cells stay suppressed.
 	const thinner = await built({ suppressedCells, web: 1.2 });
@@ -418,7 +418,7 @@ test('Cell Grid takes a planar body face as its field, round-trips it and cuts i
 
 	// The face is saved as a reference, and reads back.
 	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(project)).features[1])), feature);
-	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	const saved = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, sources: [{ kind: 'face', face: { feature: 9, role: 'end' } }] }] })));
 	// Deleting the plate takes the grid on its face with it.
@@ -462,7 +462,7 @@ test('Cell Grid repeats a sketch profile as its cell, follows edits to it and ro
 
 	// Saved with its cell reference; deleting the cell's sketch takes the grid with it.
 	assert.deepEqual(JSON.parse(JSON.stringify(readProject(JSON.stringify(project)).features[1])), feature);
-	const saved = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	const saved = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(JSON.parse(JSON.stringify(saved.features[1])), feature);
 	assert.ok(planDeletion(saved, { kind: 'sketch', id: 4 }, new Map())!.features.has(3));
 	assert.throws(() => readProject(JSON.stringify({ ...project, features: [plate, { ...feature, cellSource: { ...cellSource, sketch: 9 } }] })));

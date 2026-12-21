@@ -274,6 +274,7 @@ export class ModelBuildCoordinator {
 			projectFace: (support, steps) => this.worker.projectFace(support, steps),
 			bodyIds: (steps, validate) => this.worker.bodyIds(steps, validate),
 			isCurrent: () => sequence === this.sequence,
+			reanchorRegions: true,
 			preparing: kind => {
 				this.display.setExportEnabled(false);
 				if (kind === 'projection') this.display.show('Updating projected edges…');

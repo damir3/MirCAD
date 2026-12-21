@@ -2,7 +2,7 @@ import { Vector3 } from 'three';
 import { identityFrame, type Frame, type JointSnap } from './assembly';
 import { planeFromNormal, resolveConstruction, type BodyPointReference, type ConstructionSources } from './construction';
 import { bodySnapPoints, resolveBodyPoint, triangleCenter } from './constructionSnap';
-import { datumFrame, sameFace } from './modelInputs';
+import { datumFrame, faceIndices } from './modelInputs';
 import { sameEdge, type DisplayBody, type FaceKey, type SketchPlane } from './modelProtocol';
 import type { PartBuild } from './partBuildService';
 import { constructionFrame, facets, snapFrame, type MeshBody } from './snapFrames';
@@ -101,8 +101,7 @@ function findFace(build: SnapBodies, key: FaceKey): { index: BodyIndex; face: nu
 	for (const body of build.bodies) {
 		const index = bodyIndex(build, body.id);
 		if (!index) continue;
-		for (const [face, faceKey] of body.faceKeys.entries()) {
-			if (!sameFace(faceKey, key)) continue;
+		for (const face of faceIndices(body, key)) {
 			if (found) return;
 			found = { index, face };
 		}
@@ -114,7 +113,7 @@ function bodyPoint(build: SnapBodies, reference: BodyPointReference) {
 	const index = bodyIndex(build, reference.body);
 	if (!index) return;
 	const { body } = index;
-	const faces = body.faceKeys.flatMap((key, face) => sameFace(key, reference.face) ? [face] : []);
+	const faces = faceIndices(body, reference.face);
 	if (faces.length !== 1) return;
 	const [face] = faces;
 	const sample = resolveBodyPoint(reference, body.mesh, index.faces.get(face) ?? [], {

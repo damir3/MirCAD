@@ -46,6 +46,7 @@ fn extrudes_offset_datum_planes_and_keeps_their_caps_as_sketch_supports() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             });
             let join = Step::Extrusion(ExtrusionStep {
                 id: 2,
@@ -62,6 +63,7 @@ fn extrudes_offset_datum_planes_and_keeps_their_caps_as_sketch_supports() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             });
             let part = Part::build(vec![base, join]).unwrap();
             let solid = &part.body(1).unwrap().solid;
@@ -108,6 +110,7 @@ fn joins_and_cuts_on_stable_caps_after_base_depth_changes() {
                     b: Vec2::new(60.0, 0.0),
                 }],
                 circular_sides: vec![],
+                curve_sides: vec![],
             },
             ExtrusionStep {
                 id: 2,
@@ -124,6 +127,7 @@ fn joins_and_cuts_on_stable_caps_after_base_depth_changes() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             },
             ExtrusionStep {
                 id: 3,
@@ -140,6 +144,7 @@ fn joins_and_cuts_on_stable_caps_after_base_depth_changes() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             },
         ];
         let part = Part::build(steps.into_iter().map(Step::Extrusion).collect()).unwrap();
@@ -252,6 +257,7 @@ fn extrudes_with_positive_and_negative_taper_angles() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     let expected_outward = 5.0 / 3.0 * (400.0 + 900.0 + 600.0);
@@ -273,6 +279,7 @@ fn extrudes_with_positive_and_negative_taper_angles() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     let expected_inward = 5.0 / 3.0 * (400.0 + 100.0 + 200.0);
@@ -408,6 +415,7 @@ fn extrudes_a_spline_profile_with_taper() {
             reverse,
             sides: profile_line_sides(&profile),
             circular_sides: vec![],
+            curve_sides: vec![],
         })])
         .unwrap_or_else(|err| panic!("Taper {taper_angle}: {err}"));
         let solid = &part.body(1).unwrap().solid;
@@ -457,6 +465,7 @@ fn extrudes_a_body_face_directly_with_taper() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
     ])
     .unwrap();
@@ -570,6 +579,7 @@ fn extrudes_multiple_profiles_in_one_operation() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
     ])
     .unwrap();
@@ -651,6 +661,7 @@ fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })])
         .unwrap();
         let d = depth * taper_angle.to_radians().tan();
@@ -699,6 +710,7 @@ fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })])
         .unwrap();
         let d = depth * taper_angle.to_radians().tan();
@@ -738,6 +750,7 @@ fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     let top_side = 20.0 - 2.0 * 10.0 * 10.0_f64.to_radians().tan();
@@ -772,6 +785,7 @@ fn extrudes_tapered_arcs_holes_tilted_planes_and_touching_profiles() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     assert_eq!(merged.bodies.len(), 1);
@@ -921,6 +935,7 @@ fn extrudes_intersect_with_target_body() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
     ])
     .unwrap();
@@ -948,6 +963,7 @@ fn extrudes_intersect_with_target_body() {
             reverse: true,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
     ])
     .unwrap();
@@ -1036,6 +1052,7 @@ fn extrudes_a_chamfer_face() {
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             }),
         ])
         .unwrap();
@@ -1119,6 +1136,7 @@ fn extrudes_multiple_regions_with_collinear_zero_handle_cubics() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     });
     let part = Part::build(vec![step]).unwrap();
     let body = part.body(1).unwrap();

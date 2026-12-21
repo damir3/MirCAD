@@ -49,6 +49,7 @@ fn move_copy_body_translate_rotate_and_copy() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
 
@@ -152,6 +153,7 @@ fn move_body_by_rigid_matrix_keeps_names_and_allows_no_motion() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     let step = |object: MoveObject, matrix: [f64; 16], create_copy: bool| {
@@ -294,6 +296,7 @@ fn move_copy_face_translate_and_tilt() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     let body = base.body(1).unwrap();
@@ -345,6 +348,7 @@ fn move_copy_face_translate_and_tilt() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
         Step::Move(MoveStep {
             id: 2,
@@ -410,6 +414,7 @@ fn scale_uniform_and_per_axis_bodies() {
             faces: vec![],
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
 

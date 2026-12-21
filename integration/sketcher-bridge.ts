@@ -11,7 +11,7 @@ import { isQueryableCurve } from './math/queries';
 import type { GeoArc, GeoCircle, GeoCurve } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import { MISSING_REFERENCES, SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
+import { MISSING_REFERENCES, SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedCurve, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -112,22 +112,118 @@ function mergeCircularArcs(segs: Segment[]): Segment[] {
 	return merged;
 }
 
+function segmentPoint(segment: Segment, t: number): Coordinates {
+	const s = 1 - t;
+	switch (segment.type) {
+		case 'line':
+			return [segment.a[0] + (segment.b[0] - segment.a[0]) * t, segment.a[1] + (segment.b[1] - segment.a[1]) * t];
+		case 'arc': {
+			const angle = segment.start + segment.sweep * t;
+			return [segment.center[0] + segment.radius * Math.cos(angle), segment.center[1] + segment.radius * Math.sin(angle)];
+		}
+		case 'cubic': {
+			const [a, b, c, d] = [s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t];
+			const { p0, p1, p2, p3 } = segment;
+			return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+		}
+		case 'conic': {
+			const [a, b, c] = [s * s, 2 * s * t * segment.w, t * t];
+			const sum = a + b + c;
+			return [(a * segment.a[0] + b * segment.apex[0] + c * segment.b[0]) / sum,
+				(a * segment.a[1] + b * segment.apex[1] + c * segment.b[1]) / sum];
+		}
+	}
+}
+
+/** The point a fraction of the way along `segments`, each segment an equal share. */
+function along(segments: readonly Segment[], fraction: number): Coordinates {
+	const position = fraction * segments.length;
+	const index = Math.min(segments.length - 1, Math.floor(position));
+	return segmentPoint(segments[index], position - index);
+}
+
+/** Points along a curve as it runs, each with its position: segment index plus parameter. */
+interface CurveRun {
+	points: { at: Coordinates; position: number }[];
+	length: number;
+	closed: boolean;
+}
+
+function curveRun(curve: GeoCurve): CurveRun | undefined {
+	const segments = geoCurveToSegments(curve);
+	if (!segments.length) return undefined;
+	const points: CurveRun['points'] = [];
+	for (const [index, segment] of segments.entries()) {
+		const steps = segment.type === 'arc' ? Math.max(16, Math.ceil(Math.abs(segment.sweep) / (tau / 256))) : 64;
+		for (let i = 0; i <= steps; i++) points.push({ at: segmentPoint(segment, i / steps), position: index + i / steps });
+	}
+	const [first, last] = [points[0].at, points[points.length - 1].at];
+	const size = Math.max(...points.map(({ at }) => Math.hypot(at[0] - first[0], at[1] - first[1])), 1e-9);
+	return { points, length: segments.length, closed: Math.hypot(last[0] - first[0], last[1] - first[1]) <= size * 1e-7 };
+}
+
+/**
+ * Whether a boundary piece runs the way its curve does (1), against it (-1), or no telling (0).
+ * Two points inside the piece, rather than its ends, keep clear of the crossings that cut it.
+ */
+function pieceSense(curve: GeoCurve, piece: readonly Segment[], runs: Map<string, CurveRun | undefined>): number {
+	if (!piece.length) return 0;
+	const [a, b] = [along(piece, 0.3), along(piece, 0.5)];
+	if (curve.type === 'segment') {
+		return Math.sign((b[0] - a[0]) * (curve.p2.x - curve.p1.x) + (b[1] - a[1]) * (curve.p2.y - curve.p1.y));
+	}
+	if (!runs.has(curve.id)) runs.set(curve.id, curveRun(curve));
+	const run = runs.get(curve.id);
+	if (!run) return 0;
+	const position = (p: Coordinates) => run.points.reduce((best, sample) => {
+		const distance = Math.hypot(sample.at[0] - p[0], sample.at[1] - p[1]);
+		return distance < best.distance ? { distance, position: sample.position } : best;
+	}, { distance: Infinity, position: 0 }).position;
+	let delta = position(b) - position(a);
+	// A piece covers at most the whole curve, so a fifth of it never wraps past half of a closed one.
+	if (run.closed && Math.abs(delta) > run.length / 2) delta = -delta;
+	return Math.sign(delta);
+}
+
 function readLoop(
 	commands: Float64Array,
 	points: readonly Point2[],
 	outer: boolean,
 	curveIds: readonly string[],
 	curveById: ReadonlyMap<string, GeoCurve>,
-): Loop {
+	runs: Map<string, CurveRun | undefined>,
+): { loop: Loop; sides: string[] } {
 	let offset = 1;
 	let commandIndex = 0;
 	const point = () => ({ x: commands[offset++], y: commands[offset++] });
 	let from = point();
 	const segs: Segment[] = [];
+	const senses: [string, number][] = [];
 	while (offset < commands.length) {
 		const tag = commands[offset++];
 		if (tag === 4) break;
 		const curveId = curveIds[commandIndex++];
+		const first = segs.length;
+		readCommand();
+		const curve = curveById.get(curveId);
+		if (curveId) senses.push([curveId, curve ? pieceSense(curve, segs.slice(first), runs) : 0]);
+	}
+	const signedArea = points.reduce((area, a, i) => {
+		const b = points[(i + 1) % points.length];
+		return area + a.x * b.y - a.y * b.x;
+	}, 0);
+	// An outer ring runs counterclockwise and a hole clockwise, so the region lies left of every piece.
+	const forward = (signedArea > 0) === outer;
+	const oriented = forward ? segs : segs.reverse().map(reverse);
+	const sides = senses.map(([id, sense]) => {
+		const signed = forward ? sense : -sense;
+		return signed > 0 ? `+${id}` : signed < 0 ? `-${id}` : id;
+	});
+	return { loop: { segs: mergeCircularArcs(oriented) }, sides };
+
+	function readCommand(): void {
+		const tag = commands[offset - 1];
+		const curveId = curveIds[commandIndex - 1];
 		if (tag === 1) {
 			const to = point();
 			segs.push({ type: 'line', a: coordinates(from), b: coordinates(to) });
@@ -157,12 +253,6 @@ function readLoop(
 			throw new Error('Unknown boundary command');
 		}
 	}
-	const signedArea = points.reduce((area, a, i) => {
-		const b = points[(i + 1) % points.length];
-		return area + a.x * b.y - a.y * b.x;
-	}, 0);
-	const oriented = (signedArea > 0) === outer ? segs : segs.reverse().map(reverse);
-	return { segs: mergeCircularArcs(oriented) };
 }
 
 function ringBoundary(curveIds: readonly string[]): string {
@@ -172,9 +262,10 @@ function ringBoundary(curveIds: readonly string[]): string {
 function collectRegionSources(
 	rings: readonly { curveIds: readonly string[] }[],
 	curveById: ReadonlyMap<string, GeoCurve>,
-): { sides: NamedSide[]; circularSides: NamedCircle[] } {
+): { sides: NamedSide[]; circularSides: NamedCircle[]; curveSides: NamedCurve[] } {
 	const sides = new Map<string, NamedSide>();
 	const circularSides = new Map<string, NamedCircle>();
+	const curveSides = new Map<string, NamedCurve>();
 	for (const ring of rings) {
 		for (const id of ring.curveIds) {
 			const curve = curveById.get(id);
@@ -183,10 +274,13 @@ function collectRegionSources(
 				sides.set(id, { id, a: coordinates(curve.p1), b: coordinates(curve.p2) });
 			} else if (curve.type === 'circle' || curve.type === 'arc') {
 				circularSides.set(id, { id, center: coordinates(curve.center), radius: curve.radius });
+			} else if (!curveSides.has(id)) {
+				const segments = geoCurveToSegments(curve);
+				if (segments.length) curveSides.set(id, { id, segments });
 			}
 		}
 	}
-	return { sides: [...sides.values()], circularSides: [...circularSides.values()] };
+	return { sides: [...sides.values()], circularSides: [...circularSides.values()], curveSides: [...curveSides.values()] };
 }
 
 function geoCurveToSegments(curve: GeoCurve): Segment[] {
@@ -281,24 +375,32 @@ export function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []):
 	const curveById = new Map(curves.map(curve => [curve.id, curve]));
 	const regions: SketchState['regions'] = [];
 	let skippedRegions = 0;
+	const runs = new Map<string, CurveRun | undefined>();
 	for (const region of getGeometryKernel().findRegions(curves)) {
 		try {
-			const [outer, ...holes] = region.rings.map(({ commands, points, curveIds }, i) =>
-				readLoop(commands, points, i === 0, curveIds, curveById));
+			const rings = region.rings.map(({ commands, points, curveIds }, i) =>
+				readLoop(commands, points, i === 0, curveIds, curveById, runs));
+			const [outer, ...holes] = rings.map(ring => ring.loop);
 			const types = (loop: Loop) => loop.segs.map(segment => segment.type).sort().join(',');
 			const signature = [types(outer), ...holes.map(types).sort()].join('|');
 			const boundary = [
 				ringBoundary(region.rings[0].curveIds),
 				...region.rings.slice(1).map(ring => ringBoundary(ring.curveIds)).sort(),
 			].join('|');
-			const { sides, circularSides } = collectRegionSources(region.rings, curveById);
+			const orientedBoundary = [
+				ringBoundary(rings[0].sides),
+				...rings.slice(1).map(ring => ringBoundary(ring.sides)).sort(),
+			].join('|');
+			const { sides, circularSides, curveSides } = collectRegionSources(region.rings, curveById);
 			regions.push({
 				profile: { outer, holes },
 				area: region.area,
 				signature,
 				...(boundary ? { boundary } : {}),
+				...(orientedBoundary.replaceAll('|', '') ? { orientedBoundary } : {}),
 				sides,
 				...(circularSides.length ? { circularSides } : {}),
+				...(curveSides.length ? { curveSides } : {}),
 			});
 		} catch {
 			skippedRegions++;

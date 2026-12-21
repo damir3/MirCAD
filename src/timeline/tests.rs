@@ -7,6 +7,7 @@ mod draft_pull;
 mod extrude;
 mod loft;
 mod mirror;
+mod naming;
 mod patterns;
 mod primitives;
 mod projection;
@@ -86,6 +87,7 @@ fn new_solid(id: u32, profile: Region2, depth: f64) -> Step {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })
 }
 
@@ -105,6 +107,7 @@ fn cut(id: u32, support: FaceKey, target: BodyId, profile: Region2) -> Step {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })
 }
 

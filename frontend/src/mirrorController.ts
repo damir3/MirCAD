@@ -3,7 +3,7 @@ import type { ConstructionDisplay } from './constructionGizmo';
 import { reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry } from './patternConstruction';
 import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
-import { datumFrame, mirrorStep, sameFace } from './modelInputs';
+import { datumFrame, faceIndices, mirrorStep } from './modelInputs';
 import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
 import type { MirrorFeature } from './project';
 import { type SketchPickTarget } from './viewport';
@@ -317,8 +317,9 @@ export class MirrorController {
 
 		const copies: ConstructionDisplay[] = [];
 		if (canPreview && isConstruction) {
-			const axis = plane.kind === 'face' ? this.workspace.modelBuild.bodies.find(body => body.id === plane.body)
-				?.faceAxes.find(item => item && sameFace(item.key, plane.face)) : undefined;
+			const body = plane.kind === 'face' ? this.workspace.modelBuild.bodies.find(entry => entry.id === plane.body) : undefined;
+			const [face] = body && plane.kind === 'face' ? faceIndices(body, plane.face) : [];
+			const axis = face === undefined ? undefined : body?.faceAxes[face];
 			const frame = planeFrame ?? (axis?.planar ? planeFromNormal(axis.origin, axis.direction) : undefined);
 			if (frame) {
 				const matrix = reflectionMatrix(frame);

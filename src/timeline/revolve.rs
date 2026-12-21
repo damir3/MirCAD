@@ -41,9 +41,7 @@ impl Part {
                 let body = self.body(body)?;
                 let (record, _) = body.solid.body.to_record().map_err(at("Read axis edge"))?;
                 let index = body
-                    .edge_keys(&record)
-                    .iter()
-                    .position(|key| key.as_ref() == Some(&edge))
+                    .edge_index(&record, &edge)
                     .ok_or("The axis edge is unavailable.")?;
                 let [a, b] = straight_edge_points(&record, &record.edges[index])
                     .ok_or("Choose a straight edge for the axis.")?;
@@ -57,8 +55,7 @@ impl Part {
                 let mut matches = self
                     .bodies
                     .iter()
-                    .flat_map(|body| body.face_axes.iter().flatten())
-                    .filter(|axis| axis.key == face);
+                    .filter_map(|body| body.face_axes[body.face_index(&face)?].as_ref());
                 let axis = match (matches.next(), matches.next()) {
                     (Some(axis), None) => axis,
                     _ => return Err("The axis face is missing or ambiguous.".into()),

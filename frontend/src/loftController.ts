@@ -1,7 +1,7 @@
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
-import { sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
 import type { LoftProfileStep, LoftStep, ModelMesh, ModelResult, ModelStep, RevolveOperation } from './modelProtocol';
 import { bodyIdsBefore } from './project';
 import type { LoftFeature } from './project';
@@ -110,8 +110,7 @@ export class LoftController {
 			const regionCount = this.workspace.sketchSession.states.get(item.sketchId)?.regions.length ?? 0;
 			return regionCount > 1 ? `${name} · Profile ${item.regionIndex + 1}` : name;
 		}
-		const owner = this.workspace.modelBuild.bodies.find(body => body.faces.some(face => face && sameFace(face.key, item.face))
-			|| body.faceAxes.some(axis => axis && sameFace(axis.key, item.face)));
+		const owner = this.workspace.modelBuild.bodies.find(body => faceIndices(body, item.face).length);
 		return `${this.workspace.bodyName(owner?.id ?? item.bodyId)} · Face`;
 	}
 

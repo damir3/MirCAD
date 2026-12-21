@@ -3,7 +3,7 @@ import type {
 } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'encoded-import-records' | 'encode-import-records-error' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'assembly-volumes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
@@ -30,21 +30,12 @@ export class ModelWorkerClient {
 	private readonly volumeQueries = new Map<number, (volumes: (number | null)[]) => void>();
 	private readonly assemblyExports = new Map<number, { resolve(value: string | ArrayBuffer): void; reject(error: Error): void }>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStep): void; reject(error: Error): void; progress?(percent: number): void }>();
-	private readonly encodings = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
 
 	connect(onResult: (data: ModelWorkerEvent) => void, onError: (error: Error) => void): void {
 		this.worker.onmessage = ({ data }: MessageEvent<ModelResult>) => {
 			switch (data.type) {
-				case 'encoded-import-records':
-				case 'encode-import-records-error': {
-					const pending = this.encodings.get(data.request);
-					this.encodings.delete(data.request);
-					if (data.type === 'encoded-import-records') pending?.resolve(data.records);
-					else pending?.reject(new Error(data.message));
-					break;
-				}
 				case 'import-step-progress':
 					this.imports.get(data.request)?.progress?.(data.percent);
 					break;
@@ -152,13 +143,11 @@ export class ModelWorkerClient {
 			this.interferenceQueries.clear();
 			for (const pending of this.imports.values()) pending.reject(error);
 			this.imports.clear();
-			for (const pending of this.encodings.values()) pending.reject(error);
-			this.encodings.clear();
 			onError(error);
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'encode-import-records' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -171,14 +160,6 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.worker.postMessage({ type: 'import-step', request, contents, ...flat ? { flat } : {} } satisfies ModelRequest);
 			this.imports.set(request, { resolve, reject, progress });
-		});
-	}
-
-	encodeImportRecords(records: string[]): Promise<Uint8Array[]> {
-		return new Promise((resolve, reject) => {
-			const request = this.nextRequest();
-			this.worker.postMessage({ type: 'encode-import-records', request, records } satisfies ModelRequest);
-			this.encodings.set(request, { resolve, reject });
 		});
 	}
 

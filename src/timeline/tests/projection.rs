@@ -35,6 +35,7 @@ fn projected_edge_follows_the_same_side_when_the_base_widens() {
                 b: Vec2::new(width, 40.0),
             }],
             circular_sides: vec![],
+            curve_sides: vec![],
         })])
         .unwrap();
         let projection = part
@@ -101,6 +102,7 @@ fn projects_the_solid_boundary_and_the_exact_circular_hole() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     })])
     .unwrap();
     let edges = part
@@ -251,6 +253,7 @@ fn half_revolution_projected_boundary_keys_and_orientations_survive_dimension_ch
                 reverse: false,
                 sides: vec![],
                 circular_sides: vec![],
+                curve_sides: vec![],
             }),
         ])
         .unwrap();
@@ -399,6 +402,7 @@ fn extruded_circular_side_key_survives_dimension_and_topology_changes() {
             reverse: false,
             sides: vec![],
             circular_sides,
+            curve_sides: vec![],
         });
         Part::build(vec![base, cut]).unwrap()
     };
@@ -479,6 +483,7 @@ fn shell_inner_planar_face_axis_and_projection_point_outward() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     }))
     .unwrap();
     let extruded_volume = part.body(1).unwrap().solid.volume().unwrap();

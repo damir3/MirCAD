@@ -1,4 +1,4 @@
-import { sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
 import { constructionFrame } from './snapFrames';
 import { constructionDependents, constructionModes, constructionPickMode } from './construction';
 import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from './modelProtocol';
@@ -395,7 +395,7 @@ export class ModelSelectionController {
 
 	hasFace(ref: FacePick): boolean {
 		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === ref.body);
-		return Boolean(body?.faceKeys.some(candidate => candidate !== null && sameFace(candidate, ref.face)));
+		return Boolean(body && faceIndices(body, ref.face).length);
 	}
 
 	selectedFaceRefs(bodyId?: number): FacePick[] {
@@ -411,8 +411,8 @@ export class ModelSelectionController {
 		for (const ref of faces) {
 			const body = this.workspace.modelBuild.bodies.find(entry => entry.id === ref.body);
 			if (!body) continue;
-			const face = body.faceKeys.findIndex(candidate => candidate !== null && sameFace(candidate, ref.face));
-			if (face >= 0) picks.push({ body: body.id, face });
+			const [face] = faceIndices(body, ref.face);
+			if (face !== undefined) picks.push({ body: body.id, face });
 		}
 		return picks;
 	}

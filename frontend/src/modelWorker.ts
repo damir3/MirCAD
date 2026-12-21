@@ -2,10 +2,10 @@ import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { snapFrame } from './snapFrames';
 import { sameEdge } from './modelProtocol';
-import { sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
 import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { AssemblyBodies, encode_import_record, import_step_document, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { AssemblyBodies, import_step_document, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
@@ -127,7 +127,7 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	}
 	if (source.kind === 'faceAxis') {
 		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => body.faceAxes.filter(axis => axis && sameFace(axis.key, source.face)));
+		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => body.faceAxes[index] ?? []));
 		const [axis] = matches;
 		if (matches.length !== 1 || !axis) return {};
 		if (source.boundary) {
@@ -140,8 +140,10 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	}
 	if (source.kind === 'face') {
 		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => body.faceAxes.flatMap((axis, index) =>
-			axis?.planar && sameFace(axis.key, source.face) ? [{ body, index, axis }] : []));
+		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => {
+			const axis = body.faceAxes[index];
+			return axis?.planar ? [{ body, index, axis }] : [];
+		}));
 		if (matches.length !== 1) return {};
 		const [{ body, index, axis }] = matches;
 		const frame = planeFromNormal(axis.origin, axis.direction);
@@ -153,7 +155,7 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	}
 	const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
 	if (!body) return {};
-	const faces = body.faceKeys.flatMap((key, index) => sameFace(key, source.face) ? [index] : []);
+	const faces = faceIndices(body, source.face);
 	if (faces.length !== 1) return {};
 	const mesh = readMesh(part, source.body, []);
 	const triangles = Array.from(mesh.faces).flatMap((index, triangle) => index === faces[0] ? [triangle * 3] : []);
@@ -190,17 +192,6 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			send({ type: 'import-step-error', request, message: error instanceof Error ? error.message : String(error) });
-		}
-		return;
-	}
-	if (data.type === 'encode-import-records') {
-		const { request } = data;
-		try {
-			await (initialization ??= init());
-			const records = data.records.map(encode_import_record);
-			send({ type: 'encoded-import-records', request, records }, records.map(record => record.buffer));
-		} catch (error) {
-			send({ type: 'encode-import-records-error', request, message: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

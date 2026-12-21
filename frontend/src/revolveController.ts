@@ -1,6 +1,6 @@
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
-import { sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
 import { controlExpression } from './featureParameters';
 import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation } from './modelProtocol';
 import { faceAxisSegment, sketchPoint } from './modelProtocol';
@@ -288,8 +288,8 @@ export class RevolveController {
 			const key = this.revolveAxis.face;
 			axis = this.revolveAxis;
 			for (const body of this.workspace.modelBuild.bodies) {
-				const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, key));
-				if (face < 0) continue;
+				const face = faceIndices(body, key).find(index => body.faceAxes[index]);
+				if (face === undefined) continue;
 				const size = Math.max(10, ...this.workspace.profileSelection.map(item => item.kind === 'profile' ? Math.sqrt(item.region.area) : 0));
 				axisPoints = faceAxisSegment(body.faceAxes[face]!, size, this.revolveAxis.intersection ? this.workspace.profileSelection[0]?.plane : undefined, this.revolveAxis.boundary);
 				break;

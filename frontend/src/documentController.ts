@@ -62,7 +62,7 @@ interface DocumentWorkspace {
 
 const untitledName = 'Untitled';
 const stepExtension = /\.(step|stp)$/i;
-const documentExtension = /\.(mircad|json)$/i;
+const documentExtension = /\.mircad$/i;
 
 function fileBaseName(fileName: string, extension: RegExp): string {
 	return fileName.replace(extension, '') || fileName;
@@ -90,7 +90,6 @@ export class DocumentController {
 		private readonly nextRequest: () => number,
 		private readonly resolveSketches: (request: Extract<EditorRequest, { type: 'mircad:resolve' }>) => void,
 		private readonly importStep: (contents: string, flat: boolean, progress: (percent: number) => void) => Promise<ImportedStep>,
-		private readonly encodeImportRecords: (records: string[]) => Promise<Uint8Array[]>,
 	) {}
 
 	/** The active part's working project. */
@@ -194,15 +193,15 @@ export class DocumentController {
 	}
 
 	/**
-	 * Read a MirCAD or STEP file as a document. `name` is set for a file of a single part from
-	 * before parts, or a STEP part: that part is named after the file.
+	 * Read a MirCAD or STEP file as a document. `name` is set for a STEP file of a single part:
+	 * that part is named after the file.
 	 */
 	async readFile(file: File): Promise<{ document: MircadDocumentFile; name?: string; imported: boolean }> {
 		const imported = stepExtension.test(file.name);
-		const document = imported
+		const document: MircadDocumentFile = imported
 			? await this.readStepDocument(file)
-			: await readDocumentFile(await file.arrayBuffer(), this.encodeImportRecords, this.current.parameters);
-		const name = document.legacy ? fileBaseName(file.name, imported ? stepExtension : documentExtension).trim().slice(0, partNameLimit) : '';
+			: await readDocumentFile(await file.arrayBuffer());
+		const name = document.nameFromFile ? fileBaseName(file.name, stepExtension).trim().slice(0, partNameLimit) : '';
 		return { document, imported, ...name ? { name } : {} };
 	}
 

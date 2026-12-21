@@ -154,7 +154,7 @@ driveJoint.values = {};
 const document: MircadDocument = { parameters: [], materials, parts, activePart: 1, assembly, mode: 'assembly' };
 const bytes = new Uint8Array(await writeDocumentFile(document));
 // A file this new holds no legacy records to encode.
-const back = await readDocumentFile(bytes.buffer, async () => { throw new Error('No legacy records.'); });
+const back = await readDocumentFile(bytes.buffer);
 if (back.parts.length !== 5 || back.assembly?.motionLinks.length !== 3 || back.mode !== 'assembly') throw new Error('Did not read the scene back.');
 writeFileSync(process.argv[2], bytes);
 console.log(`${process.argv[2]}: ${parts.length} parts, ${assembly.occurrences.length} components, ${assembly.joints.length} joints, ${assembly.motionLinks.length} links, ${bytes.length} bytes`);

@@ -167,19 +167,9 @@ fn resolve<'a>(part: Option<&'a Part>, pick: &Pick) -> Result<Geometry<'a>, Stri
     let (record, order) = body.to_record().map_err(at("Read Measure geometry"))?;
     let missing = || "The selected geometry is unavailable. Select it again.".to_string();
     let member = match pick {
-        Pick::Face { face, .. } => {
-            let index = model
-                .face_keys()
-                .iter()
-                .position(|key| key.as_ref() == Some(face));
-            Member::Face(index.ok_or_else(missing)?)
-        }
+        Pick::Face { face, .. } => Member::Face(model.face_index(face).ok_or_else(missing)?),
         Pick::Edge { edge, .. } | Pick::Vertex { edge, .. } => {
-            let index = model
-                .edge_keys(&record)
-                .iter()
-                .position(|key| key.as_ref() == Some(edge))
-                .ok_or_else(missing)?;
+            let index = model.edge_index(&record, edge).ok_or_else(missing)?;
             if let Pick::Vertex { end, .. } = pick {
                 let vertex = record.edges[index].vertices[usize::from(*end)];
                 return Ok(Geometry::Point(
@@ -798,6 +788,7 @@ mod tests {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })])
         .unwrap();
         let body = part.body(1).unwrap();

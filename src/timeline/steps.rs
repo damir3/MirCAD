@@ -20,7 +20,7 @@ use crate::thread::ThreadOperation;
 
 use super::BodyId;
 use super::math::{cross, dot, magnitude};
-use super::profile::{CircularSide, Side};
+use super::profile::{CircularSide, CurveSide, Side};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FaceKey {
@@ -207,6 +207,10 @@ pub struct ExtrusionStep {
     pub sides: Vec<Side>,
     #[serde(default)]
     pub circular_sides: Vec<CircularSide>,
+    /// The other sketch curves of the profiles, as splines and ellipses, to name the faces
+    /// made from them.
+    #[serde(default)]
+    pub curve_sides: Vec<CurveSide>,
 }
 
 #[derive(Deserialize)]
@@ -338,11 +342,6 @@ pub struct CombineStep {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Step {
-    #[serde(rename = "step_import")]
-    StepImport {
-        id: u32,
-        record: String,
-    },
     /// Imported solids as native records, one body each: the first takes the operation's id,
     /// the rest are its extra bodies. The records travel beside the JSON, `count` of them.
     #[serde(rename = "native_import")]
@@ -391,7 +390,7 @@ pub enum Step {
 impl Step {
     pub(super) fn id(&self) -> u32 {
         match self {
-            Self::StepImport { id, .. } | Self::NativeImport { id, .. } => *id,
+            Self::NativeImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,

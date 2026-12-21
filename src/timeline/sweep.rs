@@ -19,6 +19,7 @@ use crate::sweep_follow::{Laws, check_bends, has_corners, start_at_profile, swee
 
 use super::loft::loop_centroid_3d;
 use super::math::{cross, dot, magnitude, mat_compose, mat_mul_vec, rotation_mat, unit};
+use super::naming::key_index;
 use super::profile::{coplanar_planes, normalize_region};
 use super::steps::{EdgeKey, SweepOrientation, SweepPathItem, SweepStep};
 use super::{BodyId, ModelBody, Part};
@@ -144,10 +145,8 @@ impl Part {
             let edge_keys = body.edge_keys(&record);
             let mut indices = Vec::with_capacity(keys.len());
             for key in &keys {
-                let index = edge_keys
-                    .iter()
-                    .position(|candidate| candidate.as_ref() == Some(key))
-                    .ok_or("The sweep path edge is unavailable.")?;
+                let index =
+                    key_index(&edge_keys, key).ok_or("The sweep path edge is unavailable.")?;
                 if !indices.contains(&index) {
                     indices.push(index);
                 }

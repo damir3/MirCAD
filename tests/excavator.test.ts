@@ -10,7 +10,7 @@ import { driveAssembly, settleAssembly, solveAssembly, type AssemblySolution } f
 import { readDocumentFile, writeDocumentFile } from '../frontend/src/projectFile';
 
 const load = (bytes = new Uint8Array(readFileSync('tests/assets/excavator.mircad')).buffer) =>
-	readDocumentFile(bytes, async () => assert.fail('Unexpected imported geometry'));
+	readDocumentFile(bytes);
 const joint = (assembly: Assembly, name: string) => assembly.joints.find(entry => entry.name === name)!;
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ≉ ${b}`);
 const drives = [['Boom pivot', 'Lift'], ['Dipper pivot', 'Crowd'], ['Bucket pivot', 'Curl']] as const;

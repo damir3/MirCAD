@@ -1,7 +1,7 @@
 //! Clean-up and comparison of sketch profiles.
 
 use serde::Deserialize;
-use solidcore_ops::prism::{EXTRUDE_TOLERANCE, region_area};
+use solidcore_ops::prism::{EXTRUDE_TOLERANCE, RegionPlace, region_area, region_place};
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2};
 
 use super::math::{cross, dot, unit};
@@ -18,6 +18,14 @@ pub struct CircularSide {
     pub(super) id: String,
     pub(super) center: Vec2,
     pub(super) radius: f64,
+}
+
+/// A sketch curve that is neither a line nor a circle, as a spline or an ellipse, with the
+/// segments that draw it.
+#[derive(Clone, Deserialize)]
+pub struct CurveSide {
+    pub(super) id: String,
+    pub(super) segments: Vec<Seg2>,
 }
 
 pub(super) fn coplanar_planes(a: Plane, b: Plane) -> bool {
@@ -290,4 +298,177 @@ pub(super) fn profile_line_sides(profile: &Region2) -> Vec<Side> {
 pub(super) fn same_line_segment(x: &Side, y: &Side) -> bool {
     let near = |p: Vec2, q: Vec2| (p.x - q.x).hypot(p.y - q.y) <= 1e-5;
     (near(x.a, y.a) && near(x.b, y.b)) || (near(x.a, y.b) && near(x.b, y.a))
+}
+
+/// The point at `t` (0 to 1) along `seg`.
+pub(super) fn seg_point(seg: &Seg2, t: f64) -> Vec2 {
+    let s = 1.0 - t;
+    match *seg {
+        Seg2::Line { a, b } => a + (b - a) * t,
+        Seg2::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
+            let (sin, cos) = (start + sweep * t).sin_cos();
+            center + Vec2::new(cos, sin) * radius
+        }
+        Seg2::Cubic { p0, p1, p2, p3 } => {
+            p0 * (s * s * s) + p1 * (3.0 * s * s * t) + p2 * (3.0 * s * t * t) + p3 * (t * t * t)
+        }
+        Seg2::Conic { a, apex, b, w } => {
+            let (wa, wm, wb) = (s * s, 2.0 * s * t * w, t * t);
+            (a * wa + apex * wm + b * wb) * (1.0 / (wa + wm + wb))
+        }
+        Seg2::Bezier { n, p } => {
+            let mut points = p;
+            let n = usize::from(n);
+            for level in 1..=n {
+                for i in 0..=n - level {
+                    points[i] = points[i] * s + points[i + 1] * t;
+                }
+            }
+            points[0]
+        }
+    }
+}
+
+/// Points inside `region`, away from its boundary: each a step in from the middle of a segment
+/// of the outer loop, deepest first.
+pub(super) fn interior_points(region: &Region2) -> Vec<Vec2> {
+    let points: Vec<Vec2> = region
+        .outer
+        .segs
+        .iter()
+        .flat_map(|seg| [seg_point(seg, 0.0), seg_point(seg, 0.5)])
+        .collect();
+    let (min, max) = points.iter().fold(
+        (
+            Vec2::new(f64::INFINITY, f64::INFINITY),
+            Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ),
+        |(min, max), p| {
+            (
+                Vec2::new(min.x.min(p.x), min.y.min(p.y)),
+                Vec2::new(max.x.max(p.x), max.y.max(p.y)),
+            )
+        },
+    );
+    let size = (max.x - min.x).max(max.y - min.y);
+    if !size.is_finite() || size <= 0.0 {
+        return Vec::new();
+    }
+    let mut inside = Vec::new();
+    for depth in [0.25, 0.1, 0.03, 0.01, 1e-3] {
+        for seg in &region.outer.segs {
+            let middle = seg_point(seg, 0.5);
+            let along = seg_point(seg, 0.5 + 1e-4) - seg_point(seg, 0.5 - 1e-4);
+            let length = along.x.hypot(along.y);
+            if length <= 0.0 {
+                continue;
+            }
+            // Left of a counterclockwise outer loop is inside; the region tells which side is.
+            for side in [1.0, -1.0] {
+                let inward = Vec2::new(-along.y, along.x) * (side * depth * size / length);
+                let point = middle + inward;
+                if matches!(region_place(region, point), Ok(RegionPlace::Inside)) {
+                    inside.push(point);
+                }
+            }
+        }
+    }
+    inside
+}
+
+/// For each profile, the ID of a sketch curve on its outer loop that no other profile has
+/// there, to name what is made from it: the least such ID, so the name stays while those
+/// curves do.
+pub(super) fn profile_curves(
+    profiles: &[Region2],
+    sides: &[Side],
+    circles: &[CircularSide],
+) -> Vec<Option<String>> {
+    let near = |p: Vec2, q: Vec2| (p.x - q.x).hypot(p.y - q.y) <= 1e-5;
+    let curves = |profile: &Region2| -> Vec<&str> {
+        let mut ids = Vec::new();
+        for seg in &profile.outer.segs {
+            match *seg {
+                Seg2::Line { a, b } => ids.extend(
+                    sides
+                        .iter()
+                        .filter(|side| {
+                            (near(side.a, a) && near(side.b, b))
+                                || (near(side.a, b) && near(side.b, a))
+                        })
+                        .map(|side| side.id.as_str()),
+                ),
+                Seg2::Arc { center, radius, .. } => ids.extend(
+                    circles
+                        .iter()
+                        .filter(|circle| {
+                            near(circle.center, center) && (circle.radius - radius).abs() <= 1e-5
+                        })
+                        .map(|circle| circle.id.as_str()),
+                ),
+                _ => {}
+            }
+        }
+        ids
+    };
+    let all: Vec<Vec<&str>> = profiles.iter().map(curves).collect();
+    all.iter()
+        .enumerate()
+        .map(|(index, ids)| {
+            ids.iter()
+                .filter(|id| {
+                    all.iter()
+                        .enumerate()
+                        .all(|(other, ids)| other == index || !ids.contains(id))
+                })
+                .min()
+                .map(|id| id.to_string())
+        })
+        .collect()
+}
+
+/// How far `point` is from the curve the segments draw, and how far along it, in segments,
+/// the nearest place is.
+pub(super) fn nearest_on_curve(segments: &[Seg2], point: Vec2) -> (f64, f64) {
+    let distance = |seg: &Seg2, t: f64| {
+        let p = seg_point(seg, t);
+        (p.x - point.x).hypot(p.y - point.y)
+    };
+    let mut best = (f64::INFINITY, 0.0);
+    for (index, seg) in segments.iter().enumerate() {
+        const STEPS: u32 = 64;
+        let mut t = 0.0;
+        let mut d = f64::INFINITY;
+        for step in 0..=STEPS {
+            let s = f64::from(step) / f64::from(STEPS);
+            let e = distance(seg, s);
+            if e < d {
+                (t, d) = (s, e);
+            }
+        }
+        // Close in on the nearest place between the samples beside it.
+        let (mut lo, mut hi) = (
+            (t - 1.0 / f64::from(STEPS)).max(0.0),
+            (t + 1.0 / f64::from(STEPS)).min(1.0),
+        );
+        for _ in 0..60 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if distance(seg, a) < distance(seg, b) {
+                hi = b;
+            } else {
+                lo = a;
+            }
+        }
+        let t = 0.5 * (lo + hi);
+        let d = distance(seg, t);
+        if d < best.0 {
+            best = (d, index as f64 + t);
+        }
+    }
+    best
 }

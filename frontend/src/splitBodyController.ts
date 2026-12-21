@@ -1,5 +1,5 @@
 import { planeFromNormal, planeNormal } from './construction';
-import { datumFrame, splitBodyStep } from './modelInputs';
+import { datumFrame, faceIndices, splitBodyStep } from './modelInputs';
 import { sketchCurves, sketchPoint } from './modelProtocol';
 import type { ModelResult, Point3, SketchPlane, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
 import type { SplitBodyFeature, SplitBodyFeatureTool } from './project';
@@ -236,7 +236,7 @@ export class SplitBodyController {
 			return sketch ? `${sketch.name} curve` : 'Sketch curve';
 		}
 		const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === tool.body);
-		const faceIndex = summary?.faceKeys.findIndex(key => key !== null && key.feature === tool.face.feature && key.role === tool.face.role) ?? -1;
+		const faceIndex = summary ? faceIndices(summary, tool.face)[0] ?? -1 : -1;
 		const isPlanar = faceIndex >= 0 && Boolean(summary?.faces[faceIndex] || summary?.faceAxes[faceIndex]?.planar);
 		return isPlanar ? 'Planar face' : 'Face';
 	}
@@ -256,7 +256,7 @@ export class SplitBodyController {
 			toolPlane = tool.plane;
 		} else if (tool?.kind === 'face' && edit?.extendTool) {
 			const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === tool.body);
-			const faceIndex = summary?.faceKeys.findIndex(key => key !== null && key.feature === tool.face.feature && key.role === tool.face.role) ?? -1;
+			const faceIndex = summary ? faceIndices(summary, tool.face)[0] ?? -1 : -1;
 			const axis = faceIndex >= 0 ? summary?.faceAxes[faceIndex] : undefined;
 			if (axis?.planar) {
 				toolPlane = planeFromNormal(axis.origin, axis.direction);

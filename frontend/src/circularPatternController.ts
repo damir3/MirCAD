@@ -4,7 +4,7 @@ import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } 
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
-import { circularPatternStep, sameFace } from './modelInputs';
+import { circularPatternStep, faceIndex } from './modelInputs';
 import {
 	computeCircularPatternInstances, globalAxisDirection,
 	validCircularQuantity, validCircularTotalAngle,
@@ -348,7 +348,7 @@ export class CircularPatternController {
 		if (axis.kind === 'face') {
 			const body = this.workspace.modelBuild.bodies.find(entry => entry.id === axis.body);
 			if (!body) return undefined;
-			const index = body.faceKeys.findIndex(key => key !== null && sameFace(key, axis.face));
+			const index = faceIndex(body, axis.face);
 			if (index < 0) return undefined;
 			const faceAxis = body.faceAxes[index];
 			if (!faceAxis || faceAxis.planar) return undefined;

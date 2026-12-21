@@ -17,7 +17,7 @@ use crate::thread::{
 
 use super::axes::{FaceAxis, populate_axis_boundaries};
 use super::math::{cross, dot, magnitude};
-use super::naming::{finish_body, oriented_face};
+use super::naming::{finish_body, key_index, oriented_face};
 use super::projection::straight_edge_points;
 use super::revolve::RevolvedSide;
 use super::steps::{FaceKey, Operation};
@@ -26,15 +26,7 @@ use super::{BodyId, ModelBody, Part};
 impl Part {
     pub(crate) fn thread_face(&self, target: BodyId, face: &FaceKey) -> Result<ThreadFace, String> {
         let source = self.body(target).map_err(|_| MISSING_THREAD_REFERENCE)?;
-        let keys = source.face_keys();
-        let mut indices = keys
-            .iter()
-            .enumerate()
-            .filter_map(|(index, key)| (key.as_ref() == Some(face)).then_some(index));
-        let index = indices.next().ok_or(MISSING_THREAD_REFERENCE)?;
-        if indices.next().is_some() {
-            return Err(MISSING_THREAD_REFERENCE.into());
-        }
+        let index = source.face_index(face).ok_or(MISSING_THREAD_REFERENCE)?;
         let base = &source.solid.body;
         let (record, order) = base.to_record().map_err(at("Read the thread wall"))?;
         ThreadFace::measure(base, &record, &order, index, &source.edge_keys(&record))
@@ -140,13 +132,10 @@ impl Part {
     pub(crate) fn hole(&self, step: &HoleStep) -> Result<ModelBody, String> {
         let source = self.body(step.target)?;
         let face_index = source
-            .face_keys()
-            .iter()
-            .position(|key| key.as_ref() == Some(&step.face))
+            .face_index(&step.face)
             .ok_or(MISSING_HOLE_REFERENCE)?;
-        let face = source.faces[face_index]
-            .clone()
-            .or_else(|| source.face_axes[face_index].as_ref()?.planar_face())
+        let face = source
+            .planar_face(face_index)
             .ok_or(MISSING_HOLE_REFERENCE)?;
         let frame = face.frame;
         let world = |uv: Vec2| frame.origin + frame.x * uv.x + frame.y * uv.y;
@@ -168,10 +157,8 @@ impl Part {
                 let lines = references
                     .iter()
                     .map(|reference| {
-                        let index = keys
-                            .iter()
-                            .position(|key| key.as_ref() == Some(&reference.edge))
-                            .ok_or(MISSING_HOLE_REFERENCE)?;
+                        let index =
+                            key_index(&keys, &reference.edge).ok_or(MISSING_HOLE_REFERENCE)?;
                         let edge = &record.edges[index];
                         if !edge
                             .uses

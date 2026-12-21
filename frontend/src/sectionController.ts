@@ -1,7 +1,7 @@
 import { type Box3, Vector3 } from 'three';
 import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
-import { datumFrame, roundCoord, sameFace } from './modelInputs';
+import { datumFrame, faceIndices, roundCoord } from './modelInputs';
 import { planeFromNormal, type PlaneInput } from './construction';
 import type { Expressions } from './parameters';
 import type { Point3, SketchPlane } from './modelProtocol';
@@ -193,7 +193,7 @@ export class SectionController {
 			}
 			case 'face': {
 				for (const body of this.workspace.modelBuild.bodies) {
-					const faceIndex = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, plane.face));
+					const [faceIndex = -1] = faceIndices(body, plane.face);
 					if (faceIndex < 0) continue;
 					const axis = body.faceAxes[faceIndex];
 					if (!axis?.planar) continue;

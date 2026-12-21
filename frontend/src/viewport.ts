@@ -1,6 +1,6 @@
 import type { InspectorPopup, PopupTool } from './inspectorPopup';
 import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
-import { datumFrame, sameFace } from './modelInputs';
+import { datumFrame, faceIndex, faceIndices } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
 import type { SketchReferenceSource } from './sketchReferences';
@@ -5334,7 +5334,7 @@ export function createViewport(
 		}
 		const model = models.get(reference.body);
 		if (!model) return;
-		const faces = model.faceKeys.flatMap((key, index) => sameFace(key, reference.face) ? [index] : []);
+		const faces = faceIndices(model, reference.face);
 		if (faces.length === 1) return resolveBodyPoint(reference, model.mesh, model.faceTriangles.get(faces[0]) ?? [],
 			{ edges: model.edgeKeys, arcCenters: model.arcCenters, axis: model.faceAxes[faces[0]], center: model.roundCenters[faces[0]] });
 	}
@@ -5423,8 +5423,9 @@ export function createViewport(
 		for (const target of state?.targets ?? []) {
 			if (target.kind === 'body') measureFaces.push({ body: target.body });
 			else if (target.kind === 'face') {
-				const face = models.get(target.body)?.faceKeys.findIndex(face => sameFace(face, target.face));
-				if (face !== undefined && face >= 0) measureFaces.push({ body: target.body, face });
+				const model = models.get(target.body);
+				const face = model ? faceIndex(model, target.face) : -1;
+				if (face >= 0) measureFaces.push({ body: target.body, face });
 			} else if (target.kind === 'edge') measureEdges.push(target);
 		}
 		syncSelection();

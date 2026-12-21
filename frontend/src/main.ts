@@ -232,8 +232,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		sketchCommands.beginNewSketch();
 	},
 	show,
-}, nextRequest, request => sketchEditor.send(request), (contents, flat, progress) => modelWorker.importStep(contents, flat, progress),
-	records => modelWorker.encodeImportRecords(records));
+}, nextRequest, request => sketchEditor.send(request), (contents, flat, progress) => modelWorker.importStep(contents, flat, progress));
 const history = documents.history;
 const partsHeader = new PartsHeaderController({
 	mode: button('workspace-mode'),

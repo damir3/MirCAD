@@ -15,7 +15,7 @@ use crate::pattern::{
 
 use super::axes::surface_axis;
 use super::math::{cross, dot, magnitude, rodrigues, unit};
-use super::naming::finish_body;
+use super::naming::{finish_body, key_index};
 use super::projection::straight_edge_points;
 use super::steps::{FaceKey, FacePick, Operation, SweepPathItem};
 use super::sweep::{assemble_sweep_path, eval_sweep_curve, reverse_sweep_curve, sweep_curve_ends};
@@ -34,9 +34,7 @@ impl Part {
                     .to_record()
                     .map_err(at("Read pattern axis edge"))?;
                 let index = target
-                    .edge_keys(&record)
-                    .iter()
-                    .position(|key| key.as_ref() == Some(edge))
+                    .edge_index(&record, edge)
                     .ok_or(MISSING_PATTERN_REFERENCE)?;
                 let [a, b] = straight_edge_points(&record, &record.edges[index])
                     .ok_or("Choose a straight edge for the pattern axis.")?;
@@ -66,9 +64,7 @@ impl Part {
                     .to_record()
                     .map_err(at("Read pattern axis edge"))?;
                 let index = target
-                    .edge_keys(&record)
-                    .iter()
-                    .position(|key| key.as_ref() == Some(edge))
+                    .edge_index(&record, edge)
                     .ok_or(MISSING_PATTERN_REFERENCE)?;
                 let [a, b] = straight_edge_points(&record, &record.edges[index])
                     .ok_or("Choose a straight edge for the pattern axis.")?;
@@ -83,11 +79,7 @@ impl Part {
                     .body
                     .to_record()
                     .map_err(at("Read pattern axis face"))?;
-                let index = target
-                    .face_keys()
-                    .iter()
-                    .position(|key| key.as_ref() == Some(face))
-                    .ok_or(MISSING_PATTERN_REFERENCE)?;
+                let index = target.face_index(face).ok_or(MISSING_PATTERN_REFERENCE)?;
                 let (role, origin, dir) = surface_axis(&record, &record.faces[index])
                     .ok_or("Choose a cylindrical or conical face for the pattern axis.")?;
                 if role == "planar" {
@@ -216,13 +208,10 @@ impl Part {
                     let base = &source.solid.body;
                     let (record, order) =
                         base.to_record().map_err(at("Read pattern face target"))?;
-                    let keys = source.face_keys();
+                    let names = source.face_keys();
                     let mut indices = Vec::with_capacity(face_keys.len());
                     for face in face_keys {
-                        let index = keys
-                            .iter()
-                            .position(|key| key.as_ref() == Some(face))
-                            .ok_or(MISSING_PATTERN_REFERENCE)?;
+                        let index = key_index(&names, face).ok_or(MISSING_PATTERN_REFERENCE)?;
                         indices.push(index);
                     }
                     let (body, history) = pattern_faces_on_body_with_transforms(
@@ -385,9 +374,7 @@ impl Part {
             PatternObject::Faces => {
                 for pick in &step.faces {
                     if let Ok(body) = self.body(pick.body) {
-                        let keys = body.face_keys();
-                        if let Some(idx) = keys.iter().position(|k| k.as_ref() == Some(&pick.face))
-                        {
+                        if let Some(idx) = body.face_index(&pick.face) {
                             if let Ok((record, _)) = body.solid.body.to_record() {
                                 if let Some(c) = Self::face_center_in_record(&record, idx) {
                                     centers.push(c);

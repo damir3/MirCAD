@@ -156,6 +156,7 @@ fn mirror_join_non_touching_errors_and_touching_other_body_joins() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     });
     let mirror = Step::Mirror(MirrorStep {
         object: PatternObject::Bodies,

@@ -284,6 +284,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     });
     let with_boss = Part::build(vec![plate_step, boss_step]).unwrap();
     let boss_body = with_boss.body(1).unwrap();
@@ -330,6 +331,7 @@ fn rectangular_pattern_faces_holes_and_bosses() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     });
     let patterned_bosses = Part::build(vec![
         plate_step2,
@@ -452,6 +454,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     let make_hole = || {
@@ -476,6 +479,7 @@ fn pattern_and_mirror_features_repeat_cut_and_resolve_cylindrical_axis() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     let base_part = Part::build(vec![make_disk(), make_hole()]).unwrap();
@@ -617,6 +621,7 @@ fn circular_pattern_boolean_operations_include_origin_on_separate_target() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     // A tall pin overlapping the disk (z: 0..10) and protruding above (z: 10..20).
@@ -639,6 +644,7 @@ fn circular_pattern_boolean_operations_include_origin_on_separate_target() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     let base = Part::build(vec![make_disk(), make_pin()]).unwrap();

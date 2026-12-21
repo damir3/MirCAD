@@ -1,8 +1,8 @@
 import type { ProfileSelectionItem } from './profileSelection';
-import { sameFace } from './modelInputs';
+import { faceIndices, sameFace } from './modelInputs';
 import type { BodyPick, FaceKey, ModelStep } from './modelProtocol';
-import { coplanarPlanes, profileCentroid2D } from './extrudeGizmo';
-import { profileSources, resolvedRegion, type RegionRef } from './project';
+import { coplanarPlanes } from './extrudeGizmo';
+import { profileSources, regionReference, resolvedRegion, type RegionRef } from './project';
 import type { CellGridFeature, ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
 import { type ModelPickTarget, type SketchRegionSelection } from './viewport';
 import { cellGridPicksCell } from './cellGridController';
@@ -205,13 +205,7 @@ export class ProfileSelectionController {
 	}
 
 	regionReference({ region, regionIndex }: Extract<ProfileSelectionItem, { kind: 'profile' }>): RegionRef {
-		return {
-			signature: region.signature,
-			area: region.area,
-			...(region.boundary ? { boundary: region.boundary } : {}),
-			center: profileCentroid2D(region.profile),
-			index: regionIndex,
-		};
+		return regionReference(region, regionIndex);
 	}
 
 	selectedProfileSources(): ProfileSourceRef[] {
@@ -269,8 +263,8 @@ export class ProfileSelectionController {
 
 	findBodyPickForFace(key: FaceKey): BodyPick | undefined {
 		for (const body of this.workspace.modelBuild.bodies) {
-			const faceIndex = body.faces.findIndex((_, index) => sameFace(this.workspace.planarFaceKey(body, index) ?? null, key));
-			if (faceIndex >= 0) return { body: body.id, face: faceIndex };
+			const faceIndex = faceIndices(body, key).find(index => this.workspace.planarFaceKey(body, index));
+			if (faceIndex !== undefined) return { body: body.id, face: faceIndex };
 		}
 		return undefined;
 	}

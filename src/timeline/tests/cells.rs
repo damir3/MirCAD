@@ -448,6 +448,7 @@ fn cell_grid_takes_a_body_face_as_its_field() {
             reverse: true,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         })
     };
     let bored = Part::build(vec![

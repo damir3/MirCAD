@@ -21,8 +21,35 @@ export interface RegionRef {
 	signature: string;
 	area: number;
 	boundary?: string;
+	/** The curves around the region and the way each runs (see {@link Region.orientedBoundary}). */
+	orientedBoundary?: string;
 	center?: Coordinates;
 	index?: number;
+}
+
+/** How a feature refers to `region`, the `index`-th region of its sketch. */
+export function regionReference(region: Region, index: number): RegionRef {
+	return {
+		signature: region.signature,
+		area: region.area,
+		...(region.boundary ? { boundary: region.boundary } : {}),
+		...(region.orientedBoundary ? { orientedBoundary: region.orientedBoundary } : {}),
+		center: profileCentroid2D(region.profile),
+		index,
+	};
+}
+
+/**
+ * Points `ref` at `region`, as the sketch now has it, so the next edit of the sketch is matched
+ * against what the profile is now rather than what it was when it was chosen.
+ */
+export function reanchorRegion(ref: RegionRef, state: SketchState, region: Region): void {
+	const index = state.regions.indexOf(region);
+	if (index < 0) return;
+	const fresh = regionReference(region, index);
+	delete ref.boundary;
+	delete ref.orientedBoundary;
+	Object.assign(ref, fresh);
 }
 
 export interface SketchFeature {
@@ -827,11 +854,6 @@ function id(value: unknown): number {
 	return value;
 }
 
-function depth(value: unknown): number {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.001) throw new Error('Invalid extrusion depth.');
-	return value;
-}
-
 function readTaperAngle(value: unknown): number | undefined {
 	if (value === undefined) return undefined;
 	if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) >= 89.9) {
@@ -903,8 +925,11 @@ function region(value: unknown): RegionRef | null {
 	if (typeof data.signature !== 'string' || typeof data.area !== 'number' || !Number.isFinite(data.area)) {
 		throw new Error('Invalid sketch profile reference.');
 	}
-	const { boundary, center, index } = data;
+	const { boundary, orientedBoundary, center, index } = data;
 	if (boundary !== undefined && (typeof boundary !== 'string' || !boundary)) {
+		throw new Error('Invalid sketch profile boundary.');
+	}
+	if (orientedBoundary !== undefined && (typeof orientedBoundary !== 'string' || !orientedBoundary)) {
 		throw new Error('Invalid sketch profile boundary.');
 	}
 	if (center !== undefined && (!Array.isArray(center) || center.length !== 2
@@ -917,6 +942,7 @@ function region(value: unknown): RegionRef | null {
 	return {
 		signature: data.signature, area: data.area,
 		...(boundary === undefined ? {} : { boundary }),
+		...(orientedBoundary === undefined ? {} : { orientedBoundary }),
 		...(center === undefined ? {} : { center: [center[0], center[1]] }),
 		...(index === undefined ? {} : { index }),
 	};
@@ -1031,35 +1057,26 @@ function readProjectScene(value: unknown): ProjectScene | undefined {
 	};
 }
 
-function migrateParameters(project: ProjectFile, existing: ProjectParameter[]): ProjectFile {
+/** Parameters a sketch snapshot carries move to the project's. */
+function migrateParameters(project: ProjectFile): ProjectFile {
 	const local = project.sketches.map(sketch => {
 		const { parameters, ...snapshotWithoutParameters } = object(sketch.snapshot);
 		sketch.snapshot = snapshotWithoutParameters;
 		return readParameters(parameters);
 	});
-	project.parameters = mergeParameters(existing, project.parameters, ...local);
+	project.parameters = mergeParameters(project.parameters, ...local);
 	return project;
 }
 
-export function readProject(text: string, existingParameters: ProjectParameter[] = []): ProjectFile {
-	return readProjectData(JSON.parse(text), existingParameters);
+export function readProject(text: string): ProjectFile {
+	return readProjectData(JSON.parse(text));
 }
 
-export function readProjectData(value: unknown, existingParameters: ProjectParameter[]): ProjectFile {
+export function readProjectData(value: unknown): ProjectFile {
 	const data = object(value);
 	if (data.format !== 'mircad') throw new Error('This is not a MirCAD file.');
-	if (data.version === 1) {
-		const legacy = data.extrusion === null ? null : object(data.extrusion);
-		return migrateParameters({
-			...emptyProject(),
-			sketches: [{ id: 1, name: name(data.sketchName), support: null, snapshot: snapshot(data.sketch), links: [], constructionEdges: [] }],
-			features: legacy ? [{ kind: 'extrusion', id: 2, sketch: 1, operation: 'new', target: null, depth: depth(legacy.depth), reverse: false,
-				region: region(legacy.region) }] : [],
-		}, existingParameters);
-	}
-	const legacy = data.version === 2;
-	const entries = legacy ? data.extrusions : data.features;
-	if ((!legacy && data.version !== 3 && data.version !== 4 && data.version !== 5) || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
+	const entries = data.features;
+	if (data.version !== 5 || !Array.isArray(data.sketches) || !Array.isArray(entries)) {
 		throw new Error('Unsupported MirCAD file version.');
 	}
 	const allIds = new Set<number>();
@@ -1090,11 +1107,9 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 	});
 	const construction = readConstruction(data.construction, unique);
 	const sections = readSections(data.sections, unique, construction);
-	const extruded = new Set<number>();
 	const priorFeatures = new Set<number>();
 	const priorBodies = new Set<number>();
 	const priorSplitFeatures = new Set<number>();
-	let legacyBody: number | null = null;
 	function body(value: unknown): number {
 		const candidate = readBodyId(value);
 		const split = splitBodyOwner(candidate);
@@ -1117,21 +1132,19 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		return null;
 	}
 
-	const features = entries.map((value, i): Feature => {
+	const features = entries.map((value): Feature => {
 		const feature = object(value);
 		const featureId = unique(feature.id);
-		const kind = legacy ? 'extrusion' : feature.kind;
-		const customName = legacy ? undefined : optionalName(feature.name);
-		if (!legacy && feature.suppressed !== undefined && typeof feature.suppressed !== 'boolean') {
+		const kind = feature.kind;
+		const customName = optionalName(feature.name);
+		if (feature.suppressed !== undefined && typeof feature.suppressed !== 'boolean') {
 			throw new Error('Invalid operation suppression state.');
 		}
-		const suppressed = !legacy && feature.suppressed === true ? true : undefined;
+		const suppressed = feature.suppressed === true ? true : undefined;
 		if (kind === 'step_import') {
-			// A feature from before imports held several solids has one `record`.
-			const records = 'record' in feature ? ('records' in feature ? undefined : [feature.record]) : feature.records;
+			const records = feature.records;
 			if (!Array.isArray(records) || !records.length || records.length > maxImportSolids
-				|| !records.every(record => record instanceof Uint8Array || (typeof record === 'string' && record.trim()))
-				|| (records.length > 1 && records.some(record => typeof record === 'string'))) {
+				|| !records.every(record => record instanceof Uint8Array)) {
 				throw new Error('Missing or invalid imported STEP solid.');
 			}
 			priorFeatures.add(featureId);
@@ -1919,7 +1932,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		let sketchId: number | null = null;
 		let face: FaceKey | null | undefined;
 		let sources: ProfileSourceRef[] | undefined;
-		if (!legacy && Array.isArray(feature.sources) && feature.sources.length) {
+		if (Array.isArray(feature.sources) && feature.sources.length) {
 			sources = feature.sources.map((entry): ProfileSourceRef => {
 				const src = object(entry);
 				if (src.kind === 'face') return { kind: 'face', face: readFace(src.face) };
@@ -1998,8 +2011,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {
 				throw new Error('Invalid Revolve parameters.');
 			}
-			// Earlier projects stored the full symmetric sweep in the angle field.
-			const angle = direction === 'symmetric' && data.version !== 5 ? savedAngle / 2 : savedAngle;
+			const angle = savedAngle;
 			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
 			const ref = object(feature.axis);
 			let axis: AxisRef;
@@ -2029,7 +2041,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			} else {
 				face = first.face;
 			}
-		} else if (feature.sketch === null && !legacy) {
+		} else if (feature.sketch === null) {
 			const faceObj = object(feature.face);
 			if (typeof faceObj.role !== 'string') throw new Error('Invalid extruded face.');
 			face = { feature: id(faceObj.feature), role: faceObj.role };
@@ -2037,18 +2049,15 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		} else {
 			sketchId = id(feature.sketch);
 			const sketch = sketches.find(candidate => candidate.id === sketchId);
-			if (!sketch || (legacy && extruded.has(sketchId)) || (sketch.support && !priorFeatures.has(sketch.support.feature))) {
-				throw new Error('Invalid extrusion order or sketch dependency.');
+			if (!sketch || (sketch.support && !priorFeatures.has(sketch.support.feature))) {
+				throw new Error('Invalid sketch dependency.');
 			}
-			extruded.add(sketchId);
 		}
 		const operation = feature.operation;
 		if ((operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')
-			|| (legacy && (i === 0 ? operation !== 'new' : operation === 'new'))
 			|| typeof feature.reverse !== 'boolean') throw new Error('Invalid extrusion operation.');
 		let target: number | null = null;
-		if (operation !== 'new') target = legacy ? legacyBody : body(feature.target);
-		else if (legacy) legacyBody = featureId;
+		if (operation !== 'new') target = body(feature.target);
 		else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
 		priorFeatures.add(featureId);
 		priorBodies.add(featureId);
@@ -2091,7 +2100,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		throw new Error('A sketch refers to an unknown operation.');
 	}
 	let bodyNames: Record<number, string> | undefined;
-	if (!legacy && data.bodyNames !== undefined) {
+	if (data.bodyNames !== undefined) {
 		for (const [key, value] of Object.entries(object(data.bodyNames))) {
 			const bodyId = readBodyId(Number(key));
 			const custom = optionalName(value);
@@ -2101,11 +2110,11 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		}
 	}
 	let bodyMaterials: Record<number, number> | undefined;
-	if (!legacy && data.bodyMaterials !== undefined) {
+	if (data.bodyMaterials !== undefined) {
 		for (const [key, value] of Object.entries(object(data.bodyMaterials))) {
 			const bodyId = readBodyId(Number(key));
-			// Files from before document materials kept the appearance in the body: such bodies get the default look.
-			if (isMaterialId(value)) (bodyMaterials ??= {})[bodyId] = value;
+			if (!isMaterialId(value)) throw new Error('Invalid body material.');
+			(bodyMaterials ??= {})[bodyId] = value;
 		}
 	}
 	for (const [index, feature] of features.entries()) {
@@ -2113,7 +2122,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		if (expressions) feature.expressions = expressions;
 	}
 	let timelineOrder: number[] | undefined;
-	if (!legacy && data.timelineOrder !== undefined) {
+	if (data.timelineOrder !== undefined) {
 		if (!Array.isArray(data.timelineOrder)) throw new Error('Invalid timeline order.');
 		const timelineIds = new Set<number>([
 			...sketches.map(sketch => sketch.id),
@@ -2129,7 +2138,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 			timelineOrder.push(entryId);
 		}
 	}
-	const groups = !legacy && data.groups !== undefined ? readItemGroups(data.groups) : undefined;
+	const groups = data.groups !== undefined ? readItemGroups(data.groups) : undefined;
 	return migrateParameters({
 		...emptyProject(),
 		sketches,
@@ -2142,7 +2151,7 @@ export function readProjectData(value: unknown, existingParameters: ProjectParam
 		...(bodyMaterials ? { bodyMaterials } : {}),
 		...(groups?.length ? { groups } : {}),
 		scene: readProjectScene(data.scene),
-	}, data.parameters === undefined ? existingParameters : []);
+	});
 }
 
 function canonicalRegionSignature(signature: string): string {
@@ -2171,46 +2180,81 @@ function disambiguateRegions(state: SketchState, candidates: Region[], ref: Regi
 	return indexed && best.includes(indexed) ? indexed : undefined;
 }
 
-function boundaryContains(saved: string, candidate: string): boolean {
-	const savedRings = saved.split('|').map(ring => ring.split(',').filter(Boolean));
-	const candRings = candidate.split('|').map(ring => new Set(ring.split(',').filter(Boolean)));
-	if (savedRings.length !== candRings.length) return false;
-	if (!savedRings[0].every(id => candRings[0].has(id))) return false;
-	const used = new Set<number>();
-	for (let i = 1; i < savedRings.length; i++) {
-		const match = candRings.findIndex((set, idx) => idx > 0 && !used.has(idx) && savedRings[i].every(id => set.has(id)));
-		if (match < 0) return false;
-		used.add(match);
-	}
-	return true;
+/** The curve IDs of a region's `boundary` or `orientedBoundary`, every ring together. */
+function boundaryPieces(boundary: string, signed: boolean): Set<string> {
+	return new Set(boundary.split(/[|,]/).filter(Boolean).map(id => signed ? id : id.replace(/^[+-]/, '')));
+}
+
+/**
+ * The region the saved curves still bound, after curves were added around it or taken away:
+ * a fillet or a chamfer at a corner, a notch, a hole inside it. A region takes the saved curves
+ * only on the side the saved one lay, so the region across a curve never takes its place.
+ * Undefined when no region keeps half the saved curves, or two keep as much and lie as near.
+ */
+function overlappingRegion(regions: readonly Region[], ref: RegionRef): Region | undefined {
+	const signed = Boolean(ref.orientedBoundary) && regions.every(region => region.orientedBoundary);
+	const savedBoundary = signed ? ref.orientedBoundary : ref.boundary ?? ref.orientedBoundary;
+	if (!savedBoundary) return undefined;
+	const saved = boundaryPieces(savedBoundary, signed);
+	if (!saved.size) return undefined;
+	const scored = regions.flatMap(region => {
+		const boundary = signed ? region.orientedBoundary : region.boundary ?? region.orientedBoundary;
+		if (!boundary) return [];
+		const pieces = boundaryPieces(boundary, signed);
+		const shared = [...saved].filter(id => pieces.has(id)).length;
+		const kept = shared / saved.size;
+		return kept < 0.5 ? [] : [{ region, kept, overlap: shared / (saved.size + pieces.size - shared) }];
+	}).sort((a, b) => b.kept - a.kept || b.overlap - a.overlap);
+	if (!scored.length) return undefined;
+	const [best] = scored;
+	const tied = scored.filter(entry => entry.kept === best.kept && entry.overlap === best.overlap);
+	if (tied.length === 1) return best.region;
+	if (!ref.center) return undefined;
+	// Pieces of a profile cut in two keep the same share of it: only a clearly nearer one is it.
+	const [x, y] = ref.center;
+	const distances = tied.map(({ region }) => {
+		const [cx, cy] = profileCentroid2D(region.profile);
+		return { region, distance: Math.hypot(x - cx, y - cy) };
+	}).sort((a, b) => a.distance - b.distance);
+	const tolerance = 1e-3 * Math.sqrt(Math.abs(ref.area));
+	return distances[0].distance + tolerance < distances[1].distance ? distances[0].region : undefined;
+}
+
+/** Whether a region of the same kinds of curves lies where the saved one did, as a profile drawn anew. */
+function nearSavedRegion(region: Region, ref: RegionRef): boolean {
+	if (!ref.center) return true;
+	const size = Math.sqrt(Math.abs(ref.area));
+	const [x, y] = ref.center;
+	const [cx, cy] = profileCentroid2D(region.profile);
+	return Math.hypot(x - cx, y - cy) <= 0.05 * size && Math.abs(region.area - ref.area) <= 0.05 * Math.abs(ref.area);
 }
 
 export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {
 	if (!state) return undefined;
 	if (ref === null) return state.regions[0];
-	if (ref.boundary) {
-		const byBoundary = state.regions.filter(region => region.boundary === ref.boundary);
-		if (byBoundary.length === 1) return byBoundary[0];
-		if (byBoundary.length > 1) return disambiguateRegions(state, byBoundary, ref);
+	const { regions } = state;
+	if (ref.orientedBoundary) {
+		const same = regions.filter(region => region.orientedBoundary === ref.orientedBoundary);
+		if (same.length === 1) return same[0];
+		if (same.length > 1) return disambiguateRegions(state, same, ref);
 	}
-	let matching = state.regions.filter(region => region.signature === ref.signature);
+	if (ref.boundary) {
+		const same = regions.filter(region => region.boundary === ref.boundary);
+		if (same.length === 1) return same[0];
+		if (same.length > 1) return disambiguateRegions(state, same, ref);
+	}
+	if (ref.boundary || ref.orientedBoundary) {
+		const overlapping = overlappingRegion(regions, ref);
+		if (overlapping) return overlapping;
+	}
+	let matching = regions.filter(region => region.signature === ref.signature);
 	if (!matching.length) {
 		const canonical = canonicalRegionSignature(ref.signature);
-		matching = state.regions.filter(region => region.signature === canonical);
+		matching = regions.filter(region => region.signature === canonical);
 	}
+	// The saved curves are gone: a profile of the same kinds of curves is it only where it was.
+	if (ref.boundary || ref.orientedBoundary) matching = matching.filter(region => nearSavedRegion(region, ref));
 	if (matching.length === 1) return matching[0];
 	if (matching.length > 1) return disambiguateRegions(state, matching, ref);
-	if (ref.boundary && ref.center) {
-		const [x, y] = ref.center;
-		const areaTol = Math.max(1e-4, Math.abs(ref.area) * 0.01);
-		const compatible = state.regions.filter(region => {
-			if (!region.boundary || !boundaryContains(ref.boundary!, region.boundary)) return false;
-			if (Math.abs(region.area - ref.area) > areaTol) return false;
-			const [cx, cy] = profileCentroid2D(region.profile);
-			return Math.hypot(x - cx, y - cy) < 1e-2;
-		});
-		if (compatible.length === 1) return compatible[0];
-		if (compatible.length > 1) return disambiguateRegions(state, compatible, ref);
-	}
 	return undefined;
 }

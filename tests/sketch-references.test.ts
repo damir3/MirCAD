@@ -102,7 +102,7 @@ test('edges projected into a plane sketch bound a profile that follows the body'
 	const saved = readProject(JSON.stringify({ ...make(20) }));
 	assert.deepEqual(sketchReferences(saved.sketches[0]).map(({ source }) => source), sources);
 	const document = { parameters: [], parts: [partRecord(1, 'Part 1', make(20))], activePart: 1 };
-	const reopened = await readDocumentFile(await writeDocumentFile(document), async () => [], []);
+	const reopened = await readDocumentFile(await writeDocumentFile(document));
 	assert.deepEqual(sketchReferences(reopened.parts[0].project.sketches[0]).map(({ source }) => source), sources);
 });
 

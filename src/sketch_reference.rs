@@ -210,19 +210,13 @@ fn project_source(part: Option<&Part>, frame: &Plane, source: &ReferenceSource) 
         ReferenceSource::Edge { body, edge } => {
             let body = part?.body(*body).ok()?;
             let (record, order) = body.solid.body.to_record().ok()?;
-            let index = body
-                .edge_keys(&record)
-                .iter()
-                .position(|key| key.as_ref() == Some(edge))?;
+            let index = body.edge_index(&record, edge)?;
             project_edge(&body.solid, &record, &order, index, frame)
         }
         ReferenceSource::Vertex { body, edge, end } => {
             let body = part?.body(*body).ok()?;
             let (record, _) = body.solid.body.to_record().ok()?;
-            let index = body
-                .edge_keys(&record)
-                .iter()
-                .position(|key| key.as_ref() == Some(edge))?;
+            let index = body.edge_index(&record, edge)?;
             let vertex = record.edges[index].vertices[usize::from(*end)];
             let point = record.vertices[vertex as usize].point.into();
             Some(Image::point(project_point(frame, point)))

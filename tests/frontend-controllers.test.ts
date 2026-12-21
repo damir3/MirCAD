@@ -31,7 +31,6 @@ import { countActiveFeatures, deriveTimelineOrder, resolveFeatureHoverGeometry, 
 
 const noop = () => {};
 const unexpectedStepImport = async () => assert.fail('Unexpected STEP import');
-const unexpectedRecordConversion = async () => assert.fail('Unexpected imported solid conversion');
 
 test('sketch planes face the camera from either side and keep vertical Z up', () => {
 	const camera: ModelCameraState = { projection: 'orthographic', position: [-5, 5, -5], target: [0, 0, 0],
@@ -218,9 +217,10 @@ test('opening a document commits only the matching successful sketch solve', asy
 	const controller = new DocumentController({
 		pickProjectFile: async () => null, download: noop,
 	}, documentWorkspace(name => opened.push(name)), () => requests.length + 1, request => requests.push(request),
-	unexpectedStepImport, unexpectedRecordConversion);
+	unexpectedStepImport);
 	const original = controller.project;
-	const open = () => controller.open(new File([JSON.stringify(emptyProject())], 'example.mircad'));
+	const contents = await writeProjectFile(emptyProject());
+	const open = () => controller.open(new File([contents], 'example.mircad'));
 	await open();
 	controller.completeOpen(0, []);
 	assert.equal(controller.project, original);
@@ -263,14 +263,14 @@ test('Save reuses the last successful destination until a different document is 
 	const controller = new DocumentController({
 		pickProjectFile: async () => choices.shift(),
 		download: () => assert.fail('Unexpected download'),
-	}, documentWorkspace(noop), () => 1, noop, unexpectedStepImport, unexpectedRecordConversion);
+	}, documentWorkspace(noop), () => 1, noop, unexpectedStepImport);
 
 	assert.equal(await controller.save(), true);
 	assert.equal(await controller.save(true), false);
 	assert.equal(await controller.save(), true);
 	assert.equal(await controller.save(true), true);
 	assert.equal(await controller.save(), true);
-	await controller.open(new File([JSON.stringify(emptyProject())], 'opened.mircad'));
+	await controller.open(new File([await writeProjectFile(emptyProject())], 'opened.mircad'));
 	controller.completeOpen(1, []);
 	assert.equal(await controller.save(), true);
 	await controller.create();
@@ -284,7 +284,7 @@ test('a project downloads directly when the save picker is unavailable', async (
 	const controller = new DocumentController({
 		pickProjectFile: async () => undefined,
 		download: (_contents, name) => downloads.push(name),
-	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport, unexpectedRecordConversion);
+	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport);
 	controller.history.record(controller.history.checkpoint(controller.project, undefined));
 
 	assert.equal(await controller.save(), false);
@@ -293,33 +293,25 @@ test('a project downloads directly when the save picker is unavailable', async (
 	assert.equal(controller.history.dirty, true);
 });
 
-test('native file opening still accepts MirCAD JSON versions 1 through 5', async () => {
+test('native file opening accepts only version 6 documents', async () => {
 	const encoder = new TextEncoder();
-	const snapshot = { points: [], constraints: [] };
-	for (const legacy of [
-		{ version: 1, sketch: snapshot, extrusion: null },
-		{ version: 2, sketches: [], extrusions: [] },
-		...([3, 4, 5].map(version => ({ version, sketches: [], features: [] }))),
-	]) {
-		const content = encoder.encode('\ufeff' + JSON.stringify({ format: 'mircad', ...legacy }));
-		const opened = await readProjectFile(content.buffer, unexpectedRecordConversion);
-		assert.equal(opened.version, 5);
-		assert.deepEqual(opened.features, []);
-		if (legacy.version === 1) assert.deepEqual(opened.sketches[0].snapshot, snapshot);
+	for (const version of [1, 2, 3, 4, 5]) {
+		const content = encoder.encode(JSON.stringify({ format: 'mircad', version, sketches: [], features: [] }));
+		await assert.rejects(readProjectFile(content.buffer), /Unsupported MirCAD file version/);
 	}
+	assert.throws(() => readProject(JSON.stringify({ format: 'mircad', version: 4, sketches: [], features: [] })), /Unsupported MirCAD file version/);
 });
 
-test('opening old JSON and saving as binary keeps the same signed zero and fractional values', async () => {
-	const source = new TextEncoder().encode(`{
+test('saving as binary keeps the same signed zero and fractional values', async () => {
+	const project = readProject(`{
 		"format":"mircad","version":5,"sketches":[],"features":[],
 		"sections":[{"id":1,"name":"Section","plane":{"kind":"datum","axis":"XY"},
 			"distance":-0,"angle1":-0,"angle2":1.2345678901234567,"flip":false,"showHatch":true,"showPlane":true}]
 	}`);
-	const project = await readProjectFile(source.buffer, unexpectedRecordConversion);
 	const section = project.sections?.[0];
 	assert.equal(section?.angle1, -0);
 	assert.equal(section?.angle2, 1.2345678901234567);
-	const restored = await readProjectFile(await writeProjectFile(project), unexpectedRecordConversion);
+	const restored = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(restored.sections?.[0], section);
 });
 
@@ -333,7 +325,7 @@ test('saving and reopening through the file picker preserves the document float6
 	const controller = new DocumentController({
 		pickProjectFile: async () => handle,
 		download: () => assert.fail('Expected the selected file to be written directly'),
-	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport, unexpectedRecordConversion);
+	}, documentWorkspace(name => names.push(name)), () => 1, noop, unexpectedStepImport);
 	const vector: [number, number, number] = [-0, Number.MIN_VALUE, Number.MAX_VALUE];
 	controller.project.features.push({
 		kind: 'primitive', id: 1, shape: { type: 'box', length: 1.0000000000000002, width: 2, height: 3 },
@@ -386,7 +378,7 @@ test('saving and reopening through the file picker preserves the document float6
 	assert.equal(extrusion.taperAngle, -0);
 	assert.equal(extrusion.taperAngle2, -0);
 	assert.equal(extrusion.offset, -0);
-	await assert.rejects(readProjectFile(saved.slice(0, -1), unexpectedRecordConversion), /Invalid MirCAD block size/);
+	await assert.rejects(readProjectFile(saved.slice(0, -1)), /Invalid MirCAD block size/);
 });
 
 test('opening STEP preserves the document on failure and saves imported bodies inside a MirCAD project', async () => {
@@ -403,7 +395,7 @@ test('opening STEP preserves the document on failure and saves imported bodies i
 	}, () => 1, noop, async contents => {
 		if (contents === 'invalid') throw new Error('Could not read STEP');
 		return { bodies: [{ name: 'Imported plate', record }] };
-	}, unexpectedRecordConversion);
+	});
 	const original = controller.project;
 	await controller.open({ name: 'plate.STP', text: async () => 'invalid' } as File);
 	assert.equal(controller.project, original);
@@ -417,7 +409,7 @@ test('opening STEP preserves the document on failure and saves imported bodies i
 	await controller.save();
 	assert.equal(downloads[0].name, 'plate.mircad');
 	assert.equal(downloads[0].type, projectFileType);
-	const reopened = await readProjectFile(downloads[0].contents, unexpectedRecordConversion);
+	const reopened = await readProjectFile(downloads[0].contents);
 	assert.deepEqual(reopened.bodyNames, { 1: 'Imported plate' });
 	assert.deepEqual(reopened.features.map(({ kind, id }) => ({ kind, id })), [{ kind: 'step_import', id: 1 }]);
 	assert.deepEqual(reopened.features[0].kind === 'step_import' && reopened.features[0].records, [record]);

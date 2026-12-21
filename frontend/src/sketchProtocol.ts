@@ -70,13 +70,27 @@ export interface NamedCircle {
 	radius: number;
 }
 
+/** A sketch curve that is neither a line nor a circle, as a spline or an ellipse, with its segments. */
+export interface NamedCurve {
+	id: string;
+	segments: Segment[];
+}
+
 export interface Region {
 	profile: Profile;
 	area: number;
 	signature: string;
+	/** The curve IDs around each ring, the outer ring first. */
 	boundary?: string;
+	/**
+	 * As `boundary`, each ID signed by the way the ring runs along its curve: `+` with it, `-`
+	 * against it. The region lies left of every piece, so it tells apart regions on either side
+	 * of the same curves, such as the two halves of a circle cut by its diameter.
+	 */
+	orientedBoundary?: string;
 	sides: NamedSide[];
 	circularSides?: NamedCircle[];
+	curveSides?: NamedCurve[];
 }
 
 export interface SketchPath {

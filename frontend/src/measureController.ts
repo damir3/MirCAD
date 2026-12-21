@@ -2,7 +2,7 @@ import { button } from './dom';
 import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtocol';
 import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
 import { sameEdge, type BodyPick } from './modelProtocol';
-import { sameFace } from './modelInputs';
+import { faceIndices, sameFace } from './modelInputs';
 import { resolveBodyMaterials } from './materials';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -132,7 +132,7 @@ export class MeasureController {
 			const point = body.arcCenters?.[index];
 			return point ? { kind: 'point', point } : undefined;
 		}
-		if (target.kind === 'face' && !body.faceKeys.some(face => sameFace(face, target.face))) return;
+		if (target.kind === 'face' && !faceIndices(body, target.face).length) return;
 		if ((target.kind === 'edge' || target.kind === 'vertex')
 			&& !body.edges.some(edge => edge && sameEdge(edge, target.edge))) return;
 		return target;

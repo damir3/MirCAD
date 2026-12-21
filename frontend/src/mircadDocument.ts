@@ -31,8 +31,8 @@ export interface MircadDocument {
 }
 
 export interface MircadDocumentFile extends MircadDocument {
-	/** Set when the file held a single part in a format before version 6, or was a STEP file. */
-	legacy?: true;
+	/** Set when the file names no part, as a STEP file of one part: its part takes the file's name. */
+	nameFromFile?: true;
 }
 
 export const documentVersion = 6;
@@ -91,7 +91,7 @@ export function emptyDocument(name = 'Part 1'): MircadDocument {
 	return { parameters: [], parts: [partRecord(1, name, emptyProject())], activePart: 1 };
 }
 
-/** Wrap a single-part project, as read from a version 1 to 5 file or a STEP file. */
+/** Wrap a single-part project, as read from a STEP file. */
 export function singlePartDocument(project: ProjectFile, name = 'Part 1'): MircadDocumentFile {
 	const { scene, parameters, materials, ...data } = project;
 	return {
@@ -99,7 +99,7 @@ export function singlePartDocument(project: ProjectFile, name = 'Part 1'): Mirca
 		...(materials?.length ? { materials } : {}),
 		parts: [partRecord(1, partName(name), { ...data, parameters: [] }, scene)],
 		activePart: 1,
-		legacy: true,
+		nameFromFile: true,
 	};
 }
 
@@ -168,7 +168,7 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 				}),
 			};
 		}) : project.features;
-		const { scene, ...read } = readProjectData({ ...project, features, format: 'mircad', version: 5, parameters: [], scene: entry.scene }, []);
+		const { scene, ...read } = readProjectData({ ...project, features, format: 'mircad', version: 5, parameters: [], scene: entry.scene });
 		// A body whose material the document does not have gets the default look.
 		if (read.bodyMaterials) {
 			const kept = Object.entries(read.bodyMaterials).filter(([, material]) => materialIds.has(material));

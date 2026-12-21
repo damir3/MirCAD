@@ -2,7 +2,7 @@ import { Triangle, Vector3 } from 'three';
 import type { Frame, Vec3 } from './assembly';
 import { planeNormal, type BodyPointReference, type ConstructionGeometry } from './construction';
 import { resolveBodyPoint, triangleCenter } from './constructionSnap';
-import { sameFace } from './modelInputs';
+import { faceIndices } from './modelInputs';
 import { sameEdge, type BodySummary, type ModelMesh, type SketchPlane } from './modelProtocol';
 
 /**
@@ -87,7 +87,7 @@ export function referenceFrame(
 	body: MeshBody, reference: BodyPointReference, trianglesOf: (face: number) => readonly number[] = face => faceTriangles(body.mesh, face),
 ): Frame | undefined {
 	if (reference.kind === 'facePoint') return;
-	const faces = body.faceKeys.flatMap((key, face) => sameFace(key, reference.face) ? [face] : []);
+	const faces = faceIndices(body, reference.face);
 	if (faces.length !== 1) return;
 	const [face] = faces;
 	const triangles = trianglesOf(face);

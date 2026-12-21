@@ -354,7 +354,7 @@ const assemblyCamera: ModelCameraState = {
 const bytes = new Uint8Array(await writeDocumentFile({
 	parameters: [], materials, parts, activePart: 1, assembly, assemblyCamera, mode: 'assembly',
 }));
-const back = await readDocumentFile(bytes.buffer, async () => { throw new Error('Unexpected legacy geometry'); });
+const back = await readDocumentFile(bytes.buffer);
 if (back.mode !== 'assembly' || back.parts.length !== parts.length || back.assembly?.occurrences.length !== assembly.occurrences.length
 	|| back.assembly.joints.length !== assembly.joints.length) throw new Error('Incomplete assembly');
 for (const [id, status] of solveAssembly(back.assembly).joints) {

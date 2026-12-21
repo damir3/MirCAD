@@ -1,15 +1,17 @@
 //! Extrude, straight and tapered.
 
+use solidcore::eval::CurveEval;
+use solidcore_convert::record_vec3;
 use solidcore_ops::boolean::{boolean, union_all};
 use solidcore_ops::offset::draft;
 use solidcore_ops::prism::{
-    EXTRUDE_TOLERANCE, LoopPlacement, extrude_planar_regions, loop_placement,
-    planar_regions_boolean,
+    EXTRUDE_TOLERANCE, LoopPlacement, RegionPlace, extrude_planar_regions, loop_placement,
+    planar_regions_boolean, region_place,
 };
 use solidcore_ops::sweep::{Curve as SweepCurve, DraftCorner, extrude as sweep_extrude};
 use solidcore_ops::{Body, BooleanOp};
 use solidcore_record::brep::{Curve, Loop, Surface};
-use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec3};
+use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
 use crate::model::at;
 
@@ -17,8 +19,11 @@ use crate::model::at;
 use super::BodyId;
 use super::combine::{separate_solids, split_body_id};
 use super::math::{cross, dot, magnitude, unit};
-use super::naming::{face_candidates, finish_body, lies_on_plane, surface_plane};
-use super::profile::{CircularSide, Side, coplanar_planes, normalize_region, same_line_segment};
+use super::naming::{face_candidates, finish_body, lies_on_plane, matching_plane, surface_plane};
+use super::profile::{
+    CircularSide, CurveSide, Side, coplanar_planes, interior_points, nearest_on_curve,
+    normalize_region, profile_curves, same_line_segment,
+};
 use super::steps::{ExtrudeDirection, ExtrusionStep, FaceKey, Operation};
 use super::{ModelBody, Part};
 
@@ -26,6 +31,7 @@ impl Part {
     pub(super) fn extrude(&self, step: ExtrusionStep) -> Result<Vec<ModelBody>, String> {
         let (id, operation, target) = (step.id, step.operation, step.target);
         let circular_sides = step.circular_sides.clone();
+        let curve_sides = step.curve_sides.clone();
         let tapered = step.taper_angle.abs() > 1e-9
             || (matches!(step.extents.direction, ExtrudeDirection::Two)
                 && step.extents.taper_angle2.abs() > 1e-9);
@@ -34,7 +40,13 @@ impl Part {
             && step.profiles.is_empty()
             && (step.faces.len() == 1 || (step.faces.is_empty() && step.support.is_some())))
         .then(|| step.clone());
-        let (tool, candidates, plane) = self.extrusion_tool(step, false)?;
+        let ExtrusionTool {
+            body: tool,
+            candidates,
+            plane,
+            profiles,
+            sides,
+        } = self.extrusion_tool(step, false)?;
         if matches!(operation, Operation::New)
             && tool.solid_count().map_err(at("Count Extrude solids"))? > 1
         {
@@ -50,6 +62,9 @@ impl Part {
                     let mut body = finish_body(body_id, solid, None, id, &named)?;
                     body.name_generated_faces(id, true)?;
                     body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
+                    if !tapered {
+                        body.name_extrusion_curves(id, plane, &curve_sides)?;
+                    }
                     Ok(body)
                 })
                 .collect();
@@ -58,9 +73,13 @@ impl Part {
             self.finish_feature_with_retry(id, operation, target, tool, &candidates, || {
                 self.extrusion_tool(round_edge_retry?, true)
                     .ok()
-                    .map(|(tool, _, _)| tool)
+                    .map(|tool| tool.body)
             })?;
         body.name_extrusion_circles(id, plane, &circular_sides, tapered)?;
+        if !tapered {
+            body.name_extrusion_curves(id, plane, &curve_sides)?;
+        }
+        body.name_extrusion_caps(id, plane, &candidates, &profiles, &sides, &circular_sides)?;
         Ok(vec![body])
     }
 
@@ -70,7 +89,7 @@ impl Part {
         step: ExtrusionStep,
     ) -> Result<(&'static str, Vec<BodyId>), String> {
         let prefer_cut = matches!(step.operation, Operation::Cut);
-        let (tool, _, _) = self.extrusion_tool(step, false)?;
+        let tool = self.extrusion_tool(step, false)?.body;
         let mut joins = Vec::new();
         let mut cuts = Vec::new();
         for body in &self.bodies {
@@ -108,7 +127,7 @@ impl Part {
         &self,
         step: ExtrusionStep,
         round_splines: bool,
-    ) -> Result<(Body, Vec<(String, Plane)>, Plane), String> {
+    ) -> Result<ExtrusionTool, String> {
         let (depth2, taper_angle2) = match step.extents.direction {
             ExtrudeDirection::One => (0.0, 0.0),
             ExtrudeDirection::Two => (step.extents.depth2, step.extents.taper_angle2),
@@ -191,11 +210,214 @@ impl Part {
             [sign * step.depth, -sign * depth2],
             [step.taper_angle, taper_angle2],
         )?;
-        Ok((tool, candidates, plane))
+        Ok(ExtrusionTool {
+            body: tool,
+            candidates,
+            plane,
+            profiles,
+            sides,
+        })
     }
 }
 
+/// The solid an extrusion adds or removes, with what names its faces.
+struct ExtrusionTool {
+    body: Body,
+    /// The planes of its caps and flat sides, by name.
+    candidates: Vec<(String, Plane)>,
+    /// The plane its profiles start from.
+    plane: Plane,
+    /// Its profiles, sketched ones first, in the step's order.
+    profiles: Vec<Region2>,
+    /// The straight sides of its profiles, by sketch curve.
+    sides: Vec<Side>,
+}
+
 impl ModelBody {
+    /// Names the walls a straight extrusion raised on sketch curves that are neither lines nor
+    /// circles, as splines and ellipses, by those curves: `side:<id>`, or `side:<id>:<k>` in
+    /// order along the curve when it raised several. Their names then outlast edits that add
+    /// or remove other curves, as the walls of lines and circles do.
+    fn name_extrusion_curves(
+        &mut self,
+        feature: u32,
+        plane: Plane,
+        curves: &[CurveSide],
+    ) -> Result<(), String> {
+        if curves.is_empty() {
+            return Ok(());
+        }
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read extruded curve faces"))?;
+        let tolerance = record.tolerance.max(1e-5) * 10.0;
+        let project = |point: Vec3| {
+            Vec2::new(
+                dot(point - plane.origin, plane.x),
+                dot(point - plane.origin, plane.y),
+            )
+        };
+        let mut walls: Vec<(usize, usize, f64)> = Vec::new();
+        for (index, face) in record.faces.iter().enumerate() {
+            let made = self.topology_faces[index]
+                .as_ref()
+                .is_some_and(|key| key.feature == feature)
+                || self.face_axes[index]
+                    .as_ref()
+                    .is_some_and(|axis| axis.key.feature == feature);
+            if !made
+                || surface_plane(&face.surface).is_some()
+                || self.faces[index].is_some()
+                || self.edge_faces[index].is_some()
+                || self.face_sources[index].is_some()
+            {
+                continue;
+            }
+            let mut samples = Vec::new();
+            for ring in &face.loops {
+                let Loop::Edges { edges } = ring else {
+                    continue;
+                };
+                for link in edges {
+                    let edge = &record.edges[link.edge as usize];
+                    let Some(curve) =
+                        solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
+                            .ok()
+                            .and_then(|curve| CurveEval::new(&curve).ok())
+                    else {
+                        samples.clear();
+                        break;
+                    };
+                    let [a, b] = edge.interval;
+                    for step in 0..=8 {
+                        let Some(point) = curve.point(a + (b - a) * f64::from(step) / 8.0) else {
+                            continue;
+                        };
+                        samples.push(project(record_vec3(point)));
+                    }
+                }
+            }
+            if samples.is_empty() {
+                continue;
+            }
+            let mut holding = curves.iter().enumerate().filter_map(|(curve, side)| {
+                let mut along = Vec::with_capacity(samples.len());
+                for &sample in &samples {
+                    let (distance, at) = nearest_on_curve(&side.segments, sample);
+                    if distance > tolerance {
+                        return None;
+                    }
+                    along.push(at);
+                }
+                Some((curve, along.iter().sum::<f64>() / along.len() as f64))
+            });
+            if let (Some((curve, at)), None) = (holding.next(), holding.next()) {
+                walls.push((index, curve, at));
+            }
+        }
+        walls.sort_by(|a, b| a.2.total_cmp(&b.2));
+        for &(index, curve, _) in &walls {
+            let raised: Vec<usize> = walls
+                .iter()
+                .filter(|(_, other, _)| *other == curve)
+                .map(|(index, _, _)| *index)
+                .collect();
+            let id = &curves[curve].id;
+            let role = match raised.as_slice() {
+                [_] => format!("side:{id}"),
+                _ => format!(
+                    "side:{id}:{}",
+                    raised.iter().position(|&i| i == index).unwrap()
+                ),
+            };
+            self.face_sources[index] = Some(FaceKey { feature, role });
+        }
+        Ok(())
+    }
+
+    /// Names apart the faces this extrusion left on one of its ends when there are several,
+    /// as two profiles make, so that one more profile does not take the name from the first.
+    /// The cap of the first profile keeps the plain name (`end`); another takes the ID of a
+    /// sketch curve only its profile has (`end:Circle-2`), or else its place among the
+    /// profiles (`end:1`). A face that no single profile holds stays as it was.
+    fn name_extrusion_caps(
+        &mut self,
+        feature: u32,
+        plane: Plane,
+        candidates: &[(String, Plane)],
+        profiles: &[Region2],
+        sides: &[Side],
+        circles: &[CircularSide],
+    ) -> Result<(), String> {
+        let Some(caps) = candidates.get(..2).filter(|_| profiles.len() > 1) else {
+            return Ok(());
+        };
+        let (record, _) = self
+            .solid
+            .body
+            .to_record()
+            .map_err(at("Read extrusion caps"))?;
+        let mut ends: Vec<(usize, String)> = Vec::new();
+        for (index, face) in record.faces.iter().enumerate() {
+            let made = self.face_axes[index]
+                .as_ref()
+                .is_some_and(|axis| axis.key.feature == feature && axis.planar);
+            if !made {
+                continue;
+            }
+            if let Some((role, _)) = matching_plane(&record, &face.surface, caps) {
+                ends.push((index, role));
+            }
+        }
+        let labels = profile_curves(profiles, sides, circles);
+        for (role, _) in caps {
+            let faces: Vec<usize> = ends
+                .iter()
+                .filter(|(_, end)| end == role)
+                .map(|(index, _)| *index)
+                .collect();
+            if faces.len() < 2 {
+                continue;
+            }
+            let mut held = Vec::new();
+            for &index in &faces {
+                let Ok(region) = self.face_region(index, plane) else {
+                    continue;
+                };
+                let profile = interior_points(&normalize_region(region))
+                    .into_iter()
+                    .find_map(|point| {
+                        let mut holding = profiles.iter().enumerate().filter(|(_, profile)| {
+                            matches!(region_place(profile, point), Ok(RegionPlace::Inside))
+                        });
+                        match (holding.next(), holding.next()) {
+                            (Some((profile, _)), None) => Some(profile),
+                            _ => None,
+                        }
+                    });
+                if let Some(profile) = profile {
+                    held.push((index, profile));
+                }
+            }
+            for &(index, profile) in &held {
+                if held.iter().filter(|(_, other)| *other == profile).count() != 1
+                    || self.faces[index].is_some()
+                {
+                    continue;
+                }
+                let role = match (profile, &labels[profile]) {
+                    (0, _) => role.clone(),
+                    (_, Some(curve)) => format!("{role}:{curve}"),
+                    (_, None) => format!("{role}:{profile}"),
+                };
+                self.face_sources[index] = Some(FaceKey { feature, role });
+            }
+        }
+        Ok(())
+    }
+
     fn name_extrusion_circles(
         &mut self,
         feature: u32,

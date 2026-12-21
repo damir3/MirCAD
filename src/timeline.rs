@@ -26,7 +26,6 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use solidcore_record::Plane;
-use solidcore_record::brep::Brep;
 
 use crate::hole::MISSING_HOLE_REFERENCE;
 use crate::model::{Solid, at, write_step};
@@ -112,6 +111,13 @@ pub struct ModelBody {
     pub face_axes: Vec<Option<FaceAxis>>,
     // Fillet references use source names for generated Revolve faces.
     edge_faces: Vec<Option<FaceKey>>,
+    /// Names of faces by the profile or sketch curve they were made from, given after edge
+    /// names were settled: they name the faces only, so the names of their edges, which saved
+    /// references use, stay as they were.
+    face_sources: Vec<Option<FaceKey>>,
+    /// Flat faces a later operation cut apart from a named face, under that face's name and
+    /// frame (see `name_pieces`). Kept apart from `faces` for the same reason as `face_sources`.
+    piece_faces: Vec<Option<NamedFace>>,
     topology_faces: Vec<Option<FaceKey>>,
     topology_edges: Vec<Option<EdgeKey>>,
 }
@@ -174,22 +180,11 @@ impl Part {
 
     fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, NamedFace), String> {
         // A face key identifies the feature that made it, independently of the body that owns it.
-        let mut matches = self.bodies.iter().flat_map(|body| {
-            body.faces
-                .iter()
-                .zip(&body.face_axes)
-                .enumerate()
-                .filter_map(move |(index, (face, axis))| {
-                    let named = face.as_ref().filter(|face| &face.key == key).cloned();
-                    let face = named.or_else(|| {
-                        // Expose additional planar profile faces without renaming old projected edges.
-                        let axis = axis
-                            .as_ref()
-                            .filter(|axis| axis.planar && &axis.key == key)?;
-                        axis.planar_face()
-                    })?;
-                    Some((body, index, face))
-                })
+        let mut matches = self.bodies.iter().filter_map(|body| {
+            let index = body.face_index(key)?;
+            let mut face = body.planar_face(index)?;
+            face.key = key.clone();
+            Some((body, index, face))
         });
         match (matches.next(), matches.next()) {
             (Some(support), None) => Ok(support),
@@ -224,11 +219,6 @@ impl Part {
 
     fn apply(&mut self, step: Step) -> Result<(), String> {
         let body = match step {
-            Step::StepImport { id, record } => {
-                let record =
-                    serde_json::from_str::<Brep>(&record).map_err(at("Read imported solid"))?;
-                ModelBody::from_import(id, &record)?
-            }
             Step::NativeImport { id, records, .. } => {
                 if records.is_empty() || records.len() as BodyId > SPLIT_BODY_STRIDE {
                     return Err("The import has an invalid number of solids.".into());

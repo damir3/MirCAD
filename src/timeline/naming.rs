@@ -18,6 +18,11 @@ use super::profile::Side;
 use super::steps::{EdgeKey, FaceKey};
 use super::{BodyId, ModelBody, NamedFace};
 
+/// The face or edge `key` names among `keys`, a body's names by face or edge index.
+pub(crate) fn key_index<K: PartialEq>(keys: &[Option<K>], key: &K) -> Option<usize> {
+    keys.iter().position(|name| name.as_ref() == Some(key))
+}
+
 impl ModelBody {
     pub(crate) fn from_import(id: u32, record: &Brep) -> Result<Self, String> {
         Self::import_as(id.into(), id, record, false)
@@ -36,7 +41,81 @@ impl ModelBody {
         Ok(result)
     }
 
+    /// The name of each face, as a new pick refers to it. A face made from a sketch curve or a
+    /// named source (an extruded circle, a revolved side, a gear tooth) is named by that source,
+    /// so it keeps its name when other faces come and go; the rest are named as
+    /// [`Self::base_face_keys`] names them.
     pub(crate) fn face_keys(&self) -> Vec<Option<FaceKey>> {
+        self.face_names().0
+    }
+
+    /// Each face's name, and whether a sketch or a source gave it, so that it outlasts other
+    /// faces coming and going, rather than its shape or the topology.
+    fn face_names(&self) -> (Vec<Option<FaceKey>>, Vec<bool>) {
+        let base = self.base_face_keys();
+        let mut keys = base.clone();
+        let mut sourced = vec![false; keys.len()];
+        for (index, key) in keys.iter_mut().enumerate() {
+            if self.faces[index].is_some() {
+                continue;
+            }
+            let source = self.piece_faces[index]
+                .as_ref()
+                .map(|face| &face.key)
+                .or(self.face_sources[index].as_ref())
+                .or(self.edge_faces[index].as_ref());
+            if let Some(source) = source.cloned() {
+                *key = Some(source);
+                sourced[index] = true;
+            }
+        }
+        // A source name two faces would share, as a circle cut in two, names neither of them.
+        loop {
+            let mut count = HashMap::new();
+            for key in keys.iter().flatten() {
+                *count.entry(key.clone()).or_insert(0) += 1;
+            }
+            let mut changed = false;
+            for (index, key) in keys.iter_mut().enumerate() {
+                if sourced[index] && key.as_ref().is_some_and(|key| count[key] != 1) {
+                    *key = base[index].clone();
+                    sourced[index] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let named = (0..keys.len())
+            .map(|index| self.faces[index].is_some() || sourced[index])
+            .collect();
+        (keys, named)
+    }
+
+    /// Face `index` as a flat face named by its sketch, or as a piece of such a face cut apart.
+    pub(crate) fn named_flat_face(&self, index: usize) -> Option<NamedFace> {
+        self.faces[index]
+            .clone()
+            .or_else(|| self.piece_faces[index].clone())
+    }
+
+    /// Face `index` as a flat face with its frame, for a sketch or a hole on it: by its sketch
+    /// name, as a piece of a face cut apart, or by its axis.
+    pub(crate) fn planar_face(&self, index: usize) -> Option<NamedFace> {
+        self.named_flat_face(index)
+            .or_else(|| self.face_axes[index].as_ref()?.planar_face())
+    }
+
+    /// The face `key` names.
+    pub(crate) fn face_index(&self, key: &FaceKey) -> Option<usize> {
+        key_index(&self.face_keys(), key)
+    }
+
+    /// Face names by shape alone, for faces no source names: a planar face by its sketch side
+    /// or cap, a round face by its axis and its index when it was made, any other by the
+    /// topology of the body that made it.
+    fn base_face_keys(&self) -> Vec<Option<FaceKey>> {
         let mut keys: Vec<Option<FaceKey>> = (0..self.faces.len())
             .map(|index| {
                 self.faces[index]
@@ -58,7 +137,14 @@ impl ModelBody {
         keys
     }
 
+    /// The name of each edge: by the names of the two faces it runs between where a sketch or a
+    /// source names both, or else by the topology of the operation that made it.
     pub(crate) fn edge_keys(&self, record: &Brep) -> Vec<Option<EdgeKey>> {
+        let (faces, named) = self.face_names();
+        let stable_face = |index: u32| {
+            let index = index as usize;
+            named[index].then(|| faces[index].as_ref()).flatten()
+        };
         let mut keys: Vec<_> = record
             .edges
             .iter()
@@ -69,11 +155,6 @@ impl ModelBody {
                 if a.face == b.face {
                     return None;
                 } // Periodic seam.
-                let stable_face = |index: u32| {
-                    self.edge_faces[index as usize]
-                        .as_ref()
-                        .or_else(|| self.faces[index as usize].as_ref().map(|face| &face.key))
-                };
                 let (a, b) = (stable_face(a.face)?, stable_face(b.face)?);
                 let (a, b) = if (a.feature, &a.role) < (b.feature, &b.role) {
                     (a, b)
@@ -95,6 +176,11 @@ impl ModelBody {
             }
         }
         keys
+    }
+
+    /// The edge `key` names.
+    pub(crate) fn edge_index(&self, record: &Brep, key: &EdgeKey) -> Option<usize> {
+        key_index(&self.edge_keys(record), key)
     }
 
     /// Names the faces a gear feature added by tooth, so references to them outlast changes
@@ -215,6 +301,128 @@ pub(super) fn oriented_face(
     }))
 }
 
+/// `old` on the face `index` made from it: its frame moved onto the face's plane when the face
+/// moved or tilted, as a pull does.
+fn carried_face(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    index: usize,
+    surface: &Surface,
+    old: &NamedFace,
+) -> Result<Option<NamedFace>, String> {
+    let Some((plane_origin, plane_normal)) = surface_plane(surface) else {
+        return Ok(Some(old.clone()));
+    };
+    let offset = dot(plane_origin - old.frame.origin, plane_normal);
+    let tilted =
+        dot(old.frame.x, plane_normal).abs() > 1e-9 || dot(old.frame.y, plane_normal).abs() > 1e-9;
+    if !tilted && offset.abs() <= 1e-9 {
+        return Ok(Some(old.clone()));
+    }
+    let mut frame = old.frame;
+    frame.origin = frame.origin + plane_normal * offset;
+    if tilted {
+        let x = old.frame.x - plane_normal * dot(old.frame.x, plane_normal);
+        frame.x = unit(x)
+            .filter(|_| magnitude(x) > 1e-9)
+            .unwrap_or_else(|| cross(old.frame.y, plane_normal));
+        let normal = if dot(cross(old.frame.x, old.frame.y), plane_normal) < 0.0 {
+            plane_normal * -1.0
+        } else {
+            plane_normal
+        };
+        frame.y = cross(normal, frame.x);
+    }
+    oriented_face(body, order, index, old.key.clone(), frame)
+}
+
+/// Names the pieces of each named face an operation cut apart, as a slot across a top face
+/// cuts it in two, which would otherwise share the name and so lose it. The largest piece
+/// keeps the name, so references to the face, as a sketch on it, still find it; the others
+/// take `<role>:piece:<k>`, larger first. A flat piece keeps the face's frame too, so a sketch
+/// on it stays in place, and the edges around each piece are named by it.
+fn name_pieces(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    record: &Brep,
+    previous: Option<(&ModelBody, &History)>,
+    faces: &mut [Option<NamedFace>],
+    piece_faces: &mut [Option<NamedFace>],
+    face_sources: &mut [Option<FaceKey>],
+) -> Result<(), String> {
+    let Some((previous, history)) = previous else {
+        return Ok(());
+    };
+    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, entry) in history.faces.iter().enumerate().take(record.faces.len()) {
+        if let [FaceOrigin::Face(source)] = entry.origins.as_slice() {
+            pieces.entry(*source).or_default().push(index);
+        }
+    }
+    pieces.retain(|_, pieces| pieces.len() > 1);
+    if pieces.is_empty() {
+        return Ok(());
+    }
+    let names = previous.face_keys();
+    let mut sources: Vec<_> = pieces.into_iter().collect();
+    sources.sort_unstable();
+    for (source, mut indices) in sources {
+        let planar = previous.faces[source]
+            .clone()
+            .or_else(|| previous.piece_faces[source].clone());
+        let key = planar.as_ref().map(|face| face.key.clone()).or_else(|| {
+            previous.face_sources[source]
+                .clone()
+                .or_else(|| previous.edge_faces[source].clone())
+        });
+        // Only a name that named the face, not one it gave up to another.
+        let Some(key) = key.filter(|key| names[source].as_ref() == Some(key)) else {
+            continue;
+        };
+        let frame = planar.map(|face| face.frame).or_else(|| {
+            previous.face_axes[source]
+                .as_ref()?
+                .planar_face()
+                .map(|face| face.frame)
+        });
+        // A piece that cannot be measured leaves the face's pieces unnamed, as before.
+        let Ok(mut areas) = indices
+            .iter()
+            .map(|&index| Ok((index, body.face_area(order, index, 1e-6)?)))
+            .collect::<Result<Vec<_>, solidcore_ops::Error>>()
+        else {
+            continue;
+        };
+        areas.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        indices = areas.into_iter().map(|(index, _)| index).collect();
+        for (rank, &index) in indices.iter().enumerate() {
+            let key = if rank == 0 {
+                key.clone()
+            } else {
+                FaceKey {
+                    feature: key.feature,
+                    role: format!("{}:piece:{rank}", key.role),
+                }
+            };
+            if faces[index]
+                .as_ref()
+                .is_some_and(|face| face.key == key || rank > 0)
+            {
+                faces[index] = None;
+            }
+            let surface = &record.faces[index].surface;
+            match frame.filter(|_| surface_plane(surface).is_some()) {
+                Some(frame) => {
+                    piece_faces[index] =
+                        carried_face(body, order, index, surface, &NamedFace { key, frame })?;
+                }
+                None => face_sources[index] = Some(key),
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finish_body(
     id: BodyId,
     body: Body,
@@ -236,35 +444,7 @@ pub(super) fn finish_body(
         });
         let named = match inherited {
             Some((previous, [FaceOrigin::Face(src)])) => match &previous.faces[*src] {
-                Some(old) => {
-                    if let Some((plane_origin, plane_normal)) = surface_plane(&face.surface) {
-                        let offset = dot(plane_origin - old.frame.origin, plane_normal);
-                        let tilted = dot(old.frame.x, plane_normal).abs() > 1e-9
-                            || dot(old.frame.y, plane_normal).abs() > 1e-9;
-                        if tilted || offset.abs() > 1e-9 {
-                            let mut frame = old.frame;
-                            frame.origin = frame.origin + plane_normal * offset;
-                            if tilted {
-                                let x = old.frame.x - plane_normal * dot(old.frame.x, plane_normal);
-                                frame.x = unit(x)
-                                    .filter(|_| magnitude(x) > 1e-9)
-                                    .unwrap_or_else(|| cross(old.frame.y, plane_normal));
-                                let normal =
-                                    if dot(cross(old.frame.x, old.frame.y), plane_normal) < 0.0 {
-                                        plane_normal * -1.0
-                                    } else {
-                                        plane_normal
-                                    };
-                                frame.y = cross(normal, frame.x);
-                            }
-                            oriented_face(&body, &order, index, old.key.clone(), frame)?
-                        } else {
-                            Some(old.clone())
-                        }
-                    } else {
-                        Some(old.clone())
-                    }
-                }
+                Some(old) => carried_face(&body, &order, index, &face.surface, old)?,
                 None => None,
             },
             Some((_, [_, ..])) => None,
@@ -278,6 +458,38 @@ pub(super) fn finish_body(
         };
         faces.push(named);
     }
+    let source = |index: usize| {
+        let (previous, history) = previous?;
+        let [FaceOrigin::Face(source)] = history.faces.get(index)?.origins.as_slice() else {
+            return None;
+        };
+        Some((previous, *source))
+    };
+    let mut piece_faces = Vec::with_capacity(record.faces.len());
+    for (index, face) in record.faces.iter().enumerate() {
+        piece_faces.push(match source(index) {
+            Some((previous, i)) => match &previous.piece_faces[i] {
+                Some(old) => carried_face(&body, &order, index, &face.surface, old)?,
+                None => None,
+            },
+            None => None,
+        });
+    }
+    let edge_faces = (0..record.faces.len())
+        .map(|index| source(index).and_then(|(previous, i)| previous.edge_faces[i].clone()))
+        .collect();
+    let mut face_sources: Vec<_> = (0..record.faces.len())
+        .map(|index| source(index).and_then(|(previous, i)| previous.face_sources[i].clone()))
+        .collect();
+    name_pieces(
+        &body,
+        &order,
+        &record,
+        previous,
+        &mut faces,
+        &mut piece_faces,
+        &mut face_sources,
+    )?;
     clear_ambiguous_faces(&mut faces);
     let mut face_axes = Vec::with_capacity(record.faces.len());
     for (index, face) in record.faces.iter().enumerate() {
@@ -313,15 +525,6 @@ pub(super) fn finish_body(
     }
     clear_ambiguous_axes(&mut face_axes);
     populate_axis_boundaries(&record, &mut face_axes);
-    let edge_faces = (0..record.faces.len())
-        .map(|index| {
-            let (previous, history) = previous?;
-            let [FaceOrigin::Face(source)] = history.faces.get(index)?.origins.as_slice() else {
-                return None;
-            };
-            previous.edge_faces[*source].clone()
-        })
-        .collect();
     let signature = topology_signature(&record);
     let topology_faces = reference_topology_faces(&record, &signature, feature, previous);
     let topology_edges = reference_topology_edges(&record, &signature, feature, previous);
@@ -331,6 +534,8 @@ pub(super) fn finish_body(
         faces,
         face_axes,
         edge_faces,
+        face_sources,
+        piece_faces,
         topology_faces,
         topology_edges,
     })

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { Vector3 } from 'three';
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import initModel, { encode_import_record, import_step, import_step_native, rebuild_part } from '../web/pkg/mircad_kernel.js';
+import initModel, { import_step_native, rebuild_part } from '../web/pkg/mircad_kernel.js';
 import initSketcher, * as sketcherBindings from '../dist/sketcher/kernel/sketcher_wasm.js';
 import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
@@ -31,7 +31,7 @@ import {
 import { profileCentroid2D } from '../frontend/src/extrudeGizmo.ts';
 import { parameterGraph } from '../frontend/src/parameters.ts';
 import { export3mf, exportStl } from '../frontend/src/printExport.ts';
-import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
+import { emptyProject, planDeletion, readProject, resolvedRegion, sketchAxis, type Feature, type PrimitiveFeature, type RegionRef, type ThreadFeature } from '../frontend/src/project.ts';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
 import { sketchPoint, splitBodyId, type BodySummary, type EdgeKey, type FaceProjection, type ModelStep, type ThreadFaceInfo } from '../frontend/src/modelProtocol.ts';
 import { bodyPointReference, bodySnapPoints, resolveBodyPoint, sketchSnapPoints } from '../frontend/src/constructionSnap';
@@ -86,57 +86,49 @@ test('new back and left face sketches keep Z up and preserve the projected box e
 
 test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async () => {
 	await ensureKernels();
-	assert.throws(() => import_step('invalid'), /Read STEP/);
 	assert.throws(() => import_step_native('invalid'), /Read STEP/);
 	const stock: PrimitiveFeature = {
 		kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 },
 		point: [0, 0, 0], shape: { type: 'box', length: 20, width: 20, height: 10 }, operation: 'new', target: null,
 	};
 	const source = rebuild_part(JSON.stringify([stock, { ...stock, id: 2, point: [35, 0, 0] }]));
-	let imports: { record: string }[];
+	let imports: Uint8Array[];
 	try {
 		assert.equal(source.failure(), undefined);
-		const step = source.step();
-		imports = JSON.parse(import_step(step));
-		const native = import_step_native(step);
+		const native = import_step_native(source.step());
 		try {
-			assert.equal(native.length, 2);
-			for (const [index, body] of native.entries()) {
-				assert.deepEqual(body.take_record(), encode_import_record(imports[index].record));
-			}
+			imports = native.map(body => body.take_record());
 		} finally {
 			for (const body of native) body.free();
 		}
 	} finally { source.free(); }
 	assert.equal(imports.length, 2);
 
-	// A project from before native records: one import per solid, each with its JSON record.
+	// One import per solid, then a hole through the first.
 	const project = emptyProject();
-	const legacy: unknown[] = imports.map(({ record }, index) => ({ kind: 'step_import', id: index + 1, record }));
-	const base = rebuild_part(JSON.stringify(legacy));
+	const features: Feature[] = imports.map((record, index) => ({ kind: 'step_import', id: index + 1, records: [record] }));
+	const base = rebuild_part(JSON.stringify(features.map(({ id }) => ({ kind: 'native_import', id }))), imports);
 	try {
 		assert.equal(base.failure(), undefined);
 		const [plate]: BodySummary[] = JSON.parse(base.bodies());
 		const top = plate.faceAxes.find(axis => axis?.planar && axis.origin[2] === 10 && axis.direction[2] > 0);
 		assert.ok(top);
 		const { frame }: FaceProjection = JSON.parse(base.projection(JSON.stringify(top.key)));
-		legacy.push({
+		features.push({
 			kind: 'hole', id: 3, target: 1, face: top.key,
 			position: { kind: 'face', center: holeLocalPoint(frame, [0, 0, 10]), references: [] },
 			settings: { ...defaultHoleSettings, extent: 'through', diameter: 4 },
 		});
 	} finally { base.free(); }
 
-	const json = new TextEncoder().encode(JSON.stringify({ ...project, features: legacy }));
-	const migrated = await readProjectFile(json.buffer, async records => records.map(encode_import_record));
-	const saved = await readProjectFile(await writeProjectFile(migrated), async () => assert.fail('Expected binary imported solids'));
+	const saved = await readProjectFile(await writeProjectFile({ ...project, features }));
 	const rebuild = (steps: ModelStep[]) => {
 		const records: Uint8Array[] = [];
 		const operations = steps.map(step => {
 			if (step.kind !== 'step_import') return step;
 			const [record] = step.records;
 			if (step.records.length !== 1 || !(record instanceof Uint8Array)) assert.fail('Expected one native imported body');
-			assert.deepEqual(record, encode_import_record(imports[step.id - 1].record));
+			assert.deepEqual(record, imports[step.id - 1]);
 			records.push(record);
 			return { kind: 'native_import', id: step.id };
 		});

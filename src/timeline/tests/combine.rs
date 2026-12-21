@@ -28,6 +28,7 @@ fn unavailable_face_keeps_the_completed_prefix() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     };
     let cut = ExtrusionStep {
         id: 2,
@@ -47,6 +48,7 @@ fn unavailable_face_keeps_the_completed_prefix() {
         reverse: false,
         sides: vec![],
         circular_sides: vec![],
+        curve_sides: vec![],
     };
     let (part, failure) = Part::replay(vec![Step::Extrusion(base), Step::Extrusion(cut)]);
     assert!(failure.unwrap().contains("supporting face"));
@@ -333,6 +335,7 @@ fn joins_only_the_requested_body_when_the_tool_intersects_two() {
             reverse: false,
             sides: vec![],
             circular_sides: vec![],
+            curve_sides: vec![],
         }),
     ])
     .unwrap();

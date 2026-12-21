@@ -750,11 +750,14 @@ mod browser {
                 source_body: Option<BodyId>,
                 #[serde(rename = "seamEdges", skip_serializing_if = "Option::is_none")]
                 seam_edges: Option<&'a [usize]>,
-                faces: &'a [Option<NamedFace>],
+                /// Flat faces named by their sketch or as pieces of a face cut apart.
+                faces: Vec<Option<NamedFace>>,
                 #[serde(rename = "faceKeys")]
                 face_keys: Vec<Option<crate::FaceKey>>,
+                /// Each axis under its face's name, so a pick made from it names the face as
+                /// `faceKeys` does.
                 #[serde(rename = "faceAxes")]
-                face_axes: &'a [Option<FaceAxis>],
+                face_axes: Vec<Option<FaceAxis>>,
                 #[serde(rename = "roundCenters")]
                 round_centers: Vec<Option<solidcore_record::Vec3>>,
                 edges: Vec<Option<crate::EdgeKey>>,
@@ -779,13 +782,31 @@ mod browser {
                         .to_record()
                         .map_err(model::at("Read body edges"))
                         .map_err(js_error)?;
+                    let face_keys = body.face_keys();
+                    let faces: Vec<_> = (0..body.faces.len())
+                        .map(|index| body.named_flat_face(index))
+                        .collect();
+                    let face_axes = body
+                        .face_axes
+                        .iter()
+                        .zip(&faces)
+                        .zip(&face_keys)
+                        .map(|((axis, face), key)| {
+                            let mut axis =
+                                axis.clone().or_else(|| face.as_ref().map(FaceAxis::from))?;
+                            if let Some(key) = key {
+                                axis.key = key.clone();
+                            }
+                            Some(axis)
+                        })
+                        .collect();
                     Ok(DisplayBody {
                         id: body.id,
                         source_body: part.split_sources.get(&body.id).copied(),
                         seam_edges: part.split_seam_edges.get(&body.id).map(Vec::as_slice),
-                        faces: &body.faces,
-                        face_keys: body.face_keys(),
-                        face_axes: &body.face_axes,
+                        faces,
+                        face_keys,
+                        face_axes,
                         threads: part.thread_guides(body.id),
                         round_centers: record
                             .faces
@@ -835,30 +856,6 @@ mod browser {
                 .map_err(model::at("Write display bodies"))
                 .map_err(js_error)
         }
-    }
-
-    #[wasm_bindgen]
-    pub fn import_step(contents: &str) -> Result<String, JsError> {
-        #[derive(Serialize)]
-        struct LegacyBody {
-            name: String,
-            record: String,
-        }
-        let bodies = step_import::read_step(contents, &step_import::Progress::none())
-            .map_err(js_error)?
-            .into_iter()
-            .map(|body| {
-                Ok(LegacyBody {
-                    name: body.name,
-                    record: serde_json::to_string(&body.record)?,
-                })
-            })
-            .collect::<Result<Vec<_>, serde_json::Error>>()
-            .map_err(model::at("Write imported bodies"))
-            .map_err(js_error)?;
-        serde_json::to_string(&bodies)
-            .map_err(model::at("Write imported bodies"))
-            .map_err(js_error)
     }
 
     #[wasm_bindgen]
@@ -1002,14 +999,6 @@ mod browser {
                 })
             }
         }
-    }
-
-    #[wasm_bindgen]
-    pub fn encode_import_record(record: &str) -> Result<Vec<u8>, JsError> {
-        let record = serde_json::from_str(record)
-            .map_err(model::at("Read imported solid"))
-            .map_err(js_error)?;
-        step_import::encode_record(record).map_err(js_error)
     }
 
     #[wasm_bindgen]

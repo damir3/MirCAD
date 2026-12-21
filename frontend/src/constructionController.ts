@@ -1,6 +1,6 @@
 import { roundCoord } from './modelInputs';
 import { button, input, element } from './dom';
-import { datumFrame, sameFace } from './modelInputs';
+import { datumFrame, faceIndices } from './modelInputs';
 import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, planeNormal, resolveConstruction,
 	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
 import { mircadIcons } from './icons';
@@ -58,7 +58,7 @@ export class ConstructionController {
 
 	private constructionFace(key: FaceKey) {
 		for (const body of this.workspace.modelBuild.bodies) {
-			const axis = body.faceAxes.find(candidate => candidate && sameFace(candidate.key, key));
+			const axis = faceIndices(body, key).map(index => body.faceAxes[index]).find(Boolean);
 			if (axis) return axis;
 		}
 	}
@@ -83,8 +83,8 @@ export class ConstructionController {
 				if (!this.workspace.view) return;
 				if (input.kind === 'face') {
 					for (const body of this.workspace.modelBuild.bodies) {
-						const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, input.face));
-						if (face >= 0) return this.workspace.view.faceCenter({ body: body.id, face });
+						const [face] = faceIndices(body, input.face);
+						if (face !== undefined) return this.workspace.view.faceCenter({ body: body.id, face });
 					}
 					return;
 				}
@@ -159,8 +159,8 @@ export class ConstructionController {
 					break;
 				case 'face':
 					for (const body of this.workspace.modelBuild.bodies) {
-						const face = body.faceAxes.findIndex(axis => axis && sameFace(axis.key, input.face));
-						if (face < 0) continue;
+						const [face] = faceIndices(body, input.face);
+						if (face === undefined) continue;
 						references.faces.push({ body: body.id, face });
 						break;
 					}

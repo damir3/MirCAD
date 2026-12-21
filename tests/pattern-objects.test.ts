@@ -58,7 +58,7 @@ test('mirror resolves the current construction plane and passes its primary body
 		finally { mesh.free(); part.free(); }
 	};
 	project.construction[0].values[0] += 7;
-	const reopened = await readProjectFile(await writeProjectFile(project), async () => assert.fail('No imported solids'));
+	const reopened = await readProjectFile(await writeProjectFile(project));
 	const after = await plan(reopened);
 	assert.ok(Math.abs(x(after.steps) - x(before.steps) - 14) < 1e-5);
 	assert.equal(project.features[1].kind === 'mirror' && project.features[1].plane.kind, 'construction');
