@@ -184,8 +184,8 @@ export class ModelBuildCoordinator {
 			const failure = data.failure ?? (data.blockedFillets.length ? this.timeline.blockedStatus(data.blockedFillets[0]) : undefined);
 			this.completeRevision = failure || rolledBack ? undefined : data.revision;
 			this.baseRevision = failure ? undefined : data.revision;
-			this.currentBodies = data.bodies.map(({ id, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters }) => ({
-				id, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters,
+			this.currentBodies = data.bodies.map(({ id, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals }) => ({
+				id, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals,
 			}));
 			if (!rolledBack) this.display.pruneEdgeSelection();
 			this.display.clearSelection();

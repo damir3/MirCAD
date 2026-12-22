@@ -292,6 +292,7 @@ export const VIEWPORT_STYLES = {
 		edgeOutlines: 11,
 		selectedEdges: 12,
 		hoverEdges: 13,
+		pathSnaps: 14,
 		gizmoPlane: 78,
 		gizmoOutline: 79,
 		gizmoShaft: 81,

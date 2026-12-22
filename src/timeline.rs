@@ -38,6 +38,8 @@ use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
 use face_edits::{PulledBody, RoundedBody};
 
 pub(crate) use axes::FaceAxis;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use axes::{RoundSurface, edge_arc_normal, round_surface};
 pub(crate) use math::{cross, dot, magnitude, rotation_mat, unit};
 pub(crate) use naming::surface_plane;
 #[cfg(target_arch = "wasm32")]

@@ -1,3 +1,4 @@
+import { edgePathCurve } from './pathCurve';
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { snapFrame } from './snapFrames';
@@ -123,20 +124,25 @@ function pointSource(part: Model, source: PointSource): PointSourceResult {
 	if (source.kind === 'edge') {
 		const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
 		const matches = body?.edges.flatMap((key, i) => key && sameEdge(key, source.edge) ? [i] : []);
-		return { axis: matches?.length === 1 ? body.straightEdges[matches[0]] ?? undefined : undefined };
+		if (matches?.length !== 1) return {};
+		const axis = body.straightEdges[matches[0]];
+		return axis ? { axis } : { curve: edgePathCurve(readMesh(part, source.body, []), matches[0], body) };
 	}
 	if (source.kind === 'faceAxis') {
 		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => body.faceAxes[index] ?? []));
-		const [axis] = matches;
-		if (matches.length !== 1 || !axis) return {};
+		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => {
+			const axis = body.faceAxes[index];
+			return axis ? [{ axis, round: body.roundSurfaces?.[index] ?? undefined }] : [];
+		}));
+		if (matches.length !== 1) return {};
+		const [{ axis, round }] = matches;
 		if (source.boundary) {
 			const edge = axis.boundary.find(edge => edge.key === source.boundary);
 			return { axis: edge && [edge.a, edge.b] };
 		}
 		const [x, y, z] = axis.origin;
 		const [a, b, c] = axis.direction;
-		return { axis: [axis.origin, [x + a, y + b, z + c]] };
+		return { axis: [axis.origin, [x + a, y + b, z + c]], round };
 	}
 	if (source.kind === 'face') {
 		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];

@@ -2442,6 +2442,23 @@
   stroke-opacity: 0.8;
 }
 
+.construction-handle .construction-angle-arc,
+.construction-handle .construction-angle-side {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5px;
+}
+
+.construction-handle .construction-angle-side {
+  stroke-width: 1.5px;
+}
+
+.construction-handle .construction-angle-zero {
+  stroke: currentColor;
+  stroke-width: 1.35px;
+  stroke-dasharray: 4 3;
+}
+
 .mircad-construction-gizmo text {
   fill: currentColor;
   font: 600 11px system-ui, sans-serif;

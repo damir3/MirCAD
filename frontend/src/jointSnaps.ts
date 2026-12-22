@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { identityFrame, type Frame, type JointSnap } from './assembly';
+import { edgePathCurve } from './pathCurve';
 import { planeFromNormal, resolveConstruction, type BodyPointReference, type ConstructionSources } from './construction';
 import { bodySnapPoints, resolveBodyPoint, triangleCenter } from './constructionSnap';
 import { datumFrame, faceIndices } from './modelInputs';
@@ -138,7 +139,7 @@ function bodySources(build: PartBuild): ConstructionSources {
 		face: key => {
 			const found = findFace(build, key);
 			const face = found && planarFace(build, found.index.body.id, found.face);
-			return face && planeFromNormal(face.center, face.axis.direction);
+			return face && planeFromNormal(face.axis.origin, face.axis.direction);
 		},
 		axis: input => {
 			if (input.kind === 'edge') {
@@ -163,7 +164,20 @@ function bodySources(build: PartBuild): ConstructionSources {
 			if (!(end > start)) return;
 			return [origin.clone().addScaledVector(direction, start).toArray(), origin.clone().addScaledVector(direction, end).toArray()];
 		},
-		center: () => undefined,
+		center: input => {
+			const found = input.kind === 'face' ? findFace(build, input.face) : undefined;
+			return found && planarFace(build, found.index.body.id, found.face)?.center;
+		},
+		round: key => {
+			const found = findFace(build, key);
+			return found?.index.body.roundSurfaces?.[found.face] ?? undefined;
+		},
+		curve: input => {
+			if (input.kind !== 'edge') return;
+			const body = bodyIndex(build, input.body)?.body;
+			const edge = body?.edges.findIndex(key => key !== null && sameEdge(key, input.edge)) ?? -1;
+			return body && edge >= 0 ? edgePathCurve(body.mesh, edge, body) : undefined;
+		},
 		point: reference => reference.kind === 'sketchPoint' ? undefined : bodyPoint(build, reference)?.sample,
 	};
 }

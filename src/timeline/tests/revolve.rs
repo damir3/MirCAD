@@ -377,3 +377,43 @@ fn revolves_profiles_with_holes_and_rejects_an_out_of_plane_axis() {
     assert!((body.solid.volume().unwrap() - expected).abs() < 1e-3);
     assert!(!body.solid.mesh().unwrap().triangles.is_empty());
 }
+
+#[test]
+fn round_faces_keep_their_exact_radius_and_slope() {
+    use crate::timeline::axes::{edge_arc_normal, round_surface};
+
+    // A tapered ring: straight inside, narrowing outside.
+    let corners = [[5.0, 0.0], [11.0, 0.0], [8.0, 12.0], [5.0, 12.0]].map(Vec2::from);
+    let profile = Region2 {
+        outer: Loop2::polygon(&corners),
+        holes: vec![],
+    };
+    for sweep in [360.0, 180.0] {
+        let part = Part::build(vec![Step::Revolution(revolution(
+            profile.clone(),
+            0.0,
+            sweep,
+        ))])
+        .unwrap();
+        let (record, _) = part.body(2).unwrap().solid.body.to_record().unwrap();
+        let mut rounds: Vec<_> = record
+            .faces
+            .iter()
+            .filter_map(|face| round_surface(&record, face))
+            .map(|round| (round.radius, round.slope.abs()))
+            .collect();
+        rounds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rounds.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+        assert_eq!(rounds.len(), 2, "{rounds:?}");
+        for (found, expected) in rounds.iter().zip([(5.0, 0.0), (9.5, 0.25)]) {
+            assert!((found.0 - expected.0).abs() < 1e-9, "{rounds:?}");
+            assert!((found.1 - expected.1).abs() < 1e-9, "{rounds:?}");
+        }
+        assert!(
+            record
+                .edges
+                .iter()
+                .any(|edge| edge_arc_normal(edge).is_some())
+        );
+    }
+}

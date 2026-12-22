@@ -7,6 +7,8 @@ import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
 import type { Point3 } from './modelProtocol';
+import type { Path } from './pathCurve';
+import { pathDistanceAt, pathSnapAt } from './pathTrack';
 import { resolveColor, VIEWPORT_STYLES, type ThemedColor } from './styles';
 
 export type TransformAxis = 'x' | 'y' | 'z';
@@ -43,6 +45,10 @@ export interface TransformGizmoState {
 	flipNegativeAxes?: boolean;
 	/** Attach arrows by tip at 80px with a stem ('tip', default) or directly by tail in 3D ('tail'). */
 	arrowAnchor?: 'tip' | 'tail';
+	/** A path the arrows follow under the pointer, and how far along it the gizmo is. */
+	track?: { path: Path; distance: number };
+	/** Arrows move freely, not in whole steps. */
+	stepless?: boolean;
 }
 
 export interface TransformGizmoCallbacks {
@@ -69,6 +75,7 @@ const ROTATE_SPEC: Record<TransformAxis, { u: TransformAxis; v: TransformAxis }>
 	z: { u: 'x', v: 'y' },
 };
 
+const TRACK_SNAP_RADIUS_PX = 10;
 const ROTATE_SNAP_STEP_DEG = 15;
 const ROTATE_SNAP_THRESHOLD_DEG = 3.5;
 const ROTATE_IDLE_START_DEG = 17;
@@ -177,6 +184,8 @@ interface AxisDrag {
 	dir: Vector3;
 	startTranslation: [number, number, number];
 	startT: number;
+	/** Following a path: where on it the drag began, where it is, and how far off the pointer took the arrow. */
+	track?: { path: Path; start: number; last: number; grab: number };
 }
 
 interface PlaneDrag {
@@ -885,6 +894,43 @@ export function createTransformGizmo(
 		return true;
 	}
 
+	/** The pointer and points in the host's pixels, as a path is followed on screen. */
+	function trackScreen(event: PointerEvent) {
+		const rect = host.getBoundingClientRect();
+		getCamera().updateMatrixWorld();
+		return {
+			pointer: new Vector2(event.clientX - rect.left, event.clientY - rect.top),
+			toScreen: (point: Point3) => projectPoint(new Vector3(...point), rect.width, rect.height),
+		};
+	}
+
+	function beginTrack(event: PointerEvent): AxisDrag['track'] {
+		if (!state?.track) return;
+		const { path, distance } = state.track;
+		const { pointer, toScreen } = trackScreen(event);
+		const at = pathDistanceAt(path, pointer, distance, toScreen);
+		return { path, start: distance, last: distance, grab: at === undefined ? 0 : distance - at };
+	}
+
+	function moveTrack(event: PointerEvent, track: NonNullable<AxisDrag['track']>): number | undefined {
+		const { path } = track;
+		const { pointer, toScreen } = trackScreen(event);
+		const at = pathDistanceAt(path, pointer, track.last - track.grab, toScreen);
+		if (at === undefined) return;
+		track.last = at + track.grab;
+		if (!event.shiftKey) {
+			// The pointer holds the arrow some way off its place on the path, so either can reach a snap.
+			const place = toScreen(path.at(track.last).point.toArray());
+			const snap = (place && pathSnapAt(path, place, TRACK_SNAP_RADIUS_PX, toScreen))
+				?? pathSnapAt(path, pointer, TRACK_SNAP_RADIUS_PX, toScreen);
+			if (snap) {
+				const turns = path.closed ? Math.round((track.last - snap.distance) / path.length) * path.length : 0;
+				return snap.distance + turns;
+			}
+		}
+		return track.last;
+	}
+
 	function beginDrag(event: PointerEvent, ndc: Vector2): boolean {
 		if (!state || rotateDrag) return false;
 		const target = hitTarget(ndc);
@@ -903,6 +949,7 @@ export function createTransformGizmo(
 				dir,
 				startTranslation: [...state.translation],
 				startT,
+				track: beginTrack(event),
 			};
 		} else {
 			const spec = PLANE_SPEC[target.plane];
@@ -934,13 +981,20 @@ export function createTransformGizmo(
 	function moveDrag(event: PointerEvent, ndc: Vector2): boolean {
 		if (!drag3D || !state || event.pointerId !== drag3D.pointerId) return false;
 		const step = event.shiftKey ? 0.1 : 1;
+		const toStep = (raw: number) => cleanZero(state!.stepless ? raw : Math.round(Math.round(raw / step) * step * 1000) / 1000);
 		const nextTrans: [number, number, number] = [...drag3D.startTranslation];
 		if (drag3D.kind === 'axis') {
+			const idx = AXIS_INDEX[drag3D.axis];
+			if (drag3D.track) {
+				const distance = moveTrack(event, drag3D.track);
+				if (distance === undefined) return true;
+				nextTrans[idx] = toStep(drag3D.startTranslation[idx] + distance - drag3D.track.start);
+				return finishMove(nextTrans);
+			}
 			const t = projectRayToAxis(ndc, drag3D.anchor, drag3D.dir);
 			if (t === undefined) return true;
-			const idx = AXIS_INDEX[drag3D.axis];
 			const raw = drag3D.startTranslation[idx] + (t - drag3D.startT);
-			nextTrans[idx] = cleanZero(Math.round(Math.round(raw / step) * step * 1000) / 1000);
+			nextTrans[idx] = toStep(raw);
 		} else {
 			const hit = intersectRayPlane(ndc, drag3D.dragPlane);
 			if (!hit) return true;
@@ -953,7 +1007,11 @@ export function createTransformGizmo(
 			nextTrans[ui] = cleanZero(Math.round(Math.round(rawU / step) * step * 1000) / 1000);
 			nextTrans[vi] = cleanZero(Math.round(Math.round(rawV / step) * step * 1000) / 1000);
 		}
-		if (nextTrans.every((v, i) => v === state!.translation[i])) return true;
+		return finishMove(nextTrans);
+	}
+
+	function finishMove(nextTrans: [number, number, number]): boolean {
+		if (!state || nextTrans.every((v, i) => v === state!.translation[i])) return true;
 		state.translation = nextTrans;
 		sync();
 		callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, false);

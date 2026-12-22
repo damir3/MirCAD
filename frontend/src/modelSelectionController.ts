@@ -1,6 +1,6 @@
 import { faceIndices } from './modelInputs';
 import { constructionFrame } from './snapFrames';
-import { constructionDependents, constructionModes, constructionPickMode } from './construction';
+import { constructionDependents, constructionDraftPick, constructionModes, picksConstruction } from './construction';
 import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from './modelProtocol';
 import { sameEdge } from './modelProtocol';
 import type { Feature, ProjectItem, UnionFeature } from './project';
@@ -235,9 +235,7 @@ export class ModelSelectionController {
 			const draft = this.tool === 'construct' ? this.workspace.construction.constructionDraft : undefined;
 			if (draft) {
 				const excluded = draft.id === undefined ? new Set<number>() : constructionDependents(this.workspace.documents.project.construction, new Set([draft.id]));
-				const pick = constructionPickMode(draft.mode, draft.inputs.length);
-				const kind = constructionModes[entry.mode].kind;
-				if ((pick === kind || ((pick === 'scenePoint' || pick === 'constructPoint') && kind === 'point')) && !excluded.has(entry.id)) {
+				if (picksConstruction(constructionDraftPick(draft), constructionModes[entry.mode].kind) && !excluded.has(entry.id)) {
 					this.workspace.construction.acceptConstructionInput({ kind: 'construction', id: entry.id });
 				}
 				return;
@@ -250,7 +248,9 @@ export class ModelSelectionController {
 			this.workspace.updateInspector(false);
 			return;
 		}
-		if (target.kind === 'sketch' && this.tool === 'construct' && this.workspace.construction.constructionDraft && constructionModes[this.workspace.construction.constructionDraft.mode].pick === 'plane') {
+		const constructing = this.tool === 'construct' ? this.workspace.construction.constructionDraft : undefined;
+		const constructionPick = constructing && constructionDraftPick(constructing);
+		if (target.kind === 'sketch' && (constructionPick === 'plane' || constructionPick === 'perpendicularBase' || constructionPick === 'perpendicularReference')) {
 			this.workspace.construction.acceptConstructionInput({ kind: 'sketch', id: target.id });
 			return;
 		}

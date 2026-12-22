@@ -1,5 +1,5 @@
 import type { InspectorPopup, PopupTool } from './inspectorPopup';
-import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
+import { planeFromNormal, planeNormal, surfacePoint, type ConstructionInput, type ConstructionPickMode, type PlaneInput, type ConstructionPreview, type Segment, type PointReference, type SnapPointReference } from './construction';
 import { datumFrame, faceIndex, faceIndices } from './modelInputs';
 import { createConstructionGizmo, type ConstructionDisplay } from './constructionGizmo';
 import { enclosingMeasureCenter, measureCenterPreview, pickMeasureCenter } from './measureCenter';
@@ -14,7 +14,7 @@ import { createFrameMarkers, type FrameMarker } from './frameMarkers';
 import { planeFrame, referenceFrame, type MeshBody } from './snapFrames';
 import type { MeasureAnnotation, MeasureFilter, MeasureTarget } from './measureProtocol';
 import {
-	AgXToneMapping, Box3, type Object3D, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
+	AgXToneMapping, Box3, type Object3D, BufferAttribute, Float32BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, EdgesGeometry, EquirectangularReflectionMapping, Euler, Group,
 	EqualStencilFunc, HemisphereLight, IncrementStencilOp, Line3, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Points, PointsMaterial,
 	DoubleSide, OrthographicCamera, PerspectiveCamera, Plane, PlaneGeometry, Raycaster, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Triangle, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -48,6 +48,9 @@ import { attachThreadNormals } from './threadNormals';
 import { createOverlapLayer, type Overlap } from './overlapLayer';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
+import { edgePathCurve, smoothChain, type Path, type PathCurve } from './pathCurve';
+import { pathSnapAt } from './pathTrack';
+import { createSurfaceProbe } from './surfaceProbe';
 import { createNavigationCube } from './navigationCube';
 import type { Coordinates, ViewRect } from './sketchProtocol';
 import { isHoleCenter, type HoleCenterReference } from './holeParameters';
@@ -155,7 +158,12 @@ export type SketchRegionSelection = number | 'all';
 type ConstructionViewportPickMode = ConstructionPickMode | 'midplane' | 'primitivePoint';
 export type ConstructionViewportInput = ConstructionInput
 	| { kind: 'planePoint'; point: Point3; coordinates?: Coordinates }
-	| { kind: 'surfacePoint'; reference: PointReference };
+	| { kind: 'surfacePoint'; reference: PointReference }
+	/** The plane or round face for a perpendicular plane, and where the pointer met it. */
+	| { kind: 'perpendicularBase'; base: PlaneInput | Extract<ConstructionInput, { kind: 'faceAxis' }>; ray: { origin: Point3; direction: Point3 }; point?: Point3 }
+	| { kind: 'pathCurve'; curve: SweepPathPick }
+	/** A snap point of the path already picked. */
+	| { kind: 'pathPoint'; distance: number };
 
 export interface ConstructionSelection {
 	datums: DatumAxis[];
@@ -581,8 +589,10 @@ export function createViewport(
 		snapPoints: Map<number, ReturnType<typeof bodySnapPoints>>;
 		holeSnapPoints: Map<number, ReturnType<typeof bodySnapPoints>>;
 		roundCenters: readonly (Point3 | null)[];
-		straightEdges: readonly ([Point3, Point3] | null)[];
-		arcCenters: readonly (Point3 | null)[];
+		roundSurfaces: NonNullable<DisplayBody['roundSurfaces']>;
+		straightEdges: ([Point3, Point3] | null)[];
+		arcCenters: (Point3 | null)[];
+		arcNormals: NonNullable<DisplayBody['arcNormals']>;
 		namedPlanarFaces: ReadonlySet<number>;
 		faceKeys: DisplayBody['faceKeys'];
 		threads?: readonly ThreadGuide[];
@@ -836,6 +846,11 @@ export function createViewport(
 	});
 	const highlightedPoints = sketchPoints.clone();
 	highlightedPoints.size = VIEWPORT_STYLES.sketches.points.highlightedSize;
+	// In the model's scene, as the picked path is, so the arrow that moves the plane shows over them.
+	const pathSnaps = new Points(new BufferGeometry(), highlightedPoints);
+	pathSnaps.renderOrder = VIEWPORT_STYLES.renderOrder.pathSnaps;
+	pathSnaps.frustumCulled = pathSnaps.visible = false;
+	scene.add(pathSnaps);
 	const originQuadrantGeometry = new PlaneGeometry(0.5, 0.5);
 	const originOutlineGeometry = new LineSegmentsGeometry().setPositions([
 		-0.5, -0.5, 0,  0.5, -0.5, 0,
@@ -1102,7 +1117,7 @@ export function createViewport(
 	}
 
 	function syncOriginAxesVisibility(): void {
-		originAxes.visible = (pickMode === 'construction' && constructionMode === 'axis')
+		originAxes.visible = (pickMode === 'construction' && (constructionMode === 'axis' || constructionMode === 'path'))
 			|| ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternOriginAxesVisible);
 		if (!originAxes.visible) hoveredOriginAxis = undefined;
 	}
@@ -1356,12 +1371,7 @@ export function createViewport(
 		const pointer = new Vector2(x - rect.left, y - rect.top);
 		camera.updateMatrixWorld();
 		const maxDistSq = radius * radius;
-		let visibleDist = maxDistSq;
-		let visibleDepth = Infinity;
-		let visiblePick: EdgePick | undefined;
-		let occludedDist = maxDistSq;
-		let occludedDepth = Infinity;
-		let occludedPick: EdgePick | undefined;
+		const candidates: { pick: EdgePick; distance: number; depth: number; x: number; y: number }[] = [];
 		for (const [body, { surface, mesh: { edgePoints, edgeOffsets }, edgeKeys, straightEdges }] of models) {
 			if (!surface.visible || (onFace && body !== onFace.body)) continue;
 			const faceEdges = onFace?.face === undefined ? undefined : models.get(body)?.edgeFaces[onFace.face] ?? [];
@@ -1396,27 +1406,40 @@ export function createViewport(
 					const depth = camera instanceof OrthographicCamera
 						? depthA + (depthB - depthA) * t
 						: 1 / ((1 - t) / depthA + t / depthB);
-					const hit = pickSurfaceAt(closest.x + rect.left, closest.y + rect.top);
-					const hitDepth = hit && -hit.point.applyMatrix4(camera.matrixWorldInverse).z;
-					const pixelDepth = camera instanceof OrthographicCamera
-						? (camera.top - camera.bottom) / (camera.zoom * rect.height)
-						: 2 * depth / (camera.projectionMatrix.elements[5] * rect.height);
-					const occluded = hitDepth !== undefined && hitDepth + pixelDepth * 2 < depth;
-					if (!occluded) {
-						if (!visiblePick || distance + 1 < visibleDist || (Math.abs(distance - visibleDist) <= 1 && depth < visibleDepth)) {
-							visibleDist = distance;
-							visibleDepth = depth;
-							visiblePick = { body, edge };
-						}
-					} else if (!occludedPick || distance + 1 < occludedDist || (Math.abs(distance - occludedDist) <= 1 && depth < occludedDepth)) {
-						occludedDist = distance;
-						occludedDepth = depth;
-						occludedPick = { body, edge };
-					}
+					candidates.push({ pick: { body, edge }, distance, depth, x: closest.x, y: closest.y });
 				}
 			}
 		}
-		return visiblePick ?? (visibleOnly ? undefined : occludedPick);
+		if (!candidates.length) return;
+		// The nearest first, so few of them need a look at what is in front of them.
+		candidates.sort((a, b) => a.distance - b.distance);
+		const nearer = (next: typeof candidates[number], best: typeof candidates[number] | undefined) =>
+			!best || next.distance + 1 < best.distance || (Math.abs(next.distance - best.distance) <= 1 && next.depth < best.depth);
+		let visible: typeof candidates[number] | undefined;
+		let occluded: typeof candidates[number] | undefined;
+		const probe = surfaceDepthNear(pointer.x, pointer.y, radius, rect);
+		for (const next of candidates) {
+			if (visible && next.distance > visible.distance + 1) break;
+			if (visible && !nearer(next, visible)) continue;
+			const hitDepth = probe(next.x, next.y);
+			const pixelDepth = camera instanceof OrthographicCamera
+				? (camera.top - camera.bottom) / (camera.zoom * rect.height)
+				: 2 * next.depth / (camera.projectionMatrix.elements[5] * rect.height);
+			if (hitDepth === undefined || hitDepth + pixelDepth * 2 >= next.depth) visible = next;
+			else if (nearer(next, occluded)) occluded = next;
+		}
+		return visible?.pick ?? (visibleOnly ? undefined : occluded?.pick);
+	}
+
+	/** How deep the bodies' surface is at places on screen within `radius` of one, in pixels of the canvas. */
+	function surfaceDepthNear(x: number, y: number, radius: number, rect: DOMRect): (x: number, y: number) => number | undefined {
+		// While bodies are being moved, what shows is not where the bodies' own meshes are.
+		if (moveBodyPreview && isTransformPreviewMode()) return (x, y) => {
+			const hit = pickSurfaceAt(x + rect.left, y + rect.top);
+			return hit && -hit.point.applyMatrix4(camera.matrixWorldInverse).z;
+		};
+		const meshes = [...models.values()].filter(model => model.surface.visible).map(model => model.mesh);
+		return createSurfaceProbe(meshes, camera, { x, y, radius, width: rect.width, height: rect.height }, isPointClipped);
 	}
 
 	function measureConstructionPoint(id: number): Point3 | undefined {
@@ -1534,18 +1557,41 @@ export function createViewport(
 			? VIEWPORT_STYLES.edges.selected.edgeToolOpacity
 			: VIEWPORT_STYLES.edges.selected.opacity);
 		const selections = pickMode === 'measure' ? measureEdges : pickMode === 'construction'
-			? constructionSelection?.edges ?? []
+			? constructionPath ? [] : constructionSelection?.edges ?? []
 			: (sweeping || patternPathActive) ? sweepEdges
 				: isHoleMode() ? holeEdges : (active || isPatternMode()) ? selectedEdges : [];
 		const chain = pickMode === 'edge' ? filletAutomatic : (sweeping || patternPathActive) ? sweepEdgeChain : [];
-		const polylines = (sweeping || patternPathActive) ? sweepSketchCurves
+		const polylines = pickMode === 'construction' && constructionPath ? [constructionPath.outline().map(entry => entry.point)]
+			: (sweeping || patternPathActive) ? sweepSketchCurves
 			: ((pickMode === 'splitBody' || pickMode === 'splitTool') && splitToolCurve ? [splitToolCurve] : []);
 		paintEdges(selectedEdgeLine, selections, chain, polylines);
 		const hover = hoveredEdge;
 		const hoverEdges = hover && (active || pickMode === 'measure' || pickMode === 'holeEdge' || pickMode === 'construction' || pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'patternAxis' || pickMode === 'circularAxis')
 			&& !selections.some(edge => sameEdgePick(edge, hover)) ? [hover] : [];
-		const hoverPolys = (pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'splitTool') && hoveredSweepCurve ? [hoveredSweepCurve] : [];
+		const hoverPolys = (pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'splitTool' || pickMode === 'construction') && hoveredSweepCurve ? [hoveredSweepCurve] : [];
 		paintEdges(hoverEdgeLine, hoverEdges, [], hoverPolys);
+	}
+
+	/** A shown edge as a curve in space. */
+	function edgeCurve({ body, edge }: EdgePick): PathCurve | undefined {
+		const model = models.get(body);
+		const index = model?.edgeKeys.findIndex(key => key && sameEdge(key, edge)) ?? -1;
+		return model && index >= 0 ? edgePathCurve(model.mesh, index, model) : undefined;
+	}
+
+	/** The edge and those that carry on smoothly from it on its body. */
+	function edgeSmoothChain(pick: EdgePick): EdgePick[] {
+		const model = models.get(pick.body);
+		if (!model) return [pick];
+		const curves = new Map<EdgeKey, PathCurve>();
+		let seed: EdgeKey | undefined;
+		for (const [index, key] of model.edgeKeys.entries()) {
+			const curve = key && edgePathCurve(model.mesh, index, model);
+			if (!curve) continue;
+			curves.set(key, curve);
+			if (sameEdge(key, pick.edge)) seed = key;
+		}
+		return seed ? smoothChain(curves, seed).map(edge => ({ body: pick.body, edge })) : [pick];
 	}
 
 	function pickSketchCurveAt(x: number, y: number, radius: number): { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[] } | undefined {
@@ -1821,9 +1867,14 @@ export function createViewport(
 		markers?: readonly Point3[];
 		marker?: Point3;
 		gridSnap?: boolean;
+		/** A construction item to highlight that `input` does not name itself. */
+		constructionId?: number;
+		curve?: Point3[];
 		repick?: ScenePointPick['repick'];
 	};
 	let constructionHover: ConstructionHit | undefined;
+	/** The path picked so far for a plane along a path. */
+	let constructionPath: Path | undefined;
 	let primitivePlane: SketchPlane | undefined;
 	let hoveredSketchPlane: number | undefined;
 
@@ -1849,9 +1900,66 @@ export function createViewport(
 		};
 	}
 
-	function pickConstruction(x: number, y: number, alt: boolean, radius: number): ConstructionHit | undefined {
-		const mode = constructionMode;
+	const picksPlanes = (mode: ConstructionViewportPickMode | undefined) =>
+		mode === 'plane' || mode === 'midplane' || mode === 'perpendicularBase' || mode === 'perpendicularReference';
+
+	/** A cylindrical, conical or toroidal face under the pointer. */
+	function pickRoundFace(x: number, y: number) {
+		const hit = pickSurfaceAt(x, y);
+		const model = hit && models.get(hit.pick.body);
+		if (!hit || !model || hit.pick.face === undefined) return;
+		const axis = model.faceAxes[hit.pick.face], round = model.roundSurfaces[hit.pick.face];
+		if (axis && !axis.planar && round) return { input: { kind: 'faceAxis', face: axis.key } as const, face: hit.pick, point: hit.point.toArray(), round };
+	}
+
+	function pickPerpendicularBase(x: number, y: number, alt: boolean, radius: number): ConstructionHit | undefined {
+		const rect = renderer.domElement.getBoundingClientRect();
+		raycaster.setFromCamera(new Vector2((x - rect.left) * 2 / rect.width - 1, 1 - (y - rect.top) * 2 / rect.height), camera);
+		const ray = { origin: raycaster.ray.origin.toArray(), direction: raycaster.ray.direction.toArray() };
+		const hit = pickConstruction(x, y, alt, radius, 'plane');
+		const input = hit?.input;
+		if (input && (input.kind === 'datum' || input.kind === 'construction' || input.kind === 'face' || input.kind === 'sketch')) {
+			return { ...hit, constructionId: input.kind === 'construction' ? input.id : undefined, input: { kind: 'perpendicularBase', base: input, ray } };
+		}
+		const face = pickRoundFace(x, y);
+		return face && { face: face.face, marker: face.point, input: { kind: 'perpendicularBase', base: face.input, ray, point: face.point } };
+	}
+
+	/** An axis or curve for a plane along a path. An axis in front of an edge wins, as for other axes. */
+	function pickConstructionPath(x: number, y: number, alt: boolean, radius: number): ConstructionHit | undefined {
+		if (!alt) {
+			if (constructionPath) {
+				const rect = renderer.domElement.getBoundingClientRect();
+				const snap = pathSnapAt(constructionPath, new Vector2(x - rect.left, y - rect.top), radius, constructionGizmo.toScreen);
+				if (snap) return { input: { kind: 'pathPoint', distance: snap.distance }, marker: snap.point };
+			}
+			const axis = pickOriginAxisAt(x, y, radius, true);
+			if (axis) return { input: { kind: 'global', axis } };
+			const id = constructionGizmo.pick(x, y, 'axis', excludedConstruction, radius);
+			if (id !== undefined) return { input: { kind: 'construction', id } };
+			const curve = pickSketchCurveAt(x, y, radius);
+			if (curve) return { input: { kind: 'pathCurve', curve: curve.target }, curve: curve.points };
+		}
+		const edge = pickEdgeAt(x, y, radius);
+		if (edge) return { input: { kind: 'pathCurve', curve: { kind: 'edge', ...edge } }, edge };
+		const axis = alt ? undefined : pickOriginAxisAt(x, y, radius);
+		if (axis) return { input: { kind: 'global', axis } };
+	}
+
+	function pickConstruction(x: number, y: number, alt: boolean, radius: number, mode = constructionMode): ConstructionHit | undefined {
 		if (!mode) return;
+		if (mode === 'tangentFace') {
+			const face = pickRoundFace(x, y);
+			return face && face.round.tube === undefined ? { input: face.input, face: face.face } : undefined;
+		}
+		if (mode === 'perpendicularBase') return pickPerpendicularBase(x, y, alt, radius);
+		if (mode === 'path') return pickConstructionPath(x, y, alt, radius);
+		if (mode === 'perpendicularReference') {
+			const point = alt ? undefined : pickConstruction(x, y, false, radius, 'scenePoint');
+			if (point?.input) return point;
+			const plane = pickConstruction(x, y, alt, radius, 'plane');
+			return plane ? { ...plane, markers: point?.markers, repick: point?.repick } : point;
+		}
 		const primitivePoint = mode === 'primitivePoint';
 		const constructPoint = mode === 'constructPoint';
 		const preferFace = alt && !constructPoint;
@@ -2658,8 +2766,9 @@ export function createViewport(
 				hoveredLine = hit?.line;
 				hoveredEdge = hit?.edge;
 				hoveredProfile = hit?.profile;
+				hoveredSweepCurve = hit?.curve;
 				constructionGizmo.setMarkers(hit?.markers ?? [], hit?.marker,
-					hit?.input?.kind === 'construction' ? hit.input.id : undefined, hit?.gridSnap);
+					hit?.input?.kind === 'construction' ? hit.input.id : hit?.constructionId, hit?.gridSnap);
 			} else if (isHoleMode()) {
 				const { target, markers } = pickHoleAt(x, y, 11, altKey);
 				hovered = target?.kind === 'face' ? target.pick : undefined;
@@ -4080,7 +4189,7 @@ export function createViewport(
 		showAlignPoints(undefined);
 		const kept = new Map(snapBodies.map(body => [body.id, body.mesh]));
 		snapBodies = bodies.map(body => body.mesh ? body : { ...body, mesh: kept.get(body.id) });
-		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, roundCenters, edges: edgeKeys, threads } of bodies) {
+		for (const { id, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, arcNormals, roundCenters, roundSurfaces, edges: edgeKeys, threads } of bodies) {
 			if (!mesh) continue;
 			const geometry = new BufferGeometry();
 			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
@@ -4103,7 +4212,7 @@ export function createViewport(
 			faces.forEach((face, index) => {
 				if (face) namedPlanarFaces.add(index);
 			});
-			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], roundCenters: roundCenters ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys, threads });
+			models.set(id, { surface, edges, mesh, faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], arcNormals: arcNormals ?? [], roundCenters: roundCenters ?? [], roundSurfaces: roundSurfaces ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys, threads });
 			scene.add(surface, edges);
 		}
 		if (preservedPattern?.kind === 'pending') showPendingPattern(preservedPattern);
@@ -4329,7 +4438,7 @@ export function createViewport(
 		}
 		if (mode === 'axis' || pickMode === 'axis' || (mode !== pickMode && (hoveredBody() !== undefined || mode === 'remove' || pickMode === 'remove'))) hovered = undefined;
 		pickMode = mode;
-		originPlanes.visible = mode === 'sketch' || mode === 'draftPlane' || mode === 'mirrorPlane' || mode === 'splitTool' || mode === 'sectionPlane' || (mode === 'construction' && (constructionMode === 'plane' || constructionMode === 'midplane'));
+		originPlanes.visible = mode === 'sketch' || mode === 'draftPlane' || mode === 'mirrorPlane' || mode === 'splitTool' || mode === 'sectionPlane' || (mode === 'construction' && picksPlanes(constructionMode));
 		if (mode !== 'sketch' && mode !== 'construction' && mode !== 'draftPlane' && mode !== 'mirrorPlane' && mode !== 'splitTool' && mode !== 'sectionPlane') hoveredPlane = undefined;
 		if (mode !== 'alignSnap') showAlignPoints(undefined);
 		if (mode !== 'alignSnap' && alignHover) {
@@ -4378,7 +4487,7 @@ export function createViewport(
 			patternSpacing1Gizmo.setHoveredTarget(undefined);
 			patternSpacing2Gizmo.setHoveredTarget(undefined);
 		}
-		if (mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'splitTool') hoveredSweepCurve = undefined;
+		if (mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'splitTool' && mode !== 'construction') hoveredSweepCurve = undefined;
 		if (mode === 'none' || mode === 'edge' || mode === 'sweepPath' || mode === 'patternPath' || mode === 'section') hovered = undefined;
 		syncEdgeHighlights();
 		if ((mode === 'sketch' || mode === 'extrude' || mode === 'revolve' || mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
@@ -5298,7 +5407,9 @@ export function createViewport(
 		syncGizmoSelectedPoints();
 		constructionGizmo.setItems(items);
 		constructionGizmo.setPreview(preview?.geometry, preview?.handles ?? [], onDrag);
-		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && (mode === 'plane' || mode === 'midplane'));
+		constructionPath = preview?.path?.curve;
+		syncPathSnaps(mode === 'path' ? constructionPath : undefined);
+		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && picksPlanes(mode));
 		syncOriginAxesVisibility();
 		if (updateSelection) {
 			syncOriginPlaneStyles();
@@ -5308,6 +5419,13 @@ export function createViewport(
 		}
 		render();
 		scheduleHover();
+	}
+
+	function syncPathSnaps(path: Path | undefined): void {
+		pathSnaps.visible = Boolean(path);
+		if (!path) return;
+		pathSnaps.geometry.dispose();
+		pathSnaps.geometry = new BufferGeometry().setAttribute('position', new Float32BufferAttribute(path.snaps().flatMap(snap => snap.point), 3));
 	}
 
 	function bodySamples(body: number, face: number, model: NonNullable<ReturnType<typeof models.get>>, hole = false) {
@@ -5480,5 +5598,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

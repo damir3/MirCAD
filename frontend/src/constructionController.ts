@@ -1,22 +1,24 @@
 import { roundCoord } from './modelInputs';
 import { button, input, element } from './dom';
 import { datumFrame, faceIndices } from './modelInputs';
-import { constructionDependents, constructionModes, constructionPickMode, planeFromNormal, planeNormal, resolveConstruction,
-	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode } from './construction';
+import { constructionDependents, constructionDraftPick, constructionModes, isAxisPath, pathExtent, pathInputs, planeFromNormal, planeNormal, resolveConstruction, surfacePoint,
+	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode, type ModeField } from './construction';
 import { mircadIcons } from './icons';
 import type { FaceKey, Point3 } from './modelProtocol';
-import { sketchPoint } from './modelProtocol';
+import { sketchCurves, sketchPoint } from './modelProtocol';
+import { sketchPathCurve } from './pathCurve';
+import { Vector3 } from 'three';
 import { VIEWPORT_STYLES } from './styles';
 import { featurePointInputs, resolvedRegion, sketchAxis } from './project';
 import type { ConstructionDisplay } from './constructionGizmo';
-import type { ConstructionSelection, ConstructionViewportInput } from './viewport';
+import type { ConstructionSelection, ConstructionViewportInput, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
 	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
-	| 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
+	| 'liveSweepPath' | 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
 	| 'timeline' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
@@ -28,6 +30,8 @@ export class ConstructionController {
 	readonly constructionModeIds = Object.keys(constructionModes) as ConstructionMode[];
 	readonly constructionModeButtons = element('construction-modes');
 	private readonly constructionValues = element('construction-values');
+	private readonly tangentChainRow = element('construction-tangent-chain-row');
+	private readonly tangentChain = input('construction-tangent-chain');
 	readonly constructionSettings = element<HTMLFormElement>('construction-settings');
 	readonly constructionApply = button('construction-apply');
 	private readonly constructionClear = button('construction-clear');
@@ -79,6 +83,21 @@ export class ConstructionController {
 				const axis = this.constructionFace(key);
 				if (axis?.planar) return planeFromNormal(axis.origin, axis.direction);
 			},
+			round: key => {
+				for (const body of this.workspace.modelBuild.bodies) {
+					const round = faceIndices(body, key).map(index => body.roundSurfaces?.[index]).find(Boolean);
+					if (round) return round;
+				}
+			},
+			curve: input => {
+				if (input.kind === 'edge') return this.workspace.view?.edgeCurve(input);
+				const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === input.id);
+				const plane = sketch && this.workspace.sketchPlaneFrame(sketch);
+				const state = sketch && this.workspace.sketchSession.states.get(sketch.id);
+				if (!plane || !state || state.projectionError) return;
+				const curve = sketchCurves(state.drawing, this.workspace.sketchProjection(sketch)).get(input.line);
+				return curve && sketchPathCurve(plane, curve.segments);
+			},
 			center: input => {
 				if (!this.workspace.view) return;
 				if (input.kind === 'face') {
@@ -110,6 +129,29 @@ export class ConstructionController {
 				if (plane && line) return [sketchPoint(plane, line[0]), sketchPoint(plane, line[1])];
 			},
 		});
+	}
+
+	private constructionCaption(draft: ConstructionDefinition): string {
+		if (draft.mode !== 'planeAlongPath' || !draft.inputs.length || isAxisPath(draft.inputs[0])) {
+			const round = draft.mode === 'tangentPlane' || draft.mode === 'perpendicularPlane';
+			return draft.inputs.map((input, index) => round && index === 0 && input.kind === 'faceAxis'
+				? 'Round face' : this.constructionInputName(input)).join(' · ');
+		}
+		const { curves, reference } = pathInputs(draft.inputs);
+		const path = curves.length === 1 ? '1 curve' : `${curves.length} curves`;
+		return reference ? `${path} · ${this.constructionInputName(reference)}` : path;
+	}
+
+	private constructionHint(draft: ConstructionDefinition): string {
+		if (constructionDraftPick(draft) === 'scenePoint') switch (draft.mode) {
+			case 'perpendicularFace': return 'Select a vertex, edge midpoint, face center or construction point, or apply at the face midpoint.';
+			case 'planeAlongPath': return 'Select a vertex, edge midpoint, sketch point or construction point that the plane should pass through.';
+			case 'perpendicularPlane': return 'Optionally select a vertex, sketch point or construction point to place the plane.';
+		}
+		if (draft.inputs.length && draft.mode === 'tangentPlane') return 'Optionally select a plane to measure the angle from.';
+		if (draft.inputs.length && draft.mode === 'planeAlongPath' && !isAxisPath(draft.inputs[0])) return 'Drag the arrow or click a point on the path to place the plane, or select more connected curves.';
+		if (draft.inputs.length && draft.mode === 'perpendicularPlane') return 'Optionally select a point or another plane to place the plane.';
+		return constructionModes[draft.mode].hint;
 	}
 
 	private constructionInputName(input: ConstructionInput): string {
@@ -145,7 +187,8 @@ export class ConstructionController {
 			...(primitiveProfile.support ? [{ kind: 'face' as const, face: primitiveProfile.support }]
 				: primitiveProfile.plane && 'axis' in primitiveProfile.plane ? [{ kind: 'datum' as const, axis: primitiveProfile.plane.axis }] : []),
 			...(placementPoint ? [{ kind: 'position' as const, point: placementPoint, normal: [0, 0, 1] as Point3 }] : []),
-		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints' || draft.mode === 'twoPoints' || draft.mode === 'perpendicularFace')
+		] : draft && (draft.mode === 'angledPlane' || draft.mode === 'midplane' || draft.mode === 'planeThroughEdges' || draft.mode === 'planeThroughPoints' || draft.mode === 'twoPoints' || draft.mode === 'perpendicularFace'
+			|| draft.mode === 'tangentPlane' || draft.mode === 'perpendicularPlane' || draft.mode === 'planeAlongPath')
 			? draft.inputs : [];
 		const references: ConstructionSelection | undefined = selected.length
 			? { datums: [], axes: [], faces: [], edges: [], sketches: [], points: [] } : undefined;
@@ -158,6 +201,7 @@ export class ConstructionController {
 					references.axes.push(input.axis);
 					break;
 				case 'face':
+				case 'faceAxis':
 					for (const body of this.workspace.modelBuild.bodies) {
 						const [face] = faceIndices(body, input.face);
 						if (face === undefined) continue;
@@ -214,11 +258,11 @@ export class ConstructionController {
 		}
 		const result = draft && resolver.evaluate(draft);
 		const spec = draft && constructionModes[draft.mode];
-		const pickMode = draft && constructionPickMode(draft.mode, draft.inputs.length);
+		const pickMode = draft && constructionDraftPick(draft);
 		if (draft && spec) {
-			element('construction-hint').textContent = pickMode === 'scenePoint'
-				? 'Select a vertex, edge midpoint, face center or construction point, or apply at the face midpoint.' : spec.hint;
-			const caption = draft.inputs.map(this.constructionInputName.bind(this)).join(' · ');
+			element('construction-hint').textContent = this.constructionHint(draft);
+			const caption = this.constructionCaption(draft);
+			this.syncConstructionFields(draft);
 			const refs = element('construction-inputs');
 			refs.textContent = caption && spec.kind === 'point' ? spec.label : caption || 'Select';
 			refs.title = caption;
@@ -227,11 +271,15 @@ export class ConstructionController {
 			this.constructionClear.hidden = !draft.inputs.length;
 			this.constructionApply.disabled = !result;
 			const error = element('construction-error');
-			error.hidden = draft.inputs.length < spec.count || Boolean(result);
+			const waiting = draft.mode === 'planeAlongPath' && draft.values[0] === pathExtent.toObject && !pathInputs(draft.inputs).reference;
+			error.hidden = draft.inputs.length < ('minCount' in spec ? spec.minCount : spec.count) || waiting || Boolean(result);
 			const errors: Partial<Record<ConstructionMode, string>> = {
 				midplane: 'Select two distinct planes.',
 				planeThroughEdges: 'Select two distinct, coplanar straight edges.',
 				planeThroughPoints: 'Select three points that do not lie on one line.',
+				tangentPlane: 'Select a reference plane that is not square to the axis of the face.',
+				perpendicularPlane: 'Select a point off the axis of the face, or a plane that crosses the selected one.',
+				planeAlongPath: 'The path is missing or no longer connected.',
 				twoPlanes: 'Select intersecting planes.',
 				twoPoints: 'Select two distinct points.',
 			};
@@ -267,13 +315,16 @@ export class ConstructionController {
 				translatePlanes: ['xy', 'yz', 'xz'],
 				rotateAxes: [],
 			});
-		} else if ((draft?.mode === 'offsetPlane' || draft?.mode === 'angledPlane') && result?.geometry.kind === 'plane') {
+		} else if ((draft?.mode === 'offsetPlane' || draft?.mode === 'angledPlane' || draft?.mode === 'tangentPlane'
+			|| draft?.mode === 'perpendicularPlane' || draft?.mode === 'planeAlongPath') && result?.geometry.kind === 'plane') {
 			const { plane } = result.geometry;
-			const offsetIndex = draft.mode === 'angledPlane' ? 1 : 0;
+			const offset = draft.mode === 'offsetPlane' ? draft.values[0]
+				: draft.mode !== 'planeAlongPath' ? draft.values[1]
+				: draft.values[0] === pathExtent.toObject ? draft.values[3] : result.path?.distance;
 			this.workspace.view?.setTransformGizmo({
 				origin: plane.origin,
 				axes: { x: plane.x_dir, y: plane.y_dir, z: planeNormal(plane).toArray() },
-				translation: [0, 0, draft.values[offsetIndex] ?? 0],
+				translation: [0, 0, offset ?? 0],
 				rotation: [0, 0, 0],
 				translateAxes: ['z'],
 				translatePlanes: [],
@@ -281,6 +332,8 @@ export class ConstructionController {
 				axisLabels: ['', '', ''],
 				axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
 				arrowAnchor: 'tail',
+				stepless: draft.mode === 'planeAlongPath',
+				track: result.path?.curve && { path: result.path.curve, distance: result.path.distance },
 			});
 		} else if (draft?.mode === 'vertexPoint' && result?.geometry.kind === 'point') {
 			const anchor = draft.inputs[0] ? resolver.resolvePoint(draft.inputs[0]) : undefined;
@@ -310,11 +363,7 @@ export class ConstructionController {
 	dragPlacement(translation: Point3): void {
 		const draft = this.constructionDraft;
 		if (!draft) return;
-		const setValue = (index: number, amount: number) => {
-			const value = roundCoord(amount);
-			draft.values[index] = value;
-			input(`construction-value-${index}`).value = String(value);
-		};
+		const setValue = (index: number, amount: number) => this.setConstructionValue(draft, index, roundCoord(amount));
 		switch (draft.mode) {
 			case 'spacePoint':
 				translation.forEach((value, index) => setValue(index, value));
@@ -324,12 +373,89 @@ export class ConstructionController {
 				setValue(0, translation[2]);
 				break;
 			case 'angledPlane':
+			case 'tangentPlane':
+			case 'perpendicularPlane':
 				setValue(1, translation[2]);
 				break;
+			case 'planeAlongPath': {
+				if (draft.values[0] === pathExtent.toObject) setValue(3, translation[2]);
+				else if (draft.values[0] === pathExtent.absolute) setValue(2, translation[2]);
+				else {
+					const path = this.constructionResolver().evaluate(draft)?.path;
+					if (path) this.setPathProportion(draft, translation[2] / path.length, Boolean(path.curve?.closed));
+				}
+				break;
+			}
 			default:
 				return;
 		}
 		this.refreshConstruction();
+	}
+
+	private setConstructionValue(draft: ConstructionDefinition, index: number, value: number): void {
+		draft.values[index] = value;
+		element<HTMLInputElement | HTMLSelectElement>(`construction-value-${index}`).value = String(value);
+	}
+
+	/** A closed path starts again where it ends, so there the proportion drops whole turns and stays from -1 to 1. */
+	private setPathProportion(draft: ConstructionDefinition, proportion: number, closed: boolean): void {
+		const rounded = Math.round(proportion * 1e6);
+		this.setConstructionValue(draft, 1, (closed && Math.abs(rounded) > 1e6 ? rounded % 1e6 || 0 : rounded) / 1e6);
+	}
+
+	/** Keeps the plane where it is when Plane Along Path measures its place another way. */
+	private setPathExtent(draft: ConstructionDefinition, extent: number): void {
+		const path = this.constructionResolver().evaluate(draft)?.path;
+		draft.inputs = pathInputs(draft.inputs).curves;
+		draft.values.forEach((value, index) => { if (!Number.isFinite(value)) this.setConstructionValue(draft, index, 0); });
+		this.setConstructionValue(draft, 0, extent);
+		if (extent === pathExtent.toObject) this.setConstructionValue(draft, 3, 0);
+		else if (path && extent === pathExtent.absolute) this.setConstructionValue(draft, 2, roundCoord(path.distance));
+		else if (path) this.setPathProportion(draft, path.distance / path.length, Boolean(path.curve?.closed));
+	}
+
+	private pickPerpendicularBase(draft: ConstructionDefinition, { base, ray, point }: Extract<ConstructionViewportInput, { kind: 'perpendicularBase' }>): void {
+		draft.inputs = [base];
+		if (base.kind === 'faceAxis') {
+			if (point) draft.inputs.push({ kind: 'position', point, normal: [0, 0, 1] });
+			return;
+		}
+		const plane = this.constructionResolver().resolvePlane(base);
+		if (!plane) return;
+		const normal = planeNormal(plane);
+		const origin = new Vector3(...ray.origin), direction = new Vector3(...ray.direction);
+		const facing = direction.dot(normal);
+		if (Math.abs(facing) < 1e-6) return;
+		const distance = new Vector3(...plane.origin).sub(origin).dot(normal) / facing;
+		draft.inputs.push(surfacePoint(origin.addScaledVector(direction, distance).toArray(), normal.toArray(), base, plane));
+	}
+
+	/** Adds a curve, and those smoothly joined to it, to the path, or takes a picked one off it. */
+	private pickPathCurve(draft: ConstructionDefinition, picked: SweepPathPick): void {
+		const chain = this.tangentChain.checked;
+		const input: ConstructionInput = picked.kind === 'edge' ? { kind: 'edge', body: picked.body, edge: picked.edge }
+			: { kind: 'sketchLine', id: picked.sketchId, line: picked.curveId };
+		const key = JSON.stringify(input);
+		const curves = isAxisPath(draft.inputs[0]) ? [] : pathInputs(draft.inputs).curves;
+		let next = curves.filter(curve => JSON.stringify(curve) !== key);
+		if (next.length === curves.length) {
+			const smooth: ConstructionInput[] = !chain ? [input] : picked.kind === 'edge'
+				? (this.workspace.view?.edgeSmoothChain(picked) ?? [picked]).map(({ body, edge }) => ({ kind: 'edge', body, edge }))
+				: this.workspace.liveSweepPath([{ kind: 'sketch', sketch: picked.sketchId, curve: picked.curveId }], true).curves
+					.map(curve => ({ kind: 'sketchLine', id: curve.sketchId, line: curve.curveId }));
+			const known = new Set(curves.map(curve => JSON.stringify(curve)));
+			const connects = (added: ConstructionInput[]) => this.constructionResolver().evaluate(
+				{ mode: draft.mode, inputs: [...curves, ...added], values: [pathExtent.absolute, 0, 0, 0] });
+			const added = smooth.filter(curve => !known.has(JSON.stringify(curve)));
+			// A smooth branch cannot be followed, so take only the picked curve there.
+			next = [...curves, ...(added.length && connects(added) ? added : [input])];
+		}
+		if (next.length && !this.constructionResolver().evaluate({ mode: draft.mode, inputs: next, values: [pathExtent.absolute, 0, 0, 0] })) {
+			this.workspace.show(next.length < curves.length ? 'Remove path curves from the ends, or clear the path.'
+				: 'Select a curve or edge connected to an end of the path.', true);
+			return;
+		}
+		draft.inputs = next;
 	}
 
 	private dragConstruction(index: number, amount: number, start: boolean): void {
@@ -339,7 +465,8 @@ export class ConstructionController {
 			this.constructionDragStart = draft.values[index];
 			return;
 		}
-		const value = Math.round((this.constructionDragStart + amount) * 1000) / 1000;
+		const step = draft.mode === 'tangentPlane' ? 5 : 0.001;
+		const value = roundCoord(Math.round((this.constructionDragStart + amount) / step) * step);
 		if (!Number.isFinite(value)) return;
 		draft.values[index] = value;
 		input(`construction-value-${index}`).value = String(value);
@@ -358,6 +485,8 @@ export class ConstructionController {
 			} else if (picked.kind === 'surfacePoint') {
 				mode = 'spacePoint';
 				anchor = picked.reference;
+			} else if (picked.kind === 'perpendicularBase' || picked.kind === 'pathCurve' || picked.kind === 'pathPoint') {
+				return;
 			} else {
 				mode = 'vertexPoint';
 				anchor = picked;
@@ -373,15 +502,65 @@ export class ConstructionController {
 			return;
 		}
 		if (picked.kind === 'planePoint' || picked.kind === 'surfacePoint') return;
+		if (picked.kind === 'perpendicularBase') {
+			this.pickPerpendicularBase(draft, picked);
+			this.refreshConstruction();
+			return;
+		}
+		if (picked.kind === 'pathPoint') {
+			const path = this.constructionResolver().evaluate(draft)?.path;
+			if (!path) return;
+			if (draft.values[0] === pathExtent.absolute) this.setConstructionValue(draft, 2, roundCoord(picked.distance));
+			else this.setPathProportion(draft, picked.distance / path.length, Boolean(path.curve?.closed));
+			this.refreshConstruction();
+			return;
+		}
+		if (picked.kind === 'pathCurve') {
+			this.pickPathCurve(draft, picked.curve);
+			this.refreshConstruction();
+			return;
+		}
+		if (draft.mode === 'planeAlongPath') {
+			const { curves } = pathInputs(draft.inputs);
+			if (constructionDraftPick(draft) === 'scenePoint') draft.inputs = [...curves, picked];
+			else {
+				// An axis has no length to take a proportion of.
+				if (draft.values[0] === pathExtent.proportional) this.setConstructionValue(draft, 0, pathExtent.absolute);
+				draft.inputs = [picked];
+			}
+			this.refreshConstruction();
+			return;
+		}
+		if (draft.mode === 'perpendicularPlane' && draft.inputs.length && JSON.stringify(draft.inputs[0]) === JSON.stringify(picked)) return;
 		const { count } = constructionModes[draft.mode];
 		if (draft.mode === 'offsetPlane' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(picked)) {
 			draft.values[0] = 0;
 			element<HTMLInputElement>('construction-value-0').value = '0';
 		}
-		if (draft.mode === 'perpendicularFace' && draft.inputs.length) draft.inputs[1] = picked;
+		// The angle was measured from the reference before.
+		if (draft.mode === 'tangentPlane' && draft.inputs.length && JSON.stringify(draft.inputs[1]) !== JSON.stringify(picked)) {
+			this.setConstructionValue(draft, 0, 0);
+		}
+		if ((draft.mode === 'perpendicularFace' || draft.mode === 'tangentPlane' || draft.mode === 'perpendicularPlane') && draft.inputs.length) draft.inputs[1] = picked;
 		else if (count === 1 || draft.inputs.length === count) draft.inputs = [picked];
 		else draft.inputs.push(picked);
 		this.refreshConstruction();
+	}
+
+	/** Shows the values that apply, and offers only the extents the path allows. */
+	private syncConstructionFields(draft: ConstructionDefinition): void {
+		const fields: readonly ModeField[] = constructionModes[draft.mode].fields;
+		for (const [index, field] of fields.entries()) {
+			const row = this.constructionValues.children[index] as HTMLElement | undefined;
+			if (row && field.shown) {
+				row.hidden = !field.shown(draft.values);
+				// A hidden field that is not a number must not hold back the form.
+				input(`construction-value-${index}`).disabled = row.hidden;
+			}
+		}
+		if (draft.mode === 'planeAlongPath') {
+			element<HTMLSelectElement>('construction-value-0').options[pathExtent.proportional].disabled = isAxisPath(draft.inputs[0]);
+		}
 	}
 
 	private resetConstructionControls(): void {
@@ -412,12 +591,58 @@ export class ConstructionController {
 			control.onclick = () => this.switchConstructionMode(mode, true);
 			return control;
 		}));
-		this.constructionValues.replaceChildren(...spec.fields.map((parameter, index) => {
+		this.tangentChainRow.hidden = draft.mode !== 'planeAlongPath';
+		const fields: readonly ModeField[] = spec.fields;
+		this.constructionValues.replaceChildren(...fields.map((parameter, index) => {
 			const row = document.createElement('label');
 			row.className = 'inspector-param-row';
 			const label = document.createElement('span');
 			label.className = 'inspector-param-label';
 			label.textContent = parameter.label;
+			if (parameter.options && parameter.buttons) {
+				const group = document.createElement('div');
+				group.className = 'inspector-param-row';
+				const choice = document.createElement('div');
+				choice.id = `construction-value-${index}`;
+				choice.className = 'mircad-segmented';
+				choice.role = 'group';
+				choice.ariaLabel = parameter.label;
+				choice.append(...parameter.options.map((option, value) => {
+					const control = document.createElement('button');
+					control.type = 'button';
+					control.className = 'mircad-seg-btn';
+					control.textContent = option;
+					control.onclick = () => {
+						draft.values[index] = value;
+						syncChoice();
+						this.refreshConstruction();
+					};
+					return control;
+				}));
+				const syncChoice = () => {
+					for (const [value, control] of Array.from(choice.children).entries()) {
+						control.classList.toggle('active', draft.values[index] === value);
+						control.ariaPressed = String(draft.values[index] === value);
+					}
+				};
+				syncChoice();
+				group.append(label, choice);
+				return group;
+			}
+			if (parameter.options) {
+				const choice = document.createElement('select');
+				choice.id = `construction-value-${index}`;
+				choice.className = 'mircad-field';
+				choice.append(...parameter.options.map((option, value) => new Option(option, String(value))));
+				choice.value = String(draft.values[index]);
+				choice.onchange = () => {
+					if (draft.mode === 'planeAlongPath') this.setPathExtent(draft, Number(choice.value));
+					else draft.values[index] = Number(choice.value);
+					this.refreshConstruction();
+				};
+				row.append(label, choice);
+				return row;
+			}
 			const group = document.createElement('span');
 			group.className = 'inspector-value-group mircad-unit-input';
 			const field = document.createElement('input');
@@ -429,6 +654,12 @@ export class ConstructionController {
 			field.value = String(draft.values[index]);
 			field.oninput = () => {
 				draft.values[index] = field.valueAsNumber;
+				this.refreshConstruction();
+			};
+			field.onchange = () => {
+				if (draft.mode !== 'planeAlongPath' || index !== 1 || !Number.isFinite(draft.values[1])) return;
+				if (!this.constructionResolver().evaluate(draft)?.path?.curve?.closed) return;
+				this.setPathProportion(draft, draft.values[1], true);
 				this.refreshConstruction();
 			};
 			const unit = document.createElement('span');

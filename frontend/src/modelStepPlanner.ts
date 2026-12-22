@@ -1,4 +1,5 @@
 import { alignMatrix, alignSnapFrame, type AlignSnap } from './align';
+import { sketchPathCurve } from './pathCurve';
 import { resolveConstruction, type PointReference, type SnapPointReference } from './construction';
 import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
@@ -223,6 +224,16 @@ export async function prepareModelSteps(
 				const sketch = sketches.get(input.id);
 				const line = sketchAxis(context.sketchStates.get(input.id), input.line, sketch?.projection);
 				if (sketch && line) return [sketchPoint(sketch.plane, line[0]), sketchPoint(sketch.plane, line[1])];
+			},
+			round: face => bodySources.get(JSON.stringify({ kind: 'faceAxis', face }))?.round,
+			curve: input => {
+				if (input.kind === 'edge') {
+					const source = bodySources.get(JSON.stringify(input));
+					return source?.axis ? [{ type: 'line', a: source.axis[0], b: source.axis[1] }] : source?.curve;
+				}
+				const sketch = sketches.get(input.id);
+				const curve = sketch && sketchCurves(sketch.drawing, sketch.projection).get(input.line);
+				return curve && sketchPathCurve(sketch.plane, curve.segments);
 			},
 			// Midplanes through non-parallel inputs use the same wedge as the viewport.
 			center: input => {

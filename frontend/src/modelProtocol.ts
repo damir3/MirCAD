@@ -801,6 +801,18 @@ export interface FaceAxis {
 	boundary: { key: string; a: Point3; b: Point3 }[];
 }
 
+/**
+ * A cylindrical, conical or toroidal face: its axis, and its radius at `origin`, which grows by
+ * `slope` per unit along the axis. A torus' radius is that of the circle its `tube` follows.
+ */
+export interface RoundSurface {
+	origin: Point3;
+	direction: Point3;
+	radius: number;
+	slope: number;
+	tube?: number;
+}
+
 export type DatumAxis = 'XY' | 'XZ' | 'YZ';
 
 export interface DatumPlane {
@@ -1152,10 +1164,13 @@ export interface BodySummary {
 	faceKeys: (FaceKey | null)[];
 	faceAxes: (FaceAxis | null)[];
 	roundCenters?: (Point3 | null)[];
+	roundSurfaces?: (RoundSurface | null)[];
 	faceEdges?: number[][];
 	edges: (EdgeKey | null)[];
 	straightEdges: ([Point3, Point3] | null)[];
 	arcCenters?: (Point3 | null)[];
+	/** Normals of the planes of circular edges. */
+	arcNormals?: (Point3 | null)[];
 }
 
 /** Why an operation checked before it is built could not be: a reference it uses is gone. */
@@ -1438,6 +1453,9 @@ export type PointSource = (BodyPointReference & {
 	| { kind: 'face'; face: FaceKey; includeCenter?: boolean };
 export type PointSourceResult = {
 	axis?: [Point3, Point3];
+	/** An edge as a curve, when it is not straight. */
+	curve?: import('./pathCurve').PathCurve;
+	round?: RoundSurface;
 	sample?: Pick<SurfacePoint, 'point' | 'normal'>;
 	frame?: SketchPlane;
 	/** The snap's frame, when a body point source asked for it. */

@@ -36,6 +36,21 @@ function planeCorners(plane: SketchPlane, size: number): Point3[] {
 		sketchPoint(plane, [size, size]), sketchPoint(plane, [-size, size])];
 }
 
+/** The angle a handle is turned by: an arc from where it is measured to where it is now. */
+function angleArc(handle: ConstructionHandle, center: Vector2, radius: number, toScreen: (point: Point3) => Vector2 | undefined): SVGElement[] {
+	if (!handle.from || handle.angle === undefined || !Number.isFinite(handle.angle)) return [];
+	const origin = new Vector3(...handle.origin), direction = new Vector3(...handle.direction), from = new Vector3(...handle.from);
+	const turn = handle.angle % 360 * Math.PI / 180;
+	const steps = Math.max(1, Math.ceil(Math.abs(turn) / (Math.PI / 24)));
+	const arc = Array.from({ length: steps + 1 }, (_, i) =>
+		toScreen(from.clone().applyAxisAngle(direction, turn * i / steps).multiplyScalar(radius).add(origin).toArray()));
+	if (!arc.every(point => point !== undefined)) return [];
+	const line = (to: Vector2, cls: string) => svgElement('line', { class: cls, x1: String(center.x), y1: String(center.y), x2: String(to.x), y2: String(to.y) });
+	const zero = line(arc[0], 'construction-angle-zero');
+	return turn ? [svgElement('polyline', { class: 'construction-angle-arc', points: arc.map(pointText).join(' ') }),
+		zero, line(arc[steps], 'construction-angle-side')] : [zero];
+}
+
 export function createConstructionGizmo(host: HTMLElement, getCamera: () => ViewportCamera, controls: OrbitControls<ViewportCamera>) {
 	const svg = svgElement('svg', { class: 'mircad-construction-gizmo', 'aria-hidden': 'true' });
 	const geometryLayer = svgElement('g');
@@ -173,12 +188,14 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		const ring = Array.from({ length: 49 }, (_, index) => circlePoint(index * Math.PI / 24));
 		if (!ring.every(point => point !== undefined)) return;
 		const tip = ring[0];
+		const center = toScreen(handle.origin)!;
 		const screenAxis = ring[1].clone().sub(tip).normalize();
 		if (!screenAxis.lengthSq()) screenAxis.set(0, -1);
 		const group = svgElement('g', { class: 'construction-handle' });
 		const x = String(tip.x), y = String(tip.y);
 		group.append(
 			svgElement('polyline', { class: 'construction-angle-ring', points: ring.map(pointText).join(' ') }),
+			...angleArc(handle, center, radius, toScreen),
 			svgElement('circle', { cx: x, cy: y, r: '5' }),
 		);
 		const hit = svgElement('circle', { class: 'construction-handle-hit', cx: x, cy: y, r: '12' });
@@ -187,7 +204,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		title.textContent = handle.label;
 		hit.append(title);
 		const text = svgElement('text', { x: String(tip.x + 8), y: String(tip.y - 8) });
-		text.textContent = handle.label;
+		text.textContent = handle.angle === undefined ? handle.label : `${handle.label} ${Math.round(handle.angle * 100) / 100}°`;
 		group.append(hit, text);
 		handleLayer.append(group);
 	}

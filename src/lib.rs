@@ -773,6 +773,8 @@ mod browser {
                 face_axes: Vec<Option<FaceAxis>>,
                 #[serde(rename = "roundCenters")]
                 round_centers: Vec<Option<solidcore_record::Vec3>>,
+                #[serde(rename = "roundSurfaces")]
+                round_surfaces: Vec<Option<crate::timeline::RoundSurface>>,
                 edges: Vec<Option<crate::EdgeKey>>,
                 #[serde(rename = "faceEdges")]
                 face_edges: Vec<Vec<u32>>,
@@ -780,6 +782,8 @@ mod browser {
                 straight_edges: Vec<Option<[solidcore_record::Vec3; 2]>>,
                 #[serde(rename = "arcCenters")]
                 arc_centers: Vec<Option<solidcore_record::Vec3>>,
+                #[serde(rename = "arcNormals")]
+                arc_normals: Vec<Option<solidcore_record::Vec3>>,
                 #[serde(skip_serializing_if = "Vec::is_empty")]
                 threads: Vec<crate::thread::ThreadSpan>,
             }
@@ -835,6 +839,11 @@ mod browser {
                                 _ => None,
                             })
                             .collect(),
+                        round_surfaces: record
+                            .faces
+                            .iter()
+                            .map(|face| crate::timeline::round_surface(&record, face))
+                            .collect(),
                         edges: body.edge_keys(&record),
                         face_edges: record
                             .faces
@@ -861,6 +870,11 @@ mod browser {
                             .edges
                             .iter()
                             .map(crate::timeline::edge_arc_center)
+                            .collect(),
+                        arc_normals: record
+                            .edges
+                            .iter()
+                            .map(crate::timeline::edge_arc_normal)
                             .collect(),
                     })
                 })
