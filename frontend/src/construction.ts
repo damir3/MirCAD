@@ -299,6 +299,16 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		return { geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: y.toArray() } }, handles: [] };
 	}
 
+	/** Axes for a plane square to `normal`: along or across `line` in it, whichever has Y point up
+	 *  the most, or towards +Y where the plane lies flat. */
+	function uprightAxes(normal: Vector3, line: Vector3): { x: Vector3; y: Vector3 } {
+		const across = normal.clone().cross(line);
+		const height = Math.abs(line.z) > 1e-9 || Math.abs(across.z) > 1e-9 ? 'z' : 'y';
+		const y = (Math.abs(across[height]) > Math.abs(line[height]) + 1e-9 ? across : line.clone()).normalize();
+		if (y[height] < 0) y.negate();
+		return { x: y.clone().cross(normal), y };
+	}
+
 	function tangentPlane(face: ConstructionInput, reference: ConstructionInput | undefined, angle: number, distance: number): ConstructionPreview | undefined {
 		const round = face.kind === 'faceAxis' ? sources.round?.(face.face) : undefined;
 		if (!round || round.tube !== undefined) return;
@@ -314,11 +324,11 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			start.normalize();
 		}
 		const radial = start.clone().applyAxisAngle(direction, angle % 360 * Math.PI / 180);
-		const x = direction.clone().addScaledVector(radial, round.slope).normalize();
 		const normal = radial.clone().addScaledVector(direction, -round.slope).normalize();
+		const { x, y } = uprightAxes(normal, direction.clone().addScaledVector(radial, round.slope).normalize());
 		const origin = new Vector3(...round.origin).addScaledVector(radial, round.radius).addScaledVector(normal, distance);
 		return {
-			geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: normal.cross(x).toArray() } },
+			geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: y.toArray() } },
 			handles: [{ index: 0, origin: round.origin, direction: direction.toArray(), radial: radial.toArray(), label: 'Angle',
 				from: start.toArray(), angle }],
 		};

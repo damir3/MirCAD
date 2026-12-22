@@ -2,7 +2,7 @@ import { createToolPopup } from './toolPopup';
 import { modelPreviewKey } from './modelStepEncoding';
 import { roundCoord } from './modelInputs';
 import { button, input, segmented, select, element } from './dom';
-import { datumFrame } from './modelInputs';
+import { datumFrame, uprightPlane } from './modelInputs';
 import { Vector3 } from 'three';
 import { planeNormal, type PointReference } from './construction';
 import { mircadIcons } from './icons';
@@ -414,7 +414,7 @@ export class PrimitiveController {
 		} else if (target.kind === 'construction') {
 			const geometry = this.workspace.constructionResolver().item(target.id)?.geometry;
 			if (geometry?.kind !== 'plane') return;
-			draft.profile = { support: null, plane: geometry.plane };
+			draft.profile = { support: null, plane: uprightPlane(geometry.plane) };
 			draft.profileName = this.workspace.constructionEntry(target.id)?.name;
 		} else {
 			const { body, face } = target.pick;

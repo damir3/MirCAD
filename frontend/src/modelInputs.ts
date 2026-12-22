@@ -23,26 +23,33 @@ export function datumFrame({ axis, offset, z_up }: DatumPlane): SketchPlane {
 	return { origin, ...(axis === 'XZ' && z_up ? xzUpAxes : datumAxes[axis]) };
 }
 
-/** Choose the visible side once, keeping the sketch upright when viewed from behind. */
+/** The same plane with X level and Y up, seen from its other side if `reverse`. Where it lies flat, X is
+ *  world X. A construction plane's own axes follow what it was built from. */
+export function uprightPlane(plane: SketchPlane, reverse = false): SketchPlane {
+	const normal = new Vector3(...plane.x_dir).cross(new Vector3(...plane.y_dir)).normalize();
+	if (reverse) normal.negate();
+	const y = new Vector3(0, 0, 1);
+	if (Math.abs(normal.z) > 1 - 1e-8) y.crossVectors(normal, new Vector3(1, 0, 0));
+	else y.addScaledVector(normal, -normal.z);
+	y.normalize();
+	// Adding zero turns -0 into 0.
+	const direction = (v: Vector3): Point3 => [v.x + 0, v.y + 0, v.z + 0];
+	return { origin: plane.origin, x_dir: direction(y.clone().cross(normal)), y_dir: direction(y) };
+}
+
+/** Choose the visible side once, keeping the sketch upright from either side. */
 export function sketchPlaneFacingCamera(plane: ProfilePlane, camera?: ModelCameraState): ProfilePlane {
-	if (!camera) return plane;
 	const frame = 'axis' in plane ? datumFrame(plane) : plane;
-	const x = new Vector3(...frame.x_dir);
-	const y = new Vector3(...frame.y_dir);
-	const normal = new Vector3().crossVectors(x, y);
-	const anchor = camera.projection === 'perspective' ? frame.origin : camera.target;
-	const viewer = new Vector3(...camera.position).sub(new Vector3(...anchor)).normalize();
-	const reverse = normal.dot(viewer) < -1e-8;
-	if (Math.abs(normal.z) < 1e-8 && y.z < 0) {
-		// Construction planes can start with their local Y pointing down.
-		x.negate();
-		y.negate();
-	} else if (!reverse) return plane;
-	if (reverse) {
-		if (Math.abs(normal.z) > 1 - 1e-8) y.negate();
-		else x.negate();
+	let reverse = false;
+	if (camera) {
+		const normal = new Vector3(...frame.x_dir).cross(new Vector3(...frame.y_dir));
+		const anchor = camera.projection === 'perspective' ? frame.origin : camera.target;
+		reverse = normal.dot(new Vector3(...camera.position).sub(new Vector3(...anchor)).normalize()) < -1e-8;
 	}
-	return { origin: frame.origin, x_dir: x.toArray(), y_dir: y.toArray() };
+	const upright = uprightPlane(frame, reverse);
+	const turned = (['x_dir', 'y_dir'] as const).some(key =>
+		new Vector3(...frame[key]).distanceToSquared(new Vector3(...upright[key])) > 1e-16);
+	return turned ? upright : plane;
 }
 
 export function sameFace(a: FaceKey | null, b: FaceKey): boolean {

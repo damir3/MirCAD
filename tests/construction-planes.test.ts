@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { OrthographicCamera, PerspectiveCamera, Raycaster, Vector2, Vector3, BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, TorusKnotGeometry } from 'three';
 import init, { rebuild_part } from '../web/pkg/mircad_kernel.js';
-import { constructionDraftPick, planeNormal, readConstruction, resolveConstruction, type ConstructionInput, type ConstructionMode, type ConstructionSources } from '../frontend/src/construction';
+import { constructionDraftPick, planeFromNormal, planeNormal, readConstruction, resolveConstruction, type ConstructionInput, type ConstructionMode, type ConstructionSources } from '../frontend/src/construction';
 import { resolveSnap } from '../frontend/src/jointSnaps';
-import { datumFrame } from '../frontend/src/modelInputs';
+import { datumFrame, sketchPlaneFacingCamera } from '../frontend/src/modelInputs';
+import type { ModelCameraState } from '../frontend/src/camera';
 import { edgePathCurve, joinPath, sketchPathCurve, smoothChain, type PathCurve } from '../frontend/src/pathCurve';
 import { pathDistanceAt, pathSnapAt } from '../frontend/src/pathTrack';
 import { createSurfaceProbe } from '../frontend/src/surfaceProbe';
@@ -41,6 +42,81 @@ test('a tangent plane touches a cylinder at the angle, offset outward', () => {
 	near(normalOf(fromReference), normalOf(datumFrame({ axis: 'XZ', offset: 0 })));
 	assert.equal(plane('tangentPlane', [roundFace, { kind: 'datum', axis: 'XY' }], [0, 0], { round }), undefined, 'A plane square to the axis gives no angle');
 	assert.equal(plane('tangentPlane', [roundFace], [0, 0], { round: () => ({ ...cylinder, tube: 1 }) }), undefined);
+});
+
+test('a tangent plane has Y up, whichever way the axis of the face points', () => {
+	const tangent = (direction: Point3, angle: number, slope = 0) =>
+		plane('tangentPlane', [roundFace, { kind: 'datum', axis: direction[1] ? 'XZ' : 'YZ' }], [angle, 0], { round: () => ({ ...cylinder, direction, slope }) })
+		?? plane('tangentPlane', [roundFace], [angle, 0], { round: () => ({ ...cylinder, direction, slope }) })!;
+	for (const direction of [[0, 0, 1], [0, 0, -1]] as Point3[]) {
+		for (let angle = 0; angle < 360; angle += 45) {
+			const frame = tangent(direction, angle);
+			near(frame.y_dir, [0, 0, 1]);
+			assert.ok(Math.abs(frame.x_dir[2]) < 1e-9);
+			assert.ok(tangent(direction, angle, 0.3).y_dir[2] > 0.9, 'and up the side of a cone');
+		}
+	}
+	for (const direction of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]] as Point3[]) {
+		for (let angle = 0; angle < 360; angle += 15) {
+			const frame = tangent(direction, angle);
+			const flat = Math.abs(normalOf(frame)[2]) > 1 - 1e-9;
+			if (flat) near(frame.y_dir, [0, 1, 0]);
+			else assert.ok(frame.y_dir[2] > 0.2, `${direction} at ${angle}: ${frame.y_dir}`);
+			const out = new Vector3(...frame.origin).sub(new Vector3(...cylinder.origin)).normalize();
+			near(normalOf(frame), out.toArray());
+		}
+	}
+});
+
+test('a sketch on any construction plane has X level and Y up, from either side', () => {
+	type Case = [label: string, mode: ConstructionMode, inputs: ConstructionInput[], values: number[], direction?: Point3];
+	const edge = (a: Point3, b: Point3) => ({ kind: 'edge', a, b } as unknown as ConstructionInput);
+	const facing = (origin: Point3, normal: Point3) => ({ kind: 'face', face: planeFromNormal(origin, normal) } as unknown as ConstructionInput);
+	const ends = (input: unknown) => input as { a: Point3; b: Point3 };
+	const sources = (direction: Point3): Partial<ConstructionSources> => ({
+		face: key => key as unknown as SketchPlane, round: () => ({ ...cylinder, direction }),
+		axis: input => [ends(input).a, ends(input).b], curve: input => line(ends(input).a, ends(input).b),
+	});
+	const ways: Point3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [0.6, 0.8, 0], [0.8, 0, 0.6], [0, -0.6, -0.8]];
+	const cases: Case[] = [
+		['upright edges', 'planeThroughEdges', [edge([0, 0, 0], [0, 0, 9]), edge([9, 0, 0], [9, 0, 9])], []],
+		['edges along Y', 'planeThroughEdges', [edge([0, 0, 0], [0, 9, 0]), edge([9, 0, 0], [9, 9, 0])], []],
+		['points up first', 'planeThroughPoints', [at(0, 0, 0), at(0, 0, 9), at(9, 0, 9)], []],
+		['points on a diagonal', 'planeThroughPoints', [at(0, 0, 0), at(9, 0, 9), at(9, 0, 0)], []],
+	];
+	for (const axis of ['XY', 'XZ', 'YZ'] as const) {
+		const datum: ConstructionInput = { kind: 'datum', axis };
+		cases.push([axis, 'offsetPlane', [datum], [5]]);
+		for (const across of [0, 1]) cases.push([`${axis} ${across}`, 'perpendicularPlane', [datum], [across, 0]]);
+	}
+	for (const axis of ['X', 'Y', 'Z'] as const) {
+		for (const angle of [0, 30, 90, 135, 180, 270]) cases.push([`${axis} at ${angle}`, 'angledPlane', [{ kind: 'global', axis }], [angle, 2]]);
+	}
+	for (const way of ways) {
+		const far = way.map(value => value * 8) as Point3;
+		cases.push([`face ${way}`, 'offsetPlane', [facing([1, 2, 3], way)], [5]]);
+		cases.push([`faces ${way}`, 'midplane', [facing([0, 0, 0], way), facing(far, way)], []]);
+		cases.push([`along ${way}`, 'planeAlongPath', [edge([0, 0, 0], far)], [0, 0.5, 0, 0]]);
+		for (const angle of [0, 45, 200]) cases.push([`round ${way} at ${angle}`, 'tangentPlane', [roundFace], [angle, 0], way]);
+		for (const across of [0, 1]) cases.push([`round ${way} ${across}`, 'perpendicularPlane', [roundFace], [across, 0], way]);
+	}
+	for (const [label, mode, inputs, values, direction] of cases) {
+		const name = `${mode} ${label}`;
+		const built = plane(mode, inputs, values, sources(direction ?? [0, 0, 1]));
+		assert.ok(built, name);
+		const normal = planeNormal(built);
+		const level = Math.hypot(normal.x, normal.y);
+		for (const side of [1, -1]) {
+			const position = new Vector3(...built.origin).addScaledVector(normal, side * 50).toArray();
+			const camera = { projection: 'perspective', position, target: built.origin } as unknown as ModelCameraState;
+			const placed = sketchPlaneFacingCamera(built, camera) as SketchPlane;
+			near(placed.origin, built.origin);
+			near(normalOf(placed), normal.clone().multiplyScalar(side).toArray());
+			assert.ok(Math.abs(placed.x_dir[2]) < 1e-9, `${name}: X ${placed.x_dir}`);
+			if (level < 1e-9) near(placed.x_dir, [1, 0, 0]);
+			else assert.ok(Math.abs(placed.y_dir[2] - level) < 1e-9, `${name}: Y ${placed.y_dir}`);
+		}
+	}
 });
 
 test('a tangent plane gives the angle it draws from its reference', () => {
