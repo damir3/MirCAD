@@ -2,6 +2,7 @@ mod assembly_export;
 mod cell_grid;
 mod chamfer;
 mod draft;
+mod emboss;
 mod fillet;
 mod gear;
 mod hole;
@@ -31,15 +32,16 @@ mod timeline;
 
 pub use timeline::{
     BodyId, ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey,
-    ExtrudeDirection, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FilletEdge, FilletStep,
-    LoftProfile, LoftStep, Operation, Part, ProfilePlane, PullStep, RevolutionAxis, RevolutionStep,
-    ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
+    EmbossEffect, EmbossStep, ExtrudeDirection, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick,
+    FilletEdge, FilletStep, LoftProfile, LoftStep, Operation, Part, ProfilePlane, PullStep,
+    RevolutionAxis, RevolutionStep, ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 
 pub use assembly_export::{AssemblySpec, assembly_step};
 pub use cell_grid::step::CellGridStep;
 pub use chamfer::{ChamferCornerType, ChamferFrame, ChamferParameters};
 pub use draft::{DraftNeutralPlane, DraftStep};
+pub use emboss::EmbossAlignment;
 pub use fillet::{FilletCornerType, FilletParameters};
 pub use hole::{HolePosition, HoleReference, HoleSeat, HoleSite, HoleStep};
 pub use interference::{Contact, Pose as InterferencePose, interference, pose};
@@ -357,6 +359,16 @@ mod browser {
             let preview = self.part()?.cell_grid_preview(&step).map_err(js_error)?;
             serde_json::to_string(&preview)
                 .map_err(model::at("Write cell grid preview"))
+                .map_err(js_error)
+        }
+
+        pub fn preview_emboss(&self, step: &str) -> Result<String, JsError> {
+            let step = serde_json::from_str(step)
+                .map_err(model::at("Read Emboss"))
+                .map_err(js_error)?;
+            let preview = self.part()?.emboss_preview(&step).map_err(js_error)?;
+            serde_json::to_string(&preview)
+                .map_err(model::at("Write Emboss preview"))
                 .map_err(js_error)
         }
 

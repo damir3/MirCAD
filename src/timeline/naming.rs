@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 
+use solidcore::eval::CurveEval;
+use solidcore_convert::record_vec3;
 use solidcore_ops::Body;
 use solidcore_ops::history::{FaceOrigin, History};
-use solidcore_record::brep::{Brep, Curve, Loop, Surface};
+use solidcore_record::brep::{Brep, Curve, Edge, Face, Loop, Surface};
 use solidcore_record::{Plane, Vec3};
 
 use crate::model::{Solid, at};
@@ -301,6 +303,57 @@ impl ModelBody {
         Ok(())
     }
 
+    /// The faces `feature` made that neither its planes nor a source name yet.
+    pub(super) fn unnamed_faces(&self, feature: u32, record: &Brep) -> Vec<usize> {
+        (0..record.faces.len())
+            .filter(|&index| {
+                let made = self.topology_faces[index]
+                    .as_ref()
+                    .is_some_and(|key| key.feature == feature)
+                    || self.face_axes[index]
+                        .as_ref()
+                        .is_some_and(|axis| axis.key.feature == feature);
+                made && self.faces[index].is_none()
+                    && self.edge_faces[index].is_none()
+                    && self.face_sources[index].is_none()
+            })
+            .collect()
+    }
+
+    /// Names `walls`, each a face, the sketch curve it stands on and how far along that curve
+    /// it stands, by the curves' `ids`: `side:<id>`, or `side:<id>:<k>` in order along the
+    /// curve when several stand on it.
+    pub(super) fn name_walls(
+        &mut self,
+        feature: u32,
+        mut walls: Vec<(usize, usize, f64)>,
+        ids: &[&str],
+    ) {
+        walls.sort_by(|a, b| a.2.total_cmp(&b.2));
+        // A name another face already has, as a piece of a line's wall its plane named, is
+        // left to that face.
+        let taken = self.face_keys();
+        for &(index, curve, _) in &walls {
+            let raised: Vec<usize> = walls
+                .iter()
+                .filter(|(_, other, _)| *other == curve)
+                .map(|(index, _, _)| *index)
+                .collect();
+            let id = ids[curve];
+            let role = match raised.as_slice() {
+                [_] => format!("side:{id}"),
+                _ => format!(
+                    "side:{id}:{}",
+                    raised.iter().position(|&i| i == index).unwrap()
+                ),
+            };
+            let key = FaceKey { feature, role };
+            if !taken.contains(&Some(key.clone())) {
+                self.face_sources[index] = Some(key);
+            }
+        }
+    }
+
     /// The edge `key` names.
     pub(crate) fn edge_index(&self, record: &Brep, key: &EdgeKey) -> Option<usize> {
         key_index(&self.edge_keys(record), key)
@@ -406,6 +459,39 @@ impl ModelBody {
         }
         Ok(())
     }
+}
+
+/// Points along the edges round `face`; none if one of them cannot be read.
+pub(super) fn edge_samples(record: &Brep, face: &Face) -> Vec<Vec3> {
+    let mut samples = Vec::new();
+    for ring in &face.loops {
+        let Loop::Edges { edges } = ring else {
+            continue;
+        };
+        for link in edges {
+            let points = curve_samples(&record.edges[link.edge as usize]);
+            if points.is_empty() {
+                return Vec::new();
+            }
+            samples.extend(points);
+        }
+    }
+    samples
+}
+
+/// Points along `edge` from its start to its end; none if it cannot be read.
+pub(super) fn curve_samples(edge: &Edge) -> Vec<Vec3> {
+    let Some(curve) = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
+        .ok()
+        .and_then(|curve| CurveEval::new(&curve).ok())
+    else {
+        return Vec::new();
+    };
+    let [a, b] = edge.interval;
+    (0..=8)
+        .filter_map(|step| curve.point(a + (b - a) * f64::from(step) / 8.0))
+        .map(record_vec3)
+        .collect()
 }
 
 pub(super) fn oriented_face(

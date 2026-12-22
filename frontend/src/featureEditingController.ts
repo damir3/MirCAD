@@ -6,7 +6,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyOptions' | 'checkpoint' | 'circularPatternToolController' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
+	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
 	| 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
@@ -68,6 +68,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'shell') return this.workspace.shellToolController.shellFeature?.id;
 		if (this.workspace.tool === 'hole') return this.workspace.holeToolController.edit?.feature?.id;
 		if (this.workspace.tool === 'cellGrid') return this.workspace.cellGridToolController.feature?.id;
+		if (this.workspace.tool === 'emboss') return this.workspace.embossToolController.feature?.id;
 		if (this.workspace.tool === 'thread') return this.workspace.threadToolController.edit?.feature?.id;
 		if (this.workspace.tool === 'draft') return this.workspace.draftToolController.draftEdit?.feature?.id;
 		if (this.workspace.tool === 'mirror') return this.workspace.mirrorToolController.mirrorEdit?.feature?.id;
@@ -98,6 +99,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'shell') return this.workspace.tool === 'shell' && this.workspace.shellToolController.shellFeature === feature;
 		if (feature.kind === 'hole') return this.workspace.tool === 'hole' && this.workspace.holeToolController.edit?.feature === feature;
 		if (feature.kind === 'cell_grid') return this.workspace.tool === 'cellGrid' && this.workspace.cellGridToolController.feature === feature;
+		if (feature.kind === 'emboss') return this.workspace.tool === 'emboss' && this.workspace.embossToolController.feature === feature;
 		if (feature.kind === 'thread') return this.workspace.tool === 'thread' && this.workspace.threadToolController.edit?.feature === feature;
 		if (feature.kind === 'draft') return this.workspace.tool === 'draft' && this.workspace.draftToolController.draftEdit?.feature === feature;
 		if (feature.kind === 'mirror') return this.workspace.tool === 'mirror' && this.workspace.mirrorToolController.mirrorEdit?.feature === feature;
@@ -146,6 +148,8 @@ export class FeatureEditingController {
 			this.workspace.holeToolController.begin(feature);
 		} else if (feature.kind === 'cell_grid') {
 			if (!this.featureEditing(feature)) void this.workspace.cellGridToolController.begin(feature);
+		} else if (feature.kind === 'emboss') {
+			if (!this.featureEditing(feature)) void this.workspace.embossToolController.begin(feature);
 		} else if (feature.kind === 'thread') {
 			this.workspace.threadToolController.begin(feature);
 		} else if (feature.kind === 'draft') {

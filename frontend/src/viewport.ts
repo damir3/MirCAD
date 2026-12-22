@@ -57,7 +57,7 @@ import { isHoleCenter, type HoleCenterReference } from './holeParameters';
 import { createHoleGizmo, type HoleDistancePreview } from './holeGizmo';
 export type { HoleDistancePreview } from './holeGizmo';
 import { createViewportGrid } from './viewportGrid';
-import type { CellGridCellKey, CellGridPreview, LocatedThreadGuide, ThreadGuide } from './modelProtocol';
+import type { CellGridCellKey, CellGridPreview, EmbossPreview, LocatedThreadGuide, ThreadGuide } from './modelProtocol';
 
 export type { CameraProjection, SketchTransitionTarget } from './camera';
 export type { ChamferGizmoState } from './chamferGizmo';
@@ -90,7 +90,14 @@ export interface ViewportOverlay {
 	sections?(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined;
 }
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+
+/** The modes whose arrows and rings are those of the transform gizmo. */
+const transformArrowModes: ReadonlySet<ViewportPickMode> = new Set(['moveBody', 'moveFace', 'construction', 'extrude', 'section', 'sectionPlane', 'emboss']);
+
+function hasTransformArrows(mode: ViewportPickMode): boolean {
+	return transformArrowModes.has(mode);
+}
 export type HoleViewportMode = 'holeFace' | 'holeEdge' | 'holePoints';
 
 export type HoleViewportPick =
@@ -217,6 +224,7 @@ const globalAxisVectors: Record<GlobalAxis, Point3> = {
 
 type SketchRegionView = {
 	index: number;
+	text?: string;
 	mesh: Mesh<BufferGeometry, MeshBasicMaterial>;
 	center?: Point3;
 	outline?: LineSegments2 | null;
@@ -297,6 +305,10 @@ export function createViewport(
 	let loftProfiles: readonly ProfilePick[] = [];
 	let cellGridProfiles: readonly ProfilePick[] = [];
 	let cellGridFaces: readonly BodyPick[] = [];
+	let embossProfiles: readonly ProfilePick[] = [];
+	let embossFaces: readonly BodyPick[] = [];
+	/** Emboss: clicks pick faces even through a sketch. */
+	let embossFacesOnly = false;
 	let loftFaces: readonly BodyPick[] = [];
 	let loftPreviewOperation: Operation = 'new';
 	let sweepProfiles: readonly ProfilePick[] = [];
@@ -698,6 +710,18 @@ export function createViewport(
 	/** The previewed cells' outlines and keys, for selecting a cell to suppress. */
 	let cellGridCells: { outline: readonly Point3[]; key: CellGridCellKey }[] = [];
 	let onCellGridCell: ((key: CellGridCellKey) => void) | undefined;
+	// The laid profiles while the Emboss panel is open: their outlines on the face and at the
+	// depth, and the walls between the two.
+	const embossOutlines = new LineSegments(new BufferGeometry(), new LineBasicMaterial({
+		transparent: true, opacity: 0.95, depthTest: false, toneMapped: false,
+	}));
+	embossOutlines.renderOrder = VIEWPORT_STYLES.renderOrder.selectedEdges;
+	const embossWalls = new Mesh(new BufferGeometry(), new MeshBasicMaterial({
+		transparent: true, opacity: 0.35, depthTest: false, depthWrite: false, side: DoubleSide, toneMapped: false,
+	}));
+	embossWalls.renderOrder = VIEWPORT_STYLES.renderOrder.previewFill;
+	embossOutlines.visible = embossWalls.visible = false;
+	scene.add(embossWalls, embossOutlines);
 	const primitivePreviewMaterial = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial, side: DoubleSide });
 	const primitivePreviewEdgeMaterial = new LineBasicMaterial({
 		transparent: true, opacity: VIEWPORT_STYLES.previews.sweep.edgeOpacity, toneMapped: false,
@@ -1156,7 +1180,7 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
 			|| (pickMode === 'alignSnap' && alignHover !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| (isHoleMode() && (holeHover !== undefined || hovered !== undefined))
@@ -1184,6 +1208,7 @@ export function createViewport(
 		const profiles = pickMode === 'extrude'
 			? extrudeGizmo.getState()?.selectedProfiles ?? []
 			: pickMode === 'cellGrid' ? cellGridProfiles
+			: pickMode === 'emboss' ? embossProfiles
 			: pickMode === 'loft' ? loftProfiles
 				: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepProfiles
 					: revolveProfiles;
@@ -1192,11 +1217,15 @@ export function createViewport(
 			for (const profile of view.profiles) {
 				const { mesh } = profile;
 				const ref = { sketchId: view.data.id, regionIndex: profile.index };
+				// The parts of a text are picked together, so they light up together.
+				const together = (index: number) => index === profile.index || Boolean(profile.text)
+					&& view.profiles.some(other => other.index === index && other.text === profile.text);
 				const isSel = pickMode === 'construction'
 					? constructionSelection?.sketches.some(({ id, region }) => id === ref.sketchId && (region === undefined || region === ref.regionIndex))
 					: (pickingProfiles || pickMode === 'axis' || pickMode === 'sweepPath') ? profiles.some(entry => sameProfilePick(entry, ref))
-						: selecting && ref.sketchId === selectedSketch && (selectedRegions === 'all' || selectedRegions === ref.regionIndex);
-				const isHov = ((pickingProfiles || selecting || pickMode === 'construction') && !isSel && sameProfilePick(hoveredProfile, ref))
+						: selecting && ref.sketchId === selectedSketch && (selectedRegions === 'all' || (selectedRegions !== undefined && together(selectedRegions)));
+				const isHov = ((pickingProfiles || selecting || pickMode === 'construction') && !isSel
+					&& hoveredProfile?.sketchId === ref.sketchId && together(hoveredProfile.regionIndex))
 					|| (!isSel && externalHover?.kind === 'sketch' && externalHover.id === ref.sketchId);
 				const highlighted = isSel || isHov;
 				if (!mesh.visible) {
@@ -1268,7 +1297,7 @@ export function createViewport(
 	}
 
 	function isProfilePickMode(): boolean {
-		return pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid';
+		return pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss';
 	}
 
 	function pickModelTargetAt(x: number, y: number, preferFace = false): ModelPickTarget | undefined {
@@ -2017,7 +2046,7 @@ export function createViewport(
 				const { data } = sketch.view;
 				const sketchRef = { kind: 'sketch', id: data.id } as const;
 				const region = data.regions?.find(region => region.index === sketch.profile?.regionIndex);
-				const reference = region
+				const reference = region && !region.text
 					? { ...sketchRef, region: { signature: region.signature, area: region.area, ...(region.boundary ? { boundary: region.boundary } : {}) } }
 					: sketchRef;
 				return { input: reference, profile: sketch.profile };
@@ -2618,6 +2647,7 @@ export function createViewport(
 					? (extrudeGizmo.getState()?.selectedFaces ?? [])
 					: pickMode === 'loft' ? loftFaces
 					: pickMode === 'cellGrid' ? cellGridFaces
+					: pickMode === 'emboss' ? embossFaces
 						: (pickMode === 'sweep' || pickMode === 'sweepPath') ? sweepFaces
 							: faceTool ? faceToolFaces[faceTool]
 								: pickMode === 'construction' ? constructionSelection?.faces ?? []
@@ -2739,7 +2769,7 @@ export function createViewport(
 			const shellHit = pickMode === 'shell' && faceToolNdc
 				? shellArrows.find(({ gizmo }) => gizmo.isArrowHit(faceToolNdc)) : undefined;
 			for (const arrow of shellArrows) arrowChanged = arrow.gizmo.setHoveredArrow(arrow === shellHit) || arrowChanged;
-			const transformNdc = (pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude' || pickMode === 'section' || pickMode === 'sectionPlane' || isPatternMode()) ? pointerNdc(x, y) : undefined;
+			const transformNdc = (hasTransformArrows(pickMode) || isPatternMode()) ? pointerNdc(x, y) : undefined;
 			const primaryTransformHit = transformNdc && !isPatternMode() ? transformGizmo.hitTarget(transformNdc) : undefined;
 			const secondTransformHit = !primaryTransformHit && pickMode === 'extrude' && transformNdc
 				? extrudeDistance2Gizmo.hitTarget(transformNdc) : undefined;
@@ -2876,12 +2906,14 @@ export function createViewport(
 				constructionGizmo.setMarkers([], undefined, hoveredSketchPlane);
 			} else {
 				hoveredPlane = undefined;
-				const target = transformHit ? undefined : pickModelTargetAt(x, y, (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep') && altKey);
+				const target = transformHit ? undefined : pickModelTargetAt(x, y, (pickMode === 'emboss' && embossFacesOnly) || ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'emboss') && altKey));
 				const hit = target && (
 					pickMode === 'select'
 						? true
 						: pickMode === 'cellGrid'
 						? target.kind === 'profile'
+						: pickMode === 'emboss'
+						? target.kind === 'profile' || target.pick.face !== undefined
 						: (pickMode === 'loft' || pickMode === 'sweep')
 							? (target.kind === 'profile' || isPlanarFace(target.pick))
 							: isTargetCompatibleWithExtrudePlane(target)
@@ -2917,7 +2949,7 @@ export function createViewport(
 		if (!ndc) return;
 		const started = (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
 			|| (pickMode === 'pull' && pullGizmo.beginArrowDrag(event, ndc))
-			|| ((pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'construction' || pickMode === 'extrude' || pickMode === 'section' || pickMode === 'sectionPlane') && transformGizmo.beginDrag(event, ndc))
+			|| (hasTransformArrows(pickMode) && transformGizmo.beginDrag(event, ndc))
 			|| (pickMode === 'extrude' && extrudeDistance2Gizmo.beginDrag(event, ndc))
 			|| (isPatternMode() && (
 				(pathPatternGizmo.hasState() && Boolean(patternSpacing1Gizmo.hitTarget(ndc)) && pathPatternGizmo.beginSpacingDrag(event))
@@ -3190,7 +3222,7 @@ export function createViewport(
 					onEdgePick(edge, mode === 'replace' ? 'toggle' : mode);
 				}
 			} else {
-				const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid') && event.altKey);
+				const target = pickModelTargetAt(event.clientX, event.clientY, (pickMode === 'emboss' && embossFacesOnly) || (pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss') && event.altKey);
 				if (target) onProfilePick(target);
 			}
 		}
@@ -3357,6 +3389,7 @@ export function createViewport(
 		loftPreview.visible = showLoftPreview;
 		loftPreviewEdges.visible = showLoftPreview && loftPreviewEdges.geometry.hasAttribute('position');
 		cellGridOutlines.visible = (pickMode === 'cellGrid' || pickMode === 'cellGridPoint') && cellGridOutlines.geometry.hasAttribute('position');
+		embossOutlines.visible = embossWalls.visible = pickMode === 'emboss' && embossOutlines.geometry.hasAttribute('position');
 		cellGridSuppressed.visible = (pickMode === 'cellGrid' || pickMode === 'cellGridPoint') && cellGridSuppressed.geometry.hasAttribute('position');
 		const showSweepPreview = (pickMode === 'sweep' || pickMode === 'sweepPath' || heldPreviews.has('sweep')) && sweepPreview.geometry.hasAttribute('position');
 		sweepPreview.visible = showSweepPreview;
@@ -4261,6 +4294,18 @@ export function createViewport(
 		const constructionEdges = new Set(data.constructionEdges);
 		for (const edge of data.projection?.edges ?? []) addPath(edge.points, edge.construction ?? constructionEdges.has(edge.key));
 		for (const point of data.drawing.points) append(pointPositions, point);
+		const profiles: SketchRegionView[] = [];
+		for (const region of data.regions ?? []) {
+			const geom = profileToWorldGeometry(data.plane, region.profile);
+			if (!geom) continue;
+			// No curve of the sketch outlines a text.
+			if (region.text) for (const value of boundaryPositions(geom)) linePositions.push(value);
+			const mesh = new Mesh(geom, profileIdleMaterial);
+			mesh.userData = { sketchId: data.id, regionIndex: region.index };
+			mesh.visible = true;
+			mesh.renderOrder = VIEWPORT_STYLES.renderOrder.profileIdle;
+			profiles.push({ index: region.index, mesh, text: region.text });
+		}
 		function makeLineSegments(positions: number[], material: LineMaterial, dashed = false): LineSegments2 {
 			const geometry = new LineSegmentsGeometry();
 			const segment = new LineSegments2(geometry, material);
@@ -4277,16 +4322,6 @@ export function createViewport(
 		const points = new Points(makeGeometry(pointPositions), sketchPoints);
 		points.visible = pointPositions.length > 0;
 		lines.renderOrder = construction.renderOrder = points.renderOrder = VIEWPORT_STYLES.renderOrder.sketchPrimitives;
-		const profiles: SketchRegionView[] = [];
-		for (const region of data.regions ?? []) {
-			const geom = profileToWorldGeometry(data.plane, region.profile);
-			if (!geom) continue;
-			const mesh = new Mesh(geom, profileIdleMaterial);
-			mesh.userData = { sketchId: data.id, regionIndex: region.index };
-			mesh.visible = true;
-			mesh.renderOrder = VIEWPORT_STYLES.renderOrder.profileIdle;
-			profiles.push({ index: region.index, mesh });
-		}
 		const group = new Group();
 		group.add(lines, construction, points, ...profiles.map(profile => profile.mesh));
 		scene.add(group);
@@ -4463,7 +4498,7 @@ export function createViewport(
 			filletGizmo.setHoveredArrow(undefined);
 		}
 		if (mode !== 'pull') pullGizmo.setHoveredArrow(false);
-		if (mode !== 'moveBody' && mode !== 'moveFace' && mode !== 'construction' && mode !== 'extrude' && mode !== 'section' && mode !== 'sectionPlane') transformGizmo.setHoveredTarget(undefined);
+		if (!hasTransformArrows(mode)) transformGizmo.setHoveredTarget(undefined);
 		if (!isTransformPointMode(mode) && movePointHover !== undefined) {
 			movePointHover = undefined;
 			constructionGizmo.setMarkers([]);
@@ -4475,7 +4510,7 @@ export function createViewport(
 		}
 		syncGizmoSelectedPoints();
 		if (mode !== 'shell') for (const { gizmo } of shellArrows) gizmo.setHoveredArrow(false);
-		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'cellGrid' && mode !== 'select') hoveredProfile = undefined;
+		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'cellGrid' && mode !== 'emboss' && mode !== 'select') hoveredProfile = undefined;
 		if (mode === 'cellGrid') hovered = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
 		if (mode !== 'edge' && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
@@ -5142,6 +5177,34 @@ export function createViewport(
 		render();
 	}
 
+	function setEmbossPreview(profiles: readonly ProfilePick[], faces: readonly BodyPick[], preview?: EmbossPreview, facesOnly = false): void {
+		embossProfiles = profiles;
+		embossFaces = faces;
+		embossFacesOnly = facesOnly;
+		embossOutlines.geometry.dispose();
+		embossWalls.geometry.dispose();
+		embossOutlines.geometry = new BufferGeometry();
+		embossWalls.geometry = new BufferGeometry();
+		if (preview) {
+			const lines: number[] = [], walls: number[] = [];
+			preview.foot.forEach((foot, ring) => {
+				const top = preview.top[ring];
+				foot.forEach((a, i) => {
+					const next = (i + 1) % foot.length;
+					lines.push(...a, ...foot[next], ...top[i], ...top[next]);
+					walls.push(...a, ...foot[next], ...top[next], ...a, ...top[next], ...top[i]);
+				});
+			});
+			embossOutlines.geometry.setAttribute('position', new BufferAttribute(new Float32Array(lines), 3));
+			embossWalls.geometry.setAttribute('position', new BufferAttribute(new Float32Array(walls), 3));
+			// The face under them is in the selection's colour, which the raised walls' is close to.
+			embossOutlines.material.color.set(resolveColor(VIEWPORT_STYLES.previews.edgeTool.edgeColor, theme));
+			embossWalls.material.color.set(resolveColor(operationColor(preview.raised ? 'join' : 'cut', VIEWPORT_STYLES.previews.extrude.color), theme));
+		}
+		syncSelection();
+		render();
+	}
+
 	/** The previewed cell under the pointer, by its outline on screen. */
 	function pickCellGridCellAt(x: number, y: number): CellGridCellKey | undefined {
 		const pointer = pointerNdc(x, y);
@@ -5598,5 +5661,5 @@ export function createViewport(
 		render();
 	}
 
-	return { setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

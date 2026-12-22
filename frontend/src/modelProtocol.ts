@@ -1093,6 +1093,67 @@ export function cellGridSettingsError(settings: CellGridSettings): string | unde
 	return undefined;
 }
 
+export type EmbossEffect = 'emboss' | 'deboss';
+
+/** Emboss settings shared by the saved feature and the timeline step. */
+export interface EmbossSettings {
+	/** Raise the profiles from the face, or sink them into it. */
+	effect: EmbossEffect;
+	/** Square to the face, mm; below zero it turns the effect round. */
+	depth: number;
+	/** The profiles' shift on the face along the sketch's X, mm. */
+	horizontal: number;
+	/** The profiles' shift on the face along the sketch's Y, mm. */
+	vertical: number;
+	/** The profiles' turn about their middle, degrees. */
+	angle: number;
+	/** Lay the profiles on the other side of a round face. */
+	flip: boolean;
+	/** Go on over every face that runs smoothly into the chosen ones. */
+	tangentChain: boolean;
+}
+
+export const defaultEmbossSettings: EmbossSettings = { effect: 'emboss', depth: 1, horizontal: 0, vertical: 0, angle: 0, flip: false, tangentChain: true };
+
+export function embossSettingsError({ depth, horizontal, vertical, angle }: EmbossSettings): string | undefined {
+	if (![depth, horizontal, vertical, angle].every(Number.isFinite)) return 'Enter numbers for every Emboss value.';
+	if (depth === 0) return 'Depth must not be zero.';
+}
+
+/** Whether the settings add material: a depth below zero turns the effect round. */
+export function embossRaises({ effect, depth }: Pick<EmbossSettings, 'effect' | 'depth'>): boolean {
+	return (effect === 'emboss') === (depth > 0);
+}
+
+export type EmbossStep = EmbossSettings & {
+	kind: 'emboss';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	profiles: Profile[];
+	target: number;
+	/** The flat, cylindrical and conical faces of the target the profiles go on. */
+	faces: FaceKey[];
+	sides?: NamedSide[];
+	circularSides?: NamedCircle[];
+	curveSides?: NamedCurve[];
+};
+
+/** Where an emboss starts and ends, as closed outlines in world coordinates. */
+export interface EmbossPreview {
+	raised: boolean;
+	/** A part of the profiles hangs past the edge of the face. */
+	pastEdge: boolean;
+	/** On the face. */
+	foot: Point3[][];
+	/** At the depth, one for each of `foot`, point for point. */
+	top: Point3[][];
+	/** The faces of the target the profiles lie on. */
+	faces: number[];
+	/** The middle of the profiles on the face, the ways their shifts lead there, and the way off the face. */
+	frame: { origin: Point3; horizontal: Point3; vertical: Point3; normal: Point3 };
+}
+
 export interface ExtrusionTargets {
 	operation: 'new' | 'join' | 'cut';
 	targets: number[];
@@ -1144,6 +1205,7 @@ export type ModelStep =
 	| CombineStep
 	| SplitBodyStep
 	| CellGridStep
+	| EmbossStep
 	| { kind: 'union'; id: number; target: number; source: number };
 
 export interface ModelMesh {
@@ -1432,6 +1494,8 @@ export interface DisplayRegion {
 	area: number;
 	signature: string;
 	boundary?: string;
+	/** See {@link Region.text}. */
+	text?: string;
 }
 
 export interface DisplaySketch {
@@ -1507,6 +1571,7 @@ export type ModelRequest =
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
 	| { type: 'cell-grid-preview'; request: number; steps: ModelStep[]; step: CellGridStep }
+	| { type: 'emboss-preview'; request: number; steps: ModelStep[]; step: EmbossStep }
 	| { type: 'thread-face'; request: number; steps: ModelStep[]; pick: FacePick }
 	| { type: 'thread-preview'; request: number; steps: ModelStep[]; step: ThreadStep }
 	| { type: 'mirror-preview'; request: number; steps: ModelStep[]; step: MirrorStep }
@@ -1563,6 +1628,7 @@ export type ModelResult =
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
+	| { type: 'emboss-preview'; request: number; preview?: EmbossPreview; failure?: string }
 	| { type: 'thread-face'; request: number; face?: ThreadFaceInfo; failure?: string }
 	| { type: 'thread-preview'; request: number; guides?: LocatedThreadGuide[]; bodies?: MirrorPreviewBody[]; failure?: string }
 	| { type: 'mirror-preview'; request: number; bodies?: MirrorPreviewBody[]; failure?: string }

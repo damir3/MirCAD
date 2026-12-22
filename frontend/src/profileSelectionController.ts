@@ -2,14 +2,16 @@ import type { ProfileSelectionItem } from './profileSelection';
 import { faceIndices, sameFace } from './modelInputs';
 import type { BodyPick, FaceKey, ModelStep } from './modelProtocol';
 import { coplanarPlanes } from './extrudeGizmo';
-import { profileSources, regionReference, resolvedRegion, type RegionRef } from './project';
-import type { CellGridFeature, ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
-import { type ModelPickTarget, type SketchRegionSelection } from './viewport';
+import { profileSources, regionReference, resolvedRegions, type RegionRef } from './project';
+import type { CellGridFeature, EmbossFeature, ProfileSourceRef, ExtrusionFeature, LoftFeature, RevolutionFeature, SweepFeature } from './project';
+import type { ModelPickTarget, SketchRegionSelection } from './viewport';
 import { cellGridPicksCell } from './cellGridController';
+import { embossPrompt } from './embossController';
+import type { Region } from './sketchProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'cellGridToolController' | 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual'
+	| 'cellGridToolController' | 'embossToolController' | 'documents' | 'extrudeDragHint' | 'extrudeFeatureId' | 'featureIndexById' | 'loftFeatureId' | 'loftOperationManual'
 	| 'modelBuild' | 'modelWorker' | 'pickingAxis' | 'pickingSweepPath' | 'planarFaceKey' | 'primitiveDraft'
 	| 'revolveAxis' | 'revolveAxisSource' | 'revolveExtent' | 'revolveFeatureId' | 'revolveOperationManual'
 	| 'sceneSelection' | 'setDefaultsForFirstExtrudePick' | 'setLoftProfileDefaults' | 'setLoftTargets'
@@ -17,6 +19,17 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'show' | 'sketchPlaneFrame' | 'sketchSession' | 'sweepFeatureId' | 'sweepOperationManual' | 'sweepPath'
 	| 'timelineActiveCount' | 'tool' | 'updateInspector'
 >;
+
+/**
+ * The regions picked together: every part of a text for any one of them. All of a sketch is what
+ * its curves bound, or its texts if they bound nothing.
+ */
+export function regionParts(regions: readonly Region[], selection: SketchRegionSelection): number[] {
+	const drawn = regions.some(region => !region.text);
+	const text = selection === 'all' ? undefined : regions[selection]?.text;
+	return regions.flatMap((region, index) =>
+		(selection === 'all' ? !drawn || !region.text : text ? region.text === text : index === selection) ? [index] : []);
+}
 
 export class ProfileSelectionController {
 	profileSelection: ProfileSelectionItem[] = [];
@@ -30,6 +43,7 @@ export class ProfileSelectionController {
 		if (this.workspace.tool === 'loft') return this.workspace.loftFeatureId;
 		if (this.workspace.tool === 'sweep') return this.workspace.sweepFeatureId;
 		if (this.workspace.tool === 'cellGrid') return this.workspace.cellGridToolController.feature?.id;
+		if (this.workspace.tool === 'emboss') return this.workspace.embossToolController.feature?.id;
 		return this.workspace.extrudeFeatureId;
 	}
 
@@ -47,7 +61,7 @@ export class ProfileSelectionController {
 	}
 
 	private setDefaultsForFirstSketchProfilePick(preferredBodyId: number | undefined): void {
-		if (this.workspace.tool === 'cellGrid') return;
+		if (this.workspace.tool === 'cellGrid' || this.workspace.tool === 'emboss') return;
 		if (this.workspace.tool === 'extrude') {
 			this.workspace.setDefaultsForFirstExtrudePick(preferredBodyId);
 		} else if (this.workspace.tool === 'loft') {
@@ -74,11 +88,13 @@ export class ProfileSelectionController {
 			this.workspace.show('All selected profiles must lie on the same plane. Clear selection to switch planes.', true);
 			return false;
 		}
+		const parts = regionParts(state.regions, selection === 'all' && this.workspace.tool === 'loft' ? 0 : selection);
+		if (this.workspace.tool === 'loft' && parts.some(index => state.regions[index].text)) {
+			this.workspace.show('Loft goes between single closed profiles: a text cannot be one of them.', true);
+			return false;
+		}
 		const wasEmpty = this.profileSelection.length === 0;
-		const indices = selection === 'all'
-			? (this.workspace.tool === 'loft' ? [0] : Array.from(state.regions.keys()))
-			: [selection];
-		for (const regionIndex of indices) {
+		for (const regionIndex of parts) {
 			if (this.profileSelection.some(item => item.kind === 'profile' && item.sketchId === sketchId && item.regionIndex === regionIndex)) continue;
 			this.profileSelection.push({ kind: 'profile', sketchId, regionIndex, plane, region: state.regions[regionIndex] });
 		}
@@ -91,17 +107,25 @@ export class ProfileSelectionController {
 	}
 
 	async pickProfileTarget(target: ModelPickTarget): Promise<void> {
-		if ((this.workspace.tool !== 'extrude' && this.workspace.tool !== 'revolve' && this.workspace.tool !== 'loft' && this.workspace.tool !== 'sweep' && this.workspace.tool !== 'cellGrid') || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if ((this.workspace.tool !== 'extrude' && this.workspace.tool !== 'revolve' && this.workspace.tool !== 'loft' && this.workspace.tool !== 'sweep' && this.workspace.tool !== 'cellGrid' && this.workspace.tool !== 'emboss') || !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
 		const activeTool = this.workspace.tool;
 		if (activeTool === 'cellGrid' && this.isCellProfile(target)) {
 			this.pickCellProfile(target);
+			return;
+		}
+		if (activeTool === 'emboss' && target.kind === 'face') {
+			this.workspace.embossToolController.pickFace(target.pick);
 			return;
 		}
 		const seq = ++this.profileRequestSeq;
 		if (target.kind === 'profile') {
 			const index = this.profileSelection.findIndex(item =>
 				item.kind === 'profile' && item.sketchId === target.sketchId && item.regionIndex === target.regionIndex);
-			if (index >= 0) this.profileSelection.splice(index, 1);
+			const picked = this.profileSelection[index];
+			const text = picked?.kind === 'profile' ? picked.region.text : undefined;
+			if (text) this.profileSelection = this.profileSelection.filter(item =>
+				item.kind !== 'profile' || item.sketchId !== target.sketchId || item.region.text !== text);
+			else if (index >= 0) this.profileSelection.splice(index, 1);
 			else if (this.addSketchProfiles(target.sketchId, target.regionIndex)) this.showProfileHint();
 			else return;
 			this.workspace.updateInspector();
@@ -192,6 +216,10 @@ export class ProfileSelectionController {
 			this.workspace.show('Choose a sketch supported by an earlier operation.', true);
 			return;
 		}
+		if (region.text) {
+			this.workspace.show('A text cannot be the cell: choose a closed profile of lines and arcs.', true);
+			return;
+		}
 		if (region.profile.holes.length) {
 			this.workspace.show(`The cell profile in ${sketch.name} has holes: choose a profile without holes.`, true);
 			return;
@@ -209,9 +237,17 @@ export class ProfileSelectionController {
 	}
 
 	selectedProfileSources(): ProfileSourceRef[] {
-		return this.profileSelection.map(item => item.kind === 'profile'
-			? { kind: 'sketch', sketch: item.sketchId, region: this.regionReference(item) }
-			: { kind: 'face', face: item.face });
+		const texts = new Set<string>();
+		return this.profileSelection.flatMap((item): ProfileSourceRef[] => {
+			if (item.kind === 'face') return [{ kind: 'face', face: item.face }];
+			if (item.region.text) {
+				// A text is one source, whichever letters it has now.
+				const text = `${item.sketchId}:${item.region.text}`;
+				if (texts.has(text)) return [];
+				texts.add(text);
+			}
+			return [{ kind: 'sketch', sketch: item.sketchId, region: this.regionReference(item) }];
+		});
 	}
 
 	selectedProfileFaces(): BodyPick[] {
@@ -235,6 +271,7 @@ export class ProfileSelectionController {
 		if (this.workspace.tool === 'cellGrid') this.workspace.show(this.profileSelection.length
 			? 'Select more profiles or faces on the same plane, or adjust the cells and select OK.'
 			: 'Select a closed sketch profile or a planar face: its outline is the field, its holes are keep-out zones.');
+		else if (this.workspace.tool === 'emboss') this.workspace.show(embossPrompt);
 		else if (this.workspace.tool === 'extrude') this.workspace.show(this.workspace.extrudeDragHint);
 		else if (this.workspace.tool === 'loft') {
 			if (!this.profileSelection.length) this.workspace.show('Select two or more sketch profiles or planar faces in order. Alt-click to pick a face through a sketch.');
@@ -269,7 +306,7 @@ export class ProfileSelectionController {
 		return undefined;
 	}
 
-	async loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature | CellGridFeature, seq: number): Promise<void> {
+	async loadProfileSelection(feature: ExtrusionFeature | RevolutionFeature | LoftFeature | SweepFeature | CellGridFeature | EmbossFeature, seq: number): Promise<void> {
 		const sources = profileSources(feature);
 		const earlierSteps = this.profileSteps();
 		const activeTool = this.workspace.tool;
@@ -279,19 +316,12 @@ export class ProfileSelectionController {
 			if (src.kind === 'sketch') {
 				const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === src.sketch);
 				const state = this.workspace.sketchSession.states.get(src.sketch);
-				const region = resolvedRegion(state, src.region);
 				const plane = sketch ? this.workspace.sketchPlaneFrame(sketch) : undefined;
-				if (sketch && state && region && plane) {
+				if (!sketch || !state || !plane) continue;
+				for (const region of resolvedRegions(state, src.region)) {
 					const regionIndex = state.regions.indexOf(region);
-					if (!resolved.some(item => item.kind === 'profile' && item.sketchId === sketch.id && item.regionIndex === regionIndex)) {
-						resolved.push({
-							kind: 'profile',
-							sketchId: sketch.id,
-							regionIndex,
-							plane,
-							region,
-						});
-					}
+					if (resolved.some(item => item.kind === 'profile' && item.sketchId === sketch.id && item.regionIndex === regionIndex)) continue;
+					resolved.push({ kind: 'profile', sketchId: sketch.id, regionIndex, plane, region });
 				}
 			} else {
 				try {

@@ -10,7 +10,7 @@ import {
 	type CellGridCellKey, type CellGridClip, type CellGridDirection, type CellGridKeepOutClip, type CellGridMode, type CellGridPreview, type CellGridSettings,
 	type CellGridShape, type CellGridStep, type ModelResult, type Point3, type SketchPlane,
 } from './modelProtocol';
-import type { ProfileSelectionItem } from './profileSelection';
+import { countProfiles, type ProfileSelectionItem } from './profileSelection';
 import { bodyIdsBefore, resolvedRegion, type CellGridCellSource, type CellGridFeature, type Feature } from './project';
 import type { Profile } from './sketchProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -559,7 +559,7 @@ export class CellGridController {
 		if (depthLabel) depthLabel.textContent = raised ? 'Height' : 'Depth';
 		const invalid = cellGridSettingsError(settings);
 		const profiles = this.profiles();
-		const sources = this.workspace.profileSelection.length;
+		const sources = countProfiles(this.workspace.profileSelection);
 		const ready = this.baseReady();
 		this.syncPreview(invalid ? undefined : this.step(settings));
 		const result = this.preview?.result;

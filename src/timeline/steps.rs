@@ -6,6 +6,7 @@ use solidcore_record::{Plane, Region2, Seg2, Vec3};
 use crate::cell_grid::step::CellGridStep;
 use crate::chamfer::{ChamferCornerType, ChamferParameters};
 use crate::draft::DraftStep;
+use crate::emboss::EmbossAlignment;
 use crate::fillet::{FilletCornerType, FilletParameters};
 use crate::hole::HoleStep;
 use crate::mirror::MirrorStep;
@@ -213,6 +214,45 @@ pub struct ExtrusionStep {
     pub curve_sides: Vec<CurveSide>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbossEffect {
+    /// Raise the profiles from the face.
+    #[default]
+    Emboss,
+    /// Sink them into it.
+    Deboss,
+}
+
+/// Sketch profiles laid on flat, cylindrical or conical faces, their lengths kept, and raised
+/// from them or sunk into them.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbossStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub profiles: Vec<Region2>,
+    pub target: BodyId,
+    /// The faces of the target the profiles go on, where they run smoothly into one another.
+    pub faces: Vec<FaceKey>,
+    /// Go on over every face that runs smoothly into these.
+    #[serde(default)]
+    pub tangent_chain: bool,
+    #[serde(default)]
+    pub effect: EmbossEffect,
+    /// Square to the face; below zero it turns the effect round.
+    pub depth: f64,
+    #[serde(flatten)]
+    pub alignment: EmbossAlignment,
+    #[serde(default)]
+    pub sides: Vec<Side>,
+    #[serde(default)]
+    pub circular_sides: Vec<CircularSide>,
+    #[serde(default)]
+    pub curve_sides: Vec<CurveSide>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevolutionStep {
@@ -353,6 +393,7 @@ pub enum Step {
         records: Vec<Vec<u8>>,
     },
     Extrusion(ExtrusionStep),
+    Emboss(EmbossStep),
     Revolution(RevolutionStep),
     Loft(LoftStep),
     Sweep(SweepStep),
@@ -392,6 +433,7 @@ impl Step {
         match self {
             Self::NativeImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
+            Self::Emboss(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,
             Self::Sweep(step) => step.id,

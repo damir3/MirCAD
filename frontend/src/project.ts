@@ -1,6 +1,6 @@
 import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
-import type { CellGridCellKey, CellGridSettings, CellGridShape, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
-import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
+import type { CellGridCellKey, CellGridSettings, CellGridShape, EmbossSettings, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
+import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, defaultEmbossSettings, embossSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
@@ -25,10 +25,13 @@ export interface RegionRef {
 	orientedBoundary?: string;
 	center?: Coordinates;
 	index?: number;
+	/** Every region of this sketch text (see {@link Region.text}), however many there are now. */
+	text?: string;
 }
 
 /** How a feature refers to `region`, the `index`-th region of its sketch. */
 export function regionReference(region: Region, index: number): RegionRef {
+	if (region.text) return { signature: region.signature, area: 0, text: region.text };
 	return {
 		signature: region.signature,
 		area: region.area,
@@ -45,7 +48,7 @@ export function regionReference(region: Region, index: number): RegionRef {
  */
 export function reanchorRegion(ref: RegionRef, state: SketchState, region: Region): void {
 	const index = state.regions.indexOf(region);
-	if (index < 0) return;
+	if (index < 0 || region.text) return;
 	const fresh = regionReference(region, index);
 	delete ref.boundary;
 	delete ref.orientedBoundary;
@@ -159,8 +162,8 @@ export function sketchAxis(state: SketchState | undefined, line: string, project
 	if (state && !state.projectionError) return sketchAxisLines(state.drawing, projection).get(line);
 }
 
-export function profileSources(feature: ProfileFeature | CellGridFeature): ProfileSourceRef[] {
-	if (feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'cell_grid') return feature.sources;
+export function profileSources(feature: ProfileFeature | CellGridFeature | EmbossFeature): ProfileSourceRef[] {
+	if (feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'sweep' || feature.kind === 'cell_grid' || feature.kind === 'emboss') return feature.sources;
 	if (feature.sources?.length) return feature.sources;
 	if (feature.sketch !== null) return [{ kind: 'sketch', sketch: feature.sketch, region: feature.region }];
 	if (feature.face) return [{ kind: 'face', face: feature.face }];
@@ -249,6 +252,18 @@ export type CellGridFeature = CellGridSettings & {
 };
 /** The sketch profile a Cell Grid repeats as its cell. */
 export type CellGridCellSource = { kind: 'sketch'; sketch: number; region: RegionRef | null };
+/** Sketch profiles raised from a face of a body or sunk into it. */
+export type EmbossFeature = EmbossSettings & {
+	kind: 'emboss';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	/** Sketch profiles, all on one plane. */
+	sources: Extract<ProfileSourceRef, { kind: 'sketch' }>[];
+	target: number;
+	/** The faces of the target the profiles go on, which run smoothly into one another. */
+	faces: FaceKey[];
+};
 export type CombineFeature = CombineStep & { name?: string; suppressed?: boolean };
 export type SplitBodyFeatureTool =
 	| { kind: 'datum'; axis: DatumAxis }
@@ -271,16 +286,16 @@ export type StepImportFeature = StepImportStep & { name?: string; suppressed?: b
 export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature {
-	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid'
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature {
+	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid' || feature.kind === 'emboss'
 		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
 		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch')
 		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
 	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
 	if (feature.kind === 'split_body') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
@@ -377,7 +392,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
 			const createsBody = feature.kind === 'step_import' || cellGridCreatesBody(feature)
-				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid') || feature.kind === 'primitive') && feature.operation === 'new')
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss') || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'align' && feature.createCopy)
 				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
@@ -785,6 +800,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 			if (support) keys.push(support);
 		}
 	}
+	if (feature.kind === 'emboss') keys.push(...feature.faces);
 	if (feature.kind === 'revolution') {
 		const axis = feature.axis;
 		if (axis.kind === 'edge') {
@@ -887,6 +903,17 @@ function point3(value: unknown, message: string): Point3 {
 	return [value[0], value[1], value[2]];
 }
 
+function readEmbossSettings(feature: Record<string, unknown>): EmbossSettings {
+	const { effect, depth, horizontal, vertical, angle, flip, tangentChain }: Partial<Record<keyof EmbossSettings, unknown>> = { ...defaultEmbossSettings, ...feature };
+	if ((effect !== 'emboss' && effect !== 'deboss') || typeof depth !== 'number' || typeof horizontal !== 'number'
+		|| typeof vertical !== 'number' || typeof angle !== 'number' || typeof flip !== 'boolean'
+		|| typeof tangentChain !== 'boolean') throw new Error('Invalid Emboss settings.');
+	const settings: EmbossSettings = { effect, depth, horizontal, vertical, angle, flip, tangentChain };
+	const error = embossSettingsError(settings);
+	if (error) throw new Error(error);
+	return settings;
+}
+
 function readCellGridSettings(feature: Record<string, unknown>): CellGridSettings {
 	// Projects saved before triangles, polygons, rounded corners, Free and Snap clipping,
 	// suppressed cells and raised cells lack those fields: they read as the defaults.
@@ -925,7 +952,7 @@ function region(value: unknown): RegionRef | null {
 	if (typeof data.signature !== 'string' || typeof data.area !== 'number' || !Number.isFinite(data.area)) {
 		throw new Error('Invalid sketch profile reference.');
 	}
-	const { boundary, orientedBoundary, center, index } = data;
+	const { boundary, orientedBoundary, center, index, text } = data;
 	if (boundary !== undefined && (typeof boundary !== 'string' || !boundary)) {
 		throw new Error('Invalid sketch profile boundary.');
 	}
@@ -939,8 +966,12 @@ function region(value: unknown): RegionRef | null {
 	if (index !== undefined && (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0)) {
 		throw new Error('Invalid sketch profile index.');
 	}
+	if (text !== undefined && (typeof text !== 'string' || !text)) {
+		throw new Error('Invalid sketch text profile.');
+	}
 	return {
 		signature: data.signature, area: data.area,
+		...(text === undefined ? {} : { text }),
 		...(boundary === undefined ? {} : { boundary }),
 		...(orientedBoundary === undefined ? {} : { orientedBoundary }),
 		...(center === undefined ? {} : { center: [center[0], center[1]] }),
@@ -1920,6 +1951,25 @@ export function readProjectData(value: unknown): ProjectFile {
 				...(anchorPoint ? { anchorPoint } : {}), ...(anchorReference ? { anchorReference } : {}),
 				...(cellSource ? { cellSource } : {}), suppressed };
 		}
+		if (kind === 'emboss') {
+			if (!Array.isArray(feature.sources) || !feature.sources.length) throw new Error('Choose a sketch profile to emboss.');
+			const sources = feature.sources.map((entry): EmbossFeature['sources'][number] => {
+				const src = object(entry);
+				if (src.kind !== 'sketch') throw new Error('Invalid Emboss profile.');
+				const sketch = id(src.sketch);
+				const owner = sketches.find(candidate => candidate.id === sketch);
+				if (!owner || (owner.support && !priorFeatures.has(owner.support.feature))) throw new Error('Invalid sketch dependency.');
+				return { kind: 'sketch', sketch, region: region(src.region) };
+			});
+			const target = body(feature.target);
+			// Projects saved before an emboss took several faces have one.
+			const chosen = feature.faces ?? [feature.face];
+			if (!Array.isArray(chosen) || !chosen.length) throw new Error('Choose a face to emboss.');
+			const faces = chosen.map(readFace);
+			const settings = readEmbossSettings(feature);
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, target, faces, ...settings, suppressed };
+		}
 		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
@@ -2229,10 +2279,19 @@ function nearSavedRegion(region: Region, ref: RegionRef): boolean {
 	return Math.hypot(x - cx, y - cy) <= 0.05 * size && Math.abs(region.area - ref.area) <= 0.05 * Math.abs(ref.area);
 }
 
+/** The regions `ref` stands for: one, or for a text every part of it. */
+export function resolvedRegions(state: SketchState | undefined, ref: RegionRef | null): Region[] {
+	const text = ref ? ref.text : state?.regions[0]?.text;
+	if (state && text) return state.regions.filter(region => region.text === text);
+	const region = resolvedRegion(state, ref);
+	return region ? [region] : [];
+}
+
+/** The one region bounded by sketch curves that `ref` stands for, so never a part of a text. */
 export function resolvedRegion(state: SketchState | undefined, ref: RegionRef | null): Region | undefined {
-	if (!state) return undefined;
-	if (ref === null) return state.regions[0];
-	const { regions } = state;
+	if (!state || ref?.text) return undefined;
+	const regions = state.regions.filter(region => !region.text);
+	if (ref === null) return regions[0];
 	if (ref.orientedBoundary) {
 		const same = regions.filter(region => region.orientedBoundary === ref.orientedBoundary);
 		if (same.length === 1) return same[0];

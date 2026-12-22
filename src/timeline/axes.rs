@@ -214,7 +214,6 @@ pub(super) fn surface_axis(record: &Brep, face: &Face) -> Option<(&'static str, 
 }
 
 /// The exact shape of a cylindrical, conical or toroidal face, for planes set against it.
-#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct RoundSurface {
     /// The point on the axis halfway along the face, or a torus' center.
@@ -228,7 +227,6 @@ pub(crate) struct RoundSurface {
     pub(super) tube: Option<f64>,
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn round_surface(record: &Brep, face: &Face) -> Option<RoundSurface> {
     if let Surface::Torus {
         frame,

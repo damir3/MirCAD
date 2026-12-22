@@ -1,9 +1,9 @@
 import { ParametersDialog } from './parametersDialog';
 import { controlExpression, resolveFeature } from './featureParameters';
 import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type ProjectParameter } from './parameters';
-import type { SketchState } from './sketchProtocol';
+import type { Region, SketchState } from './sketchProtocol';
 import { resolveSectionValues } from './section';
-import { resolvedRegion } from './project';
+import { resolvedRegions } from './project';
 import { dependentSketches, needsProjection } from './sketchReferences';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -106,10 +106,13 @@ export class ProjectParametersController {
 			sketch.snapshot = needsProjection(sketch) ? mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames)) : state.snapshot;
 			this.workspace.sketchSession.states.set(id, state);
 			if (!needsProjection(sketch)) {
+				const seen = new Set<Region>();
 				this.workspace.profiles.profileSelection = this.workspace.profiles.profileSelection.flatMap(item => {
 					if (item.kind !== 'profile' || item.sketchId !== id) return [item];
-					const region = resolvedRegion(state, this.workspace.profiles.regionReference(item));
-					return region ? [{ ...item, region, regionIndex: state.regions.indexOf(region) }] : [];
+					// Each part of a text stands for the whole of it.
+					const found = resolvedRegions(state, this.workspace.profiles.regionReference(item)).filter(region => !seen.has(region));
+					for (const region of found) seen.add(region);
+					return found.map(region => ({ ...item, region, regionIndex: state.regions.indexOf(region) }));
 				});
 			}
 		}

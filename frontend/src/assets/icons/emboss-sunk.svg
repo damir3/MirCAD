@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M12 4L22.2 9.6L12 15.2L1.8 9.6L12 4Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M1.8 9.6L12 15.2V21.4L1.8 15.8V9.6Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M12 15.2L22.2 9.6V15.8L12 21.4V15.2Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M5.8 9.6L12 6.2V9.4L8.7 11.2Z" fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
+  <path d="M12 6.2L18.2 9.6L15.3 11.2L12 9.4Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <path d="M12 9.4L15.3 11.2L12 13L8.7 11.2Z" fill="var(--cad-icon-op-cut, #fecaca)"/>
+  <path d="M12 6.2L18.2 9.6L12 13L5.8 9.6L12 6.2ZM12 6.2V9.4M8.7 11.2L12 9.4L15.3 11.2"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 4L22.2 9.6V15.8L12 21.4L1.8 15.8V9.6L12 4ZM1.8 9.6L12 15.2L22.2 9.6M12 15.2V21.4"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

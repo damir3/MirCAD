@@ -1,7 +1,5 @@
 //! Extrude, straight and tapered.
 
-use solidcore::eval::CurveEval;
-use solidcore_convert::record_vec3;
 use solidcore_ops::boolean::{boolean, union_all};
 use solidcore_ops::offset::draft;
 use solidcore_ops::prism::{
@@ -19,7 +17,9 @@ use crate::model::at;
 use super::BodyId;
 use super::combine::{separate_solids, split_body_id};
 use super::math::{cross, dot, magnitude, unit};
-use super::naming::{face_candidates, finish_body, lies_on_plane, matching_plane, surface_plane};
+use super::naming::{
+    edge_samples, face_candidates, finish_body, lies_on_plane, matching_plane, surface_plane,
+};
 use super::profile::{
     CircularSide, CurveSide, Side, coplanar_planes, interior_points, nearest_on_curve,
     normalize_region, profile_curves, same_line_segment,
@@ -273,45 +273,13 @@ impl ModelBody {
             )
         };
         let mut walls: Vec<(usize, usize, f64)> = Vec::new();
-        for (index, face) in record.faces.iter().enumerate() {
-            let made = self.topology_faces[index]
-                .as_ref()
-                .is_some_and(|key| key.feature == feature)
-                || self.face_axes[index]
-                    .as_ref()
-                    .is_some_and(|axis| axis.key.feature == feature);
+        for index in self.unnamed_faces(feature, &record) {
+            let face = &record.faces[index];
             let flat = surface_plane(&face.surface).is_some();
-            if !made
-                || self.faces[index].is_some()
-                || self.edge_faces[index].is_some()
-                || self.face_sources[index].is_some()
-            {
-                continue;
-            }
-            let mut samples = Vec::new();
-            for ring in &face.loops {
-                let Loop::Edges { edges } = ring else {
-                    continue;
-                };
-                for link in edges {
-                    let edge = &record.edges[link.edge as usize];
-                    let Some(curve) =
-                        solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
-                            .ok()
-                            .and_then(|curve| CurveEval::new(&curve).ok())
-                    else {
-                        samples.clear();
-                        break;
-                    };
-                    let [a, b] = edge.interval;
-                    for step in 0..=8 {
-                        let Some(point) = curve.point(a + (b - a) * f64::from(step) / 8.0) else {
-                            continue;
-                        };
-                        samples.push(project(record_vec3(point)));
-                    }
-                }
-            }
+            let samples: Vec<Vec2> = edge_samples(&record, face)
+                .into_iter()
+                .map(project)
+                .collect();
             if samples.is_empty() {
                 continue;
             }
@@ -331,32 +299,12 @@ impl ModelBody {
                 walls.push((index, if flat { curves.len() + curve } else { curve }, at));
             }
         }
-        walls.sort_by(|a, b| a.2.total_cmp(&b.2));
-        // A name another face already has, as a piece of a line's wall its plane named, is
-        // left to that face.
-        let taken = self.face_keys();
-        for &(index, curve, _) in &walls {
-            let raised: Vec<usize> = walls
-                .iter()
-                .filter(|(_, other, _)| *other == curve)
-                .map(|(index, _, _)| *index)
-                .collect();
-            let id = match curve.checked_sub(curves.len()) {
-                Some(line) => &lines[line].id,
-                None => &curves[curve].id,
-            };
-            let role = match raised.as_slice() {
-                [_] => format!("side:{id}"),
-                _ => format!(
-                    "side:{id}:{}",
-                    raised.iter().position(|&i| i == index).unwrap()
-                ),
-            };
-            let key = FaceKey { feature, role };
-            if !taken.contains(&Some(key.clone())) {
-                self.face_sources[index] = Some(key);
-            }
-        }
+        let ids: Vec<&str> = curves
+            .iter()
+            .chain(&lines)
+            .map(|curve| curve.id.as_str())
+            .collect();
+        self.name_walls(feature, walls, &ids);
         Ok(())
     }
 

@@ -40,6 +40,7 @@ import { MirrorController } from './mirrorController';
 import { SplitBodyController } from './splitBodyController';
 import { HoleController } from './holeController';
 import { CellGridController } from './cellGridController';
+import { EmbossController } from './embossController';
 import { ThreadController } from './threadController';
 import { MoveController } from './moveController';
 import { ScaleController } from './scaleController';
@@ -426,6 +427,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'shell') return `Shell ${index + 1}`;
 	if (feature.kind === 'hole') return `Hole ${index + 1}`;
 	if (feature.kind === 'cell_grid') return `Cell Grid ${index + 1}`;
+	if (feature.kind === 'emboss') return `Emboss ${index + 1}`;
 	if (feature.kind === 'thread') return `Thread ${index + 1}`;
 	if (feature.kind === 'draft') return `Draft ${index + 1}`;
 	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
@@ -497,6 +499,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 		case 'construct': construction.dragPlacement(translation); break;
 		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
 		case 'move': moveToolController.dragTransform(translation, rotation, commit); break;
+		case 'emboss': embossToolController.dragPlacement(translation, rotation[2]); break;
 	}
 }
 
@@ -586,6 +589,7 @@ const workspace: WorkspaceBindings = {
 	get splitBodyToolController() { return splitBodyToolController; },
 	get holeToolController() { return holeToolController; },
 	get cellGridToolController() { return cellGridToolController; },
+	get embossToolController() { return embossToolController; },
 	get threadToolController() { return threadToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
@@ -763,6 +767,7 @@ const mirrorToolController = new MirrorController(workspace);
 const splitBodyToolController = new SplitBodyController(workspace);
 const holeToolController = new HoleController(workspace);
 const cellGridToolController = new CellGridController(workspace);
+const embossToolController = new EmbossController(workspace);
 const threadToolController = new ThreadController(workspace);
 const patternToolController = new RectangularPatternController(workspace);
 const circularPatternToolController = new CircularPatternController(workspace);
@@ -943,6 +948,10 @@ modelWorker.connect(data => {
 		cellGridToolController.receive(data);
 		return;
 	}
+	if (data.type === 'emboss-preview') {
+		embossToolController.receive(data);
+		return;
+	}
 	if (data.type === 'thread-face') {
 		threadToolController.receive(data);
 		return;
@@ -1030,6 +1039,7 @@ modelWorker.connect(data => {
 	splitBodyToolController.workerFailed();
 	holeToolController.workerFailed();
 	cellGridToolController.workerFailed();
+	embossToolController.workerFailed();
 	threadToolController.workerFailed();
 	patternToolController.workerFailed();
 	circularPatternToolController.workerFailed();

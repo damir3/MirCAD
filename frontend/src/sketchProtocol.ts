@@ -91,6 +91,11 @@ export interface Region {
 	sides: NamedSide[];
 	circularSides?: NamedCircle[];
 	curveSides?: NamedCurve[];
+	/**
+	 * The sketch text this is a part of, such as one letter. The parts of a text are one profile
+	 * to pick and to refer to, and come after every region that curves of the sketch bound.
+	 */
+	text?: string;
 }
 
 export interface SketchPath {
@@ -112,6 +117,8 @@ export interface SketchState {
 	drawing: SketchDrawing;
 	regions: Region[];
 	skippedRegions: number;
+	/** Fonts of texts in the sketch that cannot be loaded here: those texts make no regions. */
+	missingFonts?: string[];
 	hasProjectionConstraints: boolean;
 	projectionError?: string;
 	parameterSolveError?: string;

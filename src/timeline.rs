@@ -5,6 +5,8 @@
 mod axes;
 mod cells;
 mod combine;
+mod emboss;
+mod emboss_faces;
 mod extrude;
 mod face_edits;
 mod holes;
@@ -35,6 +37,7 @@ use crate::split_body::MISSING_SPLIT_TOOL;
 use crate::thread::{MISSING_THREAD_REFERENCE, ThreadStep};
 
 use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
+use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
 
 pub(crate) use axes::FaceAxis;
@@ -49,10 +52,10 @@ pub(crate) use projection::{
     FaceProjection, ProjectedEdge, editable_segments, straight_edge_points,
 };
 pub use steps::{
-    ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, ExtrudeDirection,
-    ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FilletEdge, FilletStep, LoftProfile,
-    LoftStep, Operation, ProfilePlane, PullStep, RevolutionAxis, RevolutionStep, ShellStep, Step,
-    SweepOrientation, SweepPathItem, SweepStep,
+    ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, EmbossEffect,
+    EmbossStep, ExtrudeDirection, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FilletEdge,
+    FilletStep, LoftProfile, LoftStep, Operation, ProfilePlane, PullStep, RevolutionAxis,
+    RevolutionStep, ShellStep, Step, SweepOrientation, SweepPathItem, SweepStep,
 };
 pub(crate) use sweep::eval_sweep_curve;
 
@@ -259,6 +262,14 @@ impl Part {
                 }
                 results.pop().unwrap()
             }
+            Step::Emboss(step) => match self.emboss(&step) {
+                Ok(body) => body,
+                Err(error) if error == MISSING_EMBOSS_FACE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            },
             Step::Revolution(step) => self.revolve(step)?,
             Step::Loft(step) => self.loft(step)?,
             Step::Sweep(step) => self.sweep(step)?,

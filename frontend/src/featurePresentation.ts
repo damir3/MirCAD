@@ -4,14 +4,14 @@ import { resolveFeature } from './featureParameters';
 import { holeDiameter } from './holeParameters';
 import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
-import type { ChamferParameters, FilletParameters, LostEdges, RemovePick } from './modelProtocol';
+import { embossRaises, type ChamferParameters, type FilletParameters, type LostEdges, type RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
 import { revolutionAngles, type Feature, type SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
 	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
-	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
+	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
 
@@ -151,6 +151,9 @@ export function describeFeature(
 			: feature.shape === 'voronoi' ? `Voronoi #${feature.seed}`
 			: feature.shape[0].toUpperCase() + feature.shape.slice(1);
 		detail = `${feature.mode === 'raised' ? 'Raised ' : ''}${shape} ${context.number.format(feature.cellSize)} mm · Web ${context.number.format(feature.web)} mm`;
+	} else if (feature.kind === 'emboss') {
+		icon = 'emboss';
+		detail = `${embossRaises(feature) ? 'Emboss' : 'Deboss'} ${context.number.format(Math.abs(feature.depth))} mm`;
 	} else if (feature.kind === 'pull') {
 		icon = 'pull';
 		detail = `${context.number.format(feature.distance)} mm`;

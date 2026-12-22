@@ -34,6 +34,9 @@ import extrude from './assets/icons/extrude.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
 import cellGrid from './assets/icons/cell-grid.svg?raw';
+import emboss from './assets/icons/emboss.svg?raw';
+import embossRaised from './assets/icons/emboss-raised.svg?raw';
+import embossSunk from './assets/icons/emboss-sunk.svg?raw';
 import thread from './assets/icons/thread.svg?raw';
 import shuffle from './assets/icons/shuffle.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
@@ -130,6 +133,9 @@ export const mircadIcons = {
 	sweep,
 	hole,
 	cellGrid,
+	emboss,
+	embossRaised,
+	embossSunk,
 	thread,
 	draft,
 	mirror,

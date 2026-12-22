@@ -373,6 +373,8 @@ export const VIEWPORT_STYLES = {
 			planeSquareSizePx: 32,
 			planeSquareOffsetPx: 8,
 			rotateRadiusPx: 100,
+			/** A ring whose handle can stand over an arrow, so its radius clears the arrow tips. */
+			rotateOuterRadiusPx: 124,
 			stemOpacity: 0.55,
 			planeIdleOpacity: 0.24,
 			planeActiveOpacity: 0.52,

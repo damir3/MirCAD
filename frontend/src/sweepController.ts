@@ -7,6 +7,7 @@ import { reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore } from './project';
 import type { SweepFeature, SweepPathRef } from './project';
 import { type SweepPathPick } from './viewport';
+import { countProfiles } from './profileSelection';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -246,7 +247,7 @@ export class SweepController {
 
 		const pathCount = resolvedSketchCurves.length + edgePicks.length
 			+ (chainEnabled ? this.sweepEdgeChain.reduce((sum, entry) => sum + entry.indices.length, 0) : 0);
-		const counts = [this.workspace.profileSelection.length, pathCount];
+		const counts = [countProfiles(this.workspace.profileSelection), pathCount];
 		for (const [index, control] of [this.sweepProfilesBtn, this.sweepPathBtn].entries()) {
 			const count = counts[index];
 			control.textContent = count ? `${count} selected` : 'Select';

@@ -5,13 +5,16 @@ import type { ProjectionHost } from './canvas/tools/types';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
 import { findTheme } from './theme/themes';
 import { getGeometryKernel } from './kernel';
+import { getLoadedFont, loadFontAsync, setOnFontLoaded } from './canvas/fonts';
 import { pointsAtCurveParameters } from './math/curvePath';
 import { getAllGeoCurves } from './math/intersection';
 import { isQueryableCurve } from './math/queries';
+import { getTextContours, type TextContourSegment } from './math/textContours';
 import type { GeoArc, GeoCircle, GeoCurve } from './math/intersection';
 import type { SketchSnapshot } from './model/history';
 import { isFixedReferenceId, SketchDocument } from './model/sketch';
-import { MISSING_REFERENCES, SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedCurve, type NamedSide, type Point2, type ProjectedEdge, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
+import type { SketchText } from './model/primitives/text';
+import { MISSING_REFERENCES, SKETCH_EXPRESSION_FIELDS, type Coordinates, type EditorEvent, type EditorRequest, type Loop, type NamedCircle, type NamedCurve, type NamedSide, type Point2, type ProjectedEdge, type Region, type Segment, type SketchDrawing, type SketchState, type SketchViewport } from './mircad-protocol';
 
 const tau = Math.PI * 2;
 const coordinates = ({ x, y }: Point2): Coordinates => [x, y];
@@ -283,6 +286,95 @@ function collectRegionSources(
 	return { sides: [...sides.values()], circularSides: [...circularSides.values()], curveSides: [...curveSides.values()] };
 }
 
+interface TextContour {
+	segments: TextContourSegment[];
+	/** The contour as a polygon, and the area in it: positive where it runs counterclockwise. */
+	polygon: Coordinates[];
+	area: number;
+}
+
+function insidePolygon([x, y]: Coordinates, polygon: readonly Coordinates[]): boolean {
+	let inside = false;
+	for (const [i, a] of polygon.entries()) {
+		const b = polygon[(i + 1) % polygon.length];
+		if ((a[1] > y) !== (b[1] > y) && x < a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])) inside = !inside;
+	}
+	return inside;
+}
+
+/** The regions a glyph fills, each with its holes, as fonts fill: wherever the outlines wind round. */
+function glyphRegions(contours: readonly TextContourSegment[][]): { outer: TextContour; holes: TextContour[] }[] {
+	const measured = contours.map((segments): TextContour => {
+		const polygon = segments.flatMap(segment => segment.type === 'line' ? [segment.a]
+			: Array.from({ length: 8 }, (_, i) => segmentPoint(segment, i / 8)));
+		const area = polygon.reduce((sum, a, i) => {
+			const b = polygon[(i + 1) % polygon.length];
+			return sum + (a[0] * b[1] - b[0] * a[1]) / 2;
+		}, 0);
+		return { segments, polygon, area };
+	}).filter(({ area }) => Math.abs(area) > 1e-9).sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
+	const regions: { outer: TextContour; holes: TextContour[] }[] = [];
+	for (const [index, contour] of measured.entries()) {
+		const around = measured.slice(0, index).filter(other => contour.polygon.every(point => insidePolygon(point, other.polygon)));
+		const winding = around.reduce((sum, other) => sum + Math.sign(other.area), 0);
+		const within = winding + Math.sign(contour.area);
+		if (within && winding) continue;
+		if (within) regions.push({ outer: contour, holes: [] });
+		// The smallest region round a hole is the one it is in.
+		else regions.findLast(region => around.includes(region.outer))?.holes.push(contour);
+	}
+	return regions;
+}
+
+function textRegions(text: SketchText, sketch: SketchDocument): Region[] {
+	return (getTextContours(text, sketch) ?? []).flatMap(({ key, contours }) => {
+		const names = new Map(contours.map((segments, index) => [segments, `${text.id}.${key}.${index}`]));
+		return glyphRegions(contours).map(({ outer, holes }): Region => {
+			const sides: NamedSide[] = [];
+			const curveSides: NamedCurve[] = [];
+			const loop = ({ segments, area }: TextContour, counterclockwise: boolean): Loop => {
+				for (const [index, segment] of segments.entries()) {
+					const id = `${names.get(segments)}.${index}`;
+					if (segment.type === 'line') sides.push({ id, a: segment.a, b: segment.b });
+					else curveSides.push({ id, segments: [segment] });
+				}
+				return { segs: (area > 0) === counterclockwise ? segments : segments.map(reverse).reverse() };
+			};
+			return {
+				profile: { outer: loop(outer, true), holes: holes.map(hole => loop(hole, false)) },
+				area: holes.reduce((sum, hole) => sum - Math.abs(hole.area), Math.abs(outer.area)),
+				signature: 'text', text: text.id, sides,
+				...(curveSides.length ? { curveSides } : {}),
+			};
+		});
+	});
+}
+
+type FontStyle = Pick<SketchText, 'fontFamily' | 'bold' | 'italic'>;
+
+const fontName = ({ fontFamily, bold, italic }: FontStyle) => [fontFamily, bold && 'Bold', italic && 'Italic'].filter(Boolean).join(' ');
+
+/** Fonts that could not be loaded: asked for again only once a sketch is opened. */
+const unavailableFonts = new Set<string>();
+
+function fontsToLoad(texts: Iterable<FontStyle>): FontStyle[] {
+	return [...texts].filter(text => !getLoadedFont(text.fontFamily, text.bold, text.italic) && !unavailableFonts.has(fontName(text)));
+}
+
+async function loadFonts(fonts: readonly FontStyle[]): Promise<void> {
+	await Promise.all(fonts.map(async font => {
+		const loaded = await loadFontAsync(font.fontFamily, font.bold, font.italic).catch(() => null);
+		if (!loaded) unavailableFonts.add(fontName(font));
+	}));
+}
+
+/** Runs `use` once the fonts the snapshots' texts need are here: at once if they already are. */
+function withFonts(snapshots: readonly unknown[], use: () => void): void {
+	const fonts = fontsToLoad(snapshots.flatMap(snapshot => (snapshot as SketchSnapshot).texts ?? []));
+	if (fonts.length) void loadFonts(fonts).then(use);
+	else use();
+}
+
 function geoCurveToSegments(curve: GeoCurve): Segment[] {
 	switch (curve.type) {
 		case 'segment':
@@ -409,6 +501,9 @@ export function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []):
 	const drawn = solid.length && local.length ? getGeometryKernel().findRegions(local).map(region => region.area) : [];
 	const priority = (area: number) => Number(drawn.some(value => Math.abs(value - area) < 1e-5));
 	regions.sort((a, b) => priority(b.area) - priority(a.area) || b.area - a.area);
+	for (const text of sketch.texts.values()) regions.push(...textRegions(text, sketch));
+	const missingFonts = [...new Set([...sketch.texts.values()]
+		.filter(text => text.text.trim() && !getLoadedFont(text.fontFamily, text.bold, text.italic)).map(fontName))];
 	const hasProjectionConstraints = [...sketch.constraints.values()].some(c =>
 		c.entityIds.some(isFixedReferenceId));
 	const snapshot = sketch.takeSnapshot();
@@ -419,7 +514,7 @@ export function sketchState(sketch: SketchDocument, projected: GeoCurve[] = []):
 	const parameterSolveError = hasExpressions && !hasProjectionConstraints && (status === 'OVER_CONSTRAINED' || status === 'MAX_ITERATIONS')
 		? 'The sketch constraints conflict after evaluating the parameter expressions.' : undefined;
 	return { snapshot, drawing: sketchDrawing(sketch, authored), regions, skippedRegions,
-		hasProjectionConstraints, parameterSolveError, projectionError: projectionConstraintError(sketch) };
+		...(missingFonts.length ? { missingFonts } : {}), hasProjectionConstraints, parameterSolveError, projectionError: projectionConstraintError(sketch) };
 }
 
 /** The external references whose source is no longer in the model. */
@@ -613,8 +708,27 @@ export function connectMirCAD({
 		updateMissingNotice();
 	}
 
+	/** A state held back until the fonts of the sketch are here. */
+	let held: { session: number; replaced: boolean; edited: boolean; parametersApplied: boolean } | undefined;
 	function publish(replaced: boolean, edited = false, parametersApplied = false): void {
 		if (session === undefined) return;
+		const waiting = held?.session === session ? held : undefined;
+		if (waiting) {
+			waiting.replaced ||= replaced;
+			waiting.edited ||= edited;
+			waiting.parametersApplied ||= parametersApplied;
+			return;
+		}
+		const fonts = fontsToLoad(sketch.texts.values());
+		if (fonts.length) {
+			const state = held = { session, replaced, edited, parametersApplied };
+			void loadFonts(fonts).then(() => {
+				if (held !== state) return;
+				held = undefined;
+				if (session === state.session) publish(state.replaced, state.edited, state.parametersApplied);
+			});
+			return;
+		}
 		try {
 			const state = sketchState(sketch, geometry.curves);
 			send({ type: 'sketcher:state', session, state, replaced, edited, parametersApplied });
@@ -627,6 +741,14 @@ export function connectMirCAD({
 		updateMissingNotice();
 		clearTimeout(timer);
 		timer = window.setTimeout(() => { timer = 0; publish(false, true); }, 130);
+	});
+	setOnFontLoaded(() => {
+		redraw();
+		// A font of this sketch that was missing may be the one that has just been opened from a file.
+		const found = [...sketch.texts.values()].filter(text => unavailableFonts.has(fontName(text))
+			&& getLoadedFont(text.fontFamily, text.bold, text.italic));
+		for (const text of found) unavailableFonts.delete(fontName(text));
+		if (found.length) publish(false, true);
 	});
 	window.addEventListener('message', (event: MessageEvent<EditorRequest>) => {
 		if (event.origin !== location.origin || event.source !== parent) return;
@@ -680,33 +802,37 @@ export function connectMirCAD({
 			return;
 		}
 		if (request?.type === 'mircad:resolve-projection') {
-			try {
-				const projected = projectionGeometry(request.edges, request.constructionEdges);
-				const snapshot = withParameters(request.snapshot as SketchSnapshot, request.parameters);
-				const reattached = request.reattach && reattachSketchReferences(snapshot, request.links, request.edges, projected);
-				const solved = solveLinkedSketch(reattached ? reattached.snapshot : snapshot,
-					reattached ? reattached.links : request.links, request.edges, projected);
-				const state = sketchState(solved, projected.curves);
-				if (state.projectionError) throw new Error(state.projectionError);
-				const reattachment = reattached ? { links: reattached.links, missingReferences: reattached.missingReferences } : undefined;
-				send({ type: 'sketcher:projection-solved', request: request.request, state, reattachment });
-			} catch (error) {
-				send({ type: 'sketcher:projection-error', request: request.request,
-					message: error instanceof Error ? error.message : String(error) });
-			}
+			withFonts([request.snapshot], () => {
+				try {
+					const projected = projectionGeometry(request.edges, request.constructionEdges);
+					const snapshot = withParameters(request.snapshot as SketchSnapshot, request.parameters);
+					const reattached = request.reattach && reattachSketchReferences(snapshot, request.links, request.edges, projected);
+					const solved = solveLinkedSketch(reattached ? reattached.snapshot : snapshot,
+						reattached ? reattached.links : request.links, request.edges, projected);
+					const state = sketchState(solved, projected.curves);
+					if (state.projectionError) throw new Error(state.projectionError);
+					const reattachment = reattached ? { links: reattached.links, missingReferences: reattached.missingReferences } : undefined;
+					send({ type: 'sketcher:projection-solved', request: request.request, state, reattachment });
+				} catch (error) {
+					send({ type: 'sketcher:projection-error', request: request.request,
+						message: error instanceof Error ? error.message : String(error) });
+				}
+			});
 			return;
 		}
 		if (request?.type === 'mircad:resolve') {
-			try {
-				const sketches = request.sketches.map(({ id, snapshot }) => {
-					const document = new SketchDocument();
-					document.restoreSnapshot(withParameters(snapshot as SketchSnapshot, request.parameters));
-					return { id, state: sketchState(document) };
-				});
-				send({ type: 'sketcher:resolved', request: request.request, sketches });
-			} catch (error) {
-				send({ type: 'sketcher:resolve-error', request: request.request, message: String(error) });
-			}
+			withFonts(request.sketches.map(({ snapshot }) => snapshot), () => {
+				try {
+					const sketches = request.sketches.map(({ id, snapshot }) => {
+						const document = new SketchDocument();
+						document.restoreSnapshot(withParameters(snapshot as SketchSnapshot, request.parameters));
+						return { id, state: sketchState(document) };
+					});
+					send({ type: 'sketcher:resolved', request: request.request, sketches });
+				} catch (error) {
+					send({ type: 'sketcher:resolve-error', request: request.request, message: String(error) });
+				}
+			});
 			return;
 		}
 		if (request?.type === 'mircad:name') {
@@ -786,6 +912,7 @@ export function connectMirCAD({
 			}
 			sketch.clearHistory();
 			session = request.session;
+			unavailableFonts.clear();
 			solveReferences();
 			publish(true);
 			scheduleFit();

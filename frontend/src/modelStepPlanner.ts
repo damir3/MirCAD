@@ -11,7 +11,7 @@ import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyI
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, reanchorRegion, resolvedRegion, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
 import { MISSING_REFERENCES } from './sketchProtocol';
@@ -563,7 +563,7 @@ export async function prepareModelSteps(
 			continue;
 		}
 		const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
-		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep' || saved.kind === 'cell_grid'
+		const savedSources = saved.kind === 'extrusion' || saved.kind === 'revolution' || saved.kind === 'loft' || saved.kind === 'sweep' || saved.kind === 'cell_grid' || saved.kind === 'emboss'
 			? profileSources(saved) : [];
 		if (!sources.length && feature.kind !== 'pipe' && feature.kind !== 'path_pattern') {
 			if (validateGeometry) {
@@ -782,15 +782,15 @@ export async function prepareModelSteps(
 				cellProfile = cell.profile;
 				continue;
 			}
-			const region = resolvedRegion(state, src.region);
-			if (!region) {
-				incomplete = `Choose a closed profile for ${sketch.name}.`;
+			const regions = resolvedRegions(state, src.region);
+			if (!regions.length) {
+				incomplete = state.missingFonts && src.region?.text
+					? `${sketch.name}: the font ${state.missingFonts.join(', ')} is not available. Edit the sketch to load it or to choose another one.`
+					: src.region?.text ? `The text in ${sketch.name} is empty or missing.` : `Choose a closed profile for ${sketch.name}.`;
 				failed = true;
 				break;
 			}
-			anchorRegion(state, region, src.region, savedSources[sourceIndex]);
-			if (seenRegions.has(region)) continue;
-			seenRegions.add(region);
+			if (regions.length === 1) anchorRegion(state, regions[0], src.region, savedSources[sourceIndex]);
 			if (!anchorFrame) {
 				anchorFrame = sketchFrame;
 				anchorPlane = sketchFrame;
@@ -799,19 +799,23 @@ export async function prepareModelSteps(
 				failed = true;
 				break;
 			}
-			profiles.push(reprojectProfile(region.profile, sketchFrame, anchorFrame));
-			if (feature.kind === 'revolution') {
-				const { origin, x_dir: x, y_dir: y } = anchorFrame;
-				const projected = (point: typeof region.sides[number]['a']): typeof point => {
-					const world = sketchPoint(sketchFrame, point);
-					const coordinate = (direction: typeof x) => direction.reduce((sum, component, i) => sum + component * (world[i] - origin[i]), 0);
-					return [coordinate(x), coordinate(y)];
-				};
-				profileSides.push(region.sides.map(({ id, a, b }) => ({ id: `${sketch.id}:${id}`, a: projected(a), b: projected(b) })));
-			} else if (sketchFrame === anchorFrame) {
-				for (const side of region.sides) sidesMap.set(side.id, side);
-				for (const circle of region.circularSides ?? []) circularSidesMap.set(circle.id, circle);
-				for (const curve of region.curveSides ?? []) curveSidesMap.set(curve.id, curve);
+			for (const region of regions) {
+				if (seenRegions.has(region)) continue;
+				seenRegions.add(region);
+				profiles.push(reprojectProfile(region.profile, sketchFrame, anchorFrame));
+				if (feature.kind === 'revolution') {
+					const { origin, x_dir: x, y_dir: y } = anchorFrame;
+					const projected = (point: typeof region.sides[number]['a']): typeof point => {
+						const world = sketchPoint(sketchFrame, point);
+						const coordinate = (direction: typeof x) => direction.reduce((sum, component, i) => sum + component * (world[i] - origin[i]), 0);
+						return [coordinate(x), coordinate(y)];
+					};
+					profileSides.push(region.sides.map(({ id, a, b }) => ({ id: `${sketch.id}:${id}`, a: projected(a), b: projected(b) })));
+				} else if (sketchFrame === anchorFrame) {
+					for (const side of region.sides) sidesMap.set(side.id, side);
+					for (const circle of region.circularSides ?? []) circularSidesMap.set(circle.id, circle);
+					for (const curve of region.curveSides ?? []) curveSidesMap.set(curve.id, curve);
+				}
 			}
 		}
 		if (blockedHere) continue;
@@ -881,6 +885,20 @@ export async function prepareModelSteps(
 				mode, shape, sides, cornerRadius, seed, irregularity, cellSize, web, margin, angle, clip, keepOutClip,
 				snapInset, suppressedCells, throughAll, depth, direction, ...(anchor ? { anchor } : {}),
 				pitchX, pitchY, stagger, cellAngle, flip, ...(shape === 'sketch' && cellProfile ? { cellProfile } : {}),
+			});
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'emboss') {
+			const { id, target, faces: embossFaces, effect, depth, horizontal, vertical, angle, flip, tangentChain } = feature;
+			steps.push({
+				kind: 'emboss', id, support: null, plane: anchorPlane, profiles, target, faces: embossFaces,
+				effect, depth, horizontal, vertical, angle, flip, tangentChain,
+				sides: [...sidesMap.values()],
+				...(circularSidesMap.size ? { circularSides: [...circularSidesMap.values()] } : {}),
+				...(curveSidesMap.size ? { curveSides: [...curveSidesMap.values()] } : {}),
 			});
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;

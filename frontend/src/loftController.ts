@@ -107,7 +107,7 @@ export class LoftController {
 		if (item.kind === 'profile') {
 			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === item.sketchId);
 			const name = sketch?.name ?? `Sketch ${item.sketchId}`;
-			const regionCount = this.workspace.sketchSession.states.get(item.sketchId)?.regions.length ?? 0;
+			const regionCount = this.workspace.sketchSession.states.get(item.sketchId)?.regions.filter(region => !region.text).length ?? 0;
 			return regionCount > 1 ? `${name} · Profile ${item.regionIndex + 1}` : name;
 		}
 		const owner = this.workspace.modelBuild.bodies.find(body => faceIndices(body, item.face).length);

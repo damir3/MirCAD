@@ -1,4 +1,4 @@
-import { cellGridHasCorners, cellGridSettingsError } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
@@ -107,6 +107,12 @@ function featureInputs(feature: Feature): NumericInput[] {
 			scalar('cell-grid-angle', feature, 'angle'),
 			...(feature.throughAll ? [] : [scalar('cell-grid-depth', feature, 'depth')]),
 		];
+		case 'emboss': return [
+			scalar('emboss-depth', feature, 'depth'),
+			scalar('emboss-horizontal', feature, 'horizontal'),
+			scalar('emboss-vertical', feature, 'vertical'),
+			scalar('emboss-angle', feature, 'angle'),
+		];
 		case 'rectangular_pattern': return [
 			{ id: 'pattern-quantity-1', assign: value => { feature.quantity1 = Math.round(value); }, min: 1, max: maxPatternQuantity },
 			scalar('pattern-spacing-1', feature, 'spacing1', -maxPatternSpacing, maxPatternSpacing),
@@ -188,6 +194,7 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'primitive': return validShape(feature.shape) ? undefined : 'Invalid primitive dimensions.';
 		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
 		case 'cell_grid': return cellGridSettingsError(feature);
+		case 'emboss': return embossSettingsError(feature);
 		case 'extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';
 			break;

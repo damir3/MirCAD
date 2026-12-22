@@ -1,12 +1,13 @@
 import { constructionModes } from './construction';
 import { sketchAxis } from './project';
 import { type ToolPreviewKind, type ViewportPickMode } from './viewport';
+import { countProfiles } from './profileSelection';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'inspector' | 'interference'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
@@ -51,6 +52,7 @@ export class WorkspaceRefreshController {
 		const splitting = this.workspace.tool === 'splitBody';
 		const drilling = this.workspace.tool === 'hole';
 		const gridding = this.workspace.tool === 'cellGrid';
+		const embossing = this.workspace.tool === 'emboss';
 		const threading = this.workspace.tool === 'thread';
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
@@ -82,7 +84,7 @@ export class WorkspaceRefreshController {
 			canReattach: !this.workspace.documents.isOpening,
 			reattachVisible: Boolean(key && sketch?.support && owner >= 0 && (index < 0 || owner < index)),
 			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,
-			profiles: this.workspace.profiles.profileSelection.length,
+			profiles: countProfiles(this.workspace.profiles.profileSelection),
 			showUnion: this.workspace.tool === 'select' && Boolean(this.workspace.currentUnion),
 			showConstructionActions: !constructing && this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.documents.isOpening,
 			tools: [
@@ -120,6 +122,8 @@ export class WorkspaceRefreshController {
 					available: available && (drilling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.cellGridToolController.toolButton, panel: this.workspace.cellGridToolController.form, active: gridding,
 					available: available && (gridding || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
+				{ button: this.workspace.embossToolController.toolButton, panel: this.workspace.embossToolController.form, active: embossing,
+					available: available && (embossing || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.threadToolController.toolButton, panel: this.workspace.threadToolController.form, active: threading,
 					available: available && (threading || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
 				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
@@ -204,6 +208,7 @@ export class WorkspaceRefreshController {
 		this.workspace.splitBodyToolController.syncSplitBody();
 		this.workspace.holeToolController.sync();
 		this.workspace.cellGridToolController.sync();
+		this.workspace.embossToolController.sync();
 		this.workspace.threadToolController.sync();
 		this.workspace.patternToolController.syncPattern();
 		this.workspace.circularPatternToolController.syncCircularPattern();

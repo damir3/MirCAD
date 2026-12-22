@@ -251,6 +251,8 @@ function sketchSamples(data: SketchSnapSource, add: (point: Vector3, key?: strin
 	for (const path of data.drawing.paths) addPath(path, path.id ?? path.lineId);
 	for (const edge of data.projection?.edges ?? []) addPath(edge, `projection:${edge.key}`);
 	for (const region of data.regions ?? []) {
+		// A letter changes with its text, so nothing can be hung on it.
+		if (region.text) continue;
 		const regionId = region.boundary ?? region.signature;
 		for (const [ring, loop] of [region.profile.outer, ...region.profile.holes].entries()) {
 			for (const [index, seg] of loop.segs.entries()) {

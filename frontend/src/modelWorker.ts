@@ -12,7 +12,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySummary, CellGridPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
+import type { BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -434,7 +434,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -509,6 +509,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					send({ type: 'cell-grid-preview', request, preview });
 					return;
 				}
+				if (data.type === 'emboss-preview') {
+					if (!cached) {
+						clearProjectionBase();
+						projectionBase = { part, steps };
+					}
+					const preview: EmbossPreview = JSON.parse(part.preview_emboss(JSON.stringify(data.step)));
+					send({ type: 'emboss-preview', request, preview });
+					return;
+				}
 				if (data.type === 'thread-face') {
 					const face = JSON.parse(part.thread_face(JSON.stringify(data.pick)));
 					send({ type: 'thread-face', request, face });
@@ -544,6 +553,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
 			else if (data.type === 'split-body-preview') send({ type: 'split-body-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'cell-grid-preview') send({ type: 'cell-grid-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'emboss-preview') send({ type: 'emboss-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'thread-face' || data.type === 'thread-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });

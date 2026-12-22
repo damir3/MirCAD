@@ -25,6 +25,9 @@ export interface TransformGizmoState {
 	axes?: { x: Point3; y: Point3; z: Point3 };
 	/** Optional per-axis rotation ring basis overrides (each must be right-handed: u × v = axis). */
 	rotateRingBases?: Partial<Record<TransformAxis, { axis: Point3; u: Point3; v: Point3 }>>;
+	/** Where the angle of a ring is 0, square to its axis: the handle then stands at the current
+	 *  angle, out past the arrows, not in the middle of the quadrant between two of them. */
+	rotateFrom?: Partial<Record<TransformAxis, Point3>>;
 	/** Current translation values [x, y, z] in mm. */
 	translation: [number, number, number];
 	/** Current rotation values [x, y, z] in degrees. */
@@ -41,14 +44,16 @@ export interface TransformGizmoState {
 	rotateLabels?: readonly [string, string, string];
 	/** Optional per-axis color overrides. */
 	axisColors?: Partial<Record<TransformAxis, ThemedColor>>;
-	/** Flip an arrow visually to -axis when its current translation value is negative. */
-	flipNegativeAxes?: boolean;
+	/** Flip an arrow visually to -axis when its current translation value is negative: every arrow, or those listed. */
+	flipNegativeAxes?: boolean | readonly TransformAxis[];
 	/** Attach arrows by tip at 80px with a stem ('tip', default) or directly by tail in 3D ('tail'). */
 	arrowAnchor?: 'tip' | 'tail';
 	/** A path the arrows follow under the pointer, and how far along it the gizmo is. */
 	track?: { path: Path; distance: number };
 	/** Arrows move freely, not in whole steps. */
 	stepless?: boolean;
+	/** The step each arrow moves in, mm (default: 1); a tenth of it with Shift. */
+	steps?: readonly [number, number, number];
 }
 
 export interface TransformGizmoCallbacks {
@@ -468,6 +473,29 @@ export function createTransformGizmo(
 			.addScaledVector(vDir, radius * Math.sin(rad));
 	}
 
+	function ringRadiusPx(axis: TransformAxis): number {
+		const style = VIEWPORT_STYLES.gizmos.transform;
+		return state?.rotateFrom?.[axis] ? style.rotateOuterRadiusPx : style.rotateRadiusPx;
+	}
+
+	/** The directions the ring's angles are drawn from, its handle halfway between them. */
+	function ringBasis(axis: TransformAxis): { axisDir: Vector3; uDir: Vector3; vDir: Vector3 } {
+		const override = state?.rotateRingBases?.[axis];
+		const axisDir = override ? new Vector3(...override.axis).normalize() : basisVectors[axis].clone();
+		const from = state?.rotateFrom?.[axis];
+		if (state && from) {
+			const at = (deg: number) => new Vector3(...from).normalize().applyAxisAngle(axisDir, deg * Math.PI / 180);
+			const angle = state.rotation[AXIS_INDEX[axis]];
+			return { axisDir, uDir: at(angle - ROTATE_IDLE_MID_DEG), vDir: at(angle + 90 - ROTATE_IDLE_MID_DEG) };
+		}
+		const spec = ROTATE_SPEC[axis];
+		return {
+			axisDir,
+			uDir: override ? new Vector3(...override.u).normalize() : basisVectors[spec.u].clone(),
+			vDir: override ? new Vector3(...override.v).normalize() : basisVectors[spec.v].clone(),
+		};
+	}
+
 	function buildArcPath(
 		origin: Vector3,
 		uDir: Vector3,
@@ -557,7 +585,8 @@ export function createTransformGizmo(
 				continue;
 			}
 			const idx = AXIS_INDEX[axis];
-			const visualDir = state.flipNegativeAxes && state.translation[idx] < 0
+			const flips = Array.isArray(state.flipNegativeAxes) ? state.flipNegativeAxes.includes(axis) : state.flipNegativeAxes;
+			const visualDir = flips && state.translation[idx] < 0
 				? dir.clone().negate()
 				: dir;
 			const isActive = (hovered3D?.kind === 'axis' && hovered3D.axis === axis)
@@ -685,7 +714,6 @@ export function createTransformGizmo(
 		root3D.updateMatrixWorld(true);
 
 		// 3 rotate gizmos (extrude-style arcs + protractor on active)
-		const rotRadius = tStyle.rotateRadiusPx * wpp;
 		const activeRotate = rotateDrag?.axis ?? hoveredRotate;
 		const dragging3D = drag3D !== undefined;
 
@@ -696,26 +724,18 @@ export function createTransformGizmo(
 				ring.group.style.display = 'none';
 				continue;
 			}
-			const spec = ROTATE_SPEC[axis];
 			const isDraggingThis = rotateDrag?.axis === axis;
-			const ringOverride = state.rotateRingBases?.[axis];
-			const uDir = isDraggingThis
-				? rotateDrag!.uDir
-				: ringOverride
-					? new Vector3(...ringOverride.u).normalize()
-					: basisVectors[spec.u];
-			const vDir = isDraggingThis
-				? rotateDrag!.vDir
-				: ringOverride
-					? new Vector3(...ringOverride.v).normalize()
-					: basisVectors[spec.v];
+			const { uDir, vDir } = isDraggingThis ? rotateDrag! : ringBasis(axis);
+			const rotRadius = ringRadiusPx(axis) * wpp;
 			const isHoveredThis = hoveredRotate === axis;
 			const isExpanded = isDraggingThis || isHoveredThis;
 			const isDimmed = activeRotate !== undefined && activeRotate !== axis;
 
 			const idx = AXIS_INDEX[axis];
 			const currentAngle = state.rotation[idx];
-			const zeroDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG - rotateDrag!.startRotation[idx] : ROTATE_IDLE_MID_DEG;
+			// How far round the handle's place at rest is from where the angle is 0.
+			const restAngle = isDraggingThis ? rotateDrag!.startRotation[idx] : state.rotateFrom?.[axis] ? currentAngle : 0;
+			const zeroDeg = ROTATE_IDLE_MID_DEG - restAngle;
 			const handleDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG + (currentAngle - rotateDrag!.startRotation[idx]) : ROTATE_IDLE_MID_DEG;
 
 			const trackD = isExpanded
@@ -748,7 +768,7 @@ export function createTransformGizmo(
 				ring.radialLine.setAttribute('y2', handleScreen.y.toFixed(1));
 				ring.radialLine.style.display = '';
 
-				const sweepSpan = isDraggingThis ? currentAngle : 0;
+				const sweepSpan = isDraggingThis ? currentAngle : restAngle;
 				const sweepD = Math.abs(sweepSpan) > 0.05
 					? buildArcPath(tempOrigin, uDir, vDir, rotRadius, zeroDeg, zeroDeg + Math.max(-360, Math.min(360, sweepSpan)), width, height, 4)
 					: undefined;
@@ -980,21 +1000,25 @@ export function createTransformGizmo(
 
 	function moveDrag(event: PointerEvent, ndc: Vector2): boolean {
 		if (!drag3D || !state || event.pointerId !== drag3D.pointerId) return false;
-		const step = event.shiftKey ? 0.1 : 1;
-		const toStep = (raw: number) => cleanZero(state!.stepless ? raw : Math.round(Math.round(raw / step) * step * 1000) / 1000);
+		const { stepless, steps = [1, 1, 1] } = state;
+		const inSteps = (raw: number, axis: 0 | 1 | 2) => {
+			const step = steps[axis] * (event.shiftKey ? 0.1 : 1);
+			return cleanZero(Math.round(Math.round(raw / step) * step * 1000) / 1000);
+		};
+		const toStep = (raw: number, axis: 0 | 1 | 2) => stepless ? cleanZero(raw) : inSteps(raw, axis);
 		const nextTrans: [number, number, number] = [...drag3D.startTranslation];
 		if (drag3D.kind === 'axis') {
 			const idx = AXIS_INDEX[drag3D.axis];
 			if (drag3D.track) {
 				const distance = moveTrack(event, drag3D.track);
 				if (distance === undefined) return true;
-				nextTrans[idx] = toStep(drag3D.startTranslation[idx] + distance - drag3D.track.start);
+				nextTrans[idx] = toStep(drag3D.startTranslation[idx] + distance - drag3D.track.start, idx);
 				return finishMove(nextTrans);
 			}
 			const t = projectRayToAxis(ndc, drag3D.anchor, drag3D.dir);
 			if (t === undefined) return true;
 			const raw = drag3D.startTranslation[idx] + (t - drag3D.startT);
-			nextTrans[idx] = toStep(raw);
+			nextTrans[idx] = toStep(raw, idx);
 		} else {
 			const hit = intersectRayPlane(ndc, drag3D.dragPlane);
 			if (!hit) return true;
@@ -1004,8 +1028,8 @@ export function createTransformGizmo(
 			const vi = AXIS_INDEX[spec.v];
 			const rawU = drag3D.startTranslation[ui] + delta.dot(drag3D.uDir);
 			const rawV = drag3D.startTranslation[vi] + delta.dot(drag3D.vDir);
-			nextTrans[ui] = cleanZero(Math.round(Math.round(rawU / step) * step * 1000) / 1000);
-			nextTrans[vi] = cleanZero(Math.round(Math.round(rawV / step) * step * 1000) / 1000);
+			nextTrans[ui] = inSteps(rawU, ui);
+			nextTrans[vi] = inSteps(rawV, vi);
 		}
 		return finishMove(nextTrans);
 	}
@@ -1117,16 +1141,12 @@ export function createTransformGizmo(
 			event.preventDefault();
 			event.stopPropagation();
 			readBasis();
-			const spec = ROTATE_SPEC[axis];
-			const ringOverride = state.rotateRingBases?.[axis];
-			const uDir = ringOverride ? new Vector3(...ringOverride.u).normalize() : basisVectors[spec.u].clone();
-			const vDir = ringOverride ? new Vector3(...ringOverride.v).normalize() : basisVectors[spec.v].clone();
-			const axisDir = ringOverride ? new Vector3(...ringOverride.axis).normalize() : basisVectors[axis].clone();
+			const { axisDir, uDir, vDir } = ringBasis(axis);
 			const origin = tempOrigin.clone();
 			const width = host.clientWidth;
 			const height = host.clientHeight;
 			const wpp = worldPerPixelAt(getCamera(), origin, height);
-			const r = VIEWPORT_STYLES.gizmos.transform.rotateRadiusPx * wpp;
+			const r = ringRadiusPx(axis) * wpp;
 			const pPrev = projectPoint(ringPoint(origin, uDir, vDir, r, ROTATE_IDLE_MID_DEG - 2), width, height);
 			const pNext = projectPoint(ringPoint(origin, uDir, vDir, r, ROTATE_IDLE_MID_DEG + 2), width, height);
 			const tangent = pPrev && pNext ? pNext.sub(pPrev) : new Vector2(1, 0);

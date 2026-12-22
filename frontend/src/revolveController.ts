@@ -8,6 +8,7 @@ import { reprojectProfile } from './extrudeGizmo';
 import { bodyIdsBefore, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ExtentType, RevolutionFeature, RevolveDirection } from './project';
 import { type AxisPick, type AxisPickSource } from './viewport';
+import { countProfiles } from './profileSelection';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -246,7 +247,7 @@ export class RevolveController {
 			this.pickingAxis = false;
 			return;
 		}
-		const counts = [this.workspace.profileSelection.length, Number(Boolean(this.revolveAxis))];
+		const counts = [countProfiles(this.workspace.profileSelection), Number(Boolean(this.revolveAxis))];
 		for (const [index, control] of [this.revolveProfiles, this.revolveAxisPicker].entries()) {
 			const count = counts[index];
 			control.textContent = count ? `${count} selected` : 'Select';

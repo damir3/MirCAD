@@ -4,6 +4,7 @@ mod blends;
 mod cells;
 mod combine;
 mod draft_pull;
+mod emboss;
 mod extrude;
 mod loft;
 mod mirror;
