@@ -159,6 +159,8 @@ export type EditorRequest =
 	| { type: 'mircad:reference-rejected'; message: string }
 	| { type: 'mircad:fit'; session?: number; request?: number }
 	| { type: 'mircad:name'; name: string }
+	/** Fonts that could not be loaded may be there now. */
+	| { type: 'mircad:retry-fonts' }
 	| { type: 'mircad:grid'; visible: boolean }
 	| { type: 'mircad:theme'; themeId: string };
 

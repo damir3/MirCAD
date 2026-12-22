@@ -3,6 +3,7 @@ import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import type { ModelStep, SketchPlane } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import type { SketchFeature } from './project';
+import type { SketchResolver } from './sketchResolver';
 import { dependentSketches, isAlreadyProjected, isPlacedBy, needsProjection, projectionSupport, sketchPrecedes, sketchReferences, sketchResolver } from './sketchReferences';
 import { placeAfterReferences } from './timelineModel';
 import type { HistoryEntry } from './projectHistory';
@@ -96,6 +97,19 @@ export class SketchSession {
 			const sketch = this.documents.project.sketches.find(entry => entry.id === id);
 			if (sketch && !needsProjection(sketch)) sketch.snapshot = state.snapshot;
 		}
+	}
+
+	/** Solves the sketches whose fonts were missing again. Returns whether any of them changed. */
+	async loadMissingFonts(resolver: Pick<SketchResolver, 'resolve'>): Promise<boolean> {
+		const { project, parameterValues } = this.documents;
+		const missing = project.sketches.filter(sketch => this.states.get(sketch.id)?.missingFonts);
+		const before = new Map(missing.map(({ id }) => [id, this.states.get(id)]));
+		const solved = await resolver.resolve(missing.map(({ id, snapshot }) => ({ id, snapshot })), parameterValues);
+		if (project !== this.documents.project) return false;
+		// A sketch edited meanwhile has a newer state.
+		const current = solved.filter(({ id }) => this.states.get(id) === before.get(id));
+		for (const { id, state } of current) this.states.set(id, state);
+		return current.length > 0;
 	}
 
 	forgetDeleted(ids: ReadonlySet<number>): void {

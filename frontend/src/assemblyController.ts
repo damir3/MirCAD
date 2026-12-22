@@ -590,6 +590,12 @@ export class AssemblyController {
 		});
 	}
 
+	/** Builds every part again, showing the last builds until then: something besides the document changed. */
+	rebuildParts(): void {
+		for (const state of this.partStates.values()) state.key = '';
+		this.scheduleRefresh();
+	}
+
 	private get occurrences(): readonly Occurrence[] {
 		return this.workspace.documents.assembly?.occurrences ?? [];
 	}

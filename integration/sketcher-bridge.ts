@@ -354,7 +354,7 @@ type FontStyle = Pick<SketchText, 'fontFamily' | 'bold' | 'italic'>;
 
 const fontName = ({ fontFamily, bold, italic }: FontStyle) => [fontFamily, bold && 'Bold', italic && 'Italic'].filter(Boolean).join(' ');
 
-/** Fonts that could not be loaded: asked for again only once a sketch is opened. */
+/** Fonts that could not be loaded: asked for again once a sketch is opened or the page gets access to them. */
 const unavailableFonts = new Set<string>();
 
 function fontsToLoad(texts: Iterable<FontStyle>): FontStyle[] {
@@ -833,6 +833,10 @@ export function connectMirCAD({
 					send({ type: 'sketcher:resolve-error', request: request.request, message: String(error) });
 				}
 			});
+			return;
+		}
+		if (request?.type === 'mircad:retry-fonts') {
+			unavailableFonts.clear();
 			return;
 		}
 		if (request?.type === 'mircad:name') {

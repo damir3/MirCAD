@@ -80,6 +80,7 @@ import { createAssemblyView, type AssemblyView } from './assemblyView';
 import type { ModelCameraState } from './camera';
 import { PartBuildService } from './partBuildService';
 import { SketchResolver } from './sketchResolver';
+import { fontBrowser, SystemFontAccess } from './systemFonts';
 import { applyUiCssStyles } from './styles';
 import { createViewport } from './viewport';
 
@@ -195,6 +196,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
 		timeline.normalizeTimelineMarker();
 		if (newScene) sceneVisibility.resetVisibility(scene);
+		if (fileName !== undefined) fontAccess.forget();
 		if (newScene) projectTree.showPartFolders(documents.activePartId, partChanged !== true);
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
@@ -217,6 +219,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 			void sketchCommands.updateDraftProjection();
 		}
 		assembly?.scheduleRefresh();
+		void fontAccess.request(sketches.flatMap(({ state }) => state.missingFonts ?? []));
 	},
 	created: () => {
 		syncWorkspace({});
@@ -252,10 +255,25 @@ const partsHeader = new PartsHeaderController({
 });
 const sketchResolver = new SketchResolver(request => sketchEditor.send(request), nextRequest);
 const partBuilds = new PartBuildService({
-	resolveSketches: (sketches, parameters) => sketchResolver.resolve(sketches.map(({ id, snapshot }) => ({ id, snapshot })), parameters),
+	resolveSketches: async (sketches, parameters) => {
+		const resolved = await sketchResolver.resolve(sketches.map(({ id, snapshot }) => ({ id, snapshot })), parameters);
+		void fontAccess.request(resolved.flatMap(({ state }) => state.missingFonts ?? []));
+		return resolved;
+	},
 	solveProjection: (...args) => sketchSession.solveProjectedState(...args),
 	worker: modelWorker,
 });
+const fontAccess = new SystemFontAccess(fontBrowser(), confirmDialog, () => {
+	sketchEditor.send({ type: 'mircad:retry-fonts' });
+	partBuilds.clear();
+	assembly?.rebuildParts();
+	void sketchSession.loadMissingFonts(sketchResolver).then(loaded => {
+		if (!loaded) return;
+		workspaceViewport.refreshSketches();
+		if (documents.project.features.length) void modelBuild.rebuild();
+		else void sketchCommands.updateDraftProjection();
+	});
+}, show);
 const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 	modelWorker,
 	() => documents.project,
