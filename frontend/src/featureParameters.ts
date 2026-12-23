@@ -1,4 +1,4 @@
-import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validExtendDistance, validOffsetDistance, validRuled, validStitchTolerance, validThickness } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
@@ -59,6 +59,10 @@ function featureInputs(feature: Feature): NumericInput[] {
 				scalar('surface-revolve-angle', feature, 'angle', feature.direction === 'symmetric' ? 0 : -360, feature.direction === 'symmetric' ? undefined : 360),
 				...(feature.direction === 'two' ? [scalar('surface-revolve-angle-2', feature, 'angle2', -360, 360)] : []),
 			];
+		case 'surface_sweep':
+			return [scalar('surface-sweep-twist', feature, 'twist', -1440, 1440), scalar('surface-sweep-end-scale', feature, 'endScale', 0.01, 100)];
+		case 'ruled':
+			return [scalar('ruled-distance', feature, 'distance'), scalar('ruled-angle', feature, 'angle', -180, 180)];
 		case 'revolution':
 			return feature.extent === 'full' ? [] : [
 				scalar('revolve-angle', feature, 'angle', feature.direction === 'symmetric' ? 0 : -360, feature.direction === 'symmetric' ? undefined : 360),
@@ -218,6 +222,7 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
 		case 'cell_grid': return cellGridSettingsError(feature);
 		case 'emboss': return embossSettingsError(feature);
+		case 'ruled': return validRuled(feature.distance, feature.angle) ? undefined : 'Invalid Ruled dimensions.';
 		case 'stitch': return validStitchTolerance(feature.tolerance) ? undefined : 'Invalid Stitch tolerance.';
 		case 'thicken': return validThickness(feature.thickness) ? undefined : 'The thickness must not be zero.';
 		case 'extend': return validExtendDistance(feature.distance, feature.mode) ? undefined

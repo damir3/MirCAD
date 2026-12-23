@@ -19,7 +19,10 @@ mod patterns;
 mod profile;
 mod projection;
 mod revolve;
+mod ruled;
 mod sheets;
+mod skins;
+mod smooth;
 mod steps;
 mod surfaces;
 mod sweep;
@@ -287,6 +290,9 @@ impl Part {
             Step::SurfaceExtrusion(step) => self.extrude_surface(step)?,
             Step::SurfaceRevolution(step) => self.revolve_surface(step)?,
             Step::Patch(step) => self.patch(&step)?,
+            Step::Ruled(step) => self.ruled(&step)?,
+            Step::SurfaceLoft(step) => self.loft_surface(&step)?,
+            Step::SurfaceSweep(step) => self.sweep_surface(&step)?,
             step @ (Step::Stitch(_)
             | Step::Unstitch(_)
             | Step::ReverseNormal(_)

@@ -20,7 +20,7 @@ fn line(id: &str, a: [f64; 2], b: [f64; 2]) -> Value {
     json!({ "id": id, "segments": [{ "type": "line", "a": a, "b": b }] })
 }
 
-fn arc(id: &str, center: [f64; 2], radius: f64, start: f64, sweep: f64) -> Value {
+pub(super) fn arc(id: &str, center: [f64; 2], radius: f64, start: f64, sweep: f64) -> Value {
     json!({ "id": id, "segments": [{ "type": "arc", "center": center, "radius": radius,
         "start": start, "sweep": sweep }] })
 }
@@ -33,7 +33,7 @@ fn revolution(curves: &[Value], start: f64, sweep: f64) -> Value {
 }
 
 /// The face and the name of each open edge, which must name only that edge.
-fn borders(body: &ModelBody) -> Vec<String> {
+pub(super) fn borders(body: &ModelBody) -> Vec<String> {
     let (record, _) = body.solid.body.to_record().unwrap();
     assert_eq!(BodyKind::of(&record), BodyKind::Surface);
     let keys = body.edge_keys(&record);
@@ -52,7 +52,7 @@ fn borders(body: &ModelBody) -> Vec<String> {
     names
 }
 
-fn faces(body: &ModelBody) -> Vec<String> {
+pub(super) fn faces(body: &ModelBody) -> Vec<String> {
     let mut names: Vec<String> = body
         .face_keys()
         .into_iter()
@@ -141,7 +141,7 @@ fn curves_that_cannot_turn_about_the_axis_are_refused() {
     assert!(error(&[ball], 360.0).contains("close into a solid"));
 }
 
-fn side(name: &str, curve: &Value, plane: Value) -> Value {
+pub(super) fn side(name: &str, curve: &Value, plane: Value) -> Value {
     json!({ "name": name, "kind": "sketch", "support": null, "plane": plane,
         "segments": curve["segments"] })
 }
@@ -240,6 +240,40 @@ fn a_loop_in_space_makes_a_blended_patch() {
     assert_eq!(borders(&part.bodies[0]).len(), 10);
 }
 
+#[test]
+fn a_patch_that_would_fold_is_refused() {
+    let refused = |points: &[[f64; 3]]| {
+        let error = build(&[patch(1, &polygon(points))]).err();
+        let error = error.expect("should be refused");
+        assert!(error.contains("would fold over itself"), "{error}");
+    };
+    // Round the inner corner of an L, and round a zigzag wall.
+    refused(&[
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 1.0],
+        [10.0, 4.0, 0.0],
+        [4.0, 4.0, 1.0],
+        [4.0, 10.0, 0.0],
+        [0.0, 10.0, 1.0],
+    ]);
+    let wall = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [20.0, 8.0]];
+    let low = wall.iter().map(|&[x, y]| [x, y, 0.0]);
+    let high = wall.iter().rev().map(|&[x, y]| [x, y, 5.0]);
+    refused(&low.chain(high).collect::<Vec<_>>());
+    // Six sides that only rise and fall make a sound patch.
+    let six: Vec<[f64; 3]> = (0..6)
+        .map(|k| (f64::from(k) * PI / 3.0, k % 2 == 0))
+        .map(|(turn, up)| {
+            [
+                10.0 * turn.cos(),
+                10.0 * turn.sin(),
+                if up { 12.0 } else { 0.0 },
+            ]
+        })
+        .collect();
+    assert!(build(&[patch(1, &polygon(&six))]).is_ok());
+}
+
 /// A pipe's end cut by two planes: two half circles that lean away from each other.
 fn bent_ring() -> [Value; 2] {
     let lean = 0.5_f64;
@@ -311,7 +345,7 @@ fn a_patch_closes_the_open_edges_of_a_surface() {
         "plane": { "axis": "XY", "offset": 0.0 }, "curves": curves[..2], "depth": 5.0 });
     let error = build(&[walls, patch(2, &edges)]).err().unwrap();
     assert!(
-        error.contains("An edge of the patch is unavailable."),
+        error.contains("An edge of the surface is unavailable."),
         "{error}"
     );
 }

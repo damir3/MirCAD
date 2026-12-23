@@ -251,14 +251,39 @@ pub struct SurfaceRevolutionStep {
     pub sweep_angle: f64,
 }
 
-/// One curve round a patch.
+/// A sketch curve or an edge that a surface is made from.
 #[derive(Deserialize)]
-pub struct PatchCurve {
-    /// Names the patch's edge on a sketch curve. A body's edge names it itself.
+pub struct SurfaceCurve {
+    /// Names what the surface makes of a sketch curve. A body's edge names it itself.
     #[serde(default)]
     pub name: Option<String>,
     #[serde(flatten)]
     pub curve: SweepPathItem,
+}
+
+/// How a patch meets the face at one of its sides.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PatchContinuity {
+    /// It only touches the face.
+    #[default]
+    G0,
+    /// It leaves the face tangent to it.
+    G1,
+    /// It leaves the face with its curvature too.
+    G2,
+}
+
+/// One curve round a patch.
+#[derive(Deserialize)]
+pub struct PatchCurve {
+    #[serde(flatten)]
+    pub curve: SurfaceCurve,
+    #[serde(default)]
+    pub continuity: PatchContinuity,
+    /// How far a patch that leaves a face smoothly runs on before it turns.
+    #[serde(default = "default_one")]
+    pub weight: f64,
 }
 
 /// A surface that closes a loop of curves.
@@ -266,6 +291,67 @@ pub struct PatchCurve {
 pub struct PatchStep {
     pub id: u32,
     pub boundary: Vec<PatchCurve>,
+}
+
+/// Where the strip of a [`RuledStep`] goes from an edge.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RuledMode {
+    /// Square to the face beside the edge.
+    Normal,
+    /// Past the edge, on from the face beside it.
+    Tangent,
+    /// Along an axis.
+    Direction,
+}
+
+/// A surface of straight lines from edges and curves.
+#[derive(Deserialize)]
+pub struct RuledStep {
+    pub id: u32,
+    pub edges: Vec<SurfaceCurve>,
+    pub mode: RuledMode,
+    pub distance: f64,
+    /// Turns the lines about the edge, in degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// Goes by the other face of an edge that has two.
+    #[serde(default)]
+    pub alternate: bool,
+    #[serde(default)]
+    pub axis: Option<RevolutionAxis>,
+}
+
+/// One section of a [`SurfaceLoftStep`]: curves that join end to end, open or closed.
+#[derive(Deserialize)]
+pub struct SurfaceSection {
+    pub curves: Vec<SurfaceCurve>,
+}
+
+/// A surface through sections, one after another.
+#[derive(Deserialize)]
+pub struct SurfaceLoftStep {
+    pub id: u32,
+    pub profiles: Vec<SurfaceSection>,
+}
+
+/// A surface that sketch curves that join end to end sweep along a path.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceSweepStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub curves: Vec<CurveSide>,
+    pub path: Vec<SweepPathItem>,
+    #[serde(default = "default_true")]
+    pub chain_selection: bool,
+    #[serde(default)]
+    pub orientation: SweepOrientation,
+    #[serde(default)]
+    pub twist: f64,
+    #[serde(default = "default_one")]
+    pub end_scale: f64,
 }
 
 /// Surfaces joined along edges that meet within `tolerance`.
@@ -595,6 +681,11 @@ pub enum Step {
     #[serde(rename = "surface_revolution")]
     SurfaceRevolution(SurfaceRevolutionStep),
     Patch(PatchStep),
+    Ruled(RuledStep),
+    #[serde(rename = "surface_loft")]
+    SurfaceLoft(SurfaceLoftStep),
+    #[serde(rename = "surface_sweep")]
+    SurfaceSweep(SurfaceSweepStep),
     Stitch(StitchStep),
     Unstitch(UnstitchStep),
     #[serde(rename = "reverse_normal")]
@@ -648,6 +739,9 @@ impl Step {
             Self::SurfaceExtrusion(step) => step.id,
             Self::SurfaceRevolution(step) => step.id,
             Self::Patch(step) => step.id,
+            Self::Ruled(step) => step.id,
+            Self::SurfaceLoft(step) => step.id,
+            Self::SurfaceSweep(step) => step.id,
             Self::Stitch(step) => step.id,
             Self::Unstitch(step) => step.id,
             Self::ReverseNormal(step) => step.id,

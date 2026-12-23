@@ -9,7 +9,7 @@
 
 use solidcore_ops::boolean::{boolean, union_all};
 use solidcore_ops::prism::{EXTRUDE_TOLERANCE, planar_regions_boolean};
-use solidcore_ops::stitch::merge_faces;
+use solidcore_ops::stitch::{gather, merge_faces, stitch};
 use solidcore_ops::sweep::{Affine, Curve, Ends, SweepFrame, sweep_placed, sweep_stations};
 use solidcore_ops::{Body, BooleanOp, CheckLevel, make_box};
 use solidcore_record::{Loop2, Plane, Region2, Vec2, Vec3, brep};
@@ -30,7 +30,7 @@ const STATIONS: u32 = 48;
 const FOLDS: &str =
     "The profile folds over itself on this path. Use a smaller profile or a gentler path.";
 
-const IDENTITY: Affine = Affine {
+pub(crate) const IDENTITY: Affine = Affine {
     m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     t: [0.0; 3],
 };
@@ -40,7 +40,7 @@ fn turn(motion: &Affine, v: Vec3) -> Vec3 {
     x * v.x + y * v.y + z * v.z
 }
 
-fn place(motion: &Affine, p: Vec3) -> Vec3 {
+pub(crate) fn place(motion: &Affine, p: Vec3) -> Vec3 {
     turn(motion, p) + Vec3::from(motion.t)
 }
 
@@ -839,6 +839,153 @@ pub(crate) fn sweep_follow(
     let body = union_all(builder.bodies).map_err(at("Join swept pieces"))?;
     let body = merge_pieces(body)?;
     Ok((body, end))
+}
+
+/// Curves in `plane` swept square to `path` as one surface without ends. At a corner the walls
+/// meet on the plane halving it, which only the straight parts of a path can be cut to. Also
+/// returns the map from the curves to where the surface starts, which is cut too when a closed
+/// path starts at a corner.
+pub(crate) fn sweep_follow_sheet(
+    profile: &[Curve],
+    plane: Plane,
+    path: &[Curve],
+    is_closed: bool,
+) -> Result<(Body, Affine), String> {
+    const FOLLOW: SweepFrame = SweepFrame::Follow;
+    let (Some(first), Some(last)) = (path.first(), path.last()) else {
+        return Err("Select a path to sweep along.".into());
+    };
+    if !has_corners(path, is_closed) {
+        return sweep_placed(profile, path, FOLLOW, false)
+            .map(|(body, ..)| (body, IDENTITY))
+            .map_err(at("Sweep curves"));
+    }
+    let points: Vec<Vec3> = profile
+        .iter()
+        .flat_map(|curve| (0..=16).map(|i| eval_sweep_curve(curve, f64::from(i) / 16.0).0))
+        .collect();
+    // The corner between two curves: its point, and the direction square to the plane halving it.
+    let corner = |a: &Curve, b: &Curve| -> Result<Option<(Vec3, Vec3)>, String> {
+        if !is_corner(a, b) {
+            return Ok(None);
+        }
+        let (t0, t1) = (tangent(a, 1.0), tangent(b, 0.0));
+        if angle_between(t0, t1) > MAX_CORNER {
+            return Err("The sweep path turns back on itself.".into());
+        }
+        let halving = unit(t0 + t1).ok_or("Invalid sweep path corner.")?;
+        Ok(Some((eval_sweep_curve(b, 0.0).0, halving)))
+    };
+    let runs: Vec<&[Curve]> = path.chunk_by(|a, b| !is_corner(a, b)).collect();
+    let mut bodies = Vec::new();
+    let mut motion = IDENTITY;
+    let mut start = IDENTITY;
+    let mut before = if is_closed {
+        corner(last, first)?
+    } else {
+        None
+    };
+    for (i, run) in runs.iter().enumerate() {
+        let end = &run[run.len() - 1];
+        let after = match runs.get(i + 1) {
+            Some(next) => corner(end, &next[0])?,
+            None if is_closed => corner(last, first)?,
+            None => None,
+        };
+        // One straight piece, cut to the halving planes of the corners it runs between.
+        let straight =
+            |motion: &Affine, line: &Curve, from, to| -> Result<(Body, Affine, Affine), String> {
+                let Curve::Line { start, end } = line else {
+                    return Err(
+                        "The path has a corner beside a bend. Put a straight piece between \
+                            them, or round the corner."
+                            .into(),
+                    );
+                };
+                let mut shift = IDENTITY;
+                shift.t = (Vec3::from(*end) - Vec3::from(*start)).into();
+                let moved = then(motion, &shift);
+                let along = tangent(line, 0.0);
+                let cut = |motion: &Affine, to: Option<(Vec3, Vec3)>| match to {
+                    Some((point, halving)) => cut_to(plane, motion, point, along, halving),
+                    None => *motion,
+                };
+                let ends = [cut(motion, from), cut(&moved, to)];
+                if points
+                    .iter()
+                    .any(|&p| dot(place(&ends[1], p) - place(&ends[0], p), along) < 1e-6)
+                {
+                    return Err(FOLDS.into());
+                }
+                let body =
+                    sweep_stations(profile, &ends, Ends::Open).map_err(at("Sweep curves"))?;
+                Ok((body, moved, ends[0]))
+            };
+        let mut smooth = *run;
+        if before.is_some() || run.len() == 1 {
+            let to = if run.len() == 1 { after } else { None };
+            if before.is_some() || to.is_some() {
+                let (body, moved, begun) = straight(&motion, &run[0], before, to)?;
+                if i == 0 {
+                    start = begun;
+                }
+                bodies.push(body);
+                motion = moved;
+                smooth = &run[1..];
+            }
+        }
+        let closing = match smooth {
+            [middle @ .., line] if after.is_some() => {
+                smooth = middle;
+                Some(line)
+            }
+            _ => None,
+        };
+        if !smooth.is_empty() {
+            let section: Vec<Curve> = profile.iter().map(|c| placed_curve(c, &motion)).collect();
+            let (body, placed, _) =
+                sweep_placed(&section, smooth, FOLLOW, false).map_err(at("Sweep curves"))?;
+            bodies.push(body);
+            motion = then(&motion, &placed[2]);
+        }
+        if let Some(line) = closing {
+            let (body, moved, _) = straight(&motion, line, None, after)?;
+            bodies.push(body);
+            motion = moved;
+        }
+        if let Some((point, _)) = after {
+            let next = runs.get(i + 1).map_or(first, |next| &next[0]);
+            let (t0, t1) = (tangent(end, 1.0), tangent(next, 0.0));
+            let axis = unit(cross(t0, t1)).ok_or("Invalid sweep path corner.")?;
+            motion = then(&motion, &rotation_about(point, axis, angle_between(t0, t1)));
+        }
+        before = after;
+    }
+    let drift = |&p: &Vec3| magnitude(place(&motion, p) - p);
+    if is_closed && points.iter().map(drift).fold(0.0, f64::max) > 1e-3 {
+        return Err("The curves do not return to their start around this closed path.".into());
+    }
+    let whole = gather(&bodies.iter().collect::<Vec<_>>()).map_err(at("Join swept pieces"))?;
+    stitch(whole, 1e-3)
+        .map(|(body, ..)| (body, start))
+        .map_err(at("Join swept pieces"))
+}
+
+/// The map that takes what is drawn in `plane` where `motion` does, and from there along
+/// `along` to the plane through `point` square to `halving`.
+fn cut_to(plane: Plane, motion: &Affine, point: Vec3, along: Vec3, halving: Vec3) -> Affine {
+    let slope = 1.0 / dot(along, halving);
+    let flat = |v: Vec3| v - along * (dot(v, halving) * slope);
+    let normal = cross(plane.x, plane.y);
+    let origin = place(motion, plane.origin);
+    let origin = origin + along * (dot(point - origin, halving) * slope);
+    let (x, y) = (flat(turn(motion, plane.x)), flat(turn(motion, plane.y)));
+    // Nothing is drawn off the plane; that direction only keeps the map regular.
+    let turned = |v: Vec3| x * dot(v, plane.x) + y * dot(v, plane.y) + along * dot(v, normal);
+    Affine {
+        m: [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| turned(axis).into()),
+        t: (origin - turned(plane.origin)).into(),
+    }
 }
 
 /// Faces the pieces split along one surface made whole again, where the kernel can.

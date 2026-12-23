@@ -15,7 +15,7 @@ import { bodyOwner, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellT
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
-import { isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep, type SurfaceExtrusionStep, type SurfaceStep } from './modelProtocol';
+import { isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist } from './modelProtocol';
 import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
@@ -115,12 +115,47 @@ export interface PatchFeature {
 	id: number;
 	name?: string;
 	suppressed?: boolean;
-	boundary: SweepPathRef[];
+	boundary: PatchSide[];
 }
 
-export type SurfaceFeature = SurfaceExtrusionFeature | SurfaceRevolutionFeature | PatchFeature;
+export type PatchSide = SweepPathRef & PatchSideSettings;
 
-const surfaceKinds: ReadonlySet<string> = new Set<SurfaceFeature['kind']>(['surface_extrusion', 'surface_revolution', 'patch']);
+/** Strips of straight lines from edges and sketch curves. */
+export interface RuledFeature extends Omit<RuledStep, 'edges' | 'axis'> {
+	name?: string;
+	suppressed?: boolean;
+	edges: SweepPathRef[];
+	/** What `direction` goes along: a sketch line, the normal of a flat face or the axis of a round one. */
+	axis?: AxisRef;
+}
+
+/** A surface through profiles, one after another. Each is a chain of sketch curves and edges. */
+export interface SurfaceLoftFeature {
+	kind: 'surface_loft';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	profiles: SweepPathRef[][];
+}
+
+/** Curves of a sketch swept along a path into a surface. The parameters are those of Sweep. */
+export interface SurfaceSweepFeature extends Omit<SurfaceSweepStep, 'support' | 'plane' | 'curves' | 'path'> {
+	name?: string;
+	suppressed?: boolean;
+	sketch: number;
+	/** As those of `SurfaceExtrusionFeature`. */
+	curves: string[];
+	path: SweepPathRef[];
+}
+
+export type SurfaceFeature = SurfaceExtrusionFeature | SurfaceRevolutionFeature | PatchFeature | RuledFeature | SurfaceLoftFeature | SurfaceSweepFeature;
+
+const surfaceKinds: ReadonlySet<string> = new Set<SurfaceFeature['kind']>(['surface_extrusion', 'surface_revolution', 'patch', 'ruled', 'surface_loft', 'surface_sweep']);
+
+/** The settings of a side as they are stored: only those that differ from a side that is just touched. */
+export function patchSideSettings(continuity: PatchContinuity, weight: number): PatchSideSettings {
+	return continuity === 'g0' ? {} : { continuity, ...(weight === 1 ? {} : { weight }) };
+}
 
 /** Whether an operation makes a surface of its own from curves. */
 export function isSurfaceFeature(feature: Feature): feature is SurfaceFeature;
@@ -428,9 +463,14 @@ export function featureSketchIds(feature: ProfileFeature | SurfaceFeature | Pipe
 	if (feature.kind === 'split_body' || feature.kind === 'trim') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
 	}
-	if (feature.kind === 'surface_extrusion') return new Set([feature.sketch]);
-	if (feature.kind === 'surface_revolution') return new Set([feature.sketch, ...(feature.axis.kind === 'line' ? [feature.axis.sketch] : [])]);
-	if (feature.kind === 'patch') return new Set(feature.boundary.flatMap(item => item.kind === 'sketch' ? [item.sketch] : []));
+	if (isSurfaceFeature(feature)) {
+		const axis = surfaceAxis(feature);
+		return new Set([
+			...('sketch' in feature ? [feature.sketch] : []),
+			...surfaceCurveRefs(feature).flatMap(item => item.kind === 'sketch' ? [item.sketch] : []),
+			...(axis?.kind === 'line' ? [axis.sketch] : []),
+		]);
+	}
 	const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
 	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
@@ -611,10 +651,30 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
 }
 
+/** The curves a surface refers to one by one: all of them, or its path when the rest are of one sketch. */
+function surfaceCurveRefs(feature: SurfaceFeature): readonly SweepPathRef[] {
+	switch (feature.kind) {
+		case 'patch': return feature.boundary;
+		case 'ruled': return feature.edges;
+		case 'surface_loft': return feature.profiles.flat();
+		case 'surface_sweep': return feature.path;
+		default: return [];
+	}
+}
+
+function surfaceAxis(feature: SurfaceFeature): AxisRef | undefined {
+	return feature.kind === 'surface_revolution' || feature.kind === 'ruled' ? feature.axis : undefined;
+}
+
+/** What the curves of `surfaceCurveRefs` are to the surface. */
+const surfaceCurveRole: Record<SurfaceFeature['kind'], string> = {
+	surface_extrusion: 'Curve', surface_revolution: 'Curve', patch: 'Boundary', ruled: 'Edge', surface_loft: 'Profile', surface_sweep: 'Path',
+};
+
 /** The bodies whose edges a surface is made on. */
 function surfaceInputBodies(feature: SurfaceFeature): number[] {
-	if (feature.kind === 'patch') return feature.boundary.flatMap(item => item.kind === 'edge' ? [item.body] : []);
-	return feature.kind === 'surface_revolution' && feature.axis.kind === 'edge' ? [feature.axis.body] : [];
+	const axis = surfaceAxis(feature);
+	return [...surfaceCurveRefs(feature).flatMap(item => item.kind === 'edge' ? [item.body] : []), ...(axis?.kind === 'edge' ? [axis.body] : [])];
 }
 
 /** Track the inputs available after each successfully scheduled operation. */
@@ -628,7 +688,10 @@ export class FeatureChain {
 			case 'step_import': return [];
 			case 'surface_extrusion':
 			case 'surface_revolution':
-			case 'patch': return surfaceInputBodies(feature);
+			case 'patch':
+			case 'ruled':
+			case 'surface_loft':
+			case 'surface_sweep': return surfaceInputBodies(feature);
 			case 'stitch':
 			case 'unstitch':
 			case 'reverse_normal':
@@ -690,6 +753,9 @@ export class FeatureChain {
 			case 'surface_extrusion':
 			case 'surface_revolution':
 			case 'patch':
+			case 'ruled':
+			case 'surface_loft':
+			case 'surface_sweep':
 			case 'offset_surface': outputs = []; break;
 			case 'stitch':
 			case 'unstitch':
@@ -818,7 +884,9 @@ export class FeatureChain {
 		}
 		if (isSurfaceFeature(feature)) {
 			const missing = surfaceInputBodies(feature).find(body => !this.bodies.has(body));
-			return missing === undefined ? undefined : `${feature.kind === 'patch' ? 'Boundary' : 'Axis'} ${defaultBodyName(missing)} is unavailable.`;
+			if (missing === undefined) return undefined;
+			const role = surfaceCurveRefs(feature).some(item => item.kind === 'edge' && item.body === missing) ? surfaceCurveRole[feature.kind] : 'Axis';
+			return `${role} ${defaultBodyName(missing)} is unavailable.`;
 		}
 		if (isSheetFeature(feature)) {
 			const missing = sheetInputs(feature).find(body => !this.bodies.has(body));
@@ -977,13 +1045,10 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'step_import') return [];
 	if (isSurfaceFeature(feature)) {
 		const keys = [...featureSketchIds(feature)].flatMap(id => project.sketches.find(sketch => sketch.id === id)?.support ?? []);
-		for (const item of feature.kind === 'patch' ? feature.boundary : []) {
+		const axis = surfaceAxis(feature);
+		for (const item of [...surfaceCurveRefs(feature), ...(axis ? [axis] : [])]) {
 			if (item.kind === 'edge') keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
-		}
-		if (feature.kind === 'surface_revolution') {
-			const { axis } = feature;
-			if (axis.kind === 'edge') keys.push({ feature: bodyOwner(axis.body), role: '' }, ...edgeSupports(axis.edge));
-			else if (axis.kind === 'face') keys.push(axis.face);
+			else if (item.kind === 'face') keys.push(item.face);
 		}
 		return keys;
 	}
@@ -2336,7 +2401,8 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, target, faces, ...settings, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'ruled'
+			&& kind !== 'surface_loft' && kind !== 'surface_sweep' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);
@@ -2344,6 +2410,21 @@ export function readProjectData(value: unknown): ProjectFile {
 				throw new Error('Invalid sketch dependency.');
 			}
 			return sketch;
+		}
+		function readAxis(value: unknown): AxisRef {
+			const ref = object(value);
+			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
+				&& (ref.boundary === undefined || typeof ref.boundary === 'string')) {
+				return { kind: 'face', face: readFace(ref.face), ...(ref.intersection ? { intersection: true } : {}),
+					...(ref.boundary ? { boundary: ref.boundary } : {}) };
+			}
+			if (ref.kind === 'line' && typeof ref.line === 'string') {
+				return { kind: 'line', sketch: readSketch(ref.sketch), line: ref.line };
+			}
+			if (ref.kind === 'edge') {
+				return { kind: 'edge', body: body(ref.body), edge: readEdge(ref.edge) };
+			}
+			throw new Error('Invalid axis.');
 		}
 		function readRevolution(value: Record<string, unknown>): Pick<RevolutionFeature, 'axis' | 'extent' | 'direction' | 'angle' | 'angle2'> {
 			const { extent, direction, angle, angle2 } = value;
@@ -2354,39 +2435,55 @@ export function readProjectData(value: unknown): ProjectFile {
 				throw new Error('Invalid Revolve parameters.');
 			}
 			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
-			const ref = object(value.axis);
-			let axis: AxisRef;
-			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
-				&& (ref.boundary === undefined || typeof ref.boundary === 'string')) {
-				axis = { kind: 'face', face: readFace(ref.face), ...(ref.intersection ? { intersection: true } : {}),
-					...(ref.boundary ? { boundary: ref.boundary } : {}) };
-			} else if (ref.kind === 'line' && typeof ref.line === 'string') {
-				axis = { kind: 'line', sketch: readSketch(ref.sketch), line: ref.line };
-			} else if (ref.kind === 'edge') {
-				axis = { kind: 'edge', body: body(ref.body), edge: readEdge(ref.edge) };
-			} else throw new Error('Invalid Revolve axis.');
-			return { axis, extent, direction, angle, angle2 };
+			return { axis: readAxis(value.axis), extent, direction, angle, angle2 };
+		}
+		function readCurveRef(entry: unknown, label: string): SweepPathRef {
+			const item = object(entry);
+			if (item.kind === 'sketch' && typeof item.curve === 'string') {
+				return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
+			}
+			if (item.kind === 'edge') {
+				return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
+			}
+			throw new Error(`Invalid ${label} path.`);
 		}
 		function readCurvePath(entries: unknown, label: string): SweepPathRef[] {
 			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
-			return entries.map((entry): SweepPathRef => {
-				const item = object(entry);
-				if (item.kind === 'sketch' && typeof item.curve === 'string') {
-					return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
-				}
-				if (item.kind === 'edge') {
-					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
-				}
-				throw new Error(`Invalid ${label} path.`);
-			});
+			return entries.map(entry => readCurveRef(entry, label));
 		}
-		if (kind === 'patch') {
-			const boundary = readCurvePath(feature.boundary, 'Patch');
+		function readSweepShape({ orientation = 'parallel', twist = 0, endScale = 1 }: Record<string, unknown>): Pick<SweepFeature, 'orientation' | 'twist' | 'endScale'> {
+			if ((orientation !== 'parallel' && orientation !== 'perpendicular') || typeof twist !== 'number' || !validSweepTwist(twist)
+				|| typeof endScale !== 'number' || !validSweepScale(endScale)) throw new Error('Invalid Sweep parameters.');
+			return { orientation, twist, endScale };
+		}
+		if (kind === 'patch' || kind === 'ruled' || kind === 'surface_loft') {
+			const common = { id: featureId, ...(customName ? { name: customName } : {}), suppressed };
+			let made: PatchFeature | RuledFeature | SurfaceLoftFeature;
+			if (kind === 'patch') {
+				if (!Array.isArray(feature.boundary) || !feature.boundary.length) throw new Error('Choose a boundary for Patch.');
+				made = { kind, ...common, boundary: feature.boundary.map((entry): PatchSide => {
+					const { continuity = 'g0', weight = 1 } = object(entry);
+					if ((continuity !== 'g0' && continuity !== 'g1' && continuity !== 'g2')
+						|| typeof weight !== 'number' || !validPatchWeight(weight)) throw new Error('Invalid Patch continuity.');
+					return { ...readCurveRef(entry, 'Patch'), ...patchSideSettings(continuity, weight) };
+				}) };
+			} else if (kind === 'surface_loft') {
+				if (!Array.isArray(feature.profiles) || feature.profiles.length < 2) throw new Error('Choose at least two profiles for Loft.');
+				made = { kind, ...common, profiles: feature.profiles.map(profile => readCurvePath(profile, 'Loft')) };
+			} else {
+				const { mode, distance, angle = 0, alternate = false } = feature;
+				if ((mode !== 'normal' && mode !== 'tangent' && mode !== 'direction') || typeof distance !== 'number' || typeof angle !== 'number'
+					|| !validRuled(distance, angle) || typeof alternate !== 'boolean') throw new Error('Invalid Ruled parameters.');
+				made = {
+					kind, ...common, edges: readCurvePath(feature.edges, 'Ruled'), mode, distance, angle,
+					...(alternate ? { alternate } : {}), ...(mode === 'direction' ? { axis: readAxis(feature.axis) } : {}),
+				};
+			}
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
-			return { kind, id: featureId, ...(customName ? { name: customName } : {}), boundary, suppressed };
+			return made;
 		}
-		if (kind === 'surface_extrusion' || kind === 'surface_revolution') {
+		if (kind === 'surface_extrusion' || kind === 'surface_revolution' || kind === 'surface_sweep') {
 			const sketch = readSketch(feature.sketch);
 			const { curves } = feature;
 			if (!Array.isArray(curves) || !curves.length || !curves.every((curve): curve is string => typeof curve === 'string' && curve !== '')
@@ -2396,6 +2493,15 @@ export function readProjectData(value: unknown): ProjectFile {
 				priorFeatures.add(featureId);
 				priorBodies.add(featureId);
 				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...turn, suppressed };
+			}
+			if (kind === 'surface_sweep') {
+				const path = readCurvePath(feature.path, 'Sweep');
+				const { chainSelection = true } = feature;
+				if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
+				const shape = readSweepShape(feature);
+				priorFeatures.add(featureId);
+				priorBodies.add(featureId);
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, path, chainSelection, ...shape, suppressed };
 			}
 			const { reverse } = feature;
 			if (typeof reverse !== 'boolean') throw new Error('Invalid extrusion direction.');
@@ -2432,14 +2538,9 @@ export function readProjectData(value: unknown): ProjectFile {
 				return { kind, id: featureId, name: customName, suppressed, path, chainSelection, diameter, wall, operation, target };
 			}
 			if (!sources?.length) throw new Error('Choose a profile for Sweep.');
-			const orientation = feature.orientation ?? 'parallel';
-			const twist = feature.twist ?? 0;
-			const endScale = feature.endScale ?? 1;
+			const shape = readSweepShape(feature);
 			const operation = feature.operation;
-			if ((orientation !== 'parallel' && orientation !== 'perpendicular')
-				|| typeof twist !== 'number' || !Number.isFinite(twist) || Math.abs(twist) > 1440
-				|| typeof endScale !== 'number' || !Number.isFinite(endScale) || endScale < 0.01 || endScale > 100
-				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {
+			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
 				throw new Error('Invalid Sweep parameters.');
 			}
 			if (operation === 'new' && feature.target !== null) throw new Error('A new solid cannot target an existing body.');
@@ -2448,7 +2549,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorBodies.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				suppressed, sources, path, chainSelection, orientation, twist, endScale, operation, target,
+				suppressed, sources, path, chainSelection, ...shape, operation, target,
 			};
 		}
 		if (kind === 'loft') {

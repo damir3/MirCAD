@@ -288,20 +288,20 @@ struct Link {
 }
 
 /// Where a chain stops: at the last point of a curve, or at its first.
-struct Stop {
-    curve: usize,
-    last: bool,
+pub(super) struct Stop {
+    pub(super) curve: usize,
+    pub(super) last: bool,
 }
 
-struct Chain {
+pub(super) struct Chain {
     links: Vec<Link>,
     /// Its two ends; none of a closed chain.
-    stops: Option<[Stop; 2]>,
+    pub(super) stops: Option<[Stop; 2]>,
 }
 
 impl Chain {
     /// The segments of its curves in the order and the way it runs.
-    fn segments(&self, curves: &[CurveSide]) -> Vec<Seg2> {
+    pub(super) fn segments(&self, curves: &[CurveSide]) -> Vec<Seg2> {
         self.links
             .iter()
             .flat_map(|link| {
@@ -316,7 +316,7 @@ impl Chain {
     }
 }
 
-fn placed(segments: &[Seg2], plane: &Plane) -> Result<Vec<SweepCurve>, String> {
+pub(super) fn placed(segments: &[Seg2], plane: &Plane) -> Result<Vec<SweepCurve>, String> {
     segments
         .iter()
         .map(|segment| SweepCurve::from_seg2(segment, plane))
@@ -324,7 +324,7 @@ fn placed(segments: &[Seg2], plane: &Plane) -> Result<Vec<SweepCurve>, String> {
         .ok_or_else(|| "A curve of the sketch could not be read.".into())
 }
 
-fn ends(curve: &CurveSide) -> [Vec2; 2] {
+pub(super) fn ends(curve: &CurveSide) -> [Vec2; 2] {
     let first = curve.segments.first();
     let last = curve.segments.last();
     [
@@ -336,7 +336,7 @@ fn ends(curve: &CurveSide) -> [Vec2; 2] {
 /// The one chain `curves` join in end to end. It runs the way its first curve does, so
 /// the sides of the surface do not swap when curves are added to it. `act` is what the
 /// operation does to them, for the messages.
-fn chain(curves: &[CurveSide], act: &str) -> Result<Chain, String> {
+pub(super) fn chain(curves: &[CurveSide], act: &str) -> Result<Chain, String> {
     if curves.is_empty() || curves.iter().any(|curve| curve.segments.is_empty()) {
         return Err(format!("Choose sketch curves to {act}."));
     }
@@ -431,6 +431,9 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         | Step::SurfaceExtrusion(_)
         | Step::SurfaceRevolution(_)
         | Step::Patch(_)
+        | Step::Ruled(_)
+        | Step::SurfaceLoft(_)
+        | Step::SurfaceSweep(_)
         | Step::Stitch(_)
         | Step::Unstitch(_)
         | Step::ReverseNormal(_)

@@ -322,6 +322,7 @@ export function createViewport(
 	let sweepPreviewOperation: Operation = 'new';
 	let hoveredSweepCurve: readonly Point3[] | undefined;
 	let axisSource: AxisPickSource = 'auto';
+	let pathEdgesFirst = false;
 	let hoveredLine: readonly [Point3, Point3] | undefined;
 	let selectedAxis: readonly [Point3, Point3] | undefined;
 	let hoveredEdge: EdgePick | undefined;
@@ -1649,6 +1650,18 @@ export function createViewport(
 			? [{ edge, ends: [point(edgeOffsets[index]), point(edgeOffsets[index + 1] - 1)] as const }] : []);
 	}
 
+	/** The sketch curve or the edge that a click picks for a path. */
+	function pickPathAt(x: number, y: number, other: boolean, isTouch = false): { curve?: ReturnType<typeof pickSketchCurveAt>; edge?: EdgePick } {
+		const edge = () => pickEdgeAt(x, y, isTouch ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
+		const curve = () => pickSketchCurveAt(x, y, isTouch ? 18 : 9);
+		if (!pathEdgesFirst || pickMode !== 'sweepPath') {
+			const found = other ? undefined : curve();
+			return found ? { curve: found } : { edge: edge() };
+		}
+		const found = other ? undefined : edge();
+		return found ? { edge: found } : { curve: curve() };
+	}
+
 	function pickSketchCurveAt(x: number, y: number, radius: number): { target: { kind: 'sketch'; sketchId: number; curveId: string }; points: Point3[] } | undefined {
 		const rect = renderer.domElement.getBoundingClientRect();
 		const pointer = new Vector2(x - rect.left, y - rect.top);
@@ -2856,9 +2869,9 @@ export function createViewport(
 			if (pickMode === 'select' && !hoveredEdge && !altKey) hoveredLine = pickSketchAxisAt(x, y, 6)?.points;
 			if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
-				const curve = altKey ? undefined : pickSketchCurveAt(x, y, 9);
-				if (curve) hoveredSweepCurve = curve.points;
-				else hoveredEdge = pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX);
+				const { curve, edge } = pickPathAt(x, y, altKey);
+				hoveredSweepCurve = curve?.points;
+				hoveredEdge = edge;
 			} else if (pickMode === 'construction') {
 				constructionHover = transformHit ? undefined : pickConstruction(x, y, altKey, 10);
 				const hit = constructionHover;
@@ -3269,18 +3282,13 @@ export function createViewport(
 				const pick = pickFaceToolFaceAt(event.clientX, event.clientY);
 				if (pick) onFaceToolPick(pick, pickMode);
 			} else if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
-				const isTouch = event.pointerType === 'touch';
-				const curve = event.altKey ? undefined : pickSketchCurveAt(event.clientX, event.clientY, isTouch ? 18 : 9);
+				const { curve, edge } = pickPathAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch');
 				const dispatch = (picked: SweepPathPick) => {
 					if (pickMode === 'patternPath') onPattern?.pickPath?.(picked);
 					else onSweepPathPick(picked);
 				};
-				if (curve) {
-					dispatch(curve.target);
-				} else {
-					const edge = pickEdgeAt(event.clientX, event.clientY, isTouch ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
-					if (edge) dispatch({ kind: 'edge', ...edge });
-				}
+				if (curve) dispatch(curve.target);
+				else if (edge) dispatch({ kind: 'edge', ...edge });
 			} else if (pickMode === 'select') {
 				completedSceneClick = true;
 			} else if (pickMode === 'cellGrid' && onCellGridCell && cellGridCells.length) {
@@ -4956,6 +4964,13 @@ export function createViewport(
 		scheduleHover();
 	}
 
+	/** Whether an edge is picked before a sketch curve that lies on it. Alt picks the other one. */
+	function setPathEdgesFirst(first: boolean): void {
+		if (pathEdgesFirst === first) return;
+		pathEdgesFirst = first;
+		scheduleHover();
+	}
+
 	function setAxisPickSource(source: AxisPickSource): void {
 		axisSource = source;
 		scheduleHover();
@@ -5784,5 +5799,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

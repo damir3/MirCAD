@@ -82,6 +82,12 @@ import splitBody from './assets/icons/split-body.svg?raw';
 import surface from './assets/icons/surface.svg?raw';
 import surfaceExtrude from './assets/icons/surface-extrude.svg?raw';
 import surfaceRevolve from './assets/icons/surface-revolve.svg?raw';
+import surfaceLoft from './assets/icons/surface-loft.svg?raw';
+import surfaceSweep from './assets/icons/surface-sweep.svg?raw';
+import ruled from './assets/icons/ruled.svg?raw';
+import ruledNormal from './assets/icons/ruled-normal.svg?raw';
+import ruledTangent from './assets/icons/ruled-tangent.svg?raw';
+import ruledDirection from './assets/icons/ruled-direction.svg?raw';
 import patch from './assets/icons/patch.svg?raw';
 import stitch from './assets/icons/stitch.svg?raw';
 import unstitch from './assets/icons/unstitch.svg?raw';
@@ -99,6 +105,8 @@ import untrimInternal from './assets/icons/untrim-internal.svg?raw';
 import untrimExternal from './assets/icons/untrim-external.svg?raw';
 import untrimManual from './assets/icons/untrim-manual.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
+import sweepParallel from './assets/icons/sweep-parallel.svg?raw';
+import sweepPerpendicular from './assets/icons/sweep-perpendicular.svg?raw';
 import timelineEnd from './assets/icons/timeline-end.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
 import timelineNext from './assets/icons/timeline-next.svg?raw';
@@ -128,6 +136,12 @@ export const mircadIcons = {
 	surface,
 	surfaceExtrude,
 	surfaceRevolve,
+	surfaceLoft,
+	surfaceSweep,
+	ruled,
+	ruledNormal,
+	ruledTangent,
+	ruledDirection,
 	patch,
 	stitch,
 	unstitch,
@@ -185,6 +199,8 @@ export const mircadIcons = {
 	splitBody,
 	loft,
 	sweep,
+	sweepParallel,
+	sweepPerpendicular,
 	hole,
 	cellGrid,
 	emboss,

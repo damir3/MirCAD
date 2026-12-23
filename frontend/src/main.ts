@@ -477,6 +477,9 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'surface_extrusion') return `Extrude Surface ${index + 1}`;
 	if (feature.kind === 'surface_revolution') return `Revolve Surface ${index + 1}`;
 	if (feature.kind === 'patch') return `Patch ${index + 1}`;
+	if (feature.kind === 'ruled') return `Ruled ${index + 1}`;
+	if (feature.kind === 'surface_loft') return `Loft Surface ${index + 1}`;
+	if (feature.kind === 'surface_sweep') return `Sweep Surface ${index + 1}`;
 	if (feature.kind === 'stitch') return `Stitch ${index + 1}`;
 	if (feature.kind === 'unstitch') return `Unstitch ${index + 1}`;
 	if (feature.kind === 'reverse_normal') return `Reverse Normal ${index + 1}`;
@@ -1325,6 +1328,7 @@ const solidShortcuts = new Map<string, HTMLButtonElement>([
 ]);
 const surfaceShortcuts = new Map<string, HTMLButtonElement>([
 	['KeyE', surfaceTools.panels.surfaceExtrude.toolButton], ['KeyR', surfaceTools.panels.surfaceRevolve.toolButton],
+	['KeyL', surfaceTools.panels.surfaceLoft.toolButton], ['KeyS', surfaceTools.panels.surfaceSweep.toolButton],
 	['KeyT', trimTool.toolButton],
 	...commonShortcuts,
 ]);

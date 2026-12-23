@@ -200,10 +200,10 @@ export function circularPatternStep(feature: CircularPatternFeature): CircularPa
 	};
 }
 
-function collectWorldSketchCurves(
-	sketches: readonly SketchFeature[],
-	allowedSketch: (sketch: SketchFeature) => boolean,
-	getState: (sketch: SketchFeature) => { state: SketchState; plane: SketchPlane; projection?: FaceProjection } | undefined,
+function collectWorldSketchCurves<Sketch extends Pick<SketchFeature, 'id'>>(
+	sketches: readonly Sketch[],
+	allowedSketch: (sketch: Sketch) => boolean,
+	getState: (sketch: Sketch) => { state: SketchState; plane: SketchPlane; projection?: FaceProjection } | undefined,
 ): WorldCurveCandidate[] {
 	const candidates: WorldCurveCandidate[] = [];
 	for (const sketch of sketches) {
@@ -227,11 +227,11 @@ function collectWorldSketchCurves(
 	return candidates;
 }
 
-export function resolveSweepPath(
-	sketches: readonly SketchFeature[],
+export function resolveSweepPath<Sketch extends Pick<SketchFeature, 'id'>>(
+	sketches: readonly Sketch[],
 	path: readonly SweepPathRef[], chainSelection: boolean,
-	allowedSketch: Parameters<typeof collectWorldSketchCurves>[1],
-	getState: Parameters<typeof collectWorldSketchCurves>[2],
+	allowedSketch: Parameters<typeof collectWorldSketchCurves<Sketch>>[1],
+	getState: Parameters<typeof collectWorldSketchCurves<Sketch>>[2],
 ) {
 	const seeds = path.flatMap(entry => entry.kind === 'sketch' ? [{ sketchId: entry.sketch, curveId: entry.curve }] : []);
 	const edgePicks = path.flatMap((entry): EdgePick[] => entry.kind === 'edge' ? [{ body: entry.body, edge: entry.edge }] : []);

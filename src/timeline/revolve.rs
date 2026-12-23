@@ -182,6 +182,21 @@ impl Part {
         axis: RevolutionAxis,
         plane: Plane,
     ) -> Result<(Vec3, Vec3), String> {
+        let (origin, axis) = self.axis_line(axis, plane)?;
+        let normal = cross(plane.x, plane.y);
+        if dot(normal, axis).abs() > 1e-8 || dot(normal, origin - plane.origin).abs() > 1e-6 {
+            return Err("The axis must lie in the plane of the profiles.".into());
+        }
+        Ok((origin, axis))
+    }
+
+    /// A point of an axis and its direction. One that is where a face meets a plane is taken
+    /// in `plane`.
+    pub(super) fn axis_line(
+        &self,
+        axis: RevolutionAxis,
+        plane: Plane,
+    ) -> Result<(Vec3, Vec3), String> {
         let (origin, direction) = match axis {
             RevolutionAxis::Line { a, b } => (a, b - a),
             RevolutionAxis::Edge { body, edge } => {
@@ -231,10 +246,6 @@ impl Part {
         let axis = unit(direction).ok_or("Choose a line with distinct endpoints for the axis.")?;
         if !origin.is_finite() {
             return Err("The axis origin must be finite.".into());
-        }
-        let normal = cross(plane.x, plane.y);
-        if dot(normal, axis).abs() > 1e-8 || dot(normal, origin - plane.origin).abs() > 1e-6 {
-            return Err("The axis must lie in the plane of the profiles.".into());
         }
         Ok((origin, axis))
     }

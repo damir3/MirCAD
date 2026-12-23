@@ -10,7 +10,7 @@ import { revolutionAngles, type Feature, type SketchFeature, type TrimFeatureToo
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -181,6 +181,14 @@ export function describeFeature(
 		detail = `${context.number.format(feature.depth)} mm`;
 	} else if (feature.kind === 'patch') {
 		icon = 'patch';
+	} else if (feature.kind === 'ruled') {
+		icon = 'ruled';
+		detail = `${context.number.format(feature.distance)} mm`;
+	} else if (feature.kind === 'surface_loft') {
+		icon = 'surfaceLoft';
+		detail = `${feature.profiles.length} profiles`;
+	} else if (feature.kind === 'surface_sweep') {
+		icon = 'surfaceSweep';
 	} else if (feature.kind === 'stitch') {
 		icon = 'stitch';
 		detail = `${feature.bodies.length} surfaces`;

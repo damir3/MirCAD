@@ -8,6 +8,7 @@ import type { ModelPickTarget, SketchRegionSelection } from './viewport';
 import { cellGridPicksCell } from './cellGridController';
 import { embossPrompt } from './embossController';
 import type { Region } from './sketchProtocol';
+import { isSurfaceTool } from './surfaceToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -44,7 +45,7 @@ export class ProfileSelectionController {
 		if (this.workspace.tool === 'sweep') return this.workspace.sweepFeatureId;
 		if (this.workspace.tool === 'cellGrid') return this.workspace.cellGridToolController.feature?.id;
 		if (this.workspace.tool === 'emboss') return this.workspace.embossToolController.feature?.id;
-		if (this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'surfaceRevolve' || this.workspace.tool === 'patch') return this.workspace.surfaceTools.feature?.id;
+		if (isSurfaceTool(this.workspace.tool)) return this.workspace.surfaceTools.feature?.id;
 		return this.workspace.extrudeFeatureId;
 	}
 

@@ -320,7 +320,7 @@ impl ModelBody {
 }
 
 /// Surfaces whose edges meet, as one under the id of the first.
-fn joined(parts: &[&ModelBody], feature: u32) -> Result<ModelBody, String> {
+pub(super) fn joined(parts: &[&ModelBody], feature: u32) -> Result<ModelBody, String> {
     let (whole, _) = gathered(parts)?;
     let base = &whole.solid.body;
     let (_, order) = base.to_record().map_err(at("Read extended surface"))?;

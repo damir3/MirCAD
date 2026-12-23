@@ -1,4 +1,5 @@
 import { edgePathCurve } from './pathCurve';
+import { surfaceUsesBodies } from './surfaceCurves';
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { snapFrame } from './snapFrames';
@@ -807,9 +808,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request, steps, step, type } = data;
 		try {
 			await (initialization ??= init());
-			const needsBody = step.kind === 'patch' ? step.boundary.some(item => item.kind === 'edge')
-				: step.support !== null || (step.kind === 'surface_revolution' && step.axis.kind !== 'line');
-			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep(step)]);
+			const part = rebuildPart([...(surfaceUsesBodies(step) ? steps.map(encodeModelStep) : []), encodeModelStep(step)]);
 			try {
 				const failure = part.failure();
 				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));

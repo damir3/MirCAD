@@ -1871,6 +1871,22 @@
   gap: 1px;
 }
 
+.mircad-ordered-item.is-fixed {
+  cursor: default;
+}
+
+.mircad-ordered-item .mircad-field {
+  flex: none;
+  width: 108px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.mircad-ordered-item input.mircad-field {
+  width: 40px;
+}
+
 .mircad-ordered-btn {
   display: inline-flex;
   align-items: center;

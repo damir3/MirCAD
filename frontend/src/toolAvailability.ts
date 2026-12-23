@@ -51,6 +51,9 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	// A surface needs only curves, not a closed profile.
 	surfaceExtrude: [{ sketches: 1 }],
 	surfaceRevolve: [{ sketches: 1 }],
+	surfaceSweep: [{ sketches: 1 }],
+	surfaceLoft: [{ sketches: 1, bodies: 1 }],
+	ruled: [{ sketches: 1, bodies: 1 }],
 	patch: [{ sketches: 1, bodies: 1 }],
 	stitch: [{ surfaces: 2 }],
 	unstitch: [{ bodies: 1 }],

@@ -626,11 +626,11 @@ fn sweep_to_controlled_pieces(path: &[SweepCurve]) -> Option<Vec<ControlledPiece
     Some(pieces)
 }
 
-fn sweep_with_stations(
+pub(super) fn sweep_with_stations(
     profile_curves: &[SweepCurve],
     plane: Plane,
     path: &[SweepCurve],
-    is_closed: bool,
+    ends: SweepEnds,
     orientation: SweepOrientation,
     twist_deg: f64,
     end_scale: f64,
@@ -734,13 +734,8 @@ fn sweep_with_stations(
         });
     }
 
-    let end_mode = if is_closed {
-        SweepEnds::Joined
-    } else {
-        SweepEnds::Capped
-    };
-    let body = sweep_stations(profile_curves, &stations, end_mode).map_err(at("Sweep profile"))?;
-    let end_plane = if is_closed {
+    let body = sweep_stations(profile_curves, &stations, ends).map_err(at("Sweep profile"))?;
+    let end_plane = if ends == SweepEnds::Joined {
         None
     } else {
         let (p_end, _, _) = *samples.last().unwrap();
@@ -795,6 +790,11 @@ fn sweep_loop_along_path(
         }
     }
 
+    let ends = if is_closed {
+        SweepEnds::Joined
+    } else {
+        SweepEnds::Capped
+    };
     let laws = Laws {
         twist: twist_deg.to_radians(),
         end_scale,
@@ -819,15 +819,7 @@ fn sweep_loop_along_path(
             return Ok((body, end_plane));
         }
         // Fallback to station sweep when sweep_placed declines (e.g. undecided curve shape).
-        return sweep_with_stations(
-            &profile_curves,
-            plane,
-            path,
-            is_closed,
-            orientation,
-            0.0,
-            1.0,
-        );
+        return sweep_with_stations(&profile_curves, plane, path, ends, orientation, 0.0, 1.0);
     }
 
     if !is_closed {
@@ -885,7 +877,7 @@ fn sweep_loop_along_path(
         &profile_curves,
         plane,
         path,
-        is_closed,
+        ends,
         orientation,
         twist_deg,
         end_scale,

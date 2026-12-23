@@ -2,6 +2,7 @@ import { featureToolset, isSheetFeature, isSurfaceFeature, solidIdsBefore } from
 import type { Feature } from './project';
 import { button, select, element } from './dom';
 import { isSheetTool } from './sheetToolController';
+import { isSurfaceTool } from './surfaceToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -62,7 +63,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId;
 		if (this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId;
 		if (this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId;
-		if (this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'surfaceRevolve' || this.workspace.tool === 'patch') return this.workspace.surfaceTools.feature?.id;
+		if (isSurfaceTool(this.workspace.tool)) return this.workspace.surfaceTools.feature?.id;
 		if (this.workspace.tool === 'trim') return this.workspace.trimTool.feature?.id;
 		if (isSheetTool(this.workspace.tool)) return this.workspace.sheetTools.feature?.id;
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;

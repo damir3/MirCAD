@@ -1103,10 +1103,24 @@ export interface SurfaceRevolutionStep {
 	sweepAngle: number;
 }
 
-/** A side of a patch. A sketch curve has a name, which its edge of the patch takes. */
-export type PatchCurveStep =
+/** A curve a surface is made from. A sketch curve has a name, which what is made of it takes. */
+export type SurfaceCurveStep =
 	| Extract<SweepPathStep, { kind: 'edge' }>
 	| (Extract<SweepPathStep, { kind: 'sketch' }> & { name: string });
+
+/** How a patch meets the face at a side: it touches it, is tangent to it, or has its curvature too. */
+export type PatchContinuity = 'g0' | 'g1' | 'g2';
+
+/** What a side of a patch asks of it. Without `continuity` the patch only touches the side. */
+export interface PatchSideSettings {
+	continuity?: PatchContinuity;
+	/** How far a patch that leaves a face smoothly runs on before it turns; 1 unless given. */
+	weight?: number;
+}
+
+export type PatchCurveStep = SurfaceCurveStep & PatchSideSettings;
+
+export const validPatchWeight = (weight: number): boolean => Number.isFinite(weight) && weight >= 0.01 && weight <= 100;
 
 /** A surface that closes a loop of curves, given in any order. */
 export interface PatchStep {
@@ -1115,7 +1129,47 @@ export interface PatchStep {
 	boundary: PatchCurveStep[];
 }
 
-export type SurfaceStep = SurfaceExtrusionStep | SurfaceRevolutionStep | PatchStep;
+/** Where the lines of a ruled surface go from an edge: square to its face, on from it, or along an axis. */
+export type RuledMode = 'normal' | 'tangent' | 'direction';
+
+/** Strips of straight lines from edges and curves. */
+export interface RuledStep {
+	kind: 'ruled';
+	id: number;
+	edges: SurfaceCurveStep[];
+	mode: RuledMode;
+	distance: number;
+	/** Turns the lines about the edge, in degrees. */
+	angle: number;
+	/** Goes by the other face of an edge that has two. */
+	alternate?: boolean;
+	axis?: RevolveAxis;
+}
+
+export const validRuled = (distance: number, angle: number): boolean =>
+	Number.isFinite(distance) && Math.abs(distance) >= 0.001 && Number.isFinite(angle) && Math.abs(angle) <= 180;
+
+/** A surface through profiles, each a chain of curves, one after another. */
+export interface SurfaceLoftStep {
+	kind: 'surface_loft';
+	id: number;
+	profiles: { curves: SurfaceCurveStep[] }[];
+}
+
+/** Curves of one sketch swept along a path into a surface without ends. */
+export interface SurfaceSweepStep extends Pick<SweepStep, 'path' | 'chainSelection' | 'orientation' | 'twist' | 'endScale'> {
+	kind: 'surface_sweep';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	/** As those of `SurfaceExtrusionStep`. */
+	curves: NamedCurve[];
+}
+
+export const validSweepTwist = (twist: number): boolean => Number.isFinite(twist) && Math.abs(twist) <= 1440;
+export const validSweepScale = (scale: number): boolean => Number.isFinite(scale) && scale >= 0.01 && scale <= 100;
+
+export type SurfaceStep = SurfaceExtrusionStep | SurfaceRevolutionStep | PatchStep | RuledStep | SurfaceLoftStep | SurfaceSweepStep;
 
 export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi' | 'sketch';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';

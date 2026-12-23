@@ -239,6 +239,9 @@ export class WorkspaceRefreshController {
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
 			case 'surfaceExtrude':
 			case 'surfaceRevolve':
+			case 'surfaceLoft':
+			case 'surfaceSweep':
+			case 'ruled':
 			case 'patch': return this.workspace.surfaceTools.pickingAxis ? 'axis' : 'sweepPath';
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';

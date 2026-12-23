@@ -14,7 +14,7 @@ const model = (contents: Partial<ModelContents> = {}): ModelContents => ({
 });
 const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents => ({ components: 0, solids: contents.components ?? 0, motions: 0, selected: 0, exploded: false, ...contents });
 
-const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
+const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
 	'circularPattern', 'pattern', 'pathPattern', 'mirror', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'move', 'align', 'scale',
 	'remove', 'section', 'measure', 'interference', 'bom'];
 const assemblyTools: AssemblyTool[] = ['insert', 'insertFile', 'newPart', 'move', 'align', 'joint', 'asBuilt', 'ground', 'rigidGroup', 'motionLink', 'explode',
@@ -24,7 +24,7 @@ const placeable = (contents: AssemblyContents) => assemblyTools.filter(tool => a
 
 test('Model tools wait only for what the part lacks', () => {
 	const fromOrigin: ModelTool[] = ['sketch', 'primitive', 'construct'];
-	const fromProfiles: ModelTool[] = ['extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'patch'];
+	const fromProfiles: ModelTool[] = ['extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch'];
 	assert.deepEqual(startable(model()), fromOrigin);
 	assert.deepEqual(startable(model({ sketches: 1 })), [...fromOrigin, ...fromProfiles]);
 	assert.deepEqual(startable(model({ sketches: 2 })), [...fromOrigin, ...fromProfiles, 'loft']);
@@ -33,7 +33,7 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
 
 	const one = startable(model({ bodies: 1 }));
-	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference']);
+	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference']);
 	assert.deepEqual(startable(model({ bodies: 2, surfaces: 2, sketches: 1 })), modelTools);
 	assert.equal(modelToolBlock('stitch', model({ bodies: 2, solidBodies: 1, surfaces: 1 })), 'Needs two surfaces.');
 });

@@ -2,9 +2,10 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use solidcore_ops::Body;
+use solidcore_ops::face_surface::FaceSurface;
 use solidcore_ops::surface::boundary;
 use solidcore_ops::sweep::{Curve as SweepCurve, planar_faces};
+use solidcore_ops::{Body, Error};
 use solidcore_record::brep::Curve;
 use solidcore_record::{Plane, Vec3};
 
@@ -13,7 +14,7 @@ use crate::model::at;
 use super::math::{cross, dot, magnitude, unit};
 use super::naming::{finish_surface, is_open};
 use super::projection::projected_edge_key;
-use super::steps::{FaceKey, PatchCurve, PatchStep, SweepPathItem};
+use super::steps::{FaceKey, PatchContinuity, PatchStep, SurfaceCurve, SweepPathItem};
 use super::sweep::{eval_sweep_curve, reverse_sweep_curve, sweep_curve_ends};
 use super::{ModelBody, Part};
 
@@ -26,14 +27,31 @@ const ARC: f64 = 1e-7;
 
 const APART: &str = "The patch curves must join end to end in one closed loop.";
 
-/// One side of a patch, and the curve its open edge is named by.
-struct PatchSide {
-    name: String,
-    curve: SweepCurve,
+const FOLDS: &str = "The patch would fold over itself in this outline. Divide the outline into parts \
+                     of three or four sides, and patch each.";
+
+/// A curve a surface is made from, or a part of one, and what it is named by.
+pub(super) struct PatchSide {
+    pub(super) name: String,
+    pub(super) curve: SweepCurve,
+    /// The number of the chosen curve it is of.
+    pub(super) item: usize,
+    /// Whether it runs the other way than that curve does.
+    pub(super) reversed: bool,
 }
 
 impl PatchSide {
-    fn ends(&self) -> Result<[Vec3; 2], String> {
+    /// A part of this side, `curve`.
+    pub(super) fn part(&self, curve: SweepCurve) -> Self {
+        PatchSide {
+            name: self.name.clone(),
+            curve,
+            item: self.item,
+            reversed: self.reversed,
+        }
+    }
+
+    pub(super) fn ends(&self) -> Result<[Vec3; 2], String> {
         sweep_curve_ends(&self.curve)
             .map(|(a, b)| [a, b])
             .ok_or_else(|| "A patch curve could not be read.".into())
@@ -42,13 +60,20 @@ impl PatchSide {
 
 impl Part {
     /// A surface through a closed loop of curves: flat when they lie in one plane, or else
-    /// blended between them. Its open edges are named by the curves they run along.
+    /// blended between them. Its open edges are named by the curves they run along. Where a side
+    /// is to leave its face smoothly, see [`Part::smooth_patch`].
     pub(super) fn patch(&self, step: &PatchStep) -> Result<ModelBody, String> {
-        let mut sides = Vec::new();
-        for item in &step.boundary {
-            sides.extend(self.patch_sides(item)?);
+        let sides = in_a_loop(self.surface_curves(step.boundary.iter().map(|side| &side.curve))?)?;
+        if step
+            .boundary
+            .iter()
+            .any(|side| side.continuity != PatchContinuity::G0)
+        {
+            let (body, borders) = self.smooth_patch(step, &sides)?;
+            let mut body = finish_surface(step.id.into(), body, None, step.id, &[], &borders)?;
+            body.name_patch_faces(step.id)?;
+            return Ok(body);
         }
-        let sides = in_a_loop(sides)?;
         let curves: Vec<SweepCurve> = sides.iter().map(|side| side.curve.clone()).collect();
 
         let mut candidates = Vec::new();
@@ -67,10 +92,17 @@ impl Part {
                         .into(),
                 );
             }
-            let record = boundary(&curves).map_err(at("Fill the loop"))?;
-            Body::from_record(&record, true)
+            let record = boundary(&curves).map_err(|error| match error {
+                Error::PastTolerance { .. } if curves.len() > 4 => FOLDS.into(),
+                error => at("Fill the loop")(error),
+            })?;
+            let body = Body::from_record(&record, true)
                 .map_err(at("Read the patch"))?
-                .0
+                .0;
+            if curves.len() > 4 && folds(&body)? {
+                return Err(FOLDS.into());
+            }
+            body
         };
 
         // A side may be cut in two, so it is named by points on both its halves.
@@ -86,29 +118,44 @@ impl Part {
         Ok(body)
     }
 
-    fn patch_sides(&self, item: &PatchCurve) -> Result<Vec<PatchSide>, String> {
-        let pieces = self
-            .sweep_path(std::slice::from_ref(&item.curve), false)
-            .map_err(|error| match &item.curve {
-                SweepPathItem::Edge { .. } => {
-                    "An edge of the patch is unavailable. Choose it again.".to_owned()
-                }
-                SweepPathItem::Sketch { .. } => error,
-            })?;
-        let name = match &item.curve {
-            SweepPathItem::Edge { body, edge } => format!("{body}:{}", projected_edge_key(edge)),
-            SweepPathItem::Sketch { .. } => item
-                .name
-                .clone()
-                .ok_or("A sketch curve of the patch has no name.")?,
-        };
-        Ok(joined(pieces)
-            .into_iter()
-            .map(|curve| PatchSide {
+    /// The curves chosen for a surface, each in as few pieces as it can be.
+    pub(super) fn surface_curves<'a>(
+        &self,
+        chosen: impl IntoIterator<Item = &'a SurfaceCurve>,
+    ) -> Result<Vec<PatchSide>, String> {
+        let mut sides = Vec::new();
+        for (item, chosen) in chosen.into_iter().enumerate() {
+            let pieces = self
+                .sweep_path(std::slice::from_ref(&chosen.curve), false)
+                .map_err(|error| match &chosen.curve {
+                    SweepPathItem::Edge { .. } => {
+                        "An edge of the surface is unavailable. Choose it again.".to_owned()
+                    }
+                    SweepPathItem::Sketch { .. } => error,
+                })?;
+            let name = chosen.name()?;
+            sides.extend(joined(pieces).into_iter().map(|curve| PatchSide {
                 name: name.clone(),
                 curve,
-            })
-            .collect())
+                item,
+                reversed: false,
+            }));
+        }
+        Ok(sides)
+    }
+}
+
+impl SurfaceCurve {
+    pub(super) fn name(&self) -> Result<String, String> {
+        match &self.curve {
+            SweepPathItem::Edge { body, edge } => {
+                Ok(format!("{body}:{}", projected_edge_key(edge)))
+            }
+            SweepPathItem::Sketch { .. } => self
+                .name
+                .clone()
+                .ok_or_else(|| "A sketch curve of the surface has no name.".into()),
+        }
     }
 }
 
@@ -145,9 +192,43 @@ impl ModelBody {
     }
 }
 
+/// Whether a face of a patch turns back over itself: its direction swings past a right angle
+/// between places near each other. A patch of many sides does so where its outline runs in.
+fn folds(body: &Body) -> Result<bool, String> {
+    const STEPS: usize = 10;
+    let (record, _) = body.to_record().map_err(at("Read the patch"))?;
+    for face in 0..record.faces.len() {
+        let surface = FaceSurface::of(&record, face).map_err(at("Read the patch"))?;
+        let [u, v] = surface.domain();
+        let along = |[a, b]: [f64; 2], k: usize| a + (b - a) * k as f64 / STEPS as f64;
+        let mut before: Vec<Option<Vec3>> = vec![None; STEPS + 1];
+        for i in 0..=STEPS {
+            let mut last = None;
+            for (j, before) in before.iter_mut().enumerate() {
+                // At a point of the outline the surface may have no direction.
+                let normal = surface
+                    .normal([along(u, i), along(v, j)])
+                    .ok()
+                    .map(Vec3::from);
+                let turned = |other: Option<Vec3>| {
+                    normal
+                        .zip(other)
+                        .is_some_and(|(own, other)| dot(own, other) < 0.0)
+                };
+                if turned(last) || turned(*before) {
+                    return Ok(true);
+                }
+                last = normal;
+                *before = normal;
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// `sides` in the order they run round their loop, each turned to run on from the one before.
 /// The first keeps its way.
-fn in_a_loop(sides: Vec<PatchSide>) -> Result<Vec<PatchSide>, String> {
+pub(super) fn in_a_loop(sides: Vec<PatchSide>) -> Result<Vec<PatchSide>, String> {
     let near = |a: Vec3, b: Vec3| magnitude(a - b) <= JOIN;
     let mut left = sides.into_iter();
     let first = left
@@ -170,6 +251,7 @@ fn in_a_loop(sides: Vec<PatchSide>) -> Result<Vec<PatchSide>, String> {
         let mut side = left.remove(index);
         if reversed {
             reverse_sweep_curve(&mut side.curve);
+            side.reversed = true;
         }
         end = side.ends()?[1];
         ordered.push(side);
@@ -182,6 +264,58 @@ fn in_a_loop(sides: Vec<PatchSide>) -> Result<Vec<PatchSide>, String> {
     } else {
         Err(APART.into())
     }
+}
+
+/// `sides` in the order they run along their one chain, each turned to run on from the one
+/// before; and whether the chain closes.
+pub(super) fn in_a_chain(mut sides: Vec<PatchSide>) -> Result<(Vec<PatchSide>, bool), String> {
+    const APART: &str = "the curves must join end to end in one chain.";
+    let ends = sides
+        .iter()
+        .map(PatchSide::ends)
+        .collect::<Result<Vec<_>, _>>()?;
+    let near = |a: Vec3, b: Vec3| magnitude(a - b) <= JOIN;
+    let lone = |index: usize, last: usize| {
+        !ends.iter().enumerate().any(|(other, own)| {
+            (0..2).any(|end| (other, end) != (index, last) && near(own[end], ends[index][last]))
+        })
+    };
+    let start = [0, 1].into_iter().find_map(|last| {
+        (0..sides.len())
+            .find(|&index| lone(index, last))
+            .map(|index| (index, last))
+    });
+    let Some((index, last)) = start else {
+        return in_a_loop(sides)
+            .map(|sides| (sides, true))
+            .map_err(|_| APART.into());
+    };
+    let mut first = sides.remove(index);
+    if last == 1 {
+        reverse_sweep_curve(&mut first.curve);
+        first.reversed = true;
+    }
+    let mut end = first.ends()?[1];
+    let mut ordered = vec![first];
+    while !sides.is_empty() {
+        let mut next = None;
+        for (index, side) in sides.iter().enumerate() {
+            for (at, reversed) in side.ends()?.into_iter().zip([false, true]) {
+                if near(at, end) && next.replace((index, reversed)).is_some() {
+                    return Err("the curves must not branch.".into());
+                }
+            }
+        }
+        let (index, reversed) = next.ok_or(APART)?;
+        let mut side = sides.remove(index);
+        if reversed {
+            reverse_sweep_curve(&mut side.curve);
+            side.reversed = true;
+        }
+        end = side.ends()?[1];
+        ordered.push(side);
+    }
+    Ok((ordered, false))
 }
 
 /// The plane all the curves lie in, facing the way they turn round it.
@@ -223,27 +357,30 @@ fn at_least_three_sides(mut curves: Vec<SweepCurve>) -> Vec<SweepCurve> {
         return curves;
     }
     while curves.len() < 4 {
-        let length = |curve: &SweepCurve| -> f64 {
-            (0..32)
-                .map(|k| {
-                    let at = |k: i32| eval_sweep_curve(curve, f64::from(k) / 32.0).0;
-                    magnitude(at(k + 1) - at(k))
-                })
-                .sum()
-        };
         let longest = (0..curves.len())
             .max_by(|&a, &b| length(&curves[a]).total_cmp(&length(&curves[b])))
             .unwrap_or(0);
-        let halves = halved(&curves[longest]);
+        let halves = cut_in_two(&curves[longest], 0.5);
         curves.splice(longest..=longest, halves);
     }
     curves
 }
 
-fn halved(curve: &SweepCurve) -> [SweepCurve; 2] {
+/// About how long a curve is.
+pub(super) fn length(curve: &SweepCurve) -> f64 {
+    (0..32)
+        .map(|k| {
+            let at = |k: i32| eval_sweep_curve(curve, f64::from(k) / 32.0).0;
+            magnitude(at(k + 1) - at(k))
+        })
+        .sum()
+}
+
+/// `curve` cut at `s`, from 0 at its start to 1 at its end.
+pub(super) fn cut_in_two(curve: &SweepCurve, s: f64) -> [SweepCurve; 2] {
     match curve {
         SweepCurve::Line { start, end } => {
-            let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (start[i] + end[i]));
+            let middle: [f64; 3] = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * s);
             [
                 SweepCurve::Line {
                     start: *start,
@@ -263,7 +400,7 @@ fn halved(curve: &SweepCurve) -> [SweepCurve; 2] {
             start,
             end,
         } => {
-            let middle = 0.5 * (start + end);
+            let middle = start + (end - start) * s;
             [(*start, middle), (middle, *end)].map(|(start, end)| SweepCurve::Arc {
                 center: *center,
                 axis: *axis,
@@ -278,9 +415,9 @@ fn halved(curve: &SweepCurve) -> [SweepCurve; 2] {
             points,
             knots,
         } => {
-            // Put the middle knot in until the curve passes through a control point there.
+            // Put the knot in until the curve passes through a control point there.
             let degree = *degree;
-            let middle = 0.5 * (knots[degree] + knots[points.len()]);
+            let middle = knots[degree] + (knots[points.len()] - knots[degree]) * s;
             // Weighted points blend as plain ones do.
             let mut points: Vec<[f64; 4]> = points
                 .iter()
@@ -339,7 +476,7 @@ fn halved(curve: &SweepCurve) -> [SweepCurve; 2] {
 
 /// The pieces of one sketch curve or edge as one curve, where they are splines of one degree
 /// that run on from each other.
-fn joined(pieces: Vec<SweepCurve>) -> Vec<SweepCurve> {
+pub(super) fn joined(pieces: Vec<SweepCurve>) -> Vec<SweepCurve> {
     let mut whole: Vec<SweepCurve> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         if let (
@@ -375,7 +512,7 @@ fn joined(pieces: Vec<SweepCurve>) -> Vec<SweepCurve> {
 }
 
 /// A curve as the kernel's patch takes it.
-fn spline(curve: &SweepCurve) -> Curve {
+pub(super) fn spline(curve: &SweepCurve) -> Curve {
     match without_arcs(curve) {
         SweepCurve::Nurbs { points, knots, .. } => {
             let weight = points[0][3];
@@ -400,7 +537,7 @@ fn spline(curve: &SweepCurve) -> Curve {
 }
 
 /// An arc as a cubic spline that keeps within [`ARC`] of it. The kernel's patches take no arcs.
-fn without_arcs(curve: &SweepCurve) -> SweepCurve {
+pub(super) fn without_arcs(curve: &SweepCurve) -> SweepCurve {
     let SweepCurve::Arc {
         center,
         axis,
@@ -477,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn the_halves_of_a_curve_make_the_whole() {
+    fn the_parts_of_a_curve_make_the_whole() {
         let spline = SweepCurve::Nurbs {
             degree: 3,
             points: vec![
@@ -495,12 +632,12 @@ mod tests {
         if let SweepCurve::Nurbs { knots, .. } = &mut even {
             knots[5] = 3.0;
         }
-        for curve in [spline, even] {
-            let [head, tail] = halved(&curve);
+        for (curve, cut) in [(&spline, 0.5), (&even, 0.5), (&spline, 0.3), (&even, 0.8)] {
+            let [head, tail] = cut_in_two(curve, cut);
             for k in 0..=20 {
                 let s = f64::from(k) / 20.0;
-                for (half, at) in [(&head, 0.5 * s), (&tail, 0.5 + 0.5 * s)] {
-                    let gap = far(eval_sweep_curve(half, s).0, eval_sweep_curve(&curve, at).0);
+                for (part, at) in [(&head, cut * s), (&tail, cut + (1.0 - cut) * s)] {
+                    let gap = far(eval_sweep_curve(part, s).0, eval_sweep_curve(curve, at).0);
                     assert!(gap < 1e-9, "{gap} at {at}");
                 }
             }

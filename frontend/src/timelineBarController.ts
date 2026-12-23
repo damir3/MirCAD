@@ -360,6 +360,9 @@ export class TimelineBarController {
 			case 'surface_extrusion':
 			case 'surface_revolution':
 			case 'patch':
+			case 'ruled':
+			case 'surface_loft':
+			case 'surface_sweep':
 			case 'stitch':
 			case 'reverse_normal':
 			case 'align': return undefined;

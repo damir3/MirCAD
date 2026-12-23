@@ -1,5 +1,6 @@
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, segmented, select, element } from './dom';
+import { renderOrderedList } from './orderedList';
 import type { ProfileSelectionItem } from './profileSelection';
 import { faceIndices } from './modelInputs';
 import type { LoftProfileStep, LoftStep, ModelMesh, ModelResult, ModelStep, RevolveOperation } from './modelProtocol';
@@ -36,7 +37,6 @@ export class LoftController {
 	private loftPreviewReady = false;
 	private loftSelectionActive = false;
 	private loftPreviewMesh: ModelMesh | undefined;
-	private loftDragIndex: number | undefined;
 
 	constructor(private readonly workspace: Workspace) {
 		this.loftTool.onclick = () => this.beginLoft();
@@ -133,86 +133,11 @@ export class LoftController {
 	}
 
 	private renderLoftProfileList(): void {
-		this.loftProfileList.hidden = this.workspace.profileSelection.length === 0;
-		if (!this.workspace.profileSelection.length) {
-			this.loftProfileList.replaceChildren();
-			return;
-		}
-		this.loftProfileList.replaceChildren(...this.workspace.profileSelection.map((item, index) => {
-			const row = document.createElement('li');
-			row.className = 'mircad-ordered-item';
-			row.draggable = this.workspace.profileSelection.length > 1;
-			row.addEventListener('dragstart', event => {
-				this.loftDragIndex = index;
-				row.classList.add('is-dragging');
-				event.dataTransfer?.setData('text/plain', String(index));
-				if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-			});
-			row.addEventListener('dragend', () => {
-				this.loftDragIndex = undefined;
-				row.classList.remove('is-dragging');
-				for (const child of Array.from(this.loftProfileList.children)) child.classList.remove('is-drop-target');
-			});
-			row.addEventListener('dragover', event => {
-				if (this.loftDragIndex === undefined || this.loftDragIndex === index) return;
-				event.preventDefault();
-				if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-				row.classList.add('is-drop-target');
-			});
-			row.addEventListener('dragleave', () => {
-				row.classList.remove('is-drop-target');
-			});
-			row.addEventListener('drop', event => {
-				event.preventDefault();
-				row.classList.remove('is-drop-target');
-				const from = this.loftDragIndex;
-				this.loftDragIndex = undefined;
-				if (from !== undefined && from !== index) this.moveLoftProfile(from, index);
-			});
-
-			const badge = document.createElement('span');
-			badge.className = 'mircad-ordered-index';
-			badge.textContent = String(index + 1);
-
-			const label = document.createElement('span');
-			label.className = 'mircad-ordered-label';
-			const text = this.loftProfileLabel(item);
-			label.textContent = text;
-			label.title = text;
-
-			const actions = document.createElement('span');
-			actions.className = 'mircad-ordered-actions';
-
-			const up = document.createElement('button');
-			up.type = 'button';
-			up.className = 'mircad-ordered-btn';
-			up.textContent = '↑';
-			up.title = 'Move profile up';
-			up.setAttribute('aria-label', `Move ${text} up`);
-			up.disabled = index === 0;
-			up.onclick = () => this.moveLoftProfile(index, index - 1);
-
-			const down = document.createElement('button');
-			down.type = 'button';
-			down.className = 'mircad-ordered-btn';
-			down.textContent = '↓';
-			down.title = 'Move profile down';
-			down.setAttribute('aria-label', `Move ${text} down`);
-			down.disabled = index === this.workspace.profileSelection.length - 1;
-			down.onclick = () => this.moveLoftProfile(index, index + 1);
-
-			const remove = document.createElement('button');
-			remove.type = 'button';
-			remove.className = 'mircad-ordered-btn';
-			remove.innerHTML = '&times;';
-			remove.title = 'Remove profile';
-			remove.setAttribute('aria-label', `Remove ${text}`);
-			remove.onclick = () => this.removeLoftProfile(index);
-
-			actions.append(up, down, remove);
-			row.append(badge, label, actions);
-			return row;
-		}));
+		renderOrderedList(this.loftProfileList, this.workspace.profileSelection.map(item => ({ label: this.loftProfileLabel(item) })), {
+			noun: 'profile',
+			move: (from, to) => this.moveLoftProfile(from, to),
+			remove: index => this.removeLoftProfile(index),
+		});
 	}
 
 	private updateLoftButton(): void {
