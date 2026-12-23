@@ -117,6 +117,16 @@ export const VIEWPORT_STYLES = {
 		},
 	},
 
+	analysis: {
+		/** From the most hollow to the most bulging; the legend in the panel has the same. */
+		curvatureColors: ['#2166ac', '#67a9cf', '#f7f7f7', '#ef8a62', '#b2182b'],
+		/** The seams by how smooth they are, unlike open edges; the list in the panel has the same. */
+		seamColors: { gap: '#d81b60', g0: '#dfae00', g1: '#1e88e5', g2: '#2e9e4f' },
+		seamWidth: 3,
+		focusedSeamWidth: 6,
+		spotColor: '#ffffff',
+		spotSize: 9,
+	},
 	faces: {
 		color: (t: Theme) => t.canvas.regionHoverFill,
 		hover: {

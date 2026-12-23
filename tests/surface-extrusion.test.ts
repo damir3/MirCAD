@@ -127,7 +127,7 @@ test('tools that work on material need solids', () => {
 	const contents = (bodies: number, solidBodies: number): ModelContents =>
 		({ failed: false, bodies, solidBodies, surfaces: bodies - solidBodies, builtBodies: bodies, sketches: 1, construction: 0, constructionPoints: 0 });
 	const solidTools = ['hole', 'cellGrid', 'emboss', 'thread', 'pull', 'draft', 'shell', 'combine', 'interference'] as const;
-	const anyTools = ['fillet', 'chamfer', 'splitBody', 'boundaryFill', 'move', 'align', 'scale', 'mirror', 'pattern', 'remove', 'section', 'measure', 'bom', 'extrude'] as const;
+	const anyTools = ['fillet', 'chamfer', 'splitBody', 'boundaryFill', 'move', 'align', 'scale', 'mirror', 'pattern', 'remove', 'section', 'measure', 'analysis', 'bom', 'extrude'] as const;
 	for (const tool of solidTools) {
 		assert.ok(modelToolBlock(tool, contents(2, 0)), tool);
 		assert.equal(modelToolBlock(tool, contents(3, 2)), undefined, tool);

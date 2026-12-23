@@ -16,7 +16,7 @@ const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents =>
 
 const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'boundaryFill', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
 	'circularPattern', 'pattern', 'pathPattern', 'mirror', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'move', 'align', 'scale',
-	'remove', 'section', 'measure', 'interference', 'bom'];
+	'remove', 'section', 'measure', 'interference', 'analysis', 'bom'];
 const assemblyTools: AssemblyTool[] = ['insert', 'insertFile', 'newPart', 'move', 'align', 'joint', 'asBuilt', 'ground', 'rigidGroup', 'motionLink', 'explode',
 	'autoExplode', 'section', 'measure', 'interference', 'bom'];
 const startable = (contents: ModelContents) => modelTools.filter(tool => modelToolBlock(tool, contents) === undefined);

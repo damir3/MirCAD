@@ -18,6 +18,7 @@ import type { ConstructionController } from './constructionController';
 import type { SectionController } from './sectionController';
 import type { MeasureController } from './measureController';
 import type { InterferenceController } from './interferenceController';
+import type { SurfaceAnalysisController } from './surfaceAnalysisController';
 import type { BomController } from './bomController';
 import type { BodyMaterialController } from './bodyMaterialController';
 import type { EdgeToolController } from './edgeToolController';
@@ -131,6 +132,7 @@ export interface WorkspaceBindings {
 	readonly sections: SectionController;
 	readonly measurements: MeasureController;
 	readonly interference: InterferenceController;
+	readonly surfaceAnalysis: SurfaceAnalysisController;
 	readonly bom: BomController;
 	readonly newId: () => number;
 	readonly newSketch: HTMLButtonElement;
@@ -229,7 +231,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference' | 'analysis';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

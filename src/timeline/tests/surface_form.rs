@@ -28,7 +28,7 @@ fn level(z: f64) -> Value {
 }
 
 /// A hill over a square of 20.
-fn hill() -> Value {
+pub(super) fn hill() -> Value {
     let bend = |name: &str, plane: Value| {
         json!({ "name": name, "kind": "sketch", "support": null, "plane": plane, "segments": [
             { "type": "cubic", "p0": [0.0, 0.0], "p1": [7.0, 4.0], "p2": [13.0, 4.0],
@@ -41,13 +41,13 @@ fn hill() -> Value {
 }
 
 /// A quarter of a pipe of radius 12 along Y.
-fn vault() -> Value {
+pub(super) fn vault() -> Value {
     json!({ "kind": "surface_extrusion", "id": 1, "plane": front(-5.0),
         "curves": [arc("C", [10.0, -5.0], 12.0, 0.2, 2.7)], "depth": 30.0, "reverse": true })
 }
 
 /// `base` with a hole through `corners`, cut by surface 2 as step 3; and the hole's edges.
-fn holed(base: Value, corners: &[[f64; 2]]) -> (Vec<Value>, Vec<Value>) {
+pub(super) fn holed(base: Value, corners: &[[f64; 2]]) -> (Vec<Value>, Vec<Value>) {
     let count = corners.len();
     let sides: Vec<Value> = (0..count)
         .map(|i| line(&format!("K{i}"), corners[i], corners[(i + 1) % count]))
@@ -83,7 +83,7 @@ fn open_keys(body: &ModelBody) -> Vec<EdgeKey> {
         .collect()
 }
 
-fn patch(id: u32, edges: &[Value], continuity: &[&str], weight: f64) -> Value {
+pub(super) fn patch(id: u32, edges: &[Value], continuity: &[&str], weight: f64) -> Value {
     let boundary: Vec<Value> = edges
         .iter()
         .zip(continuity.iter().cycle())
@@ -134,7 +134,7 @@ fn stitched(steps: &[Value], patch: Value) -> ModelBody {
     part.bodies.swap_remove(place)
 }
 
-const SKEW: [[f64; 2]; 4] = [[6.0, 7.0], [14.0, 5.0], [12.0, 14.0], [7.0, 12.0]];
+pub(super) const SKEW: [[f64; 2]; 4] = [[6.0, 7.0], [14.0, 5.0], [12.0, 14.0], [7.0, 12.0]];
 
 #[test]
 fn a_smooth_patch_leaves_its_faces_tangent_to_them() {

@@ -242,6 +242,8 @@
                 title="Measure (I)" aria-label="Measure" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
               <button id="interference-tool" class="tool-btn solid-only" type="button" data-icon="interference"
                 title="Interference" aria-label="Interference" aria-pressed="false" disabled></button>
+              <button id="analysis-tool" class="tool-btn" type="button" data-icon="surfaceAnalysis"
+                title="Surface Analysis" aria-label="Surface Analysis" aria-pressed="false" disabled></button>
               <button id="bom-tool" class="tool-btn" type="button" data-icon="bom"
                 title="Bill of Materials (B)" aria-label="Bill of Materials" aria-keyshortcuts="B" aria-pressed="false" disabled></button>
             </div>
@@ -953,6 +955,86 @@
               <div class="mircad-inspector-actions">
                 <button id="interference-run" class="btn-header primary" type="submit">Compute</button>
                 <button id="interference-close" class="btn-header" type="button" data-tool-cancel>Close</button>
+              </div>
+            </form>
+            <form id="analysis-panel" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="surfaceAnalysis"></span>
+                <span>Surface Analysis</span>
+              </h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Type</span>
+                <div id="analysis-type" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="zebra" title="Zebra" aria-label="Zebra" aria-pressed="true"><span class="mircad-icon" data-icon="analysisZebra"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="curvature" title="Curvature" aria-label="Curvature" aria-pressed="false"><span class="mircad-icon" data-icon="analysisCurvature"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="continuity" title="Continuity" aria-label="Continuity" aria-pressed="false"><span class="mircad-icon" data-icon="analysisContinuity"></span></button>
+                </div>
+              </div>
+              <p id="analysis-hint" class="mircad-hint"></p>
+              <div id="analysis-zebra">
+                <label class="inspector-param-row" for="analysis-stripes">
+                  <span class="inspector-param-label">Stripes</span>
+                  <input id="analysis-stripes" class="mircad-range" type="range" min="4" max="48" step="1" value="16">
+                </label>
+                <label class="inspector-param-row" for="analysis-direction">
+                  <span class="inspector-param-label">Direction</span>
+                  <select id="analysis-direction" class="mircad-field">
+                    <option value="vertical">Vertical</option>
+                    <option value="horizontal">Horizontal</option>
+                  </select>
+                </label>
+              </div>
+              <div id="analysis-curvature" hidden>
+                <label class="inspector-param-row" for="analysis-measure">
+                  <span class="inspector-param-label">Show</span>
+                  <select id="analysis-measure" class="mircad-field">
+                    <option value="gaussian">Gaussian</option>
+                    <option value="mean">Mean</option>
+                    <option value="maximum">Maximum</option>
+                    <option value="minimum">Minimum</option>
+                  </select>
+                </label>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="analysis-range">Range ±</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="analysis-range" class="mircad-field" type="text" inputmode="decimal" autocomplete="off" title="Leave empty to fit the bodies">
+                    <span id="analysis-range-unit">1/mm²</span>
+                  </span>
+                </div>
+                <div id="analysis-legend" class="analysis-legend">
+                  <div id="analysis-legend-colors" class="analysis-legend-colors"></div>
+                  <span id="analysis-legend-low"></span><span>0</span><span id="analysis-legend-high"></span>
+                </div>
+              </div>
+              <div id="analysis-continuity" hidden>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="analysis-gap">Gap Tolerance</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="analysis-gap" class="mircad-field" type="number" step="any" min="0" value="0.01">
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="analysis-angle">Angle Tolerance</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="analysis-angle" class="mircad-field" type="number" step="any" min="0" value="0.1">
+                    <span>°</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="analysis-jump">Curvature Tolerance</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="analysis-jump" class="mircad-field" type="number" step="any" min="0" value="0.001">
+                    <span>1/mm</span>
+                  </span>
+                </div>
+                <div id="analysis-counts" class="analysis-counts"></div>
+                <div id="analysis-seams" class="mircad-tree interference-results" role="list" aria-label="Seams"></div>
+                <p id="analysis-seam" class="mircad-hint" hidden></p>
+              </div>
+              <p id="analysis-status" class="mircad-hint" role="status"></p>
+              <div class="mircad-inspector-actions">
+                <button id="analysis-close" class="btn-header" type="button" data-tool-cancel>Close</button>
               </div>
             </form>
             <section id="measure-settings" class="inspector-card" aria-labelledby="measure-title" hidden>

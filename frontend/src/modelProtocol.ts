@@ -1495,6 +1495,40 @@ export interface ModelMesh {
 	edgePoints: Float32Array;
 }
 
+/**
+ * A finer mesh of a body than the one on display, with two principal curvatures at each vertex
+ * (1/mm), the larger first. They are positive where the face bulges the way its normal looks.
+ */
+export interface CurvedMesh extends ModelMesh {
+	curvatures: Float32Array;
+}
+
+/** The largest value of a measure along a seam, and where it is. */
+export interface SeamWorst {
+	value: number;
+	at: [number, number, number];
+}
+
+/** An edge where two faces meet: two bodies and their edges where separate surfaces lie edge to edge. */
+export interface Seam {
+	bodies: number[];
+	edges: number[];
+	/** The distance between the faces, mm. */
+	gap: SeamWorst;
+	/** The angle between their normals, degrees. */
+	angle: SeamWorst;
+	/** The jump of the curvature across the seam, 1/mm. */
+	curvature: SeamWorst;
+	/** The part two separate surfaces share. */
+	points?: [number, number, number][];
+}
+
+export interface SeamReport {
+	seams: Seam[];
+	/** Edges that could not be compared. */
+	unmeasured: number;
+}
+
 /** What a body is, by its topology: a closed solid, or a connected sheet of faces. */
 export type BodyKind = 'solid' | 'surface';
 
@@ -1858,6 +1892,8 @@ export type ModelRequest =
 	/** `flat` reads an assembly's bodies placed in its world frame, as one part's. */
 	| { type: 'import-step'; request: number; contents: string; flat?: boolean }
 	| { type: 'measure'; request: number; revision: number; picks: MeasurePick[] }
+	| { type: 'curved-mesh'; request: number; revision: number; body: number }
+	| { type: 'seams'; request: number; revision: number; bodies: number[] }
 	| { type: 'assembly-measure'; request: number; records: Uint8Array[]; placements: MeasurePlacement[]; picks: PlacedMeasurePick[] }
 	| { type: 'body-records'; request: number; revision: number; bodies: number[] }
 	| { type: 'build-part'; request: number; steps: ModelStep[] }
@@ -1915,6 +1951,9 @@ export type ModelResult =
 	| { type: 'import-step-progress'; request: number; percent: number }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
+	| { type: 'curved-mesh'; request: number; mesh: CurvedMesh }
+	| { type: 'seams'; request: number; report: SeamReport }
+	| { type: 'analysis-error'; request: number; message: string }
 	| { type: 'body-records'; request: number; records: Uint8Array[] }
 	| { type: 'body-records-error'; request: number; message: string }
 	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; failure?: string }

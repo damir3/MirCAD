@@ -90,6 +90,7 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	section: [{ builtBodies: 1 }],
 	measure: [{ bodies: 1, constructionPoints: 1 }],
 	interference: [{ solidBodies: 2 }],
+	analysis: [{ bodies: 1 }],
 	bom: [{ bodies: 1 }],
 };
 

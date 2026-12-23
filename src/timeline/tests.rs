@@ -1,5 +1,6 @@
 //! Timeline tests by step family, and the helpers they share.
 
+mod analysis;
 mod blends;
 mod boundary_fill;
 mod cells;

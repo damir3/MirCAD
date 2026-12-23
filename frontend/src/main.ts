@@ -30,6 +30,7 @@ import { ConstructionController } from './constructionController';
 import { SectionController } from './sectionController';
 import { MeasureController } from './measureController';
 import { InterferenceController } from './interferenceController';
+import { SurfaceAnalysisController } from './surfaceAnalysisController';
 import { BomController } from './bomController';
 import { BomDialog } from './bomDialog';
 import { BodyMaterialController } from './bodyMaterialController';
@@ -665,6 +666,7 @@ const workspace: WorkspaceBindings = {
 	get sections() { return sections; },
 	get measurements() { return measurements; },
 	get interference() { return interference; },
+	get surfaceAnalysis() { return surfaceAnalysis; },
 	get bom() { return bom; },
 	fit: () => workspaceViewport.fit(),
 	get newId() { return newId; },
@@ -824,6 +826,7 @@ const construction: ConstructionController = new ConstructionController(workspac
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
 const interference: InterferenceController = new InterferenceController(workspace);
+const surfaceAnalysis: SurfaceAnalysisController = new SurfaceAnalysisController(workspace);
 const bomDialog = new BomDialog();
 const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);

@@ -13,7 +13,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, SeamReport, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -212,6 +212,28 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			send({ type: 'body-records', request: data.request, records }, records.map(record => record.buffer));
 		} catch (error) {
 			send({ type: 'body-records-error', request: data.request, message: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
+	if (data.type === 'curved-mesh' || data.type === 'seams') {
+		try {
+			if (current?.revision !== data.revision) throw new Error('The model changed. Try again once it is rebuilt.');
+			if (data.type === 'seams') {
+				const report = JSON.parse(current.part.seams(BigUint64Array.from(data.bodies, BigInt))) as SeamReport;
+				send({ type: 'seams', request: data.request, report });
+			} else {
+				const curved = current.part.curved_mesh(BigInt(data.body));
+				try {
+					const transfer: Transferable[] = [];
+					const curvatures = curved.curvatures();
+					transfer.push(curvatures.buffer);
+					send({ type: 'curved-mesh', request: data.request, mesh: { ...readDisplayMesh(curved.mesh(), transfer), curvatures } }, transfer);
+				} finally {
+					curved.free();
+				}
+			}
+		} catch (error) {
+			send({ type: 'analysis-error', request: data.request, message: error instanceof Error ? error.message : String(error) });
 		}
 		return;
 	}

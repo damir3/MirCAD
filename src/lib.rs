@@ -1,3 +1,5 @@
+#[cfg(any(test, target_arch = "wasm32"))]
+mod analysis;
 mod assembly_export;
 mod cell_grid;
 mod chamfer;
@@ -79,6 +81,22 @@ mod browser {
 
     #[wasm_bindgen]
     pub struct PrintMesh(solidcore_tess::WeldedMesh);
+
+    /// A finer mesh than the one on display, with two principal curvatures at each vertex.
+    #[wasm_bindgen]
+    pub struct CurvedMesh(crate::analysis::CurvedMesh);
+
+    #[wasm_bindgen]
+    impl CurvedMesh {
+        /// The mesh, once.
+        pub fn mesh(&mut self) -> DisplayMesh {
+            DisplayMesh(std::mem::take(&mut self.0.mesh))
+        }
+
+        pub fn curvatures(&self) -> Vec<f32> {
+            self.0.curvatures.iter().flatten().copied().collect()
+        }
+    }
 
     #[wasm_bindgen]
     impl PrintMesh {
@@ -223,6 +241,21 @@ mod browser {
                 .solid
                 .mesh()
                 .map(DisplayMesh)
+                .map_err(js_error)
+        }
+
+        pub fn curved_mesh(&self, body: BodyId) -> Result<CurvedMesh, JsError> {
+            let body = self.part()?.body(body).map_err(js_error)?;
+            crate::analysis::curved_mesh(&body.solid.body)
+                .map(CurvedMesh)
+                .map_err(js_error)
+        }
+
+        /// How smoothly the faces of these bodies meet.
+        pub fn seams(&self, bodies: Vec<BodyId>) -> Result<String, JsError> {
+            let seams = crate::analysis::seams(self.part()?, &bodies).map_err(js_error)?;
+            serde_json::to_string(&seams)
+                .map_err(model::at("Write seams"))
                 .map_err(js_error)
         }
 

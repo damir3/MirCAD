@@ -94,6 +94,10 @@ import unstitch from './assets/icons/unstitch.svg?raw';
 import reverseNormal from './assets/icons/reverse-normal.svg?raw';
 import thicken from './assets/icons/thicken.svg?raw';
 import boundaryFill from './assets/icons/boundary-fill.svg?raw';
+import surfaceAnalysis from './assets/icons/surface-analysis.svg?raw';
+import analysisZebra from './assets/icons/analysis-zebra.svg?raw';
+import analysisCurvature from './assets/icons/analysis-curvature.svg?raw';
+import analysisContinuity from './assets/icons/analysis-continuity.svg?raw';
 import trim from './assets/icons/trim.svg?raw';
 import extend from './assets/icons/extend.svg?raw';
 import untrim from './assets/icons/untrim.svg?raw';
@@ -149,6 +153,10 @@ export const mircadIcons = {
 	reverseNormal,
 	thicken,
 	boundaryFill,
+	surfaceAnalysis,
+	analysisZebra,
+	analysisCurvature,
+	analysisContinuity,
 	trim,
 	extend,
 	untrim,

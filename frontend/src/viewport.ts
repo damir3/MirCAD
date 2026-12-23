@@ -47,6 +47,7 @@ import type { BodyMaterial } from './materials';
 import { TriplanarTextureManager, type TriplanarUniforms } from './textures';
 import { attachThreadNormals } from './threadNormals';
 import { createOverlapLayer, type Overlap } from './overlapLayer';
+import { createAnalysisLayer, type AnalysisView } from './analysisLayer';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { isSheetTool, type SheetTool } from './sheetToolController';
 import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type MirrorPreviewBody, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
@@ -1030,6 +1031,10 @@ export function createViewport(
 	scene.add(alignPoints.root);
 	const overlaps = createOverlapLayer();
 	scene.add(overlaps.root);
+	const analysis = createAnalysisLayer(edgeMaterial);
+	scene.add(analysis.root);
+	/** Bodies that Surface Analysis draws in this frame: they are visible, though their usual look is not. */
+	const paintedBodies = new Set<number>();
 	const extrudeGizmo = createExtrudeGizmo(host, scene, getCamera, controls, {
 		onTaperChange: onExtrudeTaper,
 		requestRender: render,
@@ -3576,6 +3581,16 @@ export function createViewport(
 				if (visible && !moveBodyPreview.createCopy) hideOriginal(model);
 			}
 		}
+		for (const id of analysis.painted()) {
+			const model = models.get(id);
+			const visible = Boolean(model?.surface.visible);
+			analysis.show(id, visible);
+			if (!visible || !model) continue;
+			hideOriginal(model);
+			// The outline of the body under the pointer still shows.
+			model.edges.visible = hovered?.body === id;
+			paintedBodies.add(id);
+		}
 		const overlaid: Object3D[] = [];
 		const overlayCut = overlay?.sections?.();
 		gtao.setClippingPlanes(overlay ? overlayCut?.sections.map(section => sectionClipPlane(section)) ?? [] : activeClipPlanes);
@@ -3611,6 +3626,7 @@ export function createViewport(
 			if (hideOriginPlanes) originPlanes.visible = true;
 			if (hideOriginAxes) originAxes.visible = true;
 			for (const model of originals) model.surface.visible = model.edges.visible = true;
+			paintedBodies.clear();
 			for (const child of overlaid) child.visible = true;
 		}
 		const sketch = selectedSketch === undefined ? undefined : sketches.get(selectedSketch);
@@ -3647,8 +3663,8 @@ export function createViewport(
 
 	function visibleBodyBounds(): Box3 {
 		const bounds = new Box3();
-		for (const { surface } of models.values()) {
-			if (surface.visible && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
+		for (const [id, { surface }] of models) {
+			if ((surface.visible || paintedBodies.has(id)) && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
 		}
 		if (moveBodyPreview) {
 			for (const { surface } of moveBodyPreview.clones) {
@@ -3663,7 +3679,7 @@ export function createViewport(
 	function visibleSectionBodies(): SectionRenderBody[] {
 		const list: SectionRenderBody[] = [];
 		for (const [id, model] of models) {
-			if (!model.surface.visible) continue;
+			if (!model.surface.visible && !paintedBodies.has(id)) continue;
 			model.surface.updateMatrixWorld(true);
 			list.push({
 				id,
@@ -3741,6 +3757,7 @@ export function createViewport(
 		}
 		for (const target of targets) target.clippingPlanes = planes;
 		sheetMaterials.setClippingPlanes(planes);
+		analysis.setClippingPlanes(planes);
 	}
 
 	function setSections(sections: readonly ResolvedSection[]): void {
@@ -3761,8 +3778,8 @@ export function createViewport(
 	function contentBounds(excludedSketch?: number): Box3 {
 		if (overlay) return overlay.bounds().clone();
 		const bounds = new Box3();
-		for (const { surface } of models.values()) {
-			if (surface.visible && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
+		for (const [id, { surface }] of models) {
+			if ((surface.visible || paintedBodies.has(id)) && surface.geometry.boundingBox) bounds.union(surface.geometry.boundingBox);
 		}
 		for (const [id, sketch] of sketches) {
 			if (id !== excludedSketch) sketchBounds(sketch, bounds);
@@ -4045,7 +4062,7 @@ export function createViewport(
 			if (!(selected && framePositions(boxPositions(selected), direction)) && !fitScene(direction) && direction) orientCamera(direction);
 			return;
 		}
-		const overlap = overlaps.focusBounds();
+		const overlap = overlaps.focusBounds() ?? analysis.focusBounds();
 		if (overlap && framePositions(boxPositions(overlap), direction)) return;
 		const positions: FitPositions[] = [];
 		appendFitPositions(positions, selectedOverlay.surface);
@@ -5773,6 +5790,20 @@ export function createViewport(
 		render();
 	}
 
+	/** Show the look of bodies that Surface Analysis gives them, or their usual one. */
+	function setAnalysis(next: AnalysisView | undefined): void {
+		analysis.set(next);
+		render();
+	}
+
+	/** The points along an edge of a body, as segments. */
+	function edgeSegments(id: number, edge: number): number[] {
+		const positions: number[] = [];
+		const mesh = models.get(id)?.mesh;
+		if (mesh && edge + 1 < mesh.edgeOffsets.length) appendEdge(positions, mesh, edge);
+		return positions;
+	}
+
 	function setMeasure(state: MeasureState | undefined): void {
 		if (!measureState && !state) return;
 		if (state?.filter !== measureState?.filter) {
@@ -5844,5 +5875,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

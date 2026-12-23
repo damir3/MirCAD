@@ -52,10 +52,13 @@ impl Solid {
 }
 
 pub(crate) fn mesh_body(body: &Body) -> Result<Mesh, String> {
+    mesh_within(body, &MeshTolerance::display_of(body_size(body)?))
+}
+
+pub(crate) fn mesh_within(body: &Body, tolerance: &MeshTolerance) -> Result<Mesh, String> {
     let (record, _) = body.to_record().map_err(at("Read B-rep"))?;
     let size = body_size(body)?;
-    let (tessellation, stats) =
-        plan(&record, &MeshTolerance::display_of(size), size).map_err(at("Plan tessellation"))?;
+    let (tessellation, stats) = plan(&record, tolerance, size).map_err(at("Plan tessellation"))?;
     let (mesh, refused) = tessellation.evaluate();
     if !stats.unmeshed.is_empty() || !refused.is_empty() {
         return Err(format!(

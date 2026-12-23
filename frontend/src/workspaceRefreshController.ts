@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
@@ -125,6 +125,8 @@ export class WorkspaceRefreshController {
 					active: measuring, showPanel: measuring && !this.workspace.documents.isOpening },
 				{ ...tool('interference', this.workspace.interference.toolButton, this.workspace.interference.panel),
 					showPanel: interfering && !this.workspace.documents.isOpening },
+				{ ...tool('analysis', this.workspace.surfaceAnalysis.toolButton, this.workspace.surfaceAnalysis.panel),
+					showPanel: this.workspace.tool === 'analysis' && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
 				...this.workspace.primitives.primitiveTools.map(({ control, tool, isActive }) => ({ button: control, active: isActive(), blocked: blocked(tool) })),
@@ -218,6 +220,7 @@ export class WorkspaceRefreshController {
 		this.workspace.sections.refreshSections();
 		this.workspace.measurements.refresh();
 		this.workspace.interference.refresh();
+		this.workspace.surfaceAnalysis.refresh();
 		this.workspace.bom.refresh();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
 		this.workspace.timelineBar.update(rebuildFeatures);
@@ -236,7 +239,8 @@ export class WorkspaceRefreshController {
 			case 'construct': return 'construction';
 			case 'section': return this.workspace.sections.sectionDraft?.pickingPlane ? 'sectionPlane' : 'section';
 			case 'measure': return 'measure';
-			case 'interference': return 'patternBody';
+			case 'interference':
+			case 'analysis': return 'patternBody';
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';

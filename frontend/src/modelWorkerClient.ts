@@ -1,10 +1,7 @@
-import type {
-	AssemblyExportFormat, AssemblyExportSpec, DisplayBody, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport,
-	BodySize, ExportedModel,
-} from './modelProtocol';
+import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
@@ -25,6 +22,8 @@ export class ModelWorkerClient {
 	private readonly pointQueries = new Map<number, { resolve(value: PointSourceResult): void; reject(error: Error): void }>();
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 	private readonly measurements = new Map<number, { resolve(value: MeasureReport): void; reject(error: Error): void }>();
+	private readonly curvedMeshes = new Map<number, { resolve(value: CurvedMesh): void; reject(error: Error): void }>();
+	private readonly seamQueries = new Map<number, { resolve(value: SeamReport): void; reject(error: Error): void }>();
 	private readonly bodyRecordQueries = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
 	private readonly partBuilds = new Map<number, { resolve(value: PartBodies): void; reject(error: Error): void }>();
 	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
@@ -94,6 +93,21 @@ export class ModelWorkerClient {
 					else pending?.reject(new Error(data.message));
 					break;
 				}
+				case 'curved-mesh':
+					this.curvedMeshes.get(data.request)?.resolve(data.mesh);
+					this.curvedMeshes.delete(data.request);
+					break;
+				case 'seams':
+					this.seamQueries.get(data.request)?.resolve(data.report);
+					this.seamQueries.delete(data.request);
+					break;
+				case 'analysis-error': {
+					const pending = this.curvedMeshes.get(data.request) ?? this.seamQueries.get(data.request);
+					this.curvedMeshes.delete(data.request);
+					this.seamQueries.delete(data.request);
+					pending?.reject(new Error(data.message));
+					break;
+				}
 				case 'projection':
 				case 'projection-error': {
 					const pending = this.projections.get(data.request);
@@ -132,6 +146,10 @@ export class ModelWorkerClient {
 			this.pointQueries.clear();
 			for (const pending of this.measurements.values()) pending.reject(error);
 			this.measurements.clear();
+			for (const pending of this.curvedMeshes.values()) pending.reject(error);
+			this.curvedMeshes.clear();
+			for (const pending of this.seamQueries.values()) pending.reject(error);
+			this.seamQueries.clear();
 			for (const pending of this.bodyRecordQueries.values()) pending.reject(error);
 			this.bodyRecordQueries.clear();
 			for (const pending of this.partBuilds.values()) pending.reject(error);
@@ -148,7 +166,7 @@ export class ModelWorkerClient {
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'import-step' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'curved-mesh' | 'seams' | 'import-step' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -241,6 +259,24 @@ export class ModelWorkerClient {
 	}
 
 	/** Measure bodies of an assembly where their components stand: `records` the bodies, `placements` where each stands. */
+	/** A fine mesh of a body in the built model at `revision`, with its curvatures. */
+	curvedMesh(revision: number, body: number): Promise<CurvedMesh> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.curvedMeshes.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'curved-mesh', request, revision, body } satisfies ModelRequest);
+		});
+	}
+
+	/** How smoothly the faces of bodies in the built model at `revision` meet. */
+	seams(revision: number, bodies: number[]): Promise<SeamReport> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.seamQueries.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'seams', request, revision, bodies } satisfies ModelRequest);
+		});
+	}
+
 	measureAssembly(records: Uint8Array[], placements: MeasurePlacement[], picks: PlacedMeasurePick[]): Promise<MeasureReport> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
