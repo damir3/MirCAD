@@ -19,6 +19,15 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and
 - **Inspection.** Measure lengths, distances, angles, radii, areas, volumes, and masses, and see a body's center of mass. Use Section Analysis to inspect the interior with adjustable section planes and hatching. Check a part's bodies, or an assembly's components, for interference, and list them in a bill of materials with volumes and masses.
 - **3D workspace.** Navigate with the view cube, switch between perspective and orthographic views, and use the model tree to control visibility. Assign appearances to individual bodies and toggle the grid and ambient occlusion.
 
+### Surface modeling
+
+Switch the workspace selector to **Surface** to work with surfaces in the same part. Both workspaces share its sketches, parameters, bodies, and feature history.
+
+- **Creating surfaces.** Extrude, revolve, loft, or sweep open or closed sketch curves into surfaces. Patch closes a loop of edges and curves. Where it meets another surface, it can touch it, run on tangent to it, or keep its curvature. Ruled builds a strip along edges, and Offset copies faces at a distance.
+- **Editing surfaces.** Trim surfaces with other bodies, planes, faces, or sketch curves, and click the pieces to remove. Extend open edges, bring back trimmed holes and outlines with Untrim, and flip a surface with Reverse Normal. Fillets, chamfers, splits, moves, mirrors, and patterns work on surfaces too.
+- **Turning surfaces into solids.** Stitch joins surfaces along their edges, and a closed result becomes a solid. Unstitch takes a body apart again. Thicken gives surfaces a wall, and Boundary Fill makes solids of the spaces that surfaces, solids, and planes enclose.
+- **Surface Analysis.** Check how smooth faces are, on surfaces and solids. Zebra stripes show breaks and kinks, a color map shows curvature, and the continuity report grades each seam as a gap, G0, G1, or G2 by your tolerances.
+
 ## File formats
 
 | Format | What MirCAD supports |
@@ -28,6 +37,8 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and
 | STL | Export the current solids in one binary STL file using millimeter coordinates. |
 | 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. |
 | SVG | Import and export 2D geometry in the embedded sketch editor. |
+
+Surfaces are saved in `.mircad` and STEP files, and open shells in a STEP file open as surfaces. STL and 3MF contain solids only, so MirCAD leaves surfaces out and tells you. Stitch or thicken them first to print them.
 
 To prepare an existing part for a slicer, choose **Open** and select its STEP file. Make your edits, save a `.mircad` project so you can return to it later, then choose **STL** or **3MF** from the **Export** menu. The saved project includes the imported bodies and opens without the original STEP file.
 
@@ -44,6 +55,8 @@ npm run dev
 ```
 
 Open [MirCAD on localhost](http://127.0.0.1:5174). To make a part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
+
+For surfaces, [`tests/assets`](./tests/assets) has a vase (revolved, patched, stitched, and thickened), a computer mouse filled between its walls and crown, and a panel with one hole patched three ways to compare in Surface Analysis.
 
 Vite serves the 3D app and its embedded sketch editor from source. It applies CSS updates, reloads the page for TypeScript and HTML changes, and rebuilds the corresponding WebAssembly module after Rust changes. In browser DevTools, use **Sources** to set breakpoints in the original TypeScript, including `frontend/src/modelWorker.ts` under the modeling worker. The development server runs without the offline service worker.
 

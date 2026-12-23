@@ -1,6 +1,6 @@
 import type { SceneVisibility } from './visibility';
 import type { BodyPick, ModelStep } from './modelProtocol';
-import { featureSketchIds, fillBodies, isSurfaceBody } from './project';
+import { coveredBodies, featureSketchIds, isSurfaceBody } from './project';
 import type { ProjectScene } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -65,9 +65,8 @@ export class SceneVisibilityController {
 	/** The surfaces that lie in the faces of what Thicken or Boundary Fill makes. */
 	private coveredBy(step: ModelStep): number[] {
 		if (step.kind === 'thicken') return step.bodies;
-		if (step.kind !== 'boundary_fill' || step.removeTools) return [];
 		const { documents, modelBuild } = this.workspace;
-		return fillBodies(step.tools).filter(id => isSurfaceBody(documents.project, id, undefined, modelBuild.bodies));
+		return coveredBodies(step).filter(id => isSurfaceBody(documents.project, id, undefined, modelBuild.bodies));
 	}
 
 	/** A surface in the face of a solid shows again once no solid is made from it. */

@@ -11,7 +11,7 @@ import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { isMaterialId, type DocumentMaterial } from './materials';
 import { readItemGroups, type ItemGroup } from './itemGroups';
-import { bodyOwner, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
+import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type GlobalAxis, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
@@ -210,6 +210,18 @@ export function fillBodies(tools: readonly FillFeatureTool[]): number[] {
 	return tools.flatMap(tool => tool.kind === 'body' ? [tool.body] : []);
 }
 
+/** The bodies that lie in the faces of what Thicken or Boundary Fill made of them. */
+export function coveredBodies(step: ModelStep): number[] {
+	if (step.kind === 'thicken') return step.bodies;
+	return step.kind === 'boundary_fill' && !step.removeTools ? fillBodies(step.tools) : [];
+}
+
+/** The built bodies without the surfaces that solids were made from. */
+export function withoutCoveredSurfaces<T extends Pick<BodySummary, 'id' | 'kind'>>(bodies: readonly T[], steps: readonly ModelStep[]): T[] {
+	const covered = new Set(steps.flatMap(coveredBodies));
+	return bodies.filter(({ id, kind }) => kind !== 'surface' || !covered.has(id));
+}
+
 /** The body whose faces are a cutting tool, if one's are. */
 function toolBodies(tool: SplitBodyFeatureTool): number[] {
 	return tool.kind === 'body' || tool.kind === 'face' ? [tool.body] : [];
@@ -256,7 +268,13 @@ export function featureToolset(feature: Feature): 'solid' | 'surface' | undefine
 	}
 }
 
-export type AxisRef = Extract<RevolveAxis, { kind: 'face' | 'edge' }> | { kind: 'line'; sketch: number; line: string };
+export type AxisRef = Extract<RevolveAxis, { kind: 'face' | 'edge' }> | { kind: 'line'; sketch: number; line: string }
+	| { kind: 'global'; axis: GlobalAxis };
+
+/** An origin axis as the kernel takes it. */
+export function originAxisLine(axis: GlobalAxis): Extract<RevolveAxis, { kind: 'line' }> {
+	return { kind: 'line', a: [0, 0, 0], b: globalAxisDirection(axis) };
+}
 export type ExtentType = 'partial' | 'full';
 export type RevolveDirection = 'one' | 'two' | 'symmetric';
 
@@ -954,7 +972,8 @@ export class FeatureChain {
 	}
 }
 
-function edgeSupports(edge: EdgeKey): FaceKey[] {
+/** The faces that name an edge, or the operation that made it. */
+export function edgeSupports(edge: EdgeKey): FaceKey[] {
 	if ('faces' in edge) return edge.faces;
 	return ['face' in edge ? edge.face : { feature: edge.feature, role: '' }];
 }
@@ -1079,7 +1098,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		const axis = feature.axis;
 		if (axis.kind === 'edge') {
 			keys.push({ feature: bodyOwner(axis.body), role: '' }, ...edgeSupports(axis.edge));
-		} else {
+		} else if (axis.kind !== 'global') {
 			const support = axis.kind === 'face' ? axis.face : project.sketches.find(sketch => sketch.id === axis.sketch)?.support;
 			if (support) keys.push(support);
 		}
@@ -2465,6 +2484,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			if (ref.kind === 'edge') {
 				return { kind: 'edge', body: body(ref.body), edge: readEdge(ref.edge) };
 			}
+			if (ref.kind === 'global' && (ref.axis === 'X' || ref.axis === 'Y' || ref.axis === 'Z')) return { kind: 'global', axis: ref.axis };
 			throw new Error('Invalid axis.');
 		}
 		function readRevolution(value: Record<string, unknown>): Pick<RevolutionFeature, 'axis' | 'extent' | 'direction' | 'angle' | 'angle2'> {

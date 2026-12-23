@@ -305,10 +305,11 @@ export class SurfaceToolController {
 			const support = this.sketch(id)?.support;
 			return group && !hidden.has(id) && (!support || this.workspace.canReferenceProfileFeature(support.feature));
 		};
-		if (sketch !== undefined && usable(sketch)) {
-			if (line !== undefined && edit.tool === 'surfaceRevolve') edit.axis = { kind: 'line', sketch, line };
-			else if (line !== undefined) this.take(edit, this.chainOf({ kind: 'sketch', sketch, curve: line }));
-			else {
+		const shown = sketch !== undefined && usable(sketch);
+		if (edit.tool === 'surfaceRevolve') edit.axis = this.workspace.revolution.selectedAxis(shown ? sketch : undefined);
+		if (shown) {
+			if (line !== undefined && edit.tool !== 'surfaceRevolve') this.take(edit, this.chainOf({ kind: 'sketch', sketch, curve: line }));
+			else if (line === undefined) {
 				const curves = this.sketchCurveList(sketch);
 				if (isOneChain(curves)) this.take(edit, curves.map(curve => curve.ref));
 			}
@@ -436,7 +437,7 @@ export class SurfaceToolController {
 			const mode = this.ruledMode.value;
 			if (!edit.curves.length) return mode === 'direction' ? 'Select edges or sketch curves.' : 'Select edges of a surface or a solid.';
 			if (mode === 'direction' && !edit.axis) return edit.picking === 'axis'
-				? 'Select a straight sketch line or a body face for the direction.' : 'Click Axis to select the direction.';
+				? 'Select a sketch line, a straight edge, a body face or an origin axis for the direction.' : 'Click Axis to select the direction.';
 			const distance = this.workspace.fieldNumber(this.ruledDistance), angle = this.workspace.fieldNumber(this.ruledAngle);
 			if (!validRuled(distance, angle)) return 'Enter a distance other than zero and an angle between -180° and 180°.';
 			const feature: RuledFeature = {
@@ -473,7 +474,7 @@ export class SurfaceToolController {
 			};
 			return feature;
 		}
-		if (!edit.axis) return edit.picking === 'axis' ? 'Select a straight sketch line or a body face as the axis.' : 'Click Axis to select the axis of rotation.';
+		if (!edit.axis) return edit.picking === 'axis' ? 'Select the axis: a sketch line, a straight edge, a body face or an origin axis.' : 'Click Axis to select the axis of rotation.';
 		const angle = this.workspace.fieldNumber(this.angle), angle2 = this.workspace.fieldNumber(this.angle2);
 		const feature: SurfaceRevolutionFeature = {
 			kind: 'surface_revolution', id, ...common, sketch, curves, axis: edit.axis,

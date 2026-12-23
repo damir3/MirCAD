@@ -1,6 +1,6 @@
 import { resolveSweepPath } from './modelInputs';
 import { sketchCurves, sketchPoint, type FaceProjection, type PatchCurveStep, type Point3, type RevolveAxis, type SketchPlane, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
-import { revolutionAngles, sketchAxis, type AxisRef, type SurfaceFeature, type SweepPathRef } from './project';
+import { originAxisLine, revolutionAngles, sketchAxis, type AxisRef, type SurfaceFeature, type SweepPathRef } from './project';
 import type { Coordinates, NamedCurve, Segment, SketchState } from './sketchProtocol';
 
 /** A solved sketch and its place in the model. */
@@ -27,6 +27,7 @@ export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => Pla
 		return found && { placed, segments: found.segments };
 	};
 	const axisOf = (ref: AxisRef): RevolveAxis | undefined => {
+		if (ref.kind === 'global') return originAxisLine(ref.axis);
 		if (ref.kind !== 'line') return ref;
 		const placed = sketch(ref.sketch);
 		const line = placed && sketchAxis(placed.state, ref.line, placed.projection);

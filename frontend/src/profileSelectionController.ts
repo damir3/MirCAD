@@ -291,7 +291,9 @@ export class ProfileSelectionController {
 		else if (this.workspace.pickingAxis && !this.workspace.revolveAxis) {
 			if (this.workspace.revolveAxisSource.value === 'face') this.workspace.show('Click a body face. For a parallel planar face, click near the straight edge to use.');
 			else if (this.workspace.revolveAxisSource.value === 'line') this.workspace.show('Click a straight sketch line.');
-			else this.workspace.show('Select a straight sketch line or a body face.');
+			else if (this.workspace.revolveAxisSource.value === 'edge') this.workspace.show('Click a straight body edge in the plane of the profiles.');
+			else if (this.workspace.revolveAxisSource.value === 'origin') this.workspace.show('Click the X, Y or Z axis in the plane of the profiles.');
+			else this.workspace.show('Select a sketch line, a straight edge, a body face or an origin axis.');
 		}
 		else if (!this.profileSelection.length) this.workspace.show(this.workspace.pickingAxis ? 'Click Profiles to select sketch regions or planar faces.'
 			: 'Select profiles or planar faces. Alt-click to pick a face through a sketch.');

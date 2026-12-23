@@ -5,7 +5,7 @@ import { datumFrame } from './modelInputs';
 import { prepareModelSteps } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph, usedParameters } from './parameters';
-import type { Project } from './project';
+import { withoutCoveredSurfaces, type Project } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 import { countActiveFeatures, resolveTimelineEntries } from './timelineModel';
@@ -146,6 +146,8 @@ export class PartBuildService {
 			const record = built.records[index];
 			if (record) records.set(body.id, record);
 		});
-		return { bodies: built.bodies, records, failure: built.failure ?? incomplete };
+		// After a failure the solid that would cover a surface may be missing.
+		const bodies = built.failure ? built.bodies : withoutCoveredSurfaces(built.bodies, steps);
+		return { bodies, records, failure: built.failure ?? incomplete };
 	}
 }

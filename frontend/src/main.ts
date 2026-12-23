@@ -74,7 +74,7 @@ import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import { UNRESOLVED_REFERENCE, type ImportedStepBody, type ModelStep, type Point3 } from './modelProtocol';
-import type { Feature } from './project';
+import { withoutCoveredSurfaces, type Feature } from './project';
 import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
@@ -1239,7 +1239,7 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 	if (!documents.assembly) {
 		// The first visit places the active part, or a part for each of its bodies.
 		let parts = [documents.activePartId];
-		const bodies = modelBuild.bodies.map(body => body.id);
+		const bodies = withoutCoveredSurfaces(modelBuild.bodies, modelBuild.builtSteps).map(body => body.id);
 		if (bodies.length > 1 && bodyPartCommands.canCopy(bodies)) {
 			const name = documents.activePartName;
 			const answer = await confirmDialog.ask({

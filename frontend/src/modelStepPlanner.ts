@@ -11,7 +11,7 @@ import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyI
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
 import { surfaceStep } from './surfaceCurves';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
@@ -760,7 +760,7 @@ export async function prepareModelSteps(
 		let blockedHere = false;
 
 		const axisRef = feature.kind === 'revolution' ? feature.axis : undefined;
-		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef;
+		let axis: RevolveAxis | undefined = axisRef?.kind === 'line' ? undefined : axisRef?.kind === 'global' ? originAxisLine(axisRef.axis) : axisRef;
 		const sweepPathSketches = feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
 			? [...new Set(feature.path.flatMap(entry => entry.kind === 'sketch' ? [entry.sketch] : []))]
 				.map(sketch => ({ kind: 'pathSketch' as const, sketch }))

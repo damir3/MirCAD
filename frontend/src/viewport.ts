@@ -50,7 +50,7 @@ import { createOverlapLayer, type Overlap } from './overlapLayer';
 import { createAnalysisLayer, type AnalysisView } from './analysisLayer';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { isSheetTool, type SheetTool } from './sheetToolController';
-import { faceAxisSegment, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type MirrorPreviewBody, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
+import { faceAxisSegment, globalAxisDirection, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type MirrorPreviewBody, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
 import { edgePathCurve, smoothChain, type Path, type PathCurve } from './pathCurve';
 import { pathSnapAt } from './pathTrack';
 import { createSurfaceProbe } from './surfaceProbe';
@@ -159,10 +159,10 @@ export type ProfilePick = { kind: 'profile'; sketchId: number; regionIndex: numb
 export type ModelPickTarget = ProfilePick | { kind: 'face'; pick: BodyPick };
 type SketchAxisPick = { kind: 'line'; sketchId: number; line: string };
 export type ModelSelectionTarget = ModelPickTarget | SketchAxisPick;
-export type AxisPick = SketchAxisPick | { kind: 'face'; pick: BodyPick; boundary?: string };
+export type AxisPick = SketchAxisPick | { kind: 'face'; pick: BodyPick; boundary?: string } | { kind: 'edge'; pick: EdgePick } | { kind: 'global'; axis: GlobalAxis };
 export type SweepPathPick = { kind: 'sketch'; sketchId: number; curveId: string } | ({ kind: 'edge' } & EdgePick);
 export type SelectionMode = 'replace' | 'add' | 'toggle';
-export type AxisPickSource = 'auto' | 'face' | 'line';
+export type AxisPickSource = 'auto' | 'face' | 'edge' | 'line' | 'origin';
 export type SketchRegionSelection = number | 'all';
 
 type ConstructionViewportPickMode = ConstructionPickMode | 'midplane' | 'primitivePoint';
@@ -1175,7 +1175,7 @@ export function createViewport(
 
 	function syncOriginAxesVisibility(): void {
 		originAxes.visible = (pickMode === 'construction' && (constructionMode === 'axis' || constructionMode === 'path'))
-			|| ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternOriginAxesVisible);
+			|| pickMode === 'axis' || ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternOriginAxesVisible);
 		if (!originAxes.visible) hoveredOriginAxis = undefined;
 	}
 
@@ -1221,7 +1221,7 @@ export function createViewport(
 			|| (isTransformPointMode() && Boolean(movePointHover?.point))
 			|| (pickMode === 'construction' && Boolean(constructionHover?.input))
 			|| ((pickMode === 'patternConstruction' || pickMode === 'mirrorConstruction' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && patternHoveredConstruction !== undefined)
-			|| ((pickMode === 'patternAxis' || pickMode === 'circularAxis') && hoveredOriginAxis !== undefined)
+			|| ((pickMode === 'axis' || pickMode === 'patternAxis' || pickMode === 'circularAxis') && hoveredOriginAxis !== undefined)
 			|| ((pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'sectionPlane') && (hoveredPlane !== undefined || draftPlaneHover?.kind === 'construction'))
 			|| (pickMode === 'splitTool' && (hoveredPlane !== undefined || splitToolHover?.kind === 'construction'))
 			|| hoveredPiece !== undefined || hoveredLine !== undefined || hoveredProfile !== undefined || hoveredEdge !== undefined || hoveredSweepCurve !== undefined;
@@ -1628,10 +1628,17 @@ export function createViewport(
 			: (showsSplitTool() && splitToolCurve ? [splitToolCurve] : []);
 		paintEdges(selectedEdgeLine, selections, chain, polylines);
 		const hover = hoveredEdge;
-		const hoverEdges = hover && (active || pickMode === 'measure' || pickMode === 'holeEdge' || pickMode === 'construction' || pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'patternAxis' || pickMode === 'circularAxis')
+		const hoverEdges = hover && (active || pickMode === 'measure' || pickMode === 'holeEdge' || pickMode === 'construction' || pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'axis' || pickMode === 'patternAxis' || pickMode === 'circularAxis')
 			&& !selections.some(edge => sameEdgePick(edge, hover)) ? [hover] : [];
 		const hoverPolys = (pickMode === 'sweepPath' || pickMode === 'patternPath' || pickMode === 'splitTool' || pickMode === 'construction') && hoveredSweepCurve ? [hoveredSweepCurve] : [];
 		paintEdges(hoverEdgeLine, hoverEdges, [], hoverPolys);
+	}
+
+	/** The ends of a shown edge that is straight. */
+	function straightEdgeEnds({ body, edge }: EdgePick): readonly [Point3, Point3] | undefined {
+		const model = models.get(body);
+		const index = model?.edgeKeys.findIndex(key => key && sameEdge(key, edge)) ?? -1;
+		return model?.straightEdges[index] ?? undefined;
 	}
 
 	/** A shown edge as a curve in space. */
@@ -1793,25 +1800,48 @@ export function createViewport(
 		return line;
 	}
 
-	function pickAxisAt(x: number, y: number, radius: number, preferFace: boolean): { target: AxisPick; points?: [Point3, Point3] } | undefined {
+	/** Whether what is revolved can turn about a line: it must lie in the plane of the profiles. */
+	function inRevolvePlane(points: readonly [Point3, Point3]): boolean {
+		if (!revolvePlane) return true;
+		const origin = new Vector3(...revolvePlane.origin);
+		const normal = new Vector3(...revolvePlane.x_dir).cross(new Vector3(...revolvePlane.y_dir));
+		return points.every(point => Math.abs(new Vector3(...point).sub(origin).dot(normal)) <= 1e-6);
+	}
+
+	/** `edge` and `originAxis` are what to highlight for a target that is not shown as a line. */
+	function pickAxisAt(x: number, y: number, radius: number, preferFace: boolean): { target: AxisPick; points?: [Point3, Point3]; edge?: EdgePick; originAxis?: GlobalAxis } | undefined {
 		const source = preferFace ? 'face' : axisSource;
-		const line = source === 'face' ? undefined : pickSketchAxisAt(x, y, radius);
-		if (source === 'line' || (line && line.distanceSquared <= 16)) return line;
+		const takes = (kind: AxisPickSource) => source === 'auto' || source === kind;
+		const originHit = (axis: GlobalAxis | undefined) => axis && { target: { kind: 'global' as const, axis }, originAxis: axis };
+		const label = takes('origin') ? originHit(pickOriginAxisAt(x, y, radius, true)) : undefined;
+		if (label) return label;
+		const line = takes('line') ? pickSketchAxisAt(x, y, radius) : undefined;
+		if (line && line.distanceSquared <= 16) return line;
+
+		// An edge or an origin axis out of the profiles' plane gives way to the face behind it.
+		const edgePick = takes('edge') ? pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX, true) : undefined;
+		const edge = edgePick && { target: { kind: 'edge' as const, pick: edgePick }, edge: edgePick };
+		const ends = edgePick && straightEdgeEnds(edgePick);
+		if (ends && inRevolvePlane(ends)) return edge;
+		const origin = takes('origin') ? originHit(pickOriginAxisAt(x, y, radius)) : undefined;
+		if (origin && inRevolvePlane([[0, 0, 0], globalAxisDirection(origin.originAxis)])) return origin;
+		const other = line ?? edge ?? origin;
+		if (!takes('face')) return other;
 
 		const hit = pickSurfaceAt(x, y);
-		if (!hit || hit.pick.face === undefined) return line;
+		if (!hit || hit.pick.face === undefined) return other;
 		const model = models.get(hit.pick.body);
 		const axis = model?.faceAxes[hit.pick.face];
-		if (!axis) return line ?? { target: { kind: 'face', pick: hit.pick } };
+		if (!axis) return other ?? { target: { kind: 'face', pick: hit.pick } };
 
-		const edge = new Line3();
+		const side = new Line3();
 		const closest = new Vector3();
 		let boundary: string | undefined;
 		let distance = Infinity;
 		for (const candidate of axis.boundary) {
-			edge.start.set(...candidate.a);
-			edge.end.set(...candidate.b);
-			edge.closestPointToPoint(hit.point, true, closest);
+			side.start.set(...candidate.a);
+			side.end.set(...candidate.b);
+			side.closestPointToPoint(hit.point, true, closest);
 			const next = closest.distanceToSquared(hit.point);
 			if (next < distance) {
 				distance = next;
@@ -2976,7 +3006,10 @@ export function createViewport(
 				hoveredProfile = undefined;
 				hoveredPlane = undefined;
 				hovered = undefined;
-				hoveredLine = pickAxisAt(x, y, 10, altKey)?.points;
+				const hit = pickAxisAt(x, y, 10, altKey);
+				hoveredLine = hit?.points;
+				hoveredEdge = hit?.edge;
+				hoveredOriginAxis = hit?.originAxis;
 			} else if (pickMode === 'combine' || pickMode === 'mirror' || pickMode === 'splitBody' || picksSheets() || pickMode === 'patternBody') {
 				hoveredPlane = hoveredProfile = undefined;
 				patternHoveredConstruction = undefined;
@@ -4646,7 +4679,7 @@ export function createViewport(
 			hoveredPiece = undefined;
 			syncPieces();
 		}
-		if (!picksEdges(mode) && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
+		if (!picksEdges(mode) && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'axis' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
 		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
 			patternHoveredConstruction = undefined;
 			constructionGizmo.setMarkers([]);

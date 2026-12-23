@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
-use super::sheets::{build, close, lid, line, rectangle, solid_box, walls};
+use solidcore_ops::continuity::ContinuityTolerances;
+
+use super::sheets::{build, close, lid, line, rectangle, solid_box, stitch, walls};
 use super::surface_create::arc;
 use super::surface_form::{SKEW, hill, holed, patch, vault};
 use crate::analysis::{CurvedMesh, UNKNOWN, curved_mesh, seams};
@@ -124,6 +126,56 @@ fn surfaces_edge_to_edge_are_compared_whichever_way_they_look() {
         let seams = found(&build(&steps).unwrap(), &[1, 2]);
         assert_eq!(seams.len(), 1);
         close(value(&seams[0], "angle"), 90.0);
+    }
+}
+
+/// The panel leaves out the proofs of the kernel's own report, and nothing else.
+#[test]
+fn seams_inside_a_body_are_those_of_the_kernel() {
+    let cube = |size: f64| json!({ "type": "box", "length": size, "width": size, "height": size });
+    let mut hollow = primitive(2, cube(4.0));
+    hollow["point"] = json!([0.0, 0.0, 3.0]);
+    hollow["operation"] = json!("cut");
+    hollow["target"] = json!(1);
+    let (mut patched, edges) = holed(hill(), &SKEW);
+    patched.extend([patch(4, &edges, &["g1"], 1.0), stitch(5, &[1, 4], 0.01)]);
+    let around = primitive(1, cube(10.0));
+    for (steps, count) in [(vec![around, hollow], 24), (patched, 4)] {
+        let part = build(&steps).unwrap();
+        let seams = found(&part, &[1]);
+        assert_eq!(seams.len(), count);
+        let body = &part.body(1).unwrap().solid.body;
+        let (_, order) = body.to_record().unwrap();
+        for seam in &seams {
+            let edge = seam["edges"][0].as_u64().unwrap() as usize;
+            let tolerances = ContinuityTolerances {
+                gap_mm: 1e-2,
+                angle_rad: 1e-3,
+                curvature_per_mm: 1e-3,
+                curvature_change_per_mm2: 1.0,
+                curvature_change_rate_per_mm3: 1.0,
+            };
+            let report = body
+                .continuity_report(&order, &[edge], 33, tolerances)
+                .unwrap();
+            let [own] = &report.seams[..] else {
+                panic!("one edge is one seam");
+            };
+            let most = |values: Vec<f64>| values.into_iter().fold(0.0, f64::max);
+            let stations = own.stations.iter();
+            assert_eq!(
+                value(seam, "gap"),
+                most(stations.clone().map(|s| s.gap_mm).collect())
+            );
+            assert_eq!(
+                value(seam, "angle"),
+                most(stations.clone().map(|s| s.normal_angle_deg).collect())
+            );
+            assert_eq!(
+                value(seam, "curvature"),
+                most(stations.map(|s| s.curvature_jump_per_mm).collect())
+            );
+        }
     }
 }
 

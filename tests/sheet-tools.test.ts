@@ -11,6 +11,7 @@ import { projectBodyName, resolveFeature } from '../frontend/src/featureParamete
 import { sketchCurves, type BodySummary, type EdgePick, type FacePick, type FillCell, type ModelRequest, type ModelStep, type RegionPick, type TrimPiece } from '../frontend/src/modelProtocol';
 import { BoundaryFillController } from '../frontend/src/boundaryFillController';
 import { exportStl } from '../frontend/src/printExport';
+import { PartBuildService } from '../frontend/src/partBuildService';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
 import { bodyIdsBefore, emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, solidIdsBefore, type BoundaryFillFeature, type Feature, type Project, type ExtendFeature, type OffsetSurfaceFeature, type StitchFeature, type ThickenFeature, type TrimFeature, type UnstitchFeature, type UntrimFeature } from '../frontend/src/project';
@@ -247,6 +248,22 @@ test('a thickened surface hides, and shows again once it is not thickened', () =
 	hidden.add(8);
 	scene.syncUsedItems([]);
 	assert.deepEqual([...hidden], [8]);
+});
+
+test('an assembly leaves out the surfaces that solids were made from', async () => {
+	const top = { kind: 'offset_surface', id: 3, bodies: [], faces: [{ body: 1, face: { feature: 1, role: 'end' } }], distance: 2, tangentChain: false };
+	const project = { ...emptyProject(), features: [box, top, thicken(5, { bodies: [3] })] as Feature[] };
+	const placed = async (failure?: string) => {
+		const unexpected = async () => assert.fail('Unexpected geometry query');
+		const bodies = [[1, 'solid'], [3, 'surface'], [5, 'solid'], [7, 'surface']].map(([id, kind]) => ({ id, kind }));
+		const builds = new PartBuildService({
+			resolveSketches: async () => [], solveProjection: unexpected,
+			worker: { buildPart: async () => ({ bodies, records: [], failure }) as never, pointSource: unexpected, projectFace: unexpected, bodyIds: unexpected },
+		});
+		return (await builds.build(project, undefined)).bodies.map(body => body.id);
+	};
+	assert.deepEqual(await placed(), [1, 5, 7]);
+	assert.deepEqual(await placed('Operation 5 failed.'), [1, 3, 5, 7], 'the solid that would cover it may be missing');
 });
 
 const sawAt = (x: number): TrimFeature['tool'] => ({ kind: 'frame', plane: { origin: [x, 0, 0], x_dir: [0, 1, 0], y_dir: [0, 0, 1] } });

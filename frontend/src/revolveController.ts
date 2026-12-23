@@ -3,11 +3,11 @@ import { button, input, segmented, select, element } from './dom';
 import { faceIndices } from './modelInputs';
 import { controlExpression } from './featureParameters';
 import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane } from './modelProtocol';
-import { faceAxisSegment, sketchPoint } from './modelProtocol';
+import { bodyOwner, faceAxisSegment, sketchPoint } from './modelProtocol';
 import { reprojectProfile } from './extrudeGizmo';
-import { solidIdsBefore, revolutionAngles, sketchAxis } from './project';
+import { edgeSupports, originAxisLine, solidIdsBefore, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ExtentType, RevolutionFeature, RevolveDirection } from './project';
-import { type AxisPick, type AxisPickSource } from './viewport';
+import type { AxisPick, AxisPickSource } from './viewport';
 import { countProfiles } from './profileSelection';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -144,16 +144,7 @@ export class RevolveController {
 		const sketchId = useSelection ? this.workspace.selectedSketch() : undefined;
 		const regions = useSelection ? this.workspace.selectedRegions : undefined;
 		const preselected = useSelection ? this.workspace.selectedProfileFaces() : [];
-		const faceIndex = useSelection ? this.workspace.primaryScenePick()?.face : undefined;
-		const faceAxis = faceIndex === undefined ? undefined : this.workspace.selectedBody()?.faceAxes[faceIndex];
-		let initialAxis: AxisRef | undefined;
-		if (sketchId !== undefined && this.workspace.selectedSketchLine !== undefined) {
-			initialAxis = { kind: 'line', sketch: sketchId, line: this.workspace.selectedSketchLine };
-		} else if (faceAxis && !faceAxis.planar) {
-			initialAxis = { kind: 'face', face: faceAxis.key };
-		} else if (useSelection && this.workspace.selectedEdges.length === 1 && this.workspace.straightBodyEdge(this.workspace.selectedEdges[0])) {
-			initialAxis = { kind: 'edge', ...this.workspace.selectedEdges[0] };
-		}
+		const initialAxis = useSelection ? this.selectedAxis(sketchId) : undefined;
 		const sequence = ++this.workspace.profileRequestSeq;
 		this.workspace.tool = 'revolve';
 		this.workspace.sceneSelection = [];
@@ -186,6 +177,16 @@ export class RevolveController {
 		this.workspace.showProfileHint();
 	}
 
+	/** The axis the selection gives before the tool opens: a line of `sketch`, a round face or one straight edge. */
+	selectedAxis(sketch: number | undefined): AxisRef | undefined {
+		const { selectedSketchLine, selectedEdges } = this.workspace;
+		if (sketch !== undefined && selectedSketchLine !== undefined) return { kind: 'line', sketch, line: selectedSketchLine };
+		const face = this.workspace.primaryScenePick()?.face;
+		const axis = face === undefined ? undefined : this.workspace.selectedBody()?.faceAxes[face];
+		if (axis && !axis.planar) return { kind: 'face', face: axis.key };
+		return selectedEdges.length === 1 && this.workspace.straightBodyEdge(selectedEdges[0]) ? { kind: 'edge', ...selectedEdges[0] } : undefined;
+	}
+
 	/** The axis a pick in the viewport names, or undefined with the reason shown. */
 	axisFromPick(target: AxisPick): AxisRef | undefined {
 		if (target.kind === 'line') {
@@ -196,6 +197,19 @@ export class RevolveController {
 				return;
 			}
 			return { kind: 'line', sketch: sketch.id, line: target.line };
+		}
+		if (target.kind === 'global') return target;
+		if (target.kind === 'edge') {
+			const { body, edge } = target.pick;
+			if (!this.workspace.straightBodyEdge(target.pick)) {
+				this.workspace.show('Choose a straight edge for the axis.', true);
+				return;
+			}
+			if (![bodyOwner(body), ...edgeSupports(edge).map(face => face.feature)].every(id => this.workspace.canReferenceProfileFeature(id))) {
+				this.workspace.show('Choose an axis edge created by an earlier operation.', true);
+				return;
+			}
+			return { kind: 'edge', body, edge };
 		}
 		const index = target.pick.face;
 		const body = this.workspace.modelBuild.bodies.find(body => body.id === target.pick.body);
@@ -231,6 +245,11 @@ export class RevolveController {
 			if (!line || !frame) return {};
 			const points: [Point3, Point3] = [sketchPoint(frame, line[0]), sketchPoint(frame, line[1])];
 			return { axis: { kind: 'line', a: points[0], b: points[1] }, points };
+		}
+		if (ref.kind === 'global') {
+			const axis = originAxisLine(ref.axis);
+			const at = (length: number): Point3 => [axis.b[0] * length, axis.b[1] * length, axis.b[2] * length];
+			return { axis, points: [at(-size), at(size)] };
 		}
 		if (ref.kind === 'edge') return { axis: ref, points: this.workspace.straightBodyEdge(ref) };
 		for (const body of this.workspace.modelBuild.bodies) {

@@ -7,11 +7,13 @@ import { setGeometryKernel } from '../vendor/svg-sketcher/src/kernel/index.ts';
 import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm.ts';
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
-import { sketchCurves, type BodySummary, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
+import { sketchCurves, type BodySummary, type EdgePick, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
-import { emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, type Feature, type PatchFeature, type Project, type SurfaceExtrusionFeature, type SurfaceRevolutionFeature } from '../frontend/src/project';
+import { emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, type AxisRef, type Feature, type PatchFeature, type Project, type RuledFeature, type SurfaceExtrusionFeature, type SurfaceRevolutionFeature } from '../frontend/src/project';
+import { RevolveController } from '../frontend/src/revolveController';
 import type { SketchState } from '../frontend/src/sketchProtocol';
 import { curvesAnchor, isOneChain, joinedChain } from '../frontend/src/surfaceCurves';
+import type { AxisPick } from '../frontend/src/viewport';
 
 let ready: Promise<void> | undefined;
 const ensureKernels = () => ready ??= (async () => {
@@ -38,7 +40,7 @@ function project(state: SketchState, ...features: Feature[]): Project {
 }
 
 /** What the kernel makes of a part, or the reason why the last operation was not built. */
-async function build(part: Project, state: SketchState): Promise<{ steps: ModelStep[]; bodies: BodySummary[]; areas: number[]; problem?: string }> {
+async function build(part: Project, state: SketchState): Promise<{ steps: ModelStep[]; bodies: BodySummary[]; areas: number[]; volumes: number[]; problem?: string }> {
 	const steps: ModelStep[] = [];
 	const unexpected = async () => assert.fail('Unexpected geometry query');
 	const plan = await prepareModelSteps({
@@ -50,10 +52,10 @@ async function build(part: Project, state: SketchState): Promise<{ steps: ModelS
 	const built = rebuild_part(JSON.stringify(steps));
 	try {
 		const problem = plan?.blocked.get(part.features.at(-1)!.id) ?? plan?.incomplete ?? built.failure();
-		if (problem) return { steps, bodies: [], areas: [], problem };
+		if (problem) return { steps, bodies: [], areas: [], volumes: [], problem };
 		const bodies = JSON.parse(built.bodies()) as BodySummary[];
-		const areas = bodies.map(body => JSON.parse(built.measure(JSON.stringify([{ kind: 'body', body: body.id }]))).items[0].area as number);
-		return { steps, bodies, areas };
+		const sizes = bodies.map(body => JSON.parse(built.measure(JSON.stringify([{ kind: 'body', body: body.id }]))).items[0] as { area: number; volume: number });
+		return { steps, bodies, areas: sizes.map(size => size.area), volumes: sizes.map(size => size.volume) };
 	} finally { built.free(); }
 }
 
@@ -76,6 +78,80 @@ test('an open sketch line revolves into a tube, and its angle can change', async
 	assert.ok(Math.abs(quarter.areas[0] - Math.PI / 2 * 5 * 20) < 1e-3, String(quarter.areas[0]));
 	const lost = await build(project(state, revolve([wall], 'gone')), state);
 	assert.match(lost.problem!, /axis line is missing/);
+});
+
+test('revolved surfaces and bodies turn about an origin axis and a body edge', async () => {
+	await ensureKernels();
+	const box = { kind: 'primitive', id: 2, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0],
+		operation: 'new', target: null, shape: { type: 'box', length: 10, width: 10, height: 10 } } as unknown as Feature;
+	const { state, curves } = linesSketch([[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]);
+	const wall = curves[1];
+	const alone = await build(project(state, box), state);
+	const [solid] = alone.bodies;
+	// An edge of the box in the plane of the sketch, along Y.
+	const index = solid.straightEdges.findIndex(ends => ends && ends.every(([x, , z]) => Math.abs(z) < 1e-9 && x === ends[0][0]) && ends[0][1] !== ends[1][1]);
+	const at = solid.straightEdges[index]![0][0];
+	const edge: AxisRef = { kind: 'edge', body: 2, edge: solid.edges[index]! };
+	const turned = (axis: AxisRef) => revolve([wall], '', { id: 4, axis });
+	const body = (axis: AxisRef): Feature => ({
+		kind: 'revolution', id: 4, sources: [{ kind: 'sketch', sketch: 1, region: null }], axis,
+		extent: 'full', direction: 'one', angle: 360, angle2: 0, operation: 'new', target: null,
+	});
+	for (const [axis, center] of [[{ kind: 'global', axis: 'Y' }, 0], [edge, at]] as [AxisRef, number][]) {
+		const tube = await build(project(state, box, turned(axis)), state);
+		assert.equal(tube.problem, undefined);
+		assert.ok(Math.abs(tube.areas[1] - 2 * Math.PI * (30 - center) * 10) < 1e-3, `${axis.kind}: ${tube.areas[1]}`);
+		const ring = await build(project(state, box, body(axis)), state);
+		assert.equal(ring.problem, undefined);
+		const [inner, outer] = [20 - center, 30 - center];
+		assert.ok(Math.abs(ring.volumes[1] - Math.PI * (outer ** 2 - inner ** 2) * 10) < 1e-3, `${axis.kind}: ${ring.volumes[1]}`);
+	}
+	for (const make of [turned, body]) {
+		const across = await build(project(state, make({ kind: 'global', axis: 'Z' })), state);
+		assert.match(across.problem!, /must lie in the plane/);
+	}
+	const ruled = (axis: AxisRef): RuledFeature => ({ kind: 'ruled', id: 4, edges: [{ kind: 'sketch', sketch: 1, curve: wall }], mode: 'direction', distance: 5, angle: 0, axis });
+	const strip = await build(project(state, ruled({ kind: 'global', axis: 'Z' })), state);
+	assert.ok(Math.abs(strip.areas[0] - 50) < 1e-6, strip.problem ?? String(strip.areas[0]));
+
+	for (const feature of [turned(edge), body(edge), turned({ kind: 'global', axis: 'X' }), body({ kind: 'global', axis: 'X' }), ruled({ kind: 'global', axis: 'Z' })]) {
+		const part = project(state, box, feature);
+		const read = readProject(JSON.stringify(part)).features[1] as typeof feature;
+		assert.deepEqual('axis' in read && read.axis, 'axis' in feature && feature.axis);
+		assert.throws(() => readProject(JSON.stringify(project(state, box, { ...feature, axis: { kind: 'global', axis: 'W' } } as unknown as Feature))));
+		const lost = planDeletion(part, { kind: 'feature', id: 2 }, new Map())!.features;
+		assert.equal([...lost].includes(4), 'axis' in feature && feature.axis?.kind === 'edge', 'only an edge ties the feature to the box');
+	}
+});
+
+test('both Revolve tools take an axis from a click and from the selection', () => {
+	const edge: EdgePick = { body: 2, edge: { faces: [{ feature: 2, role: 'top' }, { feature: 5, role: 'side' }] } };
+	const sketchLine: { selectedSketchLine?: string } = {};
+	let shown = '', earlier = [2, 5], straight = true, selectedEdges: EdgePick[] = [];
+	const workspace = {
+		show: (text: string) => { shown = text; }, canReferenceProfileFeature: (id: number) => earlier.includes(id),
+		straightBodyEdge: () => straight ? [[0, 0, 0], [0, 0, 1]] : undefined, primaryScenePick: () => undefined, selectedBody: () => undefined,
+		get selectedSketchLine() { return sketchLine.selectedSketchLine; }, get selectedEdges() { return selectedEdges; },
+	};
+	const { axisFromPick, selectedAxis } = RevolveController.prototype;
+	const pick = (target: AxisPick) => axisFromPick.call({ workspace } as never, target);
+	const selected = (sketch?: number) => selectedAxis.call({ workspace } as never, sketch);
+	assert.deepEqual(pick({ kind: 'global', axis: 'X' }), { kind: 'global', axis: 'X' });
+	assert.deepEqual(pick({ kind: 'edge', pick: edge }), { kind: 'edge', ...edge });
+	assert.equal(selected(1), undefined);
+	selectedEdges = [edge];
+	assert.deepEqual(selected(), { kind: 'edge', ...edge });
+	sketchLine.selectedSketchLine = 'Line-1';
+	assert.deepEqual(selected(1), { kind: 'line', sketch: 1, line: 'Line-1' });
+	assert.deepEqual(selected(), { kind: 'edge', ...edge }, 'a line of a sketch that is not shown does not count');
+	selectedEdges = [edge, edge];
+	assert.equal(selected(), undefined);
+	earlier = [2];
+	assert.equal(pick({ kind: 'edge', pick: edge }), undefined);
+	assert.match(shown, /earlier operation/);
+	straight = false;
+	assert.equal(pick({ kind: 'edge', pick: edge }), undefined);
+	assert.match(shown, /straight edge/);
 });
 
 test('a loop of lines and a sketch circle are patched flat', async () => {

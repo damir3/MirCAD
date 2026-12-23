@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use serde::Serialize;
 use solidcore::curve::proximity::Overlap;
 use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
-use solidcore::query::continuity::{continuity_over, principal_curvatures};
-use solidcore::topology::face::p2::faceuses;
+use solidcore::query::continuity::{
+    ContinuityStation, continuity_along, continuity_over, principal_curvatures,
+};
+use solidcore::topology::face::p2::{faceuses, outer_faceuse};
 use solidcore::topology::{Brep, EdgeId, FaceId, FaceuseId, edge, edgeuse::p1 as edge_use};
 use solidcore::{Kernel, Vec3};
 use solidcore_ops::Body;
-use solidcore_ops::continuity::{ContinuityReport, ContinuityTolerances};
 use solidcore_ops::order::Order;
 use solidcore_tess::{Mesh, MeshTolerance};
 
@@ -30,14 +31,6 @@ pub(crate) const UNKNOWN: f32 = 1e30;
 const STATIONS: usize = 33;
 /// How far apart the edges of two surfaces may run and still count as a seam (mm).
 const SEAM_REACH: f64 = 0.1;
-/// The panel judges the seams by its own tolerances. The kernel only asks to have some.
-const TOLERANCES: ContinuityTolerances = ContinuityTolerances {
-    gap_mm: 1e-2,
-    angle_rad: 1e-3,
-    curvature_per_mm: 1e-3,
-    curvature_change_per_mm2: 1.0,
-    curvature_change_rate_per_mm3: 1.0,
-};
 
 /// A mesh with the two principal curvatures at each vertex (1/mm), the larger first. They are
 /// positive where the face bulges the way its normal looks. No two faces share a vertex.
@@ -163,6 +156,18 @@ struct Station {
     curvature: f64,
 }
 
+impl From<&ContinuityStation> for Station {
+    fn from(station: &ContinuityStation) -> Self {
+        let measure = &station.measure;
+        Self {
+            at: [measure.point.x, measure.point.y, measure.point.z],
+            gap: measure.gap,
+            angle: station.normal_angle_deg,
+            curvature: measure.jumps[0],
+        }
+    }
+}
+
 /// An edge where two faces meet: the bodies and the edges, two of each where separate surfaces
 /// lie edge to edge.
 #[derive(Serialize)]
@@ -214,29 +219,45 @@ pub(crate) struct Seams {
     unmeasured: usize,
 }
 
-/// The seams inside a body. One edge the kernel cannot compare does not hide the others.
-fn seams_within(body: &Body, order: &Order, shared: &[usize]) -> ContinuityReport {
-    let report = |edges: &[usize]| body.continuity_report(order, edges, STATIONS, TOLERANCES);
-    let mut all = ContinuityReport {
-        seams: Vec::new(),
-        unmeasured: Vec::new(),
+/// Compares the two faces of an edge inside a body, or nothing where they cannot be compared.
+///
+/// `Body::continuity_report` gives the same measures, but it also proves whether the faces are
+/// tangent all along the edge. Nothing here needs that, and beside a smooth patch it takes
+/// seconds.
+fn across(kernel: &Kernel, brep: &Brep, edge: EdgeId) -> solidcore::Result<Vec<Station>> {
+    let mut faces = edge::faces(brep, edge, None)?;
+    faces.sort();
+    faces.dedup();
+    let [one, other] = faces[..] else {
+        return Ok(Vec::new());
     };
-    if shared.is_empty() {
-        return all;
-    }
-    if let Ok(found) = report(shared) {
-        return found;
-    }
-    for &edge in shared {
-        match report(&[edge]) {
-            Ok(found) => {
-                all.seams.extend(found.seams);
-                all.unmeasured.extend(found.unmeasured);
+    let (Some(one), Some(other)) = (outer_faceuse(brep, one)?, outer_faceuse(brep, other)?) else {
+        return Ok(Vec::new());
+    };
+    let measured = continuity_along(kernel, brep, edge, [one, other], STATIONS)?;
+    Ok(measured.iter().map(Station::from).collect())
+}
+
+/// The seams inside a body, and how many edges could not be compared.
+fn seams_within(
+    kernel: &Kernel,
+    id: BodyId,
+    body: &Body,
+    order: &Order,
+    shared: &[usize],
+) -> (Vec<Seam>, usize) {
+    let brep = body.lock();
+    let mut seams = Vec::new();
+    for &index in shared {
+        match across(kernel, &brep, order.edges[index]) {
+            Ok(stations) if !stations.is_empty() => {
+                seams.push(Seam::new(vec![id], vec![index], &stations));
             }
-            Err(_) => all.unmeasured.push(edge),
+            _ => {}
         }
     }
-    all
+    let unmeasured = shared.len() - seams.len();
+    (seams, unmeasured)
 }
 
 /// An open edge of a surface, with the side of its face that looks up.
@@ -315,21 +336,7 @@ fn compare(
         [(a.0, a.1.side), (b.0, side)],
         STATIONS,
     )?;
-    Ok(Some(
-        measured
-            .iter()
-            .map(|station| Station {
-                at: [
-                    station.measure.point.x,
-                    station.measure.point.y,
-                    station.measure.point.z,
-                ],
-                gap: station.measure.gap,
-                angle: station.normal_angle_deg,
-                curvature: station.measure.jumps[0],
-            })
-            .collect(),
-    ))
+    Ok(Some(measured.iter().map(Station::from).collect()))
 }
 
 /// A surface, its open edges among them.
@@ -383,6 +390,7 @@ fn seams_between(kernel: &Kernel, a: &Sheet, b: &Sheet) -> Result<(Vec<Seam>, us
 /// How smoothly the faces of `ids` meet, inside each body and between surfaces that lie edge
 /// to edge.
 pub(crate) fn seams(part: &Part, ids: &[BodyId]) -> Result<Seams, String> {
+    let kernel = new_kernel();
     let mut found = Seams::default();
     let mut sheets = Vec::new();
     for &id in ids {
@@ -394,21 +402,9 @@ pub(crate) fn seams(part: &Part, ids: &[BodyId]) -> Result<Seams, String> {
                 |&edge| matches!(record.edges[edge].uses.as_slice(), [a, b] if a.face != b.face),
             )
             .collect();
-        let report = seams_within(&body.solid.body, &order, &shared);
-        found.unmeasured += report.unmeasured.len();
-        found.seams.extend(report.seams.iter().map(|seam| {
-            let stations: Vec<_> = seam
-                .stations
-                .iter()
-                .map(|station| Station {
-                    at: station.point,
-                    gap: station.gap_mm,
-                    angle: station.normal_angle_deg,
-                    curvature: station.curvature_jump_per_mm,
-                })
-                .collect();
-            Seam::new(vec![id], vec![seam.edge], &stations)
-        }));
+        let (within, unmeasured) = seams_within(&kernel, id, &body.solid.body, &order, &shared);
+        found.seams.extend(within);
+        found.unmeasured += unmeasured;
         if body.kind == BodyKind::Surface {
             sheets.push(Sheet {
                 id,
@@ -418,7 +414,6 @@ pub(crate) fn seams(part: &Part, ids: &[BodyId]) -> Result<Seams, String> {
             });
         }
     }
-    let kernel = new_kernel();
     let mut boxes = Vec::new();
     for sheet in &sheets {
         boxes.push(sheet.body.bounds().map_err(at("Measure bounds"))?);
