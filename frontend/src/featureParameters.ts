@@ -1,4 +1,4 @@
-import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validStitchTolerance, validThickness } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
@@ -146,6 +146,8 @@ function featureInputs(feature: Feature): NumericInput[] {
 		];
 		case 'stitch': return [scalar('stitch-tolerance', feature, 'tolerance', 0, maxStitchTolerance)];
 		case 'thicken': return [scalar('thicken-thickness', feature, 'thickness')];
+		case 'extend': return [scalar('extend-distance', feature, 'distance')];
+		case 'offset_surface': return [scalar('offset-surface-distance', feature, 'distance')];
 		case 'pull': return [scalar('pull-distance', feature, 'distance')];
 		case 'shell': return [
 			...(feature.direction !== 'outside' ? [scalar('shell-inside-thickness', feature, 'insideThickness')] : []),
@@ -203,9 +205,9 @@ export function featureInputIds(feature: Feature): string[] {
 	return featureInputs(feature).map(field => field.id);
 }
 
-/** The bodies Split or Unstitch takes apart. */
+/** The bodies Split, Trim or Unstitch takes apart. */
 function splitBodies(feature: Feature): readonly number[] {
-	return feature.kind === 'split_body' ? feature.bodies : feature.kind === 'unstitch' ? sheetSources(feature) : [];
+	return feature.kind === 'split_body' ? feature.bodies : feature.kind === 'unstitch' || feature.kind === 'trim' ? sheetSources(feature) : [];
 }
 
 function invalidDimensions(feature: Feature): string | undefined {
@@ -218,6 +220,9 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'emboss': return embossSettingsError(feature);
 		case 'stitch': return validStitchTolerance(feature.tolerance) ? undefined : 'Invalid Stitch tolerance.';
 		case 'thicken': return validThickness(feature.thickness) ? undefined : 'The thickness must not be zero.';
+		case 'extend': return validExtendDistance(feature.distance, feature.mode) ? undefined
+			: feature.mode === 'perpendicular' ? 'The distance must not be zero.' : 'The distance must be more than zero.';
+		case 'offset_surface': return validOffsetDistance(feature.distance) ? undefined : 'Invalid Offset distance.';
 		case 'extrusion':
 		case 'surface_extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';

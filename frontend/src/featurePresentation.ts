@@ -6,11 +6,11 @@ import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
 import { embossRaises, type ChamferParameters, type FilletParameters, type LostEdges, type RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
-import { revolutionAngles, type Feature, type SketchFeature } from './project';
+import { revolutionAngles, type Feature, type SketchFeature, type TrimFeatureTool } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -39,6 +39,18 @@ export interface FeaturePresentationContext {
 }
 
 /** What to say of a fillet or chamfer built without some of its edges, which were not found. */
+/** What Split and Trim cut with. */
+function toolDetail(tool: TrimFeatureTool, { bodyName, constructionName }: Pick<FeaturePresentationContext, 'bodyName' | 'constructionName'>): string {
+	switch (tool.kind) {
+		case 'body': return bodyName(tool.body);
+		case 'datum': return tool.axis;
+		case 'construction': return constructionName(tool.id) ?? tool.name ?? 'Plane';
+		case 'frame': return tool.name ?? 'Plane';
+		case 'sketch': return 'Sketch curve';
+		case 'face': return 'Face';
+	}
+}
+
 export function lostEdgesMessage(feature: Feature, { missing, total }: LostEdges): string {
 	const tool = feature.kind === 'chamfer' ? 'chamfer' : 'fillet';
 	const edges = `${missing} of ${total} ${total === 1 ? 'edge' : 'edges'}`;
@@ -67,11 +79,7 @@ export function describeFeature(
 		detail = context.bodyName(feature.target);
 	} else if (feature.kind === 'split_body') {
 		icon = 'splitBody';
-		detail = feature.tool.kind === 'datum' ? feature.tool.axis
-			: feature.tool.kind === 'construction' ? (context.constructionName(feature.tool.id) ?? feature.tool.name ?? 'Plane')
-			: feature.tool.kind === 'frame' ? (feature.tool.name ?? 'Plane')
-			: feature.tool.kind === 'sketch' ? 'Sketch curve'
-			: 'Face';
+		detail = toolDetail(feature.tool, context);
 	} else if (feature.kind === 'fillet') {
 		icon = 'fillet';
 		detail = context.filletDetail(feature.parameters);
@@ -187,6 +195,15 @@ export function describeFeature(
 	} else if (feature.kind === 'thicken') {
 		icon = 'thicken';
 		detail = `${context.number.format(feature.thickness)} mm`;
+	} else if (feature.kind === 'trim') {
+		icon = 'trim';
+		detail = toolDetail(feature.tool, context);
+	} else if (feature.kind === 'extend' || feature.kind === 'offset_surface') {
+		icon = feature.kind === 'extend' ? 'extend' : 'offsetSurface';
+		detail = `${context.number.format(feature.distance)} mm`;
+	} else if (feature.kind === 'untrim') {
+		icon = 'untrim';
+		detail = feature.mode === 'manual' ? `${feature.edges.length} edges` : `${feature.faces.length} faces`;
 	} else {
 		icon = 'extrude';
 		detail = feature.taperAngle

@@ -340,6 +340,10 @@ export const VIEWPORT_STYLES = {
 			linewidth: 3,
 			opacity: 0.95,
 		},
+		trimmedPiece: {
+			opacity: 0.22,
+			hoverOpacity: 0.45,
+		},
 		patternPending: {
 			color: (t: Theme) => t.ui['cad-blue'],
 			opacity: 0.35,

@@ -10,7 +10,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'showToolset' | 'sketchFeatureIndex'
-	| 'sheetTools' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
+	| 'sheetTools' | 'trimTool' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
 export class FeatureEditingController {
@@ -63,6 +63,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId;
 		if (this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId;
 		if (this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'surfaceRevolve' || this.workspace.tool === 'patch') return this.workspace.surfaceTools.feature?.id;
+		if (this.workspace.tool === 'trim') return this.workspace.trimTool.feature?.id;
 		if (isSheetTool(this.workspace.tool)) return this.workspace.sheetTools.feature?.id;
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
 		if (this.workspace.tool === 'fillet') return this.workspace.edgeTools.filletFeature?.id;
@@ -97,6 +98,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'revolution') return this.workspace.tool === 'revolve' && this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft') return this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id;
 		if (isSurfaceFeature(feature)) return this.workspace.surfaceTools.feature === feature;
+		if (feature.kind === 'trim') return this.workspace.trimTool.feature === feature;
 		if (isSheetFeature(feature)) return this.workspace.sheetTools.feature === feature;
 		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'chamfer') return this.workspace.tool === 'chamfer' && this.workspace.edgeTools.chamferFeature === feature;
@@ -131,6 +133,8 @@ export class FeatureEditingController {
 		if (toolset) this.workspace.showToolset(toolset);
 		if (isSurfaceFeature(feature)) {
 			this.workspace.surfaceTools.editFeature(feature);
+		} else if (feature.kind === 'trim') {
+			this.workspace.trimTool.begin(feature);
 		} else if (isSheetFeature(feature)) {
 			this.workspace.sheetTools.editFeature(feature);
 		} else if (feature.kind === 'extrusion') {

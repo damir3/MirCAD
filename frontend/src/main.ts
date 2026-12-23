@@ -41,6 +41,7 @@ import { ShellController } from './shellController';
 import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { SplitBodyController } from './splitBodyController';
+import { TrimToolController } from './trimToolController';
 import { HoleController } from './holeController';
 import { CellGridController } from './cellGridController';
 import { EmbossController } from './embossController';
@@ -480,6 +481,10 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'unstitch') return `Unstitch ${index + 1}`;
 	if (feature.kind === 'reverse_normal') return `Reverse Normal ${index + 1}`;
 	if (feature.kind === 'thicken') return `Thicken ${index + 1}`;
+	if (feature.kind === 'trim') return `Trim ${index + 1}`;
+	if (feature.kind === 'extend') return `Extend ${index + 1}`;
+	if (feature.kind === 'untrim') return `Untrim ${index + 1}`;
+	if (feature.kind === 'offset_surface') return `Offset Surface ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
 	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[primitives.primitiveKind(feature)]} ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join'
@@ -763,6 +768,7 @@ const workspace: WorkspaceBindings = {
 	straightBodyEdge: (...args) => selection.straightBodyEdge(...args),
 	get sweepFeatureId() { return sweeping.sweepFeatureId; },
 	get sheetTools() { return sheetTools; },
+	get trimTool() { return trimTool; },
 	get surfaceTools() { return surfaceTools; },
 	get sweeping() { return sweeping; },
 	get sweepOperationManual() { return sweeping.sweepOperationManual; },
@@ -806,6 +812,7 @@ const primitives: PrimitiveController = new PrimitiveController(workspace);
 const sweeping: SweepController = new SweepController(workspace);
 const surfaceTools: SurfaceToolController = new SurfaceToolController(workspace);
 const sheetTools: SheetToolController = new SheetToolController(workspace);
+const trimTool: TrimToolController = new TrimToolController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
@@ -859,7 +866,10 @@ try {
 			else extrusion.handleExtrudeDistance(2, distance);
 		},
 		(...args) => { if (!surfaceTools.dragAngle(...args)) revolution.handleRevolveAngle(...args); },
-		(target, mode) => { if (!modelTools.refuses(target.body)) edgeTools.pickFilletEdge(target, mode); },
+		(target, mode) => {
+			if (selection.tool === 'extend' || selection.tool === 'untrim') sheetTools.pickEdge(target, mode);
+			else if (!modelTools.refuses(target.body)) edgeTools.pickFilletEdge(target, mode);
+		},
 		edgeTools.handleChamferChange.bind(edgeTools),
 		edgeTools.handleFilletChange.bind(edgeTools),
 		target => { if (!surfaceTools.pickCurve(target)) sweeping.pickSweepPath(target); },
@@ -915,7 +925,8 @@ try {
 			pickPath: target => pathPatternToolController.pickPath(target),
 			pathStart: (value, commit) => pathPatternToolController.handleStartDrag(value, commit),
 		},
-		target => splitBodyToolController.pickTool(target),
+		target => { if (selection.tool === 'trim') trimTool.pickTool(target); else splitBodyToolController.pickTool(target); },
+		id => trimTool.pickPiece(id),
 		target => { if (target.kind === 'point' || !modelTools.refuses(target.pick.body)) void holeToolController.pick(target); },
 		(pick, point, addOnly) => { if (!modelTools.refuses(pick.body)) threadToolController.pick(pick, point, addOnly); },
 		target => measurements.pick(target),
@@ -1006,7 +1017,7 @@ modelWorker.connect(data => {
 		return;
 	}
 	if (data.type === 'sheet-preview') {
-		sheetTools.receivePreview(data);
+		if (!trimTool.receivePreview(data)) sheetTools.receivePreview(data);
 		return;
 	}
 	if (data.type === 'hole-preview') {
@@ -1125,6 +1136,7 @@ modelWorker.connect(data => {
 	sweeping.workerFailed();
 	surfaceTools.workerFailed();
 	sheetTools.workerFailed();
+	trimTool.workerFailed();
 	modelBuild.workerFailed(error);
 });
 
@@ -1313,6 +1325,7 @@ const solidShortcuts = new Map<string, HTMLButtonElement>([
 ]);
 const surfaceShortcuts = new Map<string, HTMLButtonElement>([
 	['KeyE', surfaceTools.panels.surfaceExtrude.toolButton], ['KeyR', surfaceTools.panels.surfaceRevolve.toolButton],
+	['KeyT', trimTool.toolButton],
 	...commonShortcuts,
 ]);
 

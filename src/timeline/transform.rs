@@ -491,7 +491,7 @@ impl ModelBody {
             }
         };
 
-        let border_names = carried_borders(&record, self, &history);
+        let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
             id: new_id,
             kind: self.kind,
@@ -612,7 +612,7 @@ impl ModelBody {
         let topology_edges =
             reference_topology_edges(&record, &signature, feature, Some((self, &history)));
 
-        let border_names = carried_borders(&record, self, &history);
+        let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
             id: self.id,
             kind: self.kind,
@@ -729,7 +729,7 @@ impl ModelBody {
         let topology_faces = reference_topology_faces(&record, &copy_sig, feature, None);
         let topology_edges = reference_topology_edges(&record, &copy_sig, feature, None);
 
-        let border_names = carried_borders(&record, self, &history);
+        let border_names = carried_borders(&record, self, &history)?;
         Ok(ModelBody {
             id: new_id,
             kind: self.kind,

@@ -18,7 +18,8 @@ import {
 	type TimelineEntry,
 } from './timelineModel';
 import { createTimelineMarker, positionTimelineMarker } from './timelineMarkerView';
-import { missingSheetFace } from './sheetToolController';
+import { missingSheetEdge, missingSheetFace } from './sheetToolController';
+import { missingTrimInput } from './trimToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -31,7 +32,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'pullToolController' | 'removeToolController' | 'requestDeletion' | 'revolution'
 	| 'scaleToolController' | 'selectTreeTarget' | 'selectedFeatureId' | 'selectedSketch'
 	| 'shellToolController' | 'show' | 'sketchSession' | 'sketchVisibilityOverrides' | 'splitBodyToolController'
-	| 'sheetTools' | 'surfaceTools' | 'sweeping' | 'timeline' | 'toggleFeatureSuppression' | 'tool' | 'treeContextMenu' | 'updateVisibility'
+	| 'sheetTools' | 'trimTool' | 'surfaceTools' | 'sweeping' | 'timeline' | 'toggleFeatureSuppression' | 'tool' | 'treeContextMenu' | 'updateVisibility'
 	| 'view' | 'visibility'
 >;
 
@@ -363,7 +364,11 @@ export class TimelineBarController {
 			case 'reverse_normal':
 			case 'align': return undefined;
 			case 'unstitch':
-			case 'thicken': return missingSheetFace;
+			case 'thicken':
+			case 'untrim':
+			case 'offset_surface': return missingSheetFace;
+			case 'extend': return missingSheetEdge;
+			case 'trim': return missingTrimInput;
 			default: return this.workspace.edgeTools.missingFilletEdge;
 		}
 	}
@@ -381,6 +386,7 @@ export class TimelineBarController {
 		if (feature.kind === 'revolution' && this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft' && this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId === feature.id;
 		if (isSurfaceFeature(feature) && this.workspace.surfaceTools.feature) return this.workspace.surfaceTools.feature.id === feature.id;
+		if (feature.kind === 'trim' && this.workspace.trimTool.feature) return this.workspace.trimTool.feature.id === feature.id;
 		if (isSheetFeature(feature) && this.workspace.sheetTools.feature) return this.workspace.sheetTools.feature.id === feature.id;
 		if (feature.kind === 'sweep' && this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'extrusion' && this.workspace.tool === 'extrude') return this.workspace.extrusion.extrudeFeatureId === feature.id;

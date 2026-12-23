@@ -12,7 +12,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -493,7 +493,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 							kind: summary.kind,
 							openEdges: summary.openEdges,
 						}));
-						send({ type: data.type, request, bodies }, transfer);
+						const pieces = data.type === 'sheet-preview' && data.step.kind === 'trim'
+							? { pieces: JSON.parse(preview.trim_pieces()) as TrimPiece[] } : {};
+						send({ type: data.type, request, bodies, ...pieces }, transfer);
 					} finally {
 						preview.free();
 					}
@@ -561,7 +563,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
-			else if (data.type === 'split-body-preview') send({ type: 'split-body-preview', request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'split-body-preview' || data.type === 'sheet-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'cell-grid-preview') send({ type: 'cell-grid-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'emboss-preview') send({ type: 'emboss-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });

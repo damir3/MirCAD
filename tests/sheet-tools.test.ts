@@ -8,14 +8,15 @@ import { createWasmGeometryKernel } from '../vendor/svg-sketcher/src/kernel/wasm
 import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
 import { projectBodyName, resolveFeature } from '../frontend/src/featureParameters';
-import { sketchCurves, type BodySummary, type FacePick, type ModelStep } from '../frontend/src/modelProtocol';
+import { sketchCurves, type BodySummary, type FacePick, type ModelRequest, type ModelStep, type RegionPick, type TrimPiece } from '../frontend/src/modelProtocol';
 import { exportStl } from '../frontend/src/printExport';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
-import { emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, solidIdsBefore, type Feature, type Project, type StitchFeature, type ThickenFeature, type UnstitchFeature } from '../frontend/src/project';
+import { bodyIdsBefore, emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, solidIdsBefore, type Feature, type Project, type ExtendFeature, type OffsetSurfaceFeature, type StitchFeature, type ThickenFeature, type TrimFeature, type UnstitchFeature, type UntrimFeature } from '../frontend/src/project';
 import { SceneVisibilityController } from '../frontend/src/sceneVisibilityController';
 import { stitchSummary } from '../frontend/src/sheetToolController';
 import type { SketchState } from '../frontend/src/sketchProtocol';
+import { TrimToolController } from '../frontend/src/trimToolController';
 
 let ready: Promise<void> | undefined;
 const ensureKernels = () => ready ??= (async () => {
@@ -36,7 +37,7 @@ function rectangle(width: number, height: number): { state: SketchState; curves:
 	return { state, curves: [...sketchCurves(state.drawing).keys()] };
 }
 
-interface Built { steps: ModelStep[]; splitBodies: Map<number, number[]>; bodies: BodySummary[]; volumes: number[]; blocked: ReadonlyMap<number, string>; problem?: string }
+interface Built { areas: number[]; steps: ModelStep[]; splitBodies: Map<number, number[]>; bodies: BodySummary[]; volumes: number[]; blocked: ReadonlyMap<number, string>; problem?: string }
 
 const summaries = (part: Model) => part.has_part() ? JSON.parse(part.bodies()) as BodySummary[] : [];
 
@@ -59,9 +60,10 @@ async function build(project: Project, state?: SketchState): Promise<Built> {
 	const built = rebuild_part(JSON.stringify(steps));
 	try {
 		const bodies = summaries(built);
+		const areas = bodies.map(body => JSON.parse(built.measure(JSON.stringify([{ kind: 'body', body: body.id }]))).items[0].area as number);
 		const volumes = bodies.map(body => body.kind === 'surface' ? 0
 			: JSON.parse(built.measure(JSON.stringify([{ kind: 'body', body: body.id }]))).items[0].volume as number);
-		return { steps, splitBodies, bodies, volumes, blocked: plan!.blocked, problem: plan!.incomplete ?? built.failure() };
+		return { steps, splitBodies, bodies, areas, volumes, blocked: plan!.blocked, problem: plan!.incomplete ?? built.failure() };
 	} finally { built.free(); }
 }
 
@@ -243,4 +245,267 @@ test('a thickened surface hides, and shows again once it is not thickened', () =
 	hidden.add(8);
 	scene.syncUsedItems([]);
 	assert.deepEqual([...hidden], [8]);
+});
+
+const sawAt = (x: number): TrimFeature['tool'] => ({ kind: 'frame', plane: { origin: [x, 0, 0], x_dir: [0, 1, 0], y_dir: [0, 0, 1] } });
+/** A box that stands through the patch of `sheetBox` and cuts a square of 100 mm² out of it. */
+const post = { ...box, id: 5, point: [15, 10, -5] } as unknown as Feature;
+const trim = (id: number, target: number, tool: TrimFeature['tool'], remove: RegionPick[]): TrimFeature => ({ kind: 'trim', id, target, tool, extendTool: true, remove });
+const near = (values: readonly number[], expected: readonly number[], problem?: string) =>
+	assert.deepEqual(values.map(value => Math.round(value * 1e4) / 1e4), expected, problem);
+
+/** The pieces a Trim offers, each with its area. */
+function piecesOf(steps: readonly ModelStep[], step: object): (TrimPiece & { area: number })[] {
+	const part = rebuild_part(JSON.stringify(steps));
+	try {
+		const preview = part.preview_sheets(JSON.stringify(step));
+		try {
+			const pieces = JSON.parse(preview.trim_pieces()) as TrimPiece[];
+			return pieces.map((piece, index) => ({
+				...piece, area: JSON.parse(preview.measure(JSON.stringify([{ kind: 'body', body: index + 1 }]))).items[0].area as number,
+			}));
+		} finally { preview.free(); }
+	} finally { part.free(); }
+}
+
+test('Trim takes the chosen pieces off, and Untrim puts them back', async () => {
+	await ensureKernels();
+	const { project, state } = await sheetBox(30, 20);
+	project.features.push(post);
+	const { steps } = await build(project, state);
+	const byPost = { kind: 'body', body: 5 } as const;
+	const pieces = piecesOf(steps, trim(6, 3, byPost, []));
+	near(pieces.map(piece => piece.area).sort((a, b) => a - b), [100, 500]);
+	const [inside, outside] = [...pieces].sort((a, b) => a.area - b.area);
+	assert.ok(pieces.every(piece => piece.removed === null));
+	assert.deepEqual(piecesOf(steps, trim(6, 3, byPost, [inside.pick])).map(piece => piece.removed === null ? 'stays' : 'goes').sort(), ['goes', 'stays']);
+
+	project.features.push(trim(6, 3, byPost, [inside.pick]));
+	const holed = await build(project, state);
+	assert.equal(holed.problem, undefined);
+	assert.deepEqual(holed.splitBodies.get(6), []);
+	near([holed.areas[holed.bodies.findIndex(body => body.id === 3)]], [500]);
+
+	const patch = holed.bodies.find(body => body.id === 3)!;
+	const untrim: UntrimFeature = { kind: 'untrim', id: 7, faces: [{ body: 3, face: patch.faceKeys[0]! }], mode: 'internal', edges: [] };
+	project.features.push(untrim);
+	const whole = await build(project, state);
+	near([whole.areas[whole.bodies.findIndex(body => body.id === 3)]], [600], whole.problem);
+	// One edge of the hole stands for all of it.
+	const rim = patch.openEdges.map(index => patch.edges[index]!).find(edge => JSON.stringify(edge).includes('cut:6'))!;
+	project.features[5] = { ...untrim, mode: 'manual', faces: [], edges: [{ body: 3, edge: rim }] };
+	const again = await build(project, state);
+	near([again.areas[again.bodies.findIndex(body => body.id === 3)]], [600], again.problem);
+
+	// The tool is needed, and the outside is a piece like any other.
+	assert.deepEqual([...planDeletion(project, { kind: 'body', id: 5 }, again.splitBodies)!.features].sort(), [5, 6]);
+	project.features.splice(4, 2, trim(6, 3, byPost, [outside.pick]));
+	const square = await build(project, state);
+	near([square.areas[square.bodies.findIndex(body => body.id === 3)]], [100], square.problem);
+});
+
+test('what a Trim leaves in two parts is two surfaces, named after the one they come from', async () => {
+	await ensureKernels();
+	const { project, state } = await sheetBox(30, 20);
+	project.features.push(post);
+	const cut = (x: number, id: number) => async (smaller: boolean, target = 3) => {
+		const { steps } = await build(project, state);
+		const pieces = piecesOf(steps, trim(id, target, sawAt(x), [])).sort((a, b) => a.area - b.area);
+		return trim(id, target, sawAt(x), [pieces[smaller ? 0 : pieces.length - 1].pick]);
+	};
+	project.features.push(await cut(10, 6)(true));
+	const one = await build(project, state);
+	near([one.areas[one.bodies.findIndex(body => body.id === 3)]], [400], one.problem);
+	// A box across the whole surface leaves a part on each side of it.
+	project.features[3] = { ...post, shape: { type: 'box', length: 4, width: 40, height: 10 }, point: [16, 10, -5] } as unknown as Feature;
+	project.features.pop();
+	const { steps } = await build(project, state);
+	const pieces = piecesOf(steps, trim(6, 3, { kind: 'body', body: 5 }, [])).sort((a, b) => a.area - b.area);
+	near(pieces.map(piece => piece.area), [80, 240, 280]);
+	project.features.push(trim(6, 3, { kind: 'body', body: 5 }, [pieces[0].pick]));
+	const two = await build(project, state);
+	assert.deepEqual(two.splitBodies.get(6), [split(6)], two.problem);
+	near([3, split(6)].map(id => two.areas[two.bodies.findIndex(body => body.id === id)]), [280, 240]);
+	assert.ok(isSurfaceBody(project, split(6)));
+	const context = { bodies: two.bodies, activeFeatureIds: new Set([2, 3, 4, 5, 6]) };
+	assert.deepEqual([3, split(6)].map(id => projectBodyName(project, id, new Map(), context)), ['Body 3', 'Body 3-2']);
+	assert.deepEqual([...planDeletion(project, { kind: 'feature', id: 6 }, two.splitBodies)!.bodies], [split(6)]);
+});
+
+test('Extend continues a surface past an edge, and Offset makes a new one next to it', async () => {
+	await ensureKernels();
+	const { project, state } = await sheetBox(30, 20);
+	const { bodies } = await build(project, state);
+	const patch = bodies.find(body => body.id === 3)!;
+	const edges = patch.openEdges.map(index => ({ body: 3, edge: patch.edges[index]! }));
+	const extend: ExtendFeature = { kind: 'extend', id: 5, edges, mode: 'natural', distance: 5 };
+	const offset: OffsetSurfaceFeature = { kind: 'offset_surface', id: 6, bodies: [], faces: [{ body: 3, face: patch.faceKeys[0]! }], distance: 4, tangentChain: true };
+	project.features.push(extend, offset);
+	const built = await build(project, state);
+	assert.equal(built.problem, undefined);
+	near([3, 6].map(id => built.areas[built.bodies.findIndex(body => body.id === id)]), [1200, 1200]);
+	assert.ok(isSurfaceBody(project, 6) && bodyIdsBefore(project, 5, built.splitBodies).includes(6));
+	assert.deepEqual([...planDeletion(project, { kind: 'body', id: 6 }, built.splitBodies)!.features], [6]);
+	// Two surfaces that do not touch make two.
+	project.features[4] = { ...offset, faces: [], bodies: [3, 4] };
+	assert.deepEqual((await build(project, state)).bodies.map(body => body.id).filter(id => id > 4), [6, split(6)]);
+	project.features[3] = { ...extend, edges: [{ body: 3, edge: { face: { feature: 3, role: 'face' }, border: 'gone' } }] };
+	const lost = await build(project, state);
+	const part = rebuild_part(JSON.stringify(lost.steps));
+	try { assert.deepEqual(Array.from(part.blocked_fillets()), [5]); } finally { part.free(); }
+});
+
+test('surfaces are extended, trimmed by each other and stitched', async () => {
+	await ensureKernels();
+	const { project, state } = await sheetBox(30, 20);
+	const { bodies } = await build(project, state);
+	// Both patches run past the walls, and the walls take what sticks out off them again.
+	[3, 4].forEach((id, index) => {
+		const patch = bodies.find(body => body.id === id)!;
+		const edges = patch.openEdges.map(open => ({ body: id, edge: patch.edges[open]! }));
+		project.features.push({ kind: 'extend', id: 5 + index, edges, mode: 'natural', distance: 3 });
+	});
+	// The walls go on up and down, so that they cut right across.
+	const walls = bodies.find(body => body.id === 2)!;
+	project.features.push({ kind: 'extend', id: 7, edges: walls.openEdges.map(open => ({ body: 2, edge: walls.edges[open]! })), mode: 'natural', distance: 2 });
+	const cut = async (id: number, target: number, tool: number, keeps: (area: number) => boolean) => {
+		const { steps, problem } = await build(project, state);
+		assert.equal(problem, undefined);
+		const pieces = piecesOf(steps, trim(id, target, { kind: 'body', body: tool }, []));
+		project.features.push(trim(id, target, { kind: 'body', body: tool }, pieces.filter(piece => !keeps(piece.area)).map(piece => piece.pick)));
+	};
+	const inside = (area: number) => Math.abs(area - 600) < 1e-3;
+	await cut(8, 3, 2, inside);
+	await cut(9, 4, 2, inside);
+	// A plane at the height of each patch takes the ends off the walls.
+	for (const [id, height] of [[10, 0], [11, 10]] as const) {
+		const tool = { kind: 'frame', plane: { origin: [0, 0, height], x_dir: [1, 0, 0], y_dir: [0, 1, 0] } } as const;
+		const { steps } = await build(project, state);
+		const pieces = piecesOf(steps, trim(id, 2, tool, [])).sort((a, b) => a.area - b.area);
+		assert.equal(pieces.length, 2);
+		project.features.push(trim(id, 2, tool, [pieces[0].pick]));
+	}
+	project.features.push(stitch(12, [2, 3, 4]));
+	const built = await build(project, state);
+	assert.equal(built.problem, undefined);
+	assert.deepEqual(built.bodies.map(({ id, kind }) => [id, kind]), [[2, 'solid']]);
+	assert.ok(Math.abs(built.volumes[0] - 6000) < 1e-3, String(built.volumes[0]));
+});
+
+test('a project file keeps Trim, Extend, Untrim and Offset and refuses broken ones', async () => {
+	const face = { feature: 1, role: 'end' }, edge = { face, border: 'side' };
+	const piece: RegionPick = { faces: [face], borders: [edge], point: [1, 2, 3] };
+	const project = withFeatures(
+		box,
+		{ kind: 'offset_surface', id: 2, name: 'Next', bodies: [], faces: [{ body: 1, face }], distance: -2.5, tangentChain: false },
+		trim(3, 2, { kind: 'body', body: 1 }, [piece]),
+		trim(4, 2, { kind: 'construction', id: 20, name: 'Cut', plane: { origin: [0, 0, 1], x_dir: [1, 0, 0], y_dir: [0, 1, 0] } }, [piece, { ...piece, borders: [] }]),
+		{ ...trim(5, split(3), { kind: 'face', body: 1, face }, [piece]), extendTool: false, suppressed: true },
+		{ kind: 'extend', id: 6, edges: [{ body: 2, edge }], mode: 'perpendicular', distance: -3 },
+		{ kind: 'untrim', id: 7, faces: [{ body: 2, face }], mode: 'external', edges: [] },
+		{ kind: 'untrim', id: 8, faces: [], mode: 'manual', edges: [{ body: 2, edge }] },
+	);
+	project.construction = [{ id: 20, name: 'Cut', mode: 'offsetPlane', inputs: [{ kind: 'datum', axis: 'XY' }], values: [1] }] as never;
+	const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+	const reopened = await readProjectFile(await writeProjectFile(project));
+	assert.deepEqual(plain(reopened.features).slice(1), plain(project.features).slice(1));
+	assert.deepEqual(new Set(reopened.features.slice(1).map(featureToolset)), new Set(['surface']));
+	assert.ok(planDeletion(project, { kind: 'construction', id: 20 }, new Map())!.features.has(4));
+
+	const read = (...list: unknown[]) => readProject(JSON.stringify({ ...emptyProject(), features: [box, ...list] }));
+	const extend = { kind: 'extend', id: 2, edges: [{ body: 1, edge }], mode: 'natural', distance: 1 };
+	const untrim = { kind: 'untrim', id: 2, faces: [{ body: 1, face }], mode: 'all', edges: [] };
+	const offset = { kind: 'offset_surface', id: 2, bodies: [1], faces: [], distance: 0, tangentChain: false };
+	const cut = trim(2, 1, { kind: 'datum', axis: 'XY' }, [piece]);
+	for (const feature of [extend, untrim, offset, cut]) assert.equal(read(feature).features.length, 2);
+	const bad: unknown[] = [
+		{ ...extend, distance: -1 }, { ...extend, distance: 0 }, { ...extend, mode: 'curved' }, { ...extend, edges: [] }, { ...extend, edges: [...extend.edges, ...extend.edges] },
+		{ ...untrim, mode: 'manual' }, { ...untrim, faces: [] }, { ...untrim, edges: extend.edges }, { ...untrim, faces: [{ body: 9, face }] },
+		{ ...offset, bodies: [] }, { ...offset, distance: '2' }, { ...offset, tangentChain: 1 },
+		{ ...cut, remove: [] }, { ...cut, tool: { kind: 'body', body: 1 } }, { ...cut, tool: { kind: 'sketch', sketch: 1, curve: 'a' } },
+		{ ...cut, remove: [{ ...piece, faces: [] }] }, { ...cut, remove: [{ ...piece, point: [0, 1] }] }, { ...cut, remove: [{ ...piece, faces: [{ feature: 7, role: 'x' }] }] },
+	];
+	for (const feature of bad) assert.throws(() => read(feature), undefined, JSON.stringify(feature));
+
+	const longer = resolveFeature({ ...extend, expressions: { 'extend-distance': 'wall * 2' } } as Feature, new Map([['wall', 1.5]]));
+	assert.equal(longer.feature.kind === 'extend' && longer.feature.distance, 3);
+	assert.ok(resolveFeature({ ...extend, expressions: { 'extend-distance': '-wall' } } as Feature, new Map([['wall', 1.5]])).error);
+	const farther = resolveFeature({ ...offset, expressions: { 'offset-surface-distance': '-wall' } } as Feature, new Map([['wall', 1.5]]));
+	assert.equal(farther.feature.kind === 'offset_surface' && farther.feature.distance, -1.5);
+});
+
+test('the Trim panel takes a tool, then a surface, then pieces, and finds saved pieces again', async () => {
+	await ensureKernels();
+	const { project, state } = await sheetBox(30, 20);
+	project.features.push(post);
+	const { steps, bodies } = await build(project, state);
+	const elements = new Map<string, Record<string, unknown>>();
+	const control = (id: string) => {
+		if (!elements.has(id)) elements.set(id, { id, textContent: '', disabled: false, classList: { toggle: () => {} }, setAttribute: () => {}, toggleAttribute: () => {}, querySelector: () => ({}) });
+		return elements.get(id)!;
+	};
+	const before = { document: globalThis.document, window: globalThis.window };
+	Object.assign(globalThis, { document: { getElementById: control }, window: globalThis });
+	try {
+		const sent: Extract<ModelRequest, { type: 'sheet-preview' }>[] = [];
+		const shown: { hidden: readonly number[]; removed: readonly number[] } = { hidden: [], removed: [] };
+		let request = 0;
+		const workspace = {
+			tool: 'select', sceneSelection: [], profileRequestSeq: 0, documents: { project, isOpening: false },
+			modelTools: { canOpen: () => true }, show: () => {}, bodyName: (id: number) => `Body ${id}`, newId: () => 6, nextRequest: () => ++request,
+			isSurface: (id: number) => bodies.find(body => body.id === id)?.kind === 'surface', constructionResolver: () => ({ item: () => undefined }),
+			resolveFacePicks: () => [], hasFace: () => true, sketchSession: { states: new Map() },
+			modelBuild: { bodies, builtSteps: steps, preparedSequence: 1, buildSequence: 1, solidRevision: 1, revision: 1, filletBaseRevision: 1, rolledBackFeatureId: undefined as number | undefined, rebuild: () => {} },
+			modelWorker: { send: (data: typeof sent[number]) => sent.push(data) }, checkpoint: () => ({}), history: { record: () => {} }, bodyMaterials: { syncViewportBodyMaterials: () => {} },
+			insertFeature: (feature: Feature) => project.features.push(feature), holdToolPreview: () => {},
+			view: {
+				setSplitBodyState: () => {}, setSplitBodyPreview: (_: unknown, hidden: readonly number[] = []) => { shown.hidden = hidden; },
+				setTrimmedPieces: (removed: readonly number[]) => { shown.removed = removed; },
+			},
+			updateInspector: () => controller.sync(),
+		};
+		const controller: TrimToolController = new TrimToolController(workspace as never);
+		const answer = () => {
+			const { request, step } = sent.at(-1)!;
+			const pieces = piecesOf(steps, step);
+			assert.ok(controller.receivePreview({ type: 'sheet-preview', request, pieces, bodies: pieces.map((_, index) => ({ id: index + 1, sourceBody: 1 })) } as never));
+			return pieces;
+		};
+		const text = (id: string) => elements.get(id)!.textContent;
+		controller.begin();
+		assert.equal(controller.pickMode, 'splitTool');
+		controller.pickBody(5);
+		assert.equal(controller.pickMode, 'splitBody');
+		controller.pickBody(5);
+		assert.equal(controller.pickMode, 'splitBody', 'a solid is not a surface to trim');
+		controller.pickBody(3);
+		assert.equal(controller.pickMode, 'trimPiece');
+		const pieces = answer();
+		assert.deepEqual(shown, { hidden: [3], removed: [] });
+		assert.ok(control('trim-ok').disabled);
+		const inside = 1 + pieces.findIndex(piece => Math.abs(piece.area - 100) < 1e-3), outside = 3 - inside;
+		controller.pickPiece(inside);
+		assert.deepEqual([shown.removed, control('trim-ok').disabled, sent.length], [[inside], false, 1], 'a click needs no new preview');
+		controller.pickPiece(outside);
+		assert.deepEqual([text('trim-status'), control('trim-ok').disabled], ['Leave at least one piece.', true]);
+		controller.pickPiece(outside);
+		(control('trim-settings').onsubmit as (event: object) => void)({ preventDefault: () => {} });
+		const saved = project.features.at(-1) as TrimFeature;
+		assert.deepEqual([saved.kind, saved.id, saved.target, saved.tool, saved.remove], ['trim', 6, 3, { kind: 'body', body: 5 }, [pieces[inside - 1].pick]]);
+		assert.equal(workspace.tool, 'select');
+
+		// Opened again it marks the same piece, and a piece that is gone asks for another choice.
+		workspace.modelBuild.rolledBackFeatureId = 6;
+		controller.begin(saved);
+		answer();
+		assert.deepEqual([shown.removed, control('trim-ok').disabled], [[inside], false]);
+		workspace.tool = 'select';
+		controller.sync();
+		controller.begin({ ...saved, remove: [...saved.remove, { faces: [{ feature: 3, role: 'gone' }], borders: [], point: [0, 0, 0] }] });
+		answer();
+		assert.match(text('trim-status') as string, /missing/);
+		assert.ok(control('trim-ok').disabled);
+	} finally {
+		Object.assign(globalThis, before);
+	}
 });

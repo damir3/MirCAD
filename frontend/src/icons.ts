@@ -87,6 +87,17 @@ import stitch from './assets/icons/stitch.svg?raw';
 import unstitch from './assets/icons/unstitch.svg?raw';
 import reverseNormal from './assets/icons/reverse-normal.svg?raw';
 import thicken from './assets/icons/thicken.svg?raw';
+import trim from './assets/icons/trim.svg?raw';
+import extend from './assets/icons/extend.svg?raw';
+import untrim from './assets/icons/untrim.svg?raw';
+import offsetSurface from './assets/icons/offset-surface.svg?raw';
+import extendNatural from './assets/icons/extend-natural.svg?raw';
+import extendTangent from './assets/icons/extend-tangent.svg?raw';
+import extendPerpendicular from './assets/icons/extend-perpendicular.svg?raw';
+import untrimAll from './assets/icons/untrim-all.svg?raw';
+import untrimInternal from './assets/icons/untrim-internal.svg?raw';
+import untrimExternal from './assets/icons/untrim-external.svg?raw';
+import untrimManual from './assets/icons/untrim-manual.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineEnd from './assets/icons/timeline-end.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
@@ -122,6 +133,17 @@ export const mircadIcons = {
 	unstitch,
 	reverseNormal,
 	thicken,
+	trim,
+	extend,
+	untrim,
+	offsetSurface,
+	extendNatural,
+	extendTangent,
+	extendPerpendicular,
+	untrimAll,
+	untrimInternal,
+	untrimExternal,
+	untrimManual,
 	assembly,
 	check,
 	chevronDown,

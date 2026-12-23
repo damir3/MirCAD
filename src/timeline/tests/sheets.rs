@@ -9,7 +9,7 @@ use solidcore_record::Vec3;
 use crate::timeline::steps::{FaceKey, Step};
 use crate::timeline::{BodyId, BodyKind, EdgeKey, ModelBody, Part, open_edges};
 
-fn build(steps: &[Value]) -> Result<Part, String> {
+pub(super) fn build(steps: &[Value]) -> Result<Part, String> {
     let part = Part::build(
         steps
             .iter()
@@ -24,27 +24,27 @@ fn build(steps: &[Value]) -> Result<Part, String> {
     Ok(part)
 }
 
-fn error(steps: &[Value]) -> String {
+pub(super) fn error(steps: &[Value]) -> String {
     build(steps).err().expect("should be refused")
 }
 
-fn line(id: &str, a: [f64; 2], b: [f64; 2]) -> Value {
+pub(super) fn line(id: &str, a: [f64; 2], b: [f64; 2]) -> Value {
     json!({ "id": id, "segments": [{ "type": "line", "a": a, "b": b }] })
 }
 
 /// The sides of a `width` by `depth` rectangle, its corner at `x`, 0.
-fn rectangle(x: f64, width: f64, depth: f64) -> [Value; 4] {
+pub(super) fn rectangle(x: f64, width: f64, depth: f64) -> [Value; 4] {
     let corners = [[x, 0.0], [x + width, 0.0], [x + width, depth], [x, depth]];
     [0, 1, 2, 3].map(|i| line(&format!("L{i}"), corners[i], corners[(i + 1) % 4]))
 }
 
-fn walls(id: u32, curves: &[Value], height: f64) -> Value {
+pub(super) fn walls(id: u32, curves: &[Value], height: f64) -> Value {
     json!({ "kind": "surface_extrusion", "id": id, "plane": { "axis": "XY", "offset": 0.0 },
         "curves": curves, "depth": height })
 }
 
 /// A flat lid over `curves` at `z`.
-fn lid(id: u32, curves: &[Value], z: f64) -> Value {
+pub(super) fn lid(id: u32, curves: &[Value], z: f64) -> Value {
     let boundary: Vec<Value> = curves
         .iter()
         .map(|curve| {
@@ -55,7 +55,7 @@ fn lid(id: u32, curves: &[Value], z: f64) -> Value {
     json!({ "kind": "patch", "id": id, "boundary": boundary })
 }
 
-fn stitch(id: u32, bodies: &[BodyId], tolerance: f64) -> Value {
+pub(super) fn stitch(id: u32, bodies: &[BodyId], tolerance: f64) -> Value {
     json!({ "kind": "stitch", "id": id, "bodies": bodies, "tolerance": tolerance })
 }
 
@@ -70,7 +70,7 @@ fn case(height: f64, gap: f64, tolerance: f64) -> Vec<Value> {
     ]
 }
 
-fn solid_box(id: u32, size: [f64; 3]) -> Value {
+pub(super) fn solid_box(id: u32, size: [f64; 3]) -> Value {
     let outline = rectangle(0.0, size[0], size[1]).map(|side| side["segments"][0].clone());
     let sides: Vec<Value> = outline
         .iter()
@@ -82,25 +82,25 @@ fn solid_box(id: u32, size: [f64; 3]) -> Value {
         "depth": size[2], "operation": "new", "reverse": false })
 }
 
-fn volume(body: &ModelBody) -> f64 {
+pub(super) fn volume(body: &ModelBody) -> f64 {
     assert_eq!(body.kind, BodyKind::Solid);
     body.solid.volume().unwrap()
 }
 
-fn area(body: &ModelBody) -> f64 {
+pub(super) fn area(body: &ModelBody) -> f64 {
     body.solid.body.area(1e-8).unwrap()
 }
 
-fn close(value: f64, expected: f64) {
+pub(super) fn close(value: f64, expected: f64) {
     assert!((value - expected).abs() < 1e-3, "{value} is not {expected}");
 }
 
-fn ids(part: &Part) -> Vec<BodyId> {
+pub(super) fn ids(part: &Part) -> Vec<BodyId> {
     part.bodies.iter().map(|body| body.id).collect()
 }
 
 /// The names of the faces, each of which must name only its face.
-fn faces(body: &ModelBody) -> Vec<String> {
+pub(super) fn faces(body: &ModelBody) -> Vec<String> {
     let mut names: Vec<String> = body
         .face_keys()
         .into_iter()
@@ -115,7 +115,7 @@ fn faces(body: &ModelBody) -> Vec<String> {
 }
 
 /// The names of the open edges, each of which must name only its edge.
-fn borders(body: &ModelBody) -> Vec<String> {
+pub(super) fn borders(body: &ModelBody) -> Vec<String> {
     let (record, _) = body.solid.body.to_record().unwrap();
     let keys = body.edge_keys(&record);
     let mut names: Vec<String> = open_edges(&record)
@@ -133,7 +133,7 @@ fn borders(body: &ModelBody) -> Vec<String> {
     names
 }
 
-fn key(feature: u32, role: &str) -> FaceKey {
+pub(super) fn key(feature: u32, role: &str) -> FaceKey {
     FaceKey {
         feature,
         role: role.into(),
@@ -141,7 +141,7 @@ fn key(feature: u32, role: &str) -> FaceKey {
 }
 
 /// The way the flat face `name` faces: by the kernel, and by the frame a sketch on it takes.
-fn normal(body: &ModelBody, name: &FaceKey) -> [f64; 3] {
+pub(super) fn normal(body: &ModelBody, name: &FaceKey) -> [f64; 3] {
     let index = body.face_index(name).expect("the face is not named");
     let (_, order) = body.solid.body.to_record().unwrap();
     let normal: Vec3 = body

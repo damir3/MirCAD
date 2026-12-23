@@ -1,7 +1,5 @@
-import { planeFromNormal, planeNormal } from './construction';
-import { datumFrame, faceIndices, splitBodyStep } from './modelInputs';
-import { sketchCurves, sketchPoint } from './modelProtocol';
-import type { ModelResult, Point3, SketchPlane, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
+import { CuttingTools, isEndlessTool } from './cuttingTool';
+import type { ModelResult, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
 import type { SplitBodyFeature, SplitBodyFeatureTool } from './project';
 import type { SplitToolPickTarget } from './viewport';
 import { button, element, input } from './dom';
@@ -46,8 +44,10 @@ export class SplitBodyController {
 	} | undefined;
 
 	private inFlight = false;
+	private readonly tools: CuttingTools;
 
 	constructor(private readonly workspace: Workspace) {
+		this.tools = new CuttingTools(workspace);
 		this.splitBodyTool.onclick = () => this.beginSplitBody();
 		button('cancel-split-body').onclick = () => this.cancelSplitBody();
 		this.pickBodiesButton.onclick = () => {
@@ -135,23 +135,8 @@ export class SplitBodyController {
 	pickTool(target: SplitToolPickTarget): void {
 		const edit = this.splitEdit;
 		if (!edit || !this.baseReady()) return;
-		let tool: SplitBodyFeatureTool;
-		if (target.kind === 'plane') {
-			tool = { kind: 'datum', axis: target.axis };
-		} else if (target.kind === 'construction') {
-			const item = this.workspace.constructionEntry(target.id);
-			const geometry = item && this.workspace.constructionResolver().item(item.id)?.geometry;
-			if (!item || geometry?.kind !== 'plane') return;
-			tool = { kind: 'construction', id: item.id, name: item.name, plane: geometry.plane };
-		} else if (target.kind === 'sketch') {
-			tool = { kind: 'sketch', sketch: target.sketchId, curve: target.curveId };
-		} else {
-			const { body, face: index } = target.pick;
-			const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === body);
-			const face = index === undefined ? undefined : summary?.faceKeys[index];
-			if (!face) return;
-			tool = { kind: 'face', body, face };
-		}
+		const tool = this.tools.picked(target);
+		if (!tool) return;
 		edit.tool = tool;
 		edit.picking = 'bodies';
 		this.workspace.updateInspector(false);
@@ -161,27 +146,6 @@ export class SplitBodyController {
 		return this.workspace.tool === 'splitBody' && this.splitEdit?.tool?.kind === 'construction'
 			? this.splitEdit.tool.id
 			: undefined;
-	}
-
-	private resolveConstructionPlane(id: number): SketchPlane | undefined {
-		const geometry = this.workspace.constructionResolver().item(id)?.geometry;
-		return geometry?.kind === 'plane' ? geometry.plane : undefined;
-	}
-
-	private resolveSketchCurve(sketchId: number, curveId: string) {
-		const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === sketchId);
-		const state = sketch ? this.workspace.sketchSession.states.get(sketch.id) : undefined;
-		const plane = sketch ? this.workspace.sketchPlaneFrame(sketch) : undefined;
-		if (!sketch || !state || state.projectionError || !plane) return;
-		const projection = this.workspace.sketchProjection(sketch);
-		const entry = sketchCurves(state.drawing, projection).get(curveId);
-		if (!entry) return;
-		return {
-			plane,
-			segments: entry.segments,
-			points3D: entry.points.map(pt => sketchPoint(plane, pt)),
-			sketchName: sketch.name,
-		};
 	}
 
 	private syncPreview(step?: SplitBodyStep): void {
@@ -222,56 +186,12 @@ export class SplitBodyController {
 		this.preview = undefined;
 	}
 
-	private toolLabel(tool: SplitBodyFeatureTool | undefined): string {
-		if (!tool) return 'Select tool';
-		if (tool.kind === 'datum') return tool.axis;
-		if (tool.kind === 'construction') {
-			return this.workspace.constructionEntry(tool.id)?.name ?? tool.name ?? 'Construction plane';
-		}
-		if (tool.kind === 'frame') return tool.name ?? 'Construction plane';
-		if (tool.kind === 'sketch') {
-			const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === tool.sketch);
-			return sketch ? `${sketch.name} curve` : 'Sketch curve';
-		}
-		const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === tool.body);
-		const faceIndex = summary ? faceIndices(summary, tool.face)[0] ?? -1 : -1;
-		const isPlanar = faceIndex >= 0 && Boolean(summary?.faces[faceIndex] || summary?.faceAxes[faceIndex]?.planar);
-		return isPlanar ? 'Planar face' : 'Face';
-	}
-
 	syncSplitBody(): void {
 		const edit = this.workspace.tool === 'splitBody' && !this.workspace.documents.isOpening ? this.splitEdit : undefined;
 		if (!edit && !this.splitEdit) return;
 		const tool = edit?.tool;
-		const toolFace = tool?.kind === 'face' ? this.workspace.resolveFacePicks([tool])[0] : undefined;
-		const resolvedCurve = tool?.kind === 'sketch' ? this.resolveSketchCurve(tool.sketch, tool.curve) : undefined;
-		let toolPlane: SketchPlane | undefined;
-		if (tool?.kind === 'datum') {
-			toolPlane = datumFrame({ axis: tool.axis, offset: 0 });
-		} else if (tool?.kind === 'construction') {
-			toolPlane = this.resolveConstructionPlane(tool.id) ?? tool.plane;
-		} else if (tool?.kind === 'frame') {
-			toolPlane = tool.plane;
-		} else if (tool?.kind === 'face' && edit?.extendTool) {
-			const summary = this.workspace.modelBuild.bodies.find(entry => entry.id === tool.body);
-			const faceIndex = summary ? faceIndices(summary, tool.face)[0] ?? -1 : -1;
-			const axis = faceIndex >= 0 ? summary?.faceAxes[faceIndex] : undefined;
-			if (axis?.planar) {
-				toolPlane = planeFromNormal(axis.origin, axis.direction);
-			}
-		} else if (tool?.kind === 'sketch' && edit?.extendTool && resolvedCurve?.segments.length === 1 && resolvedCurve.segments[0].type === 'line') {
-			const seg = resolvedCurve.segments[0];
-			const p0 = sketchPoint(resolvedCurve.plane, seg.a);
-			const p1 = sketchPoint(resolvedCurve.plane, seg.b);
-			const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
-			const len = Math.hypot(dx, dy, dz);
-			if (len > 1e-9) {
-				const n = planeNormal(resolvedCurve.plane);
-				toolPlane = { origin: p0, x_dir: [dx / len, dy / len, dz / len], y_dir: [n.x, n.y, n.z] };
-			}
-		}
-		const toolCurve: readonly Point3[] | undefined = resolvedCurve?.points3D;
-		this.workspace.view?.setSplitBodyState(toolFace, toolPlane, toolCurve, edit?.bodies ?? []);
+		const shown = this.tools.shown(tool, Boolean(edit?.extendTool));
+		this.workspace.view?.setSplitBodyState(shown.face, shown.plane, shown.curve, edit?.bodies ?? []);
 
 		if (!edit) {
 			this.splitEdit = undefined;
@@ -282,23 +202,18 @@ export class SplitBodyController {
 		const ready = this.baseReady();
 		const available = new Set(this.workspace.modelBuild.bodies.map(body => body.id));
 		const missingBody = ready && edit.bodies.some(id => !available.has(id));
-		const missingToolFace = ready && tool?.kind === 'face' && !this.workspace.hasFace(tool);
-		const missingToolPlane = ready && tool?.kind === 'construction' && !toolPlane;
-		const missingToolSketch = ready && tool?.kind === 'sketch' && !resolvedCurve;
-		const missingTool = missingToolFace || missingToolPlane || missingToolSketch;
+		const missingTool = ready && this.tools.missing(tool);
 
-		const isInfinitePlane = tool?.kind === 'datum' || tool?.kind === 'construction' || tool?.kind === 'frame';
+		const isInfinitePlane = isEndlessTool(tool);
 		this.extendRow.hidden = isInfinitePlane;
 		this.extendCheckbox.checked = edit.extendTool;
 
 		const canResolve = ready && !missingBody && !missingTool && edit.bodies.length > 0 && tool !== undefined;
-		const step = canResolve
-			? splitBodyStep(
-				{ id: edit.feature?.id ?? this.workspace.newId(), bodies: edit.bodies, tool, extendTool: isInfinitePlane ? true : edit.extendTool },
-				id => this.resolveConstructionPlane(id),
-				(sketchId, curveId) => this.resolveSketchCurve(sketchId, curveId),
-			)
-			: undefined;
+		const stepTool = canResolve ? this.tools.resolved(tool) : undefined;
+		const step: SplitBodyStep | undefined = stepTool && {
+			kind: 'split_body', id: edit.feature?.id ?? this.workspace.newId(), bodies: [...edit.bodies],
+			tool: stepTool, extendTool: isInfinitePlane || edit.extendTool,
+		};
 
 		this.syncPreview(step);
 
@@ -310,7 +225,7 @@ export class SplitBodyController {
 		this.pickBodiesButton.setAttribute('aria-pressed', String(edit.picking === 'bodies'));
 		this.clearBodiesButton.hidden = !edit.bodies.length;
 
-		this.pickToolButton.textContent = this.toolLabel(tool);
+		this.pickToolButton.textContent = this.tools.label(tool);
 		this.pickToolButton.classList.toggle('empty', !tool);
 		this.pickToolButton.setAttribute('aria-pressed', String(edit.picking === 'tool'));
 		this.clearToolButton.hidden = !tool;
@@ -341,20 +256,12 @@ export class SplitBodyController {
 		const preview = this.preview;
 		if (this.workspace.tool !== 'splitBody' || this.workspace.documents.isOpening || !edit || !edit.tool || !preview?.ready || this.applyButton.disabled) return;
 		const previous = edit.feature;
-		const isInfinitePlane = edit.tool.kind === 'datum' || edit.tool.kind === 'construction' || edit.tool.kind === 'frame';
-		const updatedTool: SplitBodyFeatureTool = edit.tool.kind === 'construction'
-			? {
-				...edit.tool,
-				name: this.workspace.constructionEntry(edit.tool.id)?.name ?? edit.tool.name,
-				plane: this.resolveConstructionPlane(edit.tool.id) ?? edit.tool.plane,
-			}
-			: edit.tool;
 		const updated: SplitBodyFeature = {
 			kind: 'split_body',
 			id: preview.step.id,
 			bodies: [...edit.bodies],
-			tool: updatedTool,
-			extendTool: isInfinitePlane ? true : edit.extendTool,
+			tool: this.tools.saved(edit.tool),
+			extendTool: isEndlessTool(edit.tool) || edit.extendTool,
 			...(previous?.name ? { name: previous.name } : {}),
 			...(previous?.suppressed ? { suppressed: previous.suppressed } : {}),
 		};

@@ -1,23 +1,27 @@
 import { button, element, input, segmented, select } from './dom';
 import { sheetStep } from './modelInputs';
-import { defaultStitchTolerance, maxStitchTolerance, sameFacePick, validStitchTolerance, validThickness } from './modelProtocol';
-import type { BodyPick, FacePick, ModelResult, Operation, SheetStep, SplitBodyPreviewBody } from './modelProtocol';
-import { sheetSources } from './project';
-import type { Feature, SheetFeature } from './project';
+import { defaultStitchTolerance, maxStitchTolerance, sameEdgePick, sameFacePick, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
+import type { BodyPick, BodySummary, EdgePick, ExtendMode, FacePick, ModelResult, Operation, SheetStep, SplitBodyPreviewBody, UntrimMode } from './modelProtocol';
+import { sheetBodies, sheetEdges, sheetFaces, sheetSources } from './project';
+import type { Feature, SheetFeature as AnySheetFeature, TrimFeature } from './project';
+import type { SelectionMode, ViewportPickMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bodyName' | 'bodyOptions' | 'checkpoint' | 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents'
-	| 'fieldNumber' | 'history' | 'holdToolPreview' | 'insertFeature' | 'isSurface' | 'modelBuild' | 'modelTools' | 'modelWorker'
+	| 'fieldNumber' | 'hasEdge' | 'history' | 'holdToolPreview' | 'insertFeature' | 'isSurface' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'show'
 	| 'tool' | 'updateInspector' | 'view'
 >;
 
-export type SheetTool = 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken';
+export type SheetTool = 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'extend' | 'untrim';
+/** Trim has a controller of its own. */
+type SheetFeature = Exclude<AnySheetFeature, TrimFeature>;
 
 const toolOf: Record<SheetFeature['kind'], SheetTool> = {
 	stitch: 'stitch', unstitch: 'unstitch', reverse_normal: 'reverseNormal', thicken: 'thicken',
+	offset_surface: 'offsetSurface', extend: 'extend', untrim: 'untrim',
 };
 
 const sheetTools: ReadonlySet<string> = new Set(Object.values(toolOf));
@@ -31,18 +35,23 @@ const prompts: Record<SheetTool, string> = {
 	unstitch: 'Select faces to take off, or whole bodies with Alt or in the tree.',
 	reverseNormal: 'Select surfaces to turn over.',
 	thicken: 'Select surfaces, or faces of a solid.',
+	offsetSurface: 'Select faces, or whole surfaces with Alt or in the tree.',
+	extend: 'Select open edges of a surface.',
+	untrim: 'Select faces of surfaces, or whole surfaces with Alt or in the tree.',
 };
 
 /** A chosen face or body that an earlier change took away. */
 export const missingSheetFace = 'A selected face is missing. Edit the operation and select it again.';
+export const missingSheetEdge = 'A selected edge is missing. Edit the operation and select it again.';
 
 interface SheetEdit {
 	tool: SheetTool;
 	/** The saved operation, unless a new one is made. */
 	feature?: SheetFeature;
-	/** Bodies chosen whole, and faces of others. */
+	/** Bodies chosen whole, faces of others and open edges. A tool uses only what it takes. */
 	bodies: number[];
 	faces: FacePick[];
+	edges: EdgePick[];
 }
 
 /** The controls every one of these tools has. */
@@ -77,13 +86,16 @@ export function stitchSummary(before: number, bodies: readonly Pick<SplitBodyPre
 	return `${result}: ${plural(stitched, 'edge')} stitched, ${open} open.`;
 }
 
-/** Stitch, Unstitch, Reverse Normal and Thicken: operations on surfaces that are already there. */
+/** Operations on surfaces that are already there: all but Trim, which picks a tool and pieces. */
 export class SheetToolController {
 	readonly panels: Record<SheetTool, SheetPanel> = {
 		stitch: new SheetPanel('stitch', 'stitch'),
 		unstitch: new SheetPanel('unstitch', 'unstitch'),
 		reverseNormal: new SheetPanel('reverseNormal', 'reverse-normal'),
 		thicken: new SheetPanel('thicken', 'thicken'),
+		offsetSurface: new SheetPanel('offsetSurface', 'offset-surface'),
+		extend: new SheetPanel('extend', 'extend'),
+		untrim: new SheetPanel('untrim', 'untrim'),
 	};
 	private readonly tolerance = input('stitch-tolerance');
 	private readonly thickness = input('thicken-thickness');
@@ -91,6 +103,13 @@ export class SheetToolController {
 	private readonly operation = segmented<Operation>('thicken-operation');
 	private readonly target = select('thicken-target');
 	private readonly targetRow = element('thicken-target-row');
+	private readonly offsetDistance = input('offset-surface-distance');
+	private readonly offsetChain = input('offset-surface-chain');
+	private readonly extendMode = segmented<ExtendMode>('extend-mode');
+	private readonly extendDistance = input('extend-distance');
+	private readonly extendChain = input('extend-chain');
+	private readonly untrimMode = segmented<UntrimMode>('untrim-mode');
+	private readonly untrimLabel = element('untrim-selection-label');
 	private edit: SheetEdit | undefined;
 	private preview: { key: string; request: number; step: SheetStep; hidden: number[]; bodies?: SplitBodyPreviewBody[]; failure?: string } | undefined;
 	private inFlight = false;
@@ -103,6 +122,7 @@ export class SheetToolController {
 				if (!this.edit) return;
 				this.edit.bodies = [];
 				this.edit.faces = [];
+				this.edit.edges = [];
 				this.workspace.updateInspector(false);
 			};
 			panel.form.onsubmit = event => {
@@ -111,7 +131,10 @@ export class SheetToolController {
 			};
 		}
 		this.tolerance.oninput = this.thickness.oninput = this.target.onchange = () => this.sync();
-		this.direction.onchange = this.operation.onchange = () => this.sync();
+		this.direction.onchange = this.operation.onchange = this.extendMode.onchange = () => this.sync();
+		this.offsetDistance.oninput = this.extendDistance.oninput = this.offsetChain.onchange = () => this.sync();
+		// Holes are picked by their edges, the rest by faces.
+		this.untrimMode.onchange = () => this.workspace.updateInspector(false);
 	}
 
 	/** The saved operation being edited. */
@@ -121,18 +144,34 @@ export class SheetToolController {
 
 	/** Whether the open tool has the body chosen, whole or by a face. */
 	hasBody(id: number): boolean {
-		return Boolean(this.edit?.bodies.includes(id) || this.edit?.faces.some(pick => pick.body === id));
+		return Boolean(this.edit && this.chosenBodies(this.edit).includes(id));
+	}
+
+	private chosenBodies(edit: SheetEdit): number[] {
+		return [...new Set([...edit.bodies, ...[...edit.faces, ...edit.edges].map(pick => pick.body)])];
+	}
+
+	private takesEdges(tool: SheetTool): boolean {
+		return tool === 'extend' || (tool === 'untrim' && this.untrimMode.value === 'manual');
+	}
+
+	/** What a click in the viewport picks for the open tool. */
+	pickMode(tool: SheetTool): ViewportPickMode {
+		return this.takesEdges(tool) ? 'openEdge' : tool;
 	}
 
 	begin(tool: SheetTool, feature?: SheetFeature): void {
 		const { workspace } = this;
 		if (!workspace.modelTools.canOpen(tool, Boolean(feature)) || (workspace.tool === tool && this.edit?.feature === feature)) return;
-		const edit: SheetEdit = { tool, feature, bodies: [], faces: [] };
+		if (tool === 'untrim') this.untrimMode.value = feature?.kind === 'untrim' ? feature.mode : 'all';
+		const edit: SheetEdit = { tool, feature, bodies: [], faces: [], edges: [] };
 		if (feature) {
-			edit.bodies = [...feature.bodies];
-			if (feature.kind === 'unstitch' || feature.kind === 'thicken') edit.faces = [...feature.faces];
+			edit.bodies = [...sheetBodies(feature)];
+			edit.faces = [...sheetFaces(feature)];
+			edit.edges = [...sheetEdges(feature)];
 		} else if (workspace.tool === 'select') {
-			for (const pick of workspace.sceneSelection) this.toggle(edit, pick, true);
+			if (this.takesEdges(tool)) edit.edges = workspace.selectedEdges.filter(({ edge }) => 'border' in edge);
+			else for (const pick of workspace.sceneSelection) this.toggle(edit, pick, true);
 		}
 		this.edit = edit;
 		workspace.profileRequestSeq++;
@@ -151,6 +190,15 @@ export class SheetToolController {
 			this.direction.value = saved?.symmetric ? 'symmetric' : 'one';
 			this.operation.value = saved?.operation ?? 'new';
 			workspace.bodyOptions(this.target, saved?.target ? [saved.target] : [], saved?.target, 'Choose a target');
+		} else if (tool === 'offsetSurface') {
+			const saved = feature?.kind === 'offset_surface' ? feature : undefined;
+			this.offsetDistance.value = String(saved?.distance ?? 5);
+			this.offsetChain.checked = saved?.tangentChain ?? true;
+		} else if (tool === 'extend') {
+			const saved = feature?.kind === 'extend' ? feature : undefined;
+			this.extendMode.value = saved?.mode ?? 'natural';
+			this.extendDistance.value = String(saved?.distance ?? 5);
+			this.extendChain.checked = true;
 		}
 		workspace.restoreFeatureExpressions(feature);
 		workspace.updateInspector();
@@ -174,10 +222,15 @@ export class SheetToolController {
 		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === pick.body);
 		if (!body) return;
 		const surface = body.kind === 'surface';
-		const byFace = edit.tool === 'unstitch' || (edit.tool === 'thicken' && !surface);
+		if (this.takesEdges(edit.tool)) {
+			if (!quiet) this.workspace.show('Select open edges in the viewport.', true);
+			return;
+		}
+		if (edit.tool === 'untrim') return this.toggleUntrimmed(edit, body, pick, quiet);
+		const byFace = edit.tool === 'unstitch' || edit.tool === 'offsetSurface' || (edit.tool === 'thicken' && !surface);
 		const face = byFace && pick.face !== undefined ? body.faceKeys[pick.face] : undefined;
 		if (!surface && (edit.tool !== 'unstitch' && !face)) {
-			if (!quiet) this.workspace.show(edit.tool === 'thicken' ? 'Select faces of the solid in the viewport.' : 'This tool works on surfaces. Select a surface.', true);
+			if (!quiet) this.workspace.show(edit.tool === 'thicken' || edit.tool === 'offsetSurface' ? 'Select faces of the solid in the viewport.' : 'This tool works on surfaces. Select a surface.', true);
 			return;
 		}
 		if (face) {
@@ -191,6 +244,34 @@ export class SheetToolController {
 		}
 	}
 
+	/** Untrim takes faces of surfaces. A whole surface stands for all of its faces. */
+	private toggleUntrimmed(edit: SheetEdit, body: BodySummary, pick: BodyPick, quiet: boolean): void {
+		if (body.kind !== 'surface') {
+			if (!quiet) this.workspace.show('Untrim works on surfaces. Select a surface.', true);
+			return;
+		}
+		const keys = pick.face === undefined ? body.faceKeys : [body.faceKeys[pick.face]];
+		const faces = keys.flatMap((face): FacePick[] => face ? [{ body: body.id, face }] : []);
+		const added = faces.filter(face => !edit.faces.some(other => sameFacePick(other, face)));
+		edit.faces = added.length ? [...edit.faces, ...added] : edit.faces.filter(face => !faces.some(other => sameFacePick(other, face)));
+	}
+
+	pickEdge(pick: EdgePick, mode: SelectionMode): void {
+		const { edit, workspace } = this;
+		if (!edit || !this.takesEdges(edit.tool) || !this.baseReady(edit)) return;
+		const chain = (edit.tool === 'extend' && this.extendChain.checked && workspace.view?.edgeSmoothChain(pick).filter(({ edge }) => 'border' in edge)) || [pick];
+		const chosen = edit.edges.some(other => sameEdgePick(other, pick));
+		if (chosen && mode !== 'add') edit.edges = edit.edges.filter(other => !chain.some(entry => sameEdgePick(entry, other)));
+		else edit.edges = [...edit.edges, ...chain.filter(entry => !edit.edges.some(other => sameEdgePick(other, entry)))];
+		workspace.updateInspector(false);
+	}
+
+	/** The chosen edges, to mark in the viewport. */
+	selectedEdges(): readonly EdgePick[] {
+		const { edit } = this;
+		return edit && this.workspace.tool === edit.tool && this.takesEdges(edit.tool) ? edit.edges : [];
+	}
+
 	pick(pick: BodyPick): void {
 		const { edit } = this;
 		if (!edit || !this.baseReady(edit)) return;
@@ -201,7 +282,7 @@ export class SheetToolController {
 	/** What is chosen, to mark in the viewport. */
 	selection(): BodyPick[] {
 		const { edit } = this;
-		if (!edit || this.workspace.tool !== edit.tool || !this.baseReady(edit)) return [];
+		if (!edit || this.workspace.tool !== edit.tool || !this.baseReady(edit) || this.takesEdges(edit.tool)) return [];
 		return [...edit.bodies.map(body => ({ body })), ...this.workspace.resolveFacePicks(edit.faces)];
 	}
 
@@ -217,12 +298,14 @@ export class SheetToolController {
 
 	/** The operation as the panel describes it, or what it lacks. */
 	private draft(edit: SheetEdit): SheetFeature | string {
-		if (!edit.bodies.length && !edit.faces.length) return prompts[edit.tool];
-		const { feature, bodies, faces } = edit;
-		const common = {
-			id: feature?.id ?? this.workspace.newId(), bodies,
+		const byEdge = this.takesEdges(edit.tool);
+		if (byEdge ? !edit.edges.length : !edit.bodies.length && !edit.faces.length) return edit.tool === 'untrim' && byEdge ? 'Select edges of holes.' : prompts[edit.tool];
+		const { feature, bodies, faces, edges } = edit;
+		const saved = {
+			id: feature?.id ?? this.workspace.newId(),
 			...(feature?.name ? { name: feature.name } : {}), suppressed: feature?.suppressed,
 		};
+		const common = { ...saved, bodies };
 		switch (edit.tool) {
 			case 'stitch': {
 				if (bodies.length < 2) return 'Select one more surface to stitch.';
@@ -240,6 +323,17 @@ export class SheetToolController {
 				if (target === undefined) return 'Choose the target body.';
 				return { kind: 'thicken', ...common, faces, thickness, symmetric: this.direction.value === 'symmetric', operation, target };
 			}
+			case 'offsetSurface': {
+				const distance = this.workspace.fieldNumber(this.offsetDistance);
+				if (!validOffsetDistance(distance)) return 'Enter a distance.';
+				return { kind: 'offset_surface', ...common, faces, distance, tangentChain: this.offsetChain.checked };
+			}
+			case 'extend': {
+				const distance = this.workspace.fieldNumber(this.extendDistance), mode = this.extendMode.value;
+				if (!validExtendDistance(distance, mode)) return mode === 'perpendicular' ? 'Enter a distance other than zero.' : 'Enter a distance above zero.';
+				return { kind: 'extend', ...saved, edges, mode, distance };
+			}
+			case 'untrim': return { kind: 'untrim', ...saved, faces: byEdge ? [] : faces, mode: this.untrimMode.value, edges: byEdge ? edges : [] };
 		}
 	}
 
@@ -252,6 +346,7 @@ export class SheetToolController {
 			}
 			case 'unstitch': return `Makes ${plural(bodies.length, 'surface')}.`;
 			case 'thicken': return this.operation.value === 'new' ? `Makes ${plural(bodies.length, 'solid')}.` : '';
+			case 'offsetSurface': return `Makes ${plural(bodies.length, 'surface')}.`;
 			default: return '';
 		}
 	}
@@ -273,16 +368,19 @@ export class SheetToolController {
 		const panel = this.panels[edit.tool];
 		const ready = this.baseReady(edit);
 		const { modelBuild } = workspace;
-		const missing = ready && (edit.bodies.some(id => !modelBuild.bodies.some(body => body.id === id))
-			|| workspace.resolveFacePicks(edit.faces).length !== edit.faces.length);
-		const choice = [edit.bodies.length ? plural(edit.bodies.length, 'body', 'bodies') : '', edit.faces.length ? plural(edit.faces.length, 'face') : '']
-			.filter(Boolean).join(', ');
+		const byEdge = this.takesEdges(edit.tool);
+		const missing = ready && (byEdge ? edit.edges.some(pick => !workspace.hasEdge(pick))
+			: edit.bodies.some(id => !modelBuild.bodies.some(body => body.id === id)) || workspace.resolveFacePicks(edit.faces).length !== edit.faces.length);
+		const choice = byEdge ? (edit.edges.length ? plural(edit.edges.length, 'edge') : '')
+			: [edit.bodies.length ? plural(edit.bodies.length, 'body', 'bodies') : '', edit.faces.length ? plural(edit.faces.length, 'face') : '']
+				.filter(Boolean).join(', ');
 		panel.selection.textContent = missing ? 'Selection unavailable' : choice || 'Select';
-		panel.selection.title = [...new Set([...edit.bodies, ...edit.faces.map(pick => pick.body)])].map(id => workspace.bodyName(id)).join(', ');
+		if (edit.tool === 'untrim') this.untrimLabel.textContent = byEdge ? 'Edges' : 'Faces';
+		panel.selection.title = this.chosenBodies(edit).map(id => workspace.bodyName(id)).join(', ');
 		panel.selection.classList.toggle('empty', !choice);
 		panel.clear.hidden = !choice;
 
-		const draft = missing ? 'A selected face or body is unavailable. Select it again.' : this.draft(edit);
+		const draft = missing ? `A selected ${byEdge ? 'edge' : 'face or body'} is unavailable. Select it again.` : this.draft(edit);
 		this.syncPreview(ready && typeof draft !== 'string' ? sheetStep(draft) : undefined);
 		const { preview } = this;
 		const failure = missing ? draft as string : preview?.failure;
@@ -294,7 +392,9 @@ export class SheetToolController {
 		if (failure) workspace.show(failure, true);
 		else if (typeof draft === 'string') workspace.show(draft);
 		else if (preview?.bodies) workspace.show(edit.tool === 'thicken' && this.direction.value === 'one'
-			? 'Select OK, or enter a negative thickness for the other side.' : 'Select OK, or click to change the selection.');
+			? 'Select OK, or enter a negative thickness for the other side.'
+			: edit.tool === 'offsetSurface' || (edit.tool === 'extend' && this.extendMode.value === 'perpendicular')
+			? 'Select OK, or enter a negative distance for the other side.' : 'Select OK, or click to change the selection.');
 	}
 
 	private syncPreview(step: SheetStep | undefined): void {
@@ -307,7 +407,8 @@ export class SheetToolController {
 		const key = JSON.stringify([modelBuild.revision, step]);
 		if (this.preview?.key !== key) {
 			// The bodies it takes, and those the new ones would lie on.
-			const hidden = step.kind === 'thicken' ? [...step.bodies, ...(step.target === null ? [] : [step.target])] : sheetSources(step);
+			const hidden = step.kind === 'thicken' ? [...step.bodies, ...(step.target === null ? [] : [step.target])]
+				: step.kind === 'offset_surface' ? [] : sheetSources(step);
 			this.preview = { key, step, hidden, request: this.workspace.nextRequest() };
 		}
 		if (this.inFlight || this.preview.bodies || this.preview.failure !== undefined) return;

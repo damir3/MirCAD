@@ -524,6 +524,11 @@ pub(super) fn edge_samples(record: &Brep, face: &Face) -> Vec<Vec3> {
     samples
 }
 
+/// The point half way along `edge`, if it can be read.
+pub(super) fn edge_middle(edge: &Edge) -> Option<Vec3> {
+    curve_samples(edge).get(4).copied()
+}
+
 /// Points along `edge` from its start to its end; none if it cannot be read.
 pub(super) fn curve_samples(edge: &Edge) -> Vec<Vec3> {
     let Some(curve) = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve))
@@ -696,32 +701,65 @@ fn is_connected(record: &Brep) -> bool {
     reached.into_iter().all(|reached| reached)
 }
 
-/// The names the open edges of `record` had in `previous`. An edge that is no longer open, or is
-/// one of several made from the same edge, has none.
+/// The names the open edges of `record` had in `previous`. An edge that is no longer open has
+/// none. Where one is cut into pieces on one face, the first along it keeps the name and the
+/// others take `<name>:piece:<k>`, so that no two of them share one.
 pub(super) fn carried_borders(
     record: &Brep,
     previous: &ModelBody,
     history: &History,
-) -> Vec<Option<String>> {
-    let mut pieces = HashMap::new();
-    for origin in &history.edges {
-        if let [source] = origin.as_slice() {
-            *pieces.entry(*source).or_insert(0) += 1;
+) -> Result<Vec<Option<String>>, String> {
+    let mut names = vec![None; record.edges.len()];
+    let mut pieces: HashMap<(usize, u32), Vec<usize>> = HashMap::new();
+    for (index, origin) in history.edges.iter().enumerate() {
+        if let ([source], true) = (origin.as_slice(), is_open(&record.edges[index])) {
+            let face = record.edges[index].uses[0].face;
+            pieces.entry((*source, face)).or_default().push(index);
         }
     }
-    record
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(index, edge)| {
-            let [source] = history.edges.get(index)?.as_slice() else {
-                return None;
-            };
-            (is_open(edge) && pieces[source] == 1)
-                .then(|| previous.border_names[*source].clone())
-                .flatten()
-        })
-        .collect()
+    let whole = if pieces.values().any(|pieces| pieces.len() > 1) {
+        let read = previous.solid.body.to_record();
+        Some(read.map_err(at("Read surface borders"))?.1)
+    } else {
+        None
+    };
+    for ((source, _), mut pieces) in pieces {
+        let Some(name) = &previous.border_names[source] else {
+            continue;
+        };
+        if let Some(whole) = whole.as_ref().filter(|_| pieces.len() > 1) {
+            let mut along = Vec::with_capacity(pieces.len());
+            for &index in &pieces {
+                let Some(middle) = edge_middle(&record.edges[index]) else {
+                    continue;
+                };
+                let nearest = previous
+                    .solid
+                    .body
+                    .edge_closest_point(whole, source, [middle.x, middle.y, middle.z])
+                    .map_err(at("Order surface borders"))?;
+                along.push((
+                    nearest.map_or(f64::INFINITY, |point| point.parameter),
+                    index,
+                ));
+            }
+            along.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            pieces = along.into_iter().map(|(_, index)| index).collect();
+        }
+        for (rank, &index) in pieces.iter().enumerate() {
+            names[index] = Some(piece_name(name, rank));
+        }
+    }
+    Ok(names)
+}
+
+/// The name of the piece `rank` of what had `name`: the first keeps it.
+pub(super) fn piece_name(name: &str, rank: usize) -> String {
+    if rank == 0 {
+        name.to_owned()
+    } else {
+        format!("{name}:piece:{rank}")
+    }
 }
 
 /// Names each open edge without a name that a point of `borders` lies on. A point on several
@@ -900,7 +938,7 @@ fn finish_named(
     let topology_faces = reference_topology_faces(&record, &signature, feature, previous);
     let topology_edges = reference_topology_edges(&record, &signature, feature, previous);
     let mut border_names = match previous {
-        Some((previous, history)) => carried_borders(&record, previous, history),
+        Some((previous, history)) => carried_borders(&record, previous, history)?,
         None => vec![None; record.edges.len()],
     };
     name_borders(&body, &order, &record, borders, &mut border_names)?;

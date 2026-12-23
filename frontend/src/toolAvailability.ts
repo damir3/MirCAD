@@ -56,6 +56,11 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	unstitch: [{ bodies: 1 }],
 	reverseNormal: [{ surfaces: 1 }],
 	thicken: [{ bodies: 1 }],
+	offsetSurface: [{ bodies: 1 }],
+	// A plane or a sketch curve can trim a surface too.
+	trim: [{ surfaces: 1 }],
+	extend: [{ surfaces: 1 }],
+	untrim: [{ surfaces: 1 }],
 	// Profiles next to each other cannot share a plane, so one sketch is not enough.
 	loft: [{ sketches: 2, bodies: 1 }],
 	hole: [{ solidBodies: 1 }],
@@ -147,9 +152,9 @@ export function takesSolidsOnly(tool: WorkspaceBindings['tool']): boolean {
 	return tool !== 'select' && modelNeeds[tool].some(need => need.solidBodies);
 }
 
-/** Whether a tool works on whole surfaces, and so refuses solids. */
+/** Whether a tool works on whole surfaces, and so refuses solids. Trim takes them too, as the tool that cuts. */
 export function takesSurfacesOnly(tool: WorkspaceBindings['tool']): boolean {
-	return tool !== 'select' && modelNeeds[tool].some(need => need.surfaces);
+	return tool !== 'select' && tool !== 'trim' && modelNeeds[tool].some(need => need.surfaces);
 }
 
 /** Why a tool cannot start on what the part has, or undefined when it can. */

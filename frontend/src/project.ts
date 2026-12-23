@@ -5,8 +5,8 @@ import { constructionDependents, constructionModes, pointReferenceInputs, readCo
 import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
-import type { BodySummary, ReverseNormalStep, SheetStep, StepImportStep, StitchStep, ThickenStep, ThreadReference, UnstitchStep } from './modelProtocol';
-import { defaultStitchTolerance, isSheetKind, validStitchTolerance, validThickness } from './modelProtocol';
+import type { BodySummary, ExtendStep, OffsetSurfaceStep, RegionPick, ReverseNormalStep, SheetStep, StepImportStep, StitchStep, ThickenStep, ThreadReference, TrimStep, UnstitchStep, UntrimStep } from './modelProtocol';
+import { defaultStitchTolerance, isSheetKind, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { isMaterialId, type DocumentMaterial } from './materials';
@@ -133,8 +133,15 @@ export type StitchFeature = StitchStep & { name?: string; suppressed?: boolean }
 export type UnstitchFeature = UnstitchStep & { name?: string; suppressed?: boolean };
 export type ReverseNormalFeature = ReverseNormalStep & { name?: string; suppressed?: boolean };
 export type ThickenFeature = ThickenStep & { name?: string; suppressed?: boolean };
+/** What cuts a surface in Trim: all the faces of a body, or what Split takes. */
+export type TrimFeatureTool = { kind: 'body'; body: number } | SplitBodyFeatureTool;
+export type TrimFeature = Omit<TrimStep, 'tool'> & { tool: TrimFeatureTool; name?: string; suppressed?: boolean };
+export type ExtendFeature = ExtendStep & { name?: string; suppressed?: boolean };
+export type UntrimFeature = UntrimStep & { name?: string; suppressed?: boolean };
+export type OffsetSurfaceFeature = OffsetSurfaceStep & { name?: string; suppressed?: boolean };
 /** Operations on surfaces that are already there. */
-export type SheetFeature = StitchFeature | UnstitchFeature | ReverseNormalFeature | ThickenFeature;
+export type SheetFeature = StitchFeature | UnstitchFeature | ReverseNormalFeature | ThickenFeature
+	| TrimFeature | ExtendFeature | UntrimFeature | OffsetSurfaceFeature;
 
 export function isSheetFeature(feature: Feature): feature is SheetFeature;
 export function isSheetFeature(feature: Feature | ModelStep): feature is SheetFeature | SheetStep;
@@ -144,21 +151,38 @@ export function isSheetFeature(feature: Feature | ModelStep): boolean {
 
 /** The faces chosen of bodies, next to the bodies chosen whole. */
 export function sheetFaces(feature: SheetFeature | SheetStep): readonly FacePick[] {
-	return feature.kind === 'unstitch' || feature.kind === 'thicken' ? feature.faces : [];
+	return 'faces' in feature ? feature.faces : [];
 }
 
-/** The bodies chosen, whole or by some of their faces. */
+/** The edges chosen of bodies. */
+export function sheetEdges(feature: SheetFeature | SheetStep): readonly EdgePick[] {
+	return 'edges' in feature ? feature.edges : [];
+}
+
+/** The bodies chosen whole. */
+export function sheetBodies(feature: SheetFeature | SheetStep): readonly number[] {
+	return feature.kind === 'trim' ? [feature.target] : 'bodies' in feature ? feature.bodies : [];
+}
+
+/** The bodies chosen, whole or by some of their faces or edges. A tool that trims them is not one. */
 export function sheetSources(feature: SheetFeature | SheetStep): number[] {
-	return [...new Set([...feature.bodies, ...sheetFaces(feature).map(pick => pick.body)])];
+	return [...new Set([...sheetBodies(feature), ...[...sheetFaces(feature), ...sheetEdges(feature)].map(pick => pick.body)])];
+}
+
+/** The body whose faces are a cutting tool, if one's are. */
+function toolBodies(tool: TrimFeatureTool): number[] {
+	return tool.kind === 'body' || tool.kind === 'face' ? [tool.body] : [];
 }
 
 /** The bodies an operation on surfaces cannot do without. */
 function sheetInputs(feature: SheetFeature): number[] {
-	return [...sheetSources(feature), ...(feature.kind === 'thicken' && feature.target !== null ? [feature.target] : [])];
+	return [...sheetSources(feature), ...(feature.kind === 'thicken' && feature.target !== null ? [feature.target] : []),
+		...(feature.kind === 'trim' ? toolBodies(feature.tool) : [])];
 }
 
 /** The bodies an operation on surfaces leaves or makes, as far as is known before it runs. */
 export function sheetResults(feature: SheetFeature | SheetStep): number[] {
+	if (feature.kind === 'offset_surface') return [feature.id];
 	return feature.kind !== 'thicken' ? sheetSources(feature) : [feature.target ?? feature.id];
 }
 
@@ -168,7 +192,11 @@ export function featureToolset(feature: Feature): 'solid' | 'surface' | undefine
 	switch (feature.kind) {
 		case 'stitch':
 		case 'unstitch':
-		case 'reverse_normal': return 'surface';
+		case 'reverse_normal':
+		case 'trim':
+		case 'extend':
+		case 'untrim':
+		case 'offset_surface': return 'surface';
 		case 'thicken':
 		case 'mirror':
 		case 'rectangular_pattern':
@@ -388,16 +416,16 @@ type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatter
 
 export type Feature = (ProfileFeature | SurfaceFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature {
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid' || feature.kind === 'emboss'
 		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern' || isSurfaceFeature(feature)
-		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch')
+		|| ((feature.kind === 'split_body' || feature.kind === 'trim') && feature.tool.kind === 'sketch')
 		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
 	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
-	if (feature.kind === 'split_body') {
+	if (feature.kind === 'split_body' || feature.kind === 'trim') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
 	}
 	if (feature.kind === 'surface_extrusion') return new Set([feature.sketch]);
@@ -495,10 +523,10 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
 			const createsBody = feature.kind === 'step_import' || isSurfaceFeature(feature) || cellGridCreatesBody(feature)
-				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss' && !isSurfaceFeature(feature)) || feature.kind === 'primitive') && feature.operation === 'new')
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'trim' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss' && !isSurfaceFeature(feature)) || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'align' && feature.createCopy)
-				|| (feature.kind === 'thicken' && feature.operation === 'new')
+				|| (feature.kind === 'thicken' && feature.operation === 'new') || feature.kind === 'offset_surface'
 				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -548,6 +576,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 											? surfaceInputBodies(feature).some(missing)
 											: isSheetFeature(feature)
 											? sheetInputs(feature).some(missing)
+												|| (feature.kind === 'trim' && feature.tool.kind === 'construction' && removedConstruction.has(feature.tool.id))
 											: (feature.kind !== 'step_import' && feature.target !== null && missing(feature.target))
 							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 							|| (feature.kind === 'union' && missing(feature.source))
@@ -603,7 +632,11 @@ export class FeatureChain {
 			case 'stitch':
 			case 'unstitch':
 			case 'reverse_normal':
-			case 'thicken': return sheetInputs(feature);
+			case 'thicken':
+			case 'trim':
+			case 'extend':
+			case 'untrim':
+			case 'offset_surface': return sheetInputs(feature);
 			case 'fillet':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
 			case 'pull':
@@ -656,10 +689,14 @@ export class FeatureChain {
 			case 'step_import':
 			case 'surface_extrusion':
 			case 'surface_revolution':
-			case 'patch': outputs = []; break;
+			case 'patch':
+			case 'offset_surface': outputs = []; break;
 			case 'stitch':
 			case 'unstitch':
-			case 'reverse_normal': outputs = sheetInputs(feature); break;
+			case 'reverse_normal':
+			case 'trim':
+			case 'extend':
+			case 'untrim': outputs = sheetSources(feature); break;
 			case 'move':
 			case 'align': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
@@ -829,7 +866,7 @@ export class FeatureChain {
 			if (cellGridCreatesBody(feature)) this.bodies.add(feature.id);
 		} else if (feature.kind === 'step_import') {
 			feature.records.forEach((_, index) => this.bodies.add(splitBodyId(feature.id, index)));
-		} else if (isSurfaceFeature(feature) || ('operation' in feature && feature.operation === 'new')) {
+		} else if (isSurfaceFeature(feature) || feature.kind === 'offset_surface' || ('operation' in feature && feature.operation === 'new')) {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -869,9 +906,22 @@ function patternSupports(feature: PatternFeature): FaceKey[] {
 	return [];
 }
 
+/** The faces a cutting tool lies on. */
+function toolSupports(project: Project, tool: TrimFeatureTool): FaceKey[] {
+	if (tool.kind === 'face') return [tool.face];
+	const support = tool.kind === 'sketch' && project.sketches.find(sketch => sketch.id === tool.sketch)?.support;
+	return support ? [support] : [];
+}
+
 function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union' || feature.kind === 'combine') return [];
-	if (isSheetFeature(feature)) return sheetFaces(feature).map(pick => pick.face);
+	if (isSheetFeature(feature)) {
+		return [
+			...sheetFaces(feature).map(pick => pick.face), ...sheetEdges(feature).flatMap(pick => edgeSupports(pick.edge)),
+			...(feature.kind === 'trim' ? [...toolSupports(project, feature.tool),
+				...feature.remove.flatMap(piece => [...piece.faces, ...piece.borders.map(border => border.face)])] : []),
+		];
+	}
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
@@ -892,15 +942,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 		return feature.object === 'faces' ? feature.faces.map(({ face }) => face) : [];
 	}
 	if (feature.kind === 'scale' || feature.kind === 'align') return [];
-	if (feature.kind === 'split_body') {
-		const tool = feature.tool;
-		if (tool.kind === 'face') return [tool.face];
-		if (tool.kind === 'sketch') {
-			const support = project.sketches.find(sketch => sketch.id === tool.sketch)?.support;
-			return support ? [support] : [];
-		}
-		return [];
-	}
+	if (feature.kind === 'split_body') return toolSupports(project, feature.tool);
 	if (feature.kind === 'mirror') {
 		const keys = patternSupports(feature);
 		if (feature.plane.kind === 'face') keys.push(feature.plane.face);
@@ -986,7 +1028,7 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 	}
 	if (feature.kind === 'align') return [feature.from, feature.to].flatMap(side => alignSnapReferences(side.snap));
 	if (feature.kind === 'mirror' && feature.plane.kind === 'construction') return [feature.plane];
-	if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
+	if ((feature.kind === 'split_body' || feature.kind === 'trim') && feature.tool.kind === 'construction') {
 		return [{ kind: 'construction', id: feature.tool.id }];
 	}
 	if (feature.kind === 'cell_grid') return feature.anchorReference ? [feature.anchorReference] : [];
@@ -1018,7 +1060,7 @@ function surfaceKind(project: Pick<Project, 'features'>, id: number, end = proje
 	const owner = project.features[index];
 	if (!owner) return false;
 	let kind: boolean | undefined = false;
-	if (isSurfaceFeature(owner) || owner.kind === 'unstitch') kind = true;
+	if (isSurfaceFeature(owner) || owner.kind === 'unstitch' || owner.kind === 'offset_surface' || owner.kind === 'trim') kind = true;
 	else if (owner.kind === 'stitch' || owner.kind === 'step_import') kind = undefined;
 	else {
 		let sources: readonly number[] = [];
@@ -1422,40 +1464,42 @@ export function readProjectData(value: unknown): ProjectFile {
 				offset, keepTools, suppressed,
 			};
 		}
+		function readCuttingTool(value: unknown, operation: string): SplitBodyFeatureTool {
+			const reference = object(value);
+			if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
+				return { kind: 'datum', axis: reference.axis };
+			} else if (reference.kind === 'construction') {
+				const constructionId = id(reference.id);
+				if (!construction.some(item => item.id === constructionId)) throw new Error(`${operation} refers to an unknown construction plane.`);
+				let plane: SketchPlane | undefined;
+				if (reference.plane !== undefined) {
+					const parsed = readPlane(reference.plane);
+					if ('axis' in parsed) throw new Error(`Invalid ${operation} plane.`);
+					plane = parsed;
+				}
+				return { kind: 'construction', id: constructionId, ...(plane ? { plane } : {}), ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
+			} else if (reference.kind === 'frame') {
+				const frame = readPlane(reference.plane);
+				if ('axis' in frame) throw new Error(`Invalid ${operation} plane.`);
+				return { kind: 'frame', plane: frame, ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
+			} else if (reference.kind === 'face') {
+				const faceObj = object(reference.face);
+				if (typeof faceObj.role !== 'string') throw new Error(`Invalid ${operation} face.`);
+				return { kind: 'face', body: body(reference.body), face: { feature: id(faceObj.feature), role: faceObj.role } };
+			} else if (reference.kind === 'sketch') {
+				const sketchId = id(reference.sketch);
+				if (!sketches.some(entry => entry.id === sketchId)) throw new Error(`${operation} refers to an unknown sketch.`);
+				if (typeof reference.curve !== 'string' || !reference.curve) throw new Error(`Invalid ${operation} sketch curve.`);
+				return { kind: 'sketch', sketch: sketchId, curve: reference.curve };
+			} else {
+				throw new Error(`Invalid ${operation} tool.`);
+			}
+		}
 		if (kind === 'split_body') {
 			if (!Array.isArray(feature.bodies) || !feature.bodies.length) throw new Error('Select at least one body to split.');
 			const splitBodies = feature.bodies.map(body);
 			if (new Set(splitBodies).size !== splitBodies.length) throw new Error('Duplicate split body.');
-			const reference = object(feature.tool);
-			let tool: SplitBodyFeatureTool;
-			if (reference.kind === 'datum' && (reference.axis === 'XY' || reference.axis === 'XZ' || reference.axis === 'YZ')) {
-				tool = { kind: 'datum', axis: reference.axis };
-			} else if (reference.kind === 'construction') {
-				const constructionId = id(reference.id);
-				if (!construction.some(item => item.id === constructionId)) throw new Error('Split Body refers to an unknown construction plane.');
-				let plane: SketchPlane | undefined;
-				if (reference.plane !== undefined) {
-					const parsed = readPlane(reference.plane);
-					if ('axis' in parsed) throw new Error('Invalid Split Body plane.');
-					plane = parsed;
-				}
-				tool = { kind: 'construction', id: constructionId, ...(plane ? { plane } : {}), ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
-			} else if (reference.kind === 'frame') {
-				const frame = readPlane(reference.plane);
-				if ('axis' in frame) throw new Error('Invalid Split Body plane.');
-				tool = { kind: 'frame', plane: frame, ...(optionalName(reference.name) ? { name: optionalName(reference.name) } : {}) };
-			} else if (reference.kind === 'face') {
-				const faceObj = object(reference.face);
-				if (typeof faceObj.role !== 'string') throw new Error('Invalid Split Body face.');
-				tool = { kind: 'face', body: body(reference.body), face: { feature: id(faceObj.feature), role: faceObj.role } };
-			} else if (reference.kind === 'sketch') {
-				const sketchId = id(reference.sketch);
-				if (!sketches.some(entry => entry.id === sketchId)) throw new Error('Split Body refers to an unknown sketch.');
-				if (typeof reference.curve !== 'string' || !reference.curve) throw new Error('Invalid Split Body sketch curve.');
-				tool = { kind: 'sketch', sketch: sketchId, curve: reference.curve };
-			} else {
-				throw new Error('Invalid Split Body tool.');
-			}
+			const tool = readCuttingTool(feature.tool, 'Split Body');
 			const extendTool = feature.extendTool ?? true;
 			if (typeof extendTool !== 'boolean') throw new Error('Invalid Extend Splitting Tool setting.');
 			priorFeatures.add(featureId);
@@ -1727,14 +1771,71 @@ export function readProjectData(value: unknown): ProjectFile {
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, faces,
 				direction, insideThickness, outsideThickness, tangentChain, suppressed };
 		}
-		if (kind === 'stitch' || kind === 'unstitch' || kind === 'reverse_normal' || kind === 'thicken') {
+		if (kind === 'trim') {
+			const target = body(feature.target);
+			const reference = object(feature.tool);
+			const tool: TrimFeatureTool = reference.kind === 'body' ? { kind: 'body', body: body(reference.body) } : readCuttingTool(reference, 'Trim');
+			if (toolBodies(tool).includes(target)) throw new Error('A surface cannot trim itself.');
+			const { extendTool = true, remove } = feature;
+			if (typeof extendTool !== 'boolean') throw new Error('Invalid Extend Tool setting.');
+			if (!Array.isArray(remove) || !remove.length) throw new Error('Choose the pieces to remove.');
+			const pieces = remove.map((value): RegionPick => {
+				const { faces, borders, point } = object(value);
+				if (!Array.isArray(faces) || !faces.length || !Array.isArray(borders)) throw new Error('Invalid piece to remove.');
+				return {
+					faces: faces.map(readFace),
+					borders: borders.map(value => {
+						const edge = readEdge(value);
+						if (!('border' in edge)) throw new Error('Invalid piece to remove.');
+						return edge;
+					}),
+					point: point3(point, 'Invalid piece to remove.'),
+				};
+			});
+			priorFeatures.add(featureId);
+			priorSplitFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, tool, extendTool, remove: pieces, suppressed };
+		}
+		if (kind === 'extend' || kind === 'untrim') {
+			const common = { id: featureId, ...(customName ? { name: customName } : {}), suppressed };
+			const rawEdges = feature.edges ?? [], rawFaces = feature.faces ?? [];
+			if (!Array.isArray(rawEdges) || !Array.isArray(rawFaces)) throw new Error('Invalid selection of surfaces.');
+			const edges: EdgePick[] = [];
+			for (const value of rawEdges) {
+				const ref = object(value);
+				const pick: EdgePick = { body: body(ref.body), edge: readEdge(ref.edge) };
+				if (edges.some(other => sameEdgePick(other, pick))) throw new Error('An edge is selected twice.');
+				edges.push(pick);
+			}
+			const { mode } = feature;
+			if (kind === 'extend') {
+				const { distance } = feature;
+				if (mode !== 'natural' && mode !== 'tangent' && mode !== 'perpendicular') throw new Error('Invalid Extend type.');
+				if (typeof distance !== 'number' || !validExtendDistance(distance, mode)) throw new Error('Invalid Extend distance.');
+				if (!edges.length) throw new Error('Select edges to extend.');
+				priorFeatures.add(featureId);
+				return { kind, ...common, edges, mode, distance };
+			}
+			if (mode !== 'all' && mode !== 'internal' && mode !== 'external' && mode !== 'manual') throw new Error('Invalid Untrim type.');
+			const faces: FacePick[] = [];
+			for (const value of rawFaces) {
+				const ref = object(value);
+				const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
+				if (faces.some(other => sameFacePick(other, pick))) throw new Error('A face is selected twice.');
+				faces.push(pick);
+			}
+			if (mode === 'manual' ? !edges.length || faces.length : !faces.length || edges.length) throw new Error('Invalid selection to untrim.');
+			priorFeatures.add(featureId);
+			return { kind, ...common, faces, mode, edges };
+		}
+		if (kind === 'stitch' || kind === 'unstitch' || kind === 'reverse_normal' || kind === 'thicken' || kind === 'offset_surface') {
 			const common = { id: featureId, ...(customName ? { name: customName } : {}), suppressed };
 			const rawBodies = feature.bodies ?? [], rawFaces = feature.faces ?? [];
 			if (!Array.isArray(rawBodies) || !Array.isArray(rawFaces)) throw new Error('Invalid selection of surfaces.');
 			const bodies = rawBodies.map(body);
 			if (new Set(bodies).size !== bodies.length) throw new Error('A surface is selected twice.');
 			const faces: FacePick[] = [];
-			if (kind === 'unstitch' || kind === 'thicken') {
+			if (kind === 'unstitch' || kind === 'thicken' || kind === 'offset_surface') {
 				for (const value of rawFaces) {
 					const ref = object(value);
 					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
@@ -1758,6 +1859,14 @@ export function readProjectData(value: unknown): ProjectFile {
 				priorFeatures.add(featureId);
 				priorSplitFeatures.add(featureId);
 				return { kind, ...common, bodies, faces };
+			}
+			if (kind === 'offset_surface') {
+				const { distance, tangentChain = false } = feature;
+				if (typeof distance !== 'number' || !validOffsetDistance(distance) || typeof tangentChain !== 'boolean') throw new Error('Invalid Offset settings.');
+				priorFeatures.add(featureId);
+				priorSplitFeatures.add(featureId);
+				priorBodies.add(featureId);
+				return { kind, ...common, bodies, faces, distance, tangentChain };
 			}
 			const { thickness, symmetric = false } = feature;
 			if (typeof thickness !== 'number' || !validThickness(thickness) || typeof symmetric !== 'boolean') throw new Error('Invalid Thicken settings.');

@@ -114,9 +114,69 @@ export interface ThickenStep {
 	target: number | null;
 }
 
-export type SheetStep = StitchStep | UnstitchStep | ReverseNormalStep | ThickenStep;
+/** A piece a tool cuts off a surface: the faces it is made of, the open edges it reaches and a point on it. */
+export interface RegionPick {
+	faces: FaceKey[];
+	borders: { face: FaceKey; border: string }[];
+	point: Point3;
+}
 
-const sheetKinds: ReadonlySet<string> = new Set<SheetStep['kind']>(['stitch', 'unstitch', 'reverse_normal', 'thicken']);
+/** A surface cut by a tool, and pieces of it taken away. */
+export interface TrimStep {
+	kind: 'trim';
+	id: number;
+	target: number;
+	/** All the faces of a body, or what Split takes. */
+	tool: { kind: 'body'; body: number } | SplitBodyStepTool;
+	/** Runs a face or a sketch curve on past its ends. */
+	extendTool: boolean;
+	remove: RegionPick[];
+}
+
+/** How a surface goes on past its open edges: as it is, straight on, or square to itself. */
+export type ExtendMode = 'natural' | 'tangent' | 'perpendicular';
+
+/** Surfaces continued past open edges. */
+export interface ExtendStep {
+	kind: 'extend';
+	id: number;
+	edges: EdgePick[];
+	mode: ExtendMode;
+	/** Below zero for the other side, only square to the surface. */
+	distance: number;
+}
+
+/** Which edges Untrim takes away: all, the holes, the outline, or the holes of the chosen edges. */
+export type UntrimMode = 'all' | 'internal' | 'external' | 'manual';
+
+/** Faces of surfaces with their holes filled and their outlines taken back to where the surface ends. */
+export interface UntrimStep {
+	kind: 'untrim';
+	id: number;
+	/** Empty when edges are chosen. */
+	faces: FacePick[];
+	mode: UntrimMode;
+	/** Edges of holes, for `manual` alone. */
+	edges: EdgePick[];
+}
+
+/** New surfaces at a distance from whole surfaces and faces of bodies. */
+export interface OffsetSurfaceStep {
+	kind: 'offset_surface';
+	id: number;
+	bodies: number[];
+	faces: FacePick[];
+	/** Along the normals, or against them when it is below zero. Zero copies the faces. */
+	distance: number;
+	/** Takes the faces that run on smoothly from the chosen ones too. */
+	tangentChain: boolean;
+}
+
+export type SheetStep = StitchStep | UnstitchStep | ReverseNormalStep | ThickenStep | TrimStep | ExtendStep | UntrimStep | OffsetSurfaceStep;
+
+const sheetKinds: ReadonlySet<string> = new Set<SheetStep['kind']>([
+	'stitch', 'unstitch', 'reverse_normal', 'thicken', 'trim', 'extend', 'untrim', 'offset_surface',
+]);
 
 /** Whether an operation works on surfaces that are already there, by its kind. */
 export function isSheetKind(kind: string): kind is SheetStep['kind'] {
@@ -133,6 +193,14 @@ export function validStitchTolerance(tolerance: number): boolean {
 
 export function validThickness(thickness: number): boolean {
 	return Number.isFinite(thickness) && Math.abs(thickness) >= 1e-6 && Math.abs(thickness) <= 1e6;
+}
+
+export function validExtendDistance(distance: number, mode: ExtendMode): boolean {
+	return validThickness(distance) && (distance > 0 || mode === 'perpendicular');
+}
+
+export function validOffsetDistance(distance: number): boolean {
+	return Number.isFinite(distance) && Math.abs(distance) <= 1e6;
 }
 
 export type RemovePick = { kind: 'body'; body: number } | ({ kind: 'face' } & FacePick);
@@ -331,6 +399,12 @@ export interface ThreadGuide {
 export interface LocatedThreadGuide {
 	body: number;
 	guide: ThreadGuide;
+}
+
+/** What a body of a Trim preview is: a piece of the surface, and which of the picks to remove takes it, if one does. */
+export interface TrimPiece {
+	pick: RegionPick;
+	removed: number | null;
 }
 
 export interface SplitBodyPreviewBody {
@@ -1771,7 +1845,8 @@ export type ModelResult =
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
-	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
+	/** The pieces are those of a Trim, one for each body. */
+	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
 	| { type: 'emboss-preview'; request: number; preview?: EmbossPreview; failure?: string }

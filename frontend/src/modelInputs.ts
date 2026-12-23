@@ -2,9 +2,9 @@ import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
-import type { AlignFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
+import type { AlignFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -52,7 +52,7 @@ export function sketchPlaneFacingCamera(plane: ProfilePlane, camera?: ModelCamer
 	return turned ? upright : plane;
 }
 
-export function sheetStep(feature: SheetFeature): SheetStep {
+export function sheetStep(feature: Exclude<SheetFeature, TrimFeature>): SheetStep {
 	switch (feature.kind) {
 		case 'stitch': {
 			const { kind, id, bodies, tolerance } = feature;
@@ -69,6 +69,18 @@ export function sheetStep(feature: SheetFeature): SheetStep {
 		case 'thicken': {
 			const { kind, id, bodies, faces, thickness, symmetric, operation, target } = feature;
 			return { kind, id, bodies, faces, thickness, symmetric, operation, target };
+		}
+		case 'extend': {
+			const { kind, id, edges, mode, distance } = feature;
+			return { kind, id, edges, mode, distance };
+		}
+		case 'untrim': {
+			const { kind, id, faces, mode, edges } = feature;
+			return { kind, id, faces, mode, edges };
+		}
+		case 'offset_surface': {
+			const { kind, id, bodies, faces, distance, tangentChain } = feature;
+			return { kind, id, bodies, faces, distance, tangentChain };
 		}
 	}
 }
@@ -249,14 +261,9 @@ export function resolveSplitBodyTool(
 	return resolved ? { kind: 'sketch', support: null, plane: resolved.plane, segments: resolved.segments } : undefined;
 }
 
-export function splitBodyStep(
-	feature: Pick<SplitBodyFeature, 'id' | 'bodies' | 'tool' | 'extendTool'>,
-	resolveConstructionPlane: (id: number) => SketchPlane | undefined,
-	resolveSketchCurve: (sketchId: number, curveId: string) => { plane: SketchPlane; segments: import('./sketchProtocol').Segment[] } | undefined,
-): SplitBodyStep | undefined {
-	const tool = resolveSplitBodyTool(feature.tool, resolveConstructionPlane, resolveSketchCurve);
-	if (!tool) return;
-	return { kind: 'split_body', id: feature.id, bodies: [...feature.bodies], tool, extendTool: feature.extendTool };
+/** A Trim with its tool found, which `tool` is. */
+export function trimStep({ id, target, extendTool, remove }: Pick<TrimFeature, 'id' | 'target' | 'extendTool' | 'remove'>, tool: TrimStep['tool']): TrimStep {
+	return { kind: 'trim', id, target, tool, extendTool, remove };
 }
 
 export function sketchFeatureIndex(project: Project, sketch: number | undefined): number {

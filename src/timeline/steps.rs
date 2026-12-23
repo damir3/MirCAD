@@ -16,14 +16,14 @@ use crate::primitive::{PipeStep, PrimitiveStep};
 use crate::remove::RemoveStep;
 use crate::scale::ScaleStep;
 use crate::shell::ShellParameters;
-use crate::split_body::SplitBodyStep;
+use crate::split_body::{SplitBodyStep, SplitTool};
 use crate::thread::ThreadOperation;
 
 use super::BodyId;
 use super::math::{cross, dot, magnitude};
 use super::profile::{CircularSide, CurveSide, Side};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FaceKey {
     pub feature: u32,
     pub role: String,
@@ -310,6 +310,107 @@ pub struct ThickenStep {
     pub target: Option<BodyId>,
 }
 
+/// What a surface is trimmed by.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TrimTool {
+    /// All the faces of a surface or a solid.
+    Body { body: BodyId },
+    #[serde(untagged)]
+    Cut(SplitTool),
+}
+
+/// A piece the tool cuts off a surface. It is found again by the faces it is made of and the
+/// open edges it reaches, and among those alike by the point nearest to it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegionPick {
+    pub faces: Vec<FaceKey>,
+    pub borders: Vec<BorderKey>,
+    pub point: [f64; 3],
+}
+
+/// An open edge by its face and its place on it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct BorderKey {
+    pub face: FaceKey,
+    pub border: String,
+}
+
+/// A surface cut by a tool, and pieces of it taken away.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimStep {
+    pub id: u32,
+    pub target: BodyId,
+    pub tool: TrimTool,
+    /// Runs a face or a sketch curve on past its ends, so that it cuts right across.
+    #[serde(default)]
+    pub extend_tool: bool,
+    #[serde(default)]
+    pub remove: Vec<RegionPick>,
+}
+
+/// How a surface goes on past its open edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtendMode {
+    /// As the surface itself goes on.
+    Natural,
+    /// Straight on, tangent to it.
+    Tangent,
+    /// Square to it.
+    Perpendicular,
+}
+
+/// Surfaces continued past open edges.
+#[derive(Deserialize)]
+pub struct ExtendStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    pub mode: ExtendMode,
+    /// Square to the surface it may be below zero, for the other side.
+    pub distance: f64,
+}
+
+/// Which edges Untrim takes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UntrimMode {
+    All,
+    /// The holes.
+    Internal,
+    /// The outline.
+    External,
+    /// The holes the chosen edges lie on.
+    Manual,
+}
+
+/// Surfaces with their holes filled and their outlines taken back to where the surface ends.
+#[derive(Deserialize)]
+pub struct UntrimStep {
+    pub id: u32,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    pub mode: UntrimMode,
+    #[serde(default)]
+    pub edges: Vec<FilletEdge>,
+}
+
+/// New surfaces at a distance from whole surfaces and faces of bodies.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OffsetSurfaceStep {
+    pub id: u32,
+    #[serde(default)]
+    pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    /// Along the normals, or against them when it is below zero. At zero it copies them.
+    pub distance: f64,
+    #[serde(default)]
+    pub tangent_chain: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmbossEffect {
@@ -499,6 +600,11 @@ pub enum Step {
     #[serde(rename = "reverse_normal")]
     ReverseNormal(ReverseNormalStep),
     Thicken(ThickenStep),
+    Trim(TrimStep),
+    Extend(ExtendStep),
+    Untrim(UntrimStep),
+    #[serde(rename = "offset_surface")]
+    OffsetSurface(OffsetSurfaceStep),
     Emboss(EmbossStep),
     Revolution(RevolutionStep),
     Loft(LoftStep),
@@ -546,6 +652,10 @@ impl Step {
             Self::Unstitch(step) => step.id,
             Self::ReverseNormal(step) => step.id,
             Self::Thicken(step) => step.id,
+            Self::Trim(step) => step.id,
+            Self::Extend(step) => step.id,
+            Self::Untrim(step) => step.id,
+            Self::OffsetSurface(step) => step.id,
             Self::Emboss(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,

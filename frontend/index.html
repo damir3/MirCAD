@@ -129,6 +129,8 @@
                 title="Revolve (R)" aria-label="Revolve Surface" aria-keyshortcuts="R" aria-pressed="false" disabled></button>
               <button id="patch-tool" class="tool-btn" type="button" data-icon="patch"
                 title="Patch" aria-label="Patch" aria-pressed="false" disabled></button>
+              <button id="offset-surface-tool" class="tool-btn" type="button" data-icon="offsetSurface"
+                title="Offset" aria-label="Offset Surface" aria-pressed="false" disabled></button>
             </div>
           </section>
           <section class="toolbar-section solid-only">
@@ -186,6 +188,12 @@
                 title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
               <button id="split-body-tool" class="tool-btn solid-only" type="button" data-icon="splitBody"
                 title="Split" aria-label="Split" aria-pressed="false" disabled></button>
+              <button id="trim-tool" class="tool-btn surface-only" type="button" data-icon="trim"
+                title="Trim (T)" aria-label="Trim" aria-keyshortcuts="T" aria-pressed="false" disabled></button>
+              <button id="extend-tool" class="tool-btn surface-only" type="button" data-icon="extend"
+                title="Extend" aria-label="Extend" aria-pressed="false" disabled></button>
+              <button id="untrim-tool" class="tool-btn surface-only" type="button" data-icon="untrim"
+                title="Untrim" aria-label="Untrim" aria-pressed="false" disabled></button>
               <button id="stitch-tool" class="tool-btn surface-only" type="button" data-icon="stitch"
                 title="Stitch" aria-label="Stitch" aria-pressed="false" disabled></button>
               <button id="unstitch-tool" class="tool-btn surface-only" type="button" data-icon="unstitch"
@@ -1529,6 +1537,135 @@
                 <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
               <p id="thicken-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="offset-surface-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="offsetSurface"></span>Offset</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="offset-surface-selection">Faces</label>
+                <span class="mircad-profile-picker">
+                  <button id="offset-surface-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected faces" aria-pressed="true">Select</button>
+                  <button id="offset-surface-clear" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="offset-surface-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="offset-surface-distance" class="mircad-field" type="number" step="any" value="5" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="offset-surface-chain">
+                <span class="inspector-param-label">Tangent Chain</span>
+                <input id="offset-surface-chain" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="offset-surface-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="offset-surface-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="trim-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="trim"></span>Trim</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="trim-pick-tool">Trim Tool</label>
+                <span class="mircad-profile-picker">
+                  <button id="trim-pick-tool" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select trim tool" aria-pressed="true">Select tool</button>
+                  <button id="trim-clear-tool" class="mircad-clear-btn" type="button"
+                    title="Clear trim tool" aria-label="Clear trim tool" hidden>&times;</button>
+                </span>
+              </div>
+              <label id="trim-extend-row" class="inspector-param-row" for="trim-extend">
+                <span class="inspector-param-label">Extend Tool</span>
+                <input id="trim-extend" type="checkbox" checked>
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="trim-pick-target">Surface</label>
+                <span class="mircad-profile-picker">
+                  <button id="trim-pick-target" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select surface to trim" aria-pressed="false">Select surface</button>
+                  <button id="trim-clear-target" class="mircad-clear-btn" type="button"
+                    title="Clear surface" aria-label="Clear surface" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="trim-pick-pieces">Pieces</label>
+                <span class="mircad-profile-picker">
+                  <button id="trim-pick-pieces" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select pieces to remove" aria-pressed="false" disabled>Select pieces</button>
+                  <button id="trim-clear-pieces" class="mircad-clear-btn" type="button"
+                    title="Clear pieces" aria-label="Clear pieces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="trim-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="trim-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="extend-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extend"></span>Extend</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="extend-selection">Edges</label>
+                <span class="mircad-profile-picker">
+                  <button id="extend-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected edges" aria-pressed="true">Select</button>
+                  <button id="extend-clear" class="mircad-clear-btn" type="button"
+                    title="Clear edges" aria-label="Clear edges" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="extend-chain">
+                <span class="inspector-param-label">Tangent Chain</span>
+                <input id="extend-chain" type="checkbox" checked>
+              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Type</span>
+                <div id="extend-mode" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="natural" title="Natural" aria-label="Natural" aria-pressed="true"><span class="mircad-icon" data-icon="extendNatural"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="tangent" title="Tangent" aria-label="Tangent" aria-pressed="false"><span class="mircad-icon" data-icon="extendTangent"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="perpendicular" title="Perpendicular" aria-label="Perpendicular" aria-pressed="false"><span class="mircad-icon" data-icon="extendPerpendicular"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="extend-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="extend-distance" class="mircad-field" type="number" step="any" value="5" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="extend-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="extend-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="untrim-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="untrim"></span>Untrim</h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Type</span>
+                <div id="untrim-mode" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="all" title="All" aria-label="All" aria-pressed="true"><span class="mircad-icon" data-icon="untrimAll"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="internal" title="Internal" aria-label="Internal" aria-pressed="false"><span class="mircad-icon" data-icon="untrimInternal"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="external" title="External" aria-label="External" aria-pressed="false"><span class="mircad-icon" data-icon="untrimExternal"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="manual" title="Manual" aria-label="Manual" aria-pressed="false"><span class="mircad-icon" data-icon="untrimManual"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <label id="untrim-selection-label" class="inspector-param-label" for="untrim-selection">Faces</label>
+                <span class="mircad-profile-picker">
+                  <button id="untrim-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected faces" aria-pressed="true">Select</button>
+                  <button id="untrim-clear" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="untrim-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="untrim-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="primitive-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span id="primitive-icon" class="mircad-icon"></span><span id="primitive-title"></span></h2>

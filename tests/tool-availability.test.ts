@@ -5,7 +5,7 @@ import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { BodySummary } from '../frontend/src/modelProtocol';
 import { emptyProject, type Project } from '../frontend/src/project';
 import { TimelineController } from '../frontend/src/timelineController';
-import { assemblyToolBlock, modelToolBlock, ModelTools, setToolButton, toolButtonReason,
+import { assemblyToolBlock, modelToolBlock, ModelTools, setToolButton, takesSurfacesOnly, toolButtonReason,
 	type AssemblyContents, type AssemblyTool, type ModelContents, type ModelTool } from '../frontend/src/toolAvailability';
 
 const noop = () => {};
@@ -14,7 +14,7 @@ const model = (contents: Partial<ModelContents> = {}): ModelContents => ({
 });
 const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents => ({ components: 0, solids: contents.components ?? 0, motions: 0, selected: 0, exploded: false, ...contents });
 
-const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
+const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
 	'circularPattern', 'pattern', 'pathPattern', 'mirror', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'move', 'align', 'scale',
 	'remove', 'section', 'measure', 'interference', 'bom'];
 const assemblyTools: AssemblyTool[] = ['insert', 'insertFile', 'newPart', 'move', 'align', 'joint', 'asBuilt', 'ground', 'rigidGroup', 'motionLink', 'explode',
@@ -33,7 +33,7 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
 
 	const one = startable(model({ bodies: 1 }));
-	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'stitch', 'reverseNormal', 'emboss', 'combine', 'interference']);
+	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference']);
 	assert.deepEqual(startable(model({ bodies: 2, surfaces: 2, sketches: 1 })), modelTools);
 	assert.equal(modelToolBlock('stitch', model({ bodies: 2, solidBodies: 1, surfaces: 1 })), 'Needs two surfaces.');
 });
@@ -162,4 +162,8 @@ test('what the timeline marker rolls back does not count', () => {
 	assert.deepEqual([tools.contents().sketches, tools.contents().bodies], [1, 0]);
 	timeline.timelineMarkerAfterId = null;
 	assert.deepEqual([tools.contents().sketches, tools.contents().bodies], [0, 0]);
+});
+
+test('only tools for whole surfaces refuse solids, and Trim takes a solid to cut with', () => {
+	assert.deepEqual(modelTools.filter(takesSurfacesOnly), ['stitch', 'reverseNormal', 'extend', 'untrim']);
 });

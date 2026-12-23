@@ -7,6 +7,7 @@ mod cells;
 mod combine;
 mod emboss;
 mod emboss_faces;
+mod extend;
 mod extrude;
 mod face_edits;
 mod holes;
@@ -23,6 +24,7 @@ mod steps;
 mod surfaces;
 mod sweep;
 mod transform;
+mod trims;
 
 #[cfg(test)]
 mod tests;
@@ -42,7 +44,6 @@ use crate::thread::{MISSING_THREAD_REFERENCE, ThreadStep};
 use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
 use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
-use sheets::MISSING_SHEET_FACE;
 
 pub(crate) use axes::FaceAxis;
 #[cfg(target_arch = "wasm32")]
@@ -91,6 +92,8 @@ pub struct Part {
     pub(crate) split_sources: HashMap<BodyId, BodyId>,
     /// Gears made so far, by step id, for gears that mesh with them.
     pub(crate) gears: HashMap<u32, primitive::PlacedGear>,
+    /// What each body of a Trim preview is, in the order of the bodies.
+    pub(crate) trim_pieces: Vec<trims::TrimPiece>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) split_seam_edges: HashMap<BodyId, Vec<usize>>,
 }
@@ -287,11 +290,17 @@ impl Part {
             step @ (Step::Stitch(_)
             | Step::Unstitch(_)
             | Step::ReverseNormal(_)
-            | Step::Thicken(_)) => {
+            | Step::Thicken(_)
+            | Step::Trim(_)
+            | Step::Extend(_)
+            | Step::Untrim(_)
+            | Step::OffsetSurface(_)) => {
                 let id = step.id();
                 match self.changed_sheets(&step) {
                     Ok(change) => self.change_sheets(change),
-                    Err(error) if error == MISSING_SHEET_FACE => self.blocked_fillets.push(id),
+                    Err(error) if sheets::MISSING.contains(&error.as_str()) => {
+                        self.blocked_fillets.push(id);
+                    }
                     Err(error) => return Err(error),
                 }
                 return Ok(());

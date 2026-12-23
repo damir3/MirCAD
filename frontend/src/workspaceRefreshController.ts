@@ -2,6 +2,7 @@ import { constructionModes } from './construction';
 import { sketchAxis } from './project';
 import { type ToolPreviewKind, type ViewportPickMode } from './viewport';
 import { countProfiles } from './profileSelection';
+import { isSheetTool } from './sheetToolController';
 import type { ModelTool } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -13,7 +14,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sheetTools' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sheetTools' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -97,6 +98,7 @@ export class WorkspaceRefreshController {
 				tool('sweep', this.workspace.sweeping.sweepTool, this.workspace.sweeping.sweepSettings),
 				...Object.values(this.workspace.surfaceTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
 				...Object.values(this.workspace.sheetTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
+				tool('trim', this.workspace.trimTool.toolButton, this.workspace.trimTool.form),
 				tool('mirror', this.workspace.mirrorToolController.mirrorTool, this.workspace.mirrorToolController.mirrorSettings),
 				tool('pattern', this.workspace.patternToolController.patternTool, this.workspace.patternToolController.patternSettings),
 				tool('circularPattern', this.workspace.circularPatternToolController.circularPatternTool, this.workspace.circularPatternToolController.circularPatternSettings),
@@ -154,9 +156,10 @@ export class WorkspaceRefreshController {
 				: this.workspace.tool === 'chamfer' ? this.workspace.edgeTools.chamferEdges
 				: this.workspace.tool === 'pattern' ? this.workspace.patternToolController.selectedAxisEdges()
 				: this.workspace.tool === 'circularPattern' ? this.workspace.circularPatternToolController.selectedAxisEdges()
+				: isSheetTool(this.workspace.tool) ? this.workspace.sheetTools.selectedEdges()
 				: this.workspace.selectedEdges,
 		);
-		const sheetPicks = this.workspace.sheetTools.selection();
+		const sheetPicks = this.workspace.tool === 'trim' ? this.workspace.trimTool.selection() : this.workspace.sheetTools.selection();
 		const picks = sheetPicks.length ? sheetPicks : this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
 			? [{ body: this.workspace.combine.selection.target }]
 			: mirroring && this.workspace.mirrorToolController.mirrorEdit?.object === 'bodies'
@@ -187,6 +190,7 @@ export class WorkspaceRefreshController {
 		this.workspace.primitives.syncPrimitive();
 		this.workspace.surfaceTools.sync();
 		this.workspace.sheetTools.sync();
+		this.workspace.trimTool.sync();
 		this.workspace.edgeTools.syncFillet();
 		this.workspace.edgeTools.syncChamfer();
 		this.workspace.pullToolController.syncPull();
@@ -244,6 +248,7 @@ export class WorkspaceRefreshController {
 				return edit?.object === 'faces' || edit?.object === 'features' ? 'mirrorFace'
 					: edit?.object === 'construction' ? 'mirrorConstruction' : 'mirror';
 			}
+			case 'trim': return this.workspace.trimTool.pickMode;
 			case 'splitBody': return this.workspace.splitBodyToolController.splitEdit?.picking === 'tool' ? 'splitTool' : 'splitBody';
 			case 'hole': return this.workspace.holeToolController.pickMode();
 			case 'thread': return 'thread';
@@ -280,7 +285,7 @@ export class WorkspaceRefreshController {
 				if (edit?.pickSlot === 'point') return 'scalePoint';
 				return 'scaleBody';
 			}
-			default: return this.workspace.tool;
+			default: return isSheetTool(this.workspace.tool) ? this.workspace.sheetTools.pickMode(this.workspace.tool) : this.workspace.tool;
 		}
 	}
 }

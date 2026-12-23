@@ -1,4 +1,5 @@
-//! Steps on whole surfaces: Stitch, Unstitch, Reverse Normal and Thicken.
+//! Steps on whole surfaces: Stitch, Unstitch, Reverse Normal and Thicken; and what they share
+//! with the steps on their edges, in [`super::trims`] and [`super::extend`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,21 +19,33 @@ use crate::model::{Solid, at};
 use super::axes::{FaceAxis, populate_axis_boundaries};
 use super::combine::{separate_solids, split_body_id};
 use super::naming::{
-    carried_face, curve_samples, finish_body, finish_surface, is_open, open_edges, oriented_face,
+    carried_face, edge_middle, finish_body, finish_surface, is_open, open_edges, oriented_face,
 };
 use super::steps::{
     EdgeKey, FaceKey, FacePick, Operation, ReverseNormalStep, Step, StitchStep, ThickenStep,
     UnstitchStep,
 };
+use super::trims::{MISSING_TRIM_PIECE, MISSING_TRIM_TOOL};
 use super::{BodyId, BodyKind, ModelBody, NamedFace, Part};
 
 pub(crate) const MISSING_SHEET_FACE: &str = "A face is missing or ambiguous. Select it again.";
 
+pub(super) const MISSING_SHEET_EDGE: &str = "An edge is missing or ambiguous. Select it again.";
+
+/// The errors that ask for a new choice, not another value: the step waits for it, and the
+/// steps after it carry on.
+pub(super) const MISSING: [&str; 4] = [
+    MISSING_SHEET_FACE,
+    MISSING_SHEET_EDGE,
+    MISSING_TRIM_TOOL,
+    MISSING_TRIM_PIECE,
+];
+
 const ATTACHED: &str =
     "Stitch joins two surfaces at an edge. Leave out those attached where two others meet.";
 
-const TOO_BENT: &str =
-    "The surface bends too sharply for this thickness. Try a smaller one, or the other side.";
+pub(super) const TOO_BENT: &str =
+    "The surface bends too sharply for this distance. Try a smaller one, or the other side.";
 
 /// The widest gap Stitch closes, in mm.
 const WIDEST_GAP: f64 = 10.0;
@@ -40,9 +53,9 @@ const WIDEST_GAP: f64 = 10.0;
 /// What a step makes of the bodies it takes.
 pub(super) struct SheetChange {
     /// The bodies it takes. One that no body of `made` replaces is used up.
-    taken: Vec<BodyId>,
+    pub(super) taken: Vec<BodyId>,
     /// The bodies it makes, and for one with an id of its own the body it comes from.
-    made: Vec<(ModelBody, Option<BodyId>)>,
+    pub(super) made: Vec<(ModelBody, Option<BodyId>)>,
 }
 
 impl Part {
@@ -50,6 +63,10 @@ impl Part {
     pub fn preview_sheets(&self, step: &Step) -> Result<Part, String> {
         self.check_solids(step)?;
         let mut part = Part::default();
+        if let Step::Trim(step) = step {
+            (part.bodies, part.trim_pieces) = self.trim_preview(step)?;
+            return Ok(part);
+        }
         part.change_sheets(self.changed_sheets(step)?);
         Ok(part)
     }
@@ -60,6 +77,10 @@ impl Part {
             Step::Unstitch(step) => self.unstitch(step),
             Step::ReverseNormal(step) => self.reverse_normal(step),
             Step::Thicken(step) => self.thicken(step),
+            Step::Trim(step) => self.trim(step),
+            Step::Extend(step) => self.extend(step),
+            Step::Untrim(step) => self.untrim(step),
+            Step::OffsetSurface(step) => self.offset_surface(step),
             _ => Err("This step does not work on surfaces.".into()),
         }
     }
@@ -287,7 +308,7 @@ impl Part {
     }
 
     /// The bodies `ids` name, all surfaces; `why` says what is wrong with a solid.
-    fn surfaces(&self, ids: &[BodyId], why: &str) -> Result<Vec<&ModelBody>, String> {
+    pub(super) fn surfaces(&self, ids: &[BodyId], why: &str) -> Result<Vec<&ModelBody>, String> {
         if ids.is_empty() {
             return Err("Select surfaces.".into());
         }
@@ -307,7 +328,7 @@ impl Part {
     }
 
     /// The faces chosen of each body, in the order of the choice: all of those in `bodies`.
-    fn chosen_faces(
+    pub(super) fn chosen_faces(
         &self,
         bodies: &[BodyId],
         faces: &[FacePick],
@@ -335,7 +356,12 @@ impl Part {
 impl ModelBody {
     /// The connected `faces` of this body as a surface `id`. An edge that this opens is named
     /// `by:<feature>:<role>` after the face that was across it.
-    fn sheet(&self, id: BodyId, feature: u32, faces: &[usize]) -> Result<ModelBody, String> {
+    pub(super) fn sheet(
+        &self,
+        id: BodyId,
+        feature: u32,
+        faces: &[usize],
+    ) -> Result<ModelBody, String> {
         let base = &self.solid.body;
         let (record, order) = base.to_record().map_err(at("Read body faces"))?;
         let others: Vec<usize> = (0..record.faces.len())
@@ -371,7 +397,7 @@ impl ModelBody {
             let across = faces
                 .iter()
                 .find(|key| face_keys[*own].as_ref() != Some(*key));
-            let middle = curve_samples(&piece.edges[index]).get(4).copied();
+            let middle = edge_middle(&piece.edges[index]);
             if let (Some(across), Some(middle)) = (across, middle) {
                 borders.push((format!("by:{}:{}", across.feature, across.role), middle));
             }
@@ -471,6 +497,7 @@ impl ModelBody {
             .into_iter()
             .filter_map(|face| Some((face, carried.faces[face].as_ref()?.only(run)?)))
             .collect();
+        let mut faces = Vec::new();
         for &(face, name) in &found {
             let (key, frame) = &names[name];
             if found
@@ -481,7 +508,19 @@ impl ModelBody {
             {
                 continue;
             }
-            // A flat face lies as the face of the sheet does, for a sketch on it.
+            faces.push((face, key.clone(), *frame));
+        }
+        self.give_names(faces)
+    }
+
+    /// Names faces. A flat one lies as its frame does where it has one, for a sketch on it.
+    pub(super) fn give_names(
+        &mut self,
+        faces: Vec<(usize, FaceKey, Option<Plane>)>,
+    ) -> Result<(), String> {
+        let body = &self.solid.body;
+        let (record, order) = body.to_record().map_err(at("Read named faces"))?;
+        for (face, key, frame) in faces {
             let flat = self.face_axes[face]
                 .as_ref()
                 .and_then(FaceAxis::planar_face);
@@ -506,7 +545,7 @@ impl ModelBody {
                     self.face_axes[face] = Some(FaceAxis::from(&named));
                     self.faces[face] = Some(named);
                 }
-                None => self.face_sources[face] = Some(key.clone()),
+                None => self.face_sources[face] = Some(key),
             }
         }
         populate_axis_boundaries(&record, &mut self.face_axes);
@@ -537,18 +576,18 @@ impl ModelBody {
 /// operation `run` keeps. The kernel carries it through edits, through several bodies at once,
 /// which its history does not. It stays on the body afterwards, where a later run writes over it.
 #[derive(Clone, Debug, PartialEq)]
-struct Label {
+pub(super) struct Label {
     run: u64,
     from: Vec<usize>,
 }
 
 impl Label {
-    fn next_run() -> u64 {
+    pub(super) fn next_run() -> u64 {
         static RUNS: AtomicU64 = AtomicU64::new(1);
         RUNS.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn new(run: u64, from: usize) -> Self {
+    pub(super) fn new(run: u64, from: usize) -> Self {
         Self {
             run,
             from: vec![from],
@@ -556,7 +595,7 @@ impl Label {
     }
 
     /// The one entry this names, if `run` attached it.
-    fn only(&self, run: u64) -> Option<usize> {
+    pub(super) fn only(&self, run: u64) -> Option<usize> {
         match self.from.as_slice() {
             [from] if self.run == run => Some(*from),
             _ => None,
@@ -602,7 +641,7 @@ impl Provenance for Label {
 
 /// Several bodies as one, not joined yet, under the names their faces and edges have; and the
 /// body each face is from.
-fn gathered(sources: &[&ModelBody]) -> Result<(ModelBody, Vec<usize>), String> {
+pub(super) fn gathered(sources: &[&ModelBody]) -> Result<(ModelBody, Vec<usize>), String> {
     let run = Label::next_run();
     let (mut faces, mut edges) = (Vec::new(), Vec::new());
     for (source, body) in sources.iter().enumerate() {
@@ -678,7 +717,7 @@ fn clear_repeated<K: Clone + Eq + std::hash::Hash>(keys: &mut [Option<K>]) {
 }
 
 /// The groups `faces` fall into across the edges they share, each and all in ascending order.
-fn connected(record: &Brep, faces: &[usize]) -> Vec<Vec<usize>> {
+pub(super) fn connected(record: &Brep, faces: &[usize]) -> Vec<Vec<usize>> {
     let wanted: HashSet<usize> = faces.iter().copied().collect();
     let mut neighbours: HashMap<usize, Vec<usize>> = HashMap::new();
     for edge in &record.edges {
@@ -710,7 +749,7 @@ fn connected(record: &Brep, faces: &[usize]) -> Vec<Vec<usize>> {
 }
 
 /// Whether no edge of `faces` borders on anything else, so that they enclose a space.
-fn closes(record: &Brep, faces: &[usize]) -> bool {
+pub(super) fn closes(record: &Brep, faces: &[usize]) -> bool {
     let among = |face: u32| faces.binary_search(&(face as usize)).is_ok();
     record.edges.iter().all(|edge| {
         let inside = edge.uses.iter().filter(|usage| among(usage.face)).count();
@@ -719,7 +758,7 @@ fn closes(record: &Brep, faces: &[usize]) -> bool {
 }
 
 /// The history of a body relative to the first one, made from `middle` by `last`.
-fn through(middle: &History, last: History) -> History {
+pub(super) fn through(middle: &History, last: History) -> History {
     History {
         faces: last
             .faces

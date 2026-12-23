@@ -8,8 +8,8 @@ import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
-import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps } from './modelInputs';
+import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool, TrimStep } from './modelProtocol';
+import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
@@ -392,7 +392,7 @@ export async function prepareModelSteps(
 				} else if (feature.kind === 'mirror' && feature.plane.kind === 'construction') {
 					const geometry = resolver.item(feature.plane.id)?.geometry;
 					if (geometry?.kind === 'plane') located = { ...feature, plane: { kind: 'frame', plane: geometry.plane } };
-				} else if (feature.kind === 'split_body' && feature.tool.kind === 'construction') {
+				} else if ((feature.kind === 'split_body' || feature.kind === 'trim') && feature.tool.kind === 'construction') {
 					const geometry = resolver.item(feature.tool.id)?.geometry;
 					const plane = geometry?.kind === 'plane' ? geometry.plane : feature.tool.plane;
 					if (plane) {
@@ -407,6 +407,7 @@ export async function prepareModelSteps(
 			}
 			if (!located) {
 				block(feature, feature.kind === 'mirror' ? 'The mirror construction plane is unavailable. Select a plane again.'
+					: feature.kind === 'trim' ? 'The construction plane of the trim tool is unavailable. Select the tool again.'
 					: feature.kind === 'split_body'
 					? 'The selected splitting plane is unavailable. Select a splitting tool again.'
 					: 'The selected point is unavailable. Select a point again.');
@@ -439,9 +440,9 @@ export async function prepareModelSteps(
 			if (incomplete) break;
 			continue;
 		}
-		if (feature.kind === 'split_body') {
-			let stepTool: SplitBodyStepTool | undefined;
-			if (feature.tool.kind === 'datum' || feature.tool.kind === 'frame' || feature.tool.kind === 'face') {
+		if (feature.kind === 'split_body' || feature.kind === 'trim') {
+			let stepTool: SplitBodyStepTool | TrimStep['tool'] | undefined;
+			if (feature.tool.kind === 'body' || feature.tool.kind === 'datum' || feature.tool.kind === 'frame' || feature.tool.kind === 'face') {
 				stepTool = feature.tool;
 			} else if (feature.tool.kind === 'construction') {
 				if (feature.tool.plane) {
@@ -471,7 +472,7 @@ export async function prepareModelSteps(
 				}
 			}
 			if (!stepTool) {
-				const message = `Operation ${feature.id}: The splitting tool is unavailable.`;
+				const message = `Operation ${feature.id}: The ${feature.kind === 'trim' ? 'trim' : 'splitting'} tool is unavailable.`;
 				if (validateGeometry) {
 					block(feature, message);
 					continue features;
@@ -479,7 +480,8 @@ export async function prepareModelSteps(
 				incomplete = message;
 				break;
 			}
-			steps.push({ kind: 'split_body', id: feature.id, bodies: feature.bodies, tool: stepTool, extendTool: feature.extendTool });
+			if (feature.kind === 'trim') steps.push(trimStep(feature, stepTool));
+			else if (stepTool.kind !== 'body') steps.push({ kind: 'split_body', id: feature.id, bodies: feature.bodies, tool: stepTool, extendTool: feature.extendTool });
 			await acceptFeature(feature, true);
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
@@ -533,6 +535,7 @@ export async function prepareModelSteps(
 		if (isSheetFeature(feature)) {
 			steps.push(sheetStep(feature));
 			await acceptFeature(feature, feature.kind === 'stitch' || feature.kind === 'unstitch'
+				|| (feature.kind === 'offset_surface' && feature.bodies.length + feature.faces.length > 1)
 				|| (feature.kind === 'thicken' && (feature.operation === 'intersect'
 					|| (feature.operation === 'new' && feature.bodies.length + feature.faces.length > 1))));
 			if (!context.isCurrent()) return;

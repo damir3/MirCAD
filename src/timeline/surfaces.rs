@@ -434,6 +434,10 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         | Step::Stitch(_)
         | Step::Unstitch(_)
         | Step::ReverseNormal(_)
+        | Step::Trim(_)
+        | Step::Extend(_)
+        | Step::Untrim(_)
+        | Step::OffsetSurface(_)
         | Step::Scale(_) => Vec::new(),
         Step::Thicken(step) => target(step.operation, step.target),
         Step::Extrusion(step) => target(step.operation, step.target),

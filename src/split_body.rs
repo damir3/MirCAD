@@ -113,16 +113,21 @@ fn bounds_corners(bounds: ([f64; 3], [f64; 3])) -> [Vec3; 8] {
     ]
 }
 
-fn bounds_diag(bounds: ([f64; 3], [f64; 3])) -> f64 {
+pub(crate) fn bounds_diag(bounds: ([f64; 3], [f64; 3])) -> f64 {
     let ([x0, y0, z0], [x1, y1, z1]) = bounds;
     (x1 - x0).hypot(y1 - y0).hypot(z1 - z0)
 }
 
-fn bounds_margin(bounds: ([f64; 3], [f64; 3])) -> f64 {
+pub(crate) fn bounds_margin(bounds: ([f64; 3], [f64; 3])) -> f64 {
     (bounds_diag(bounds) * 0.25).max(10.0)
 }
 
-fn project_range(origin: Vec3, axis: Vec3, bounds: ([f64; 3], [f64; 3]), margin: f64) -> [f64; 2] {
+pub(crate) fn project_range(
+    origin: Vec3,
+    axis: Vec3,
+    bounds: ([f64; 3], [f64; 3]),
+    margin: f64,
+) -> [f64; 2] {
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
     for corner in bounds_corners(bounds) {
@@ -133,7 +138,7 @@ fn project_range(origin: Vec3, axis: Vec3, bounds: ([f64; 3], [f64; 3]), margin:
     [min_v - margin, max_v + margin]
 }
 
-fn plane_axes_from_normal(normal: Vec3) -> Result<(Vec3, Vec3), String> {
+pub(crate) fn plane_axes_from_normal(normal: Vec3) -> Result<(Vec3, Vec3), String> {
     let n = unit(normal).ok_or("Splitting plane normal is degenerate.")?;
     let seed = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
     let x = unit(cross(seed, n)).ok_or("Splitting plane axes are degenerate.")?;
@@ -163,7 +168,7 @@ pub(crate) fn plane_tool_for_bounds(
     }))
 }
 
-fn copy_face_to_sheet(
+pub(crate) fn copy_face_to_sheet(
     body: &Body,
     order: &Order,
     face_index: usize,
@@ -209,7 +214,10 @@ fn copy_face_to_sheet(
     Ok((sheet, sheet_order))
 }
 
-fn extend_sheet_edges(mut sheet: Body, extend_distance: f64) -> Result<(Body, Order), String> {
+pub(crate) fn extend_sheet_edges(
+    mut sheet: Body,
+    extend_distance: f64,
+) -> Result<(Body, Order), String> {
     let initial_open = open_edges(&sheet).unwrap_or_default();
     let count = initial_open.len();
     for step_idx in 0..count {
@@ -499,6 +507,37 @@ fn seg2_to_curves(frame: &Plane, seg: &Seg2, offset: Vec3) -> Result<Vec<Curve>,
     }
 }
 
+/// An open chain with a straight piece `length` long before and after it, tangent to its ends.
+/// A closed one is left as it is.
+pub(crate) fn with_tangent_ends(segments: &[Seg2], length: f64) -> Vec<Seg2> {
+    let mut chain = segments.to_vec();
+    if let (Some((start_pt, start_tan, _, _)), Some((_, _, end_pt, end_tan))) = (
+        segments.first().and_then(seg2_endpoints_and_tangents),
+        segments.last().and_then(seg2_endpoints_and_tangents),
+    ) {
+        let closed = (end_pt.x - start_pt.x).hypot(end_pt.y - start_pt.y) < 1e-4;
+        if !closed {
+            let before = Vec2::new(
+                start_pt.x - start_tan.x * length,
+                start_pt.y - start_tan.y * length,
+            );
+            let after = Vec2::new(end_pt.x + end_tan.x * length, end_pt.y + end_tan.y * length);
+            chain.insert(
+                0,
+                Seg2::Line {
+                    a: before,
+                    b: start_pt,
+                },
+            );
+            chain.push(Seg2::Line {
+                a: end_pt,
+                b: after,
+            });
+        }
+    }
+    chain
+}
+
 pub(crate) fn sketch_tool_for_bounds(
     frame: &Plane,
     segments: &[Seg2],
@@ -576,34 +615,11 @@ pub(crate) fn sketch_tool_for_bounds(
 
     // General path: extrude each curve segment linearly along sketch normal into a sheet,
     // prepending/appending tangent wings for open curves when extend_tool is enabled.
-    let mut chain: Vec<Seg2> = segments.to_vec();
-    if extend_tool {
-        if let (Some((start_pt, start_tan, _, _)), Some((_, _, end_pt, end_tan))) = (
-            seg2_endpoints_and_tangents(&chain[0]),
-            seg2_endpoints_and_tangents(chain.last().unwrap()),
-        ) {
-            let closed = (end_pt.x - start_pt.x).hypot(end_pt.y - start_pt.y) < 1e-4;
-            if !closed {
-                let ext = bounds_diag(bounds) + margin;
-                let before = Vec2::new(
-                    start_pt.x - start_tan.x * ext,
-                    start_pt.y - start_tan.y * ext,
-                );
-                let after = Vec2::new(end_pt.x + end_tan.x * ext, end_pt.y + end_tan.y * ext);
-                chain.insert(
-                    0,
-                    Seg2::Line {
-                        a: before,
-                        b: start_pt,
-                    },
-                );
-                chain.push(Seg2::Line {
-                    a: end_pt,
-                    b: after,
-                });
-            }
-        }
-    }
+    let chain = if extend_tool {
+        with_tangent_ends(segments, bounds_diag(bounds) + margin)
+    } else {
+        segments.to_vec()
+    };
 
     let offset_a = normal * w_min;
     let offset_b = normal * w_max;

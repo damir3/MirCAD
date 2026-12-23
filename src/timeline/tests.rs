@@ -22,6 +22,7 @@ mod surface_create;
 mod surface_extrude;
 mod sweep;
 mod transform;
+mod trims;
 
 use solidcore_ops::Body;
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};

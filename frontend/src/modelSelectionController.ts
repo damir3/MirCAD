@@ -11,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -177,6 +177,16 @@ export class ModelSelectionController {
 		if (this.tool === 'combine' && target.kind === 'body') {
 			this.workspace.combine.pickBody(target.id);
 			return;
+		}
+		if (this.tool === 'trim') {
+			if (target.kind === 'body') {
+				this.workspace.trimTool.pickBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.trimTool.pickTool({ kind: 'construction', id: target.id });
+				return;
+			}
 		}
 		if (target.kind === 'body' && isSheetTool(this.tool)) {
 			this.workspace.sheetTools.pick({ body: target.id });
@@ -370,6 +380,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'align') {
 			if (target?.kind === 'face') this.workspace.alignToolController.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'trim') {
+			if (target?.kind === 'face') this.workspace.trimTool.pickBody(target.pick.body);
 			return;
 		}
 		if (isSheetTool(this.tool)) {

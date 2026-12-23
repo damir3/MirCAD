@@ -420,7 +420,7 @@ mod browser {
             })
         }
 
-        /// The bodies Stitch, Unstitch, Reverse Normal or Thicken would make.
+        /// The bodies an operation on surfaces would make, and for Trim the pieces it cuts.
         pub fn preview_sheets(&self, step: &str) -> Result<Model, JsError> {
             let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read surface operation"))
@@ -721,6 +721,13 @@ mod browser {
             serde_json::to_string(&frame)
                 .map(Some)
                 .map_err(model::at("Write chamfer frame"))
+                .map_err(js_error)
+        }
+
+        /// What each body of a Trim preview is, in the order of the bodies.
+        pub fn trim_pieces(&self) -> Result<String, JsError> {
+            serde_json::to_string(&self.part()?.trim_pieces)
+                .map_err(model::at("Write trimmed pieces"))
                 .map_err(js_error)
         }
 
