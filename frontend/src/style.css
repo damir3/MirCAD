@@ -294,6 +294,34 @@
   text-wrap: balance;
 }
 
+#construction-modes {
+  container-type: inline-size;
+}
+
+#construction-modes [data-mode="surfaceAxis"] {
+  grid-column: 1 / -1;
+}
+
+#construction-modes .mircad-icon + .mircad-tool-mode-label {
+  flex: 1;
+  text-align: left;
+}
+
+@container (width < 254px) {
+  #construction-modes .tool-btn:has(.mircad-icon) {
+    flex-direction: column;
+    height: auto;
+    gap: 2px;
+    padding: 4px 2px;
+  }
+
+  #construction-modes .mircad-icon + .mircad-tool-mode-label {
+    flex: none;
+    text-align: center;
+    font-size: 11px;
+  }
+}
+
 #model-shell .tool-btn:disabled,
 #model-shell .tree-item:has(.tree-item-button:disabled) {
   opacity: 0.35;
@@ -1205,7 +1233,7 @@
   color: var(--cad-red);
 }
 
-.mircad-context-menu-item[aria-checked="true"] .mircad-context-menu-icon::before {
+.mircad-context-menu-item[role="menuitemcheckbox"][aria-checked="true"] .mircad-context-menu-icon::before {
   content: "✓";
   font-size: 15px;
   font-weight: 600;
@@ -1721,6 +1749,63 @@
 
 .mircad-segmented-icons .mircad-seg-btn:disabled {
   opacity: 0.38;
+}
+
+.mircad-icon-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--inspector-control-height, 28px);
+  padding: 0 8px 0 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mircad-icon-field > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mircad-icon-field::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 1px 3px auto;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(45deg);
+}
+
+.mircad-icon-field:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mircad-icon-field[aria-expanded="true"],
+.mircad-icon-field:focus-visible {
+  outline: 1px solid var(--cad-blue);
+}
+
+.mircad-icon-field svg,
+.mircad-option-menu .mircad-context-menu-icon,
+.mircad-option-menu .mircad-context-menu-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.mircad-option-menu .mircad-context-menu-item {
+  height: 32px;
+}
+
+.mircad-option-menu [aria-checked="true"] {
+  background-color: var(--cad-blue-soft);
+}
+
+.mircad-option-menu [aria-checked="true"]::after {
+  content: "✓";
+  color: var(--cad-blue);
 }
 
 .mircad-clear-btn {

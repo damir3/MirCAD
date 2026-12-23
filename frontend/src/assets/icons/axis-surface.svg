@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M4.4 7.4V16.5C4.4 20.9 19.6 20.9 19.6 16.5V7.4Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M14.4 9.6V19.6Q19.6 19 19.6 16.5V7.4Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M4.4 7.4V16.5C4.4 20.9 19.6 20.9 19.6 16.5V7.4"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="12" cy="7.4" rx="7.6" ry="3.25" fill="var(--cad-icon-base-light, #e8edf2)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2"/>
+  <path d="M12 1.5V8M12 11V12.8M12 15.8V22.5"
+    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

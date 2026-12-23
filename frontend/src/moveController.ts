@@ -8,7 +8,7 @@ import type { BodyPick, FacePick, ModelResult, MoveObject, MoveStep, MoveType,
 import { hasMoveMotion, sameFacePick, validMoveVector } from './modelProtocol';
 import type { MoveFeature } from './project';
 import { type TransformGizmoState } from './viewport';
-import { button, input, segmented, select, element } from './dom';
+import { button, input, segmented, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -27,7 +27,7 @@ export class MoveController {
 	private readonly moveObjectSelect = segmented<MoveObject>('move-object');
 	private readonly movePickSelection = button('move-pick-selection');
 	private readonly moveClearSelection = button('move-clear-selection');
-	private readonly moveTypeSelect = select('move-type');
+	private readonly moveTypeSelect = segmented<MoveType>('move-type');
 	private readonly movePivotRow = element('move-pivot-row');
 	private readonly movePickPivot = button('move-pick-pivot');
 	private readonly moveResetPivot = button('move-reset-pivot');
@@ -90,7 +90,7 @@ export class MoveController {
 		};
 		this.moveTypeSelect.onchange = () => {
 			if (!this.moveEdit) return;
-			const next = this.moveTypeSelect.value as MoveType;
+			const next = this.moveTypeSelect.value;
 			this.moveEdit.moveType = next;
 			if (next === 'point_to_point') {
 				this.moveEdit.pickSlot = this.moveEdit.originPoint ? (this.moveEdit.targetPoint ? 'selection' : 'target') : 'origin';
@@ -157,10 +157,7 @@ export class MoveController {
 			this.workspace.updateInspector();
 		};
 		this.moveCopy.onchange = () => this.syncMove();
-		this.moveSettings.oninput = event => {
-			if (event.target === this.moveTypeSelect) return;
-			this.syncMove();
-		};
+		this.moveSettings.oninput = () => this.syncMove();
 		this.moveSettings.onsubmit = event => {
 			event.preventDefault();
 			this.applyMove();

@@ -3,7 +3,7 @@ import { button, input, element } from './dom';
 import { datumFrame, faceIndices } from './modelInputs';
 import { constructionDependents, constructionDraftPick, constructionModes, isAxisPath, pathExtent, pathInputs, planeFromNormal, planeNormal, resolveConstruction, surfacePoint,
 	type ConstructionDefinition, type ConstructionInput, type ConstructionItem, type ConstructionKind, type ConstructionMode, type ModeField } from './construction';
-import { mircadIcons } from './icons';
+import { constructionModeIcons, mircadIcons } from './icons';
 import type { FaceKey, Point3 } from './modelProtocol';
 import { sketchCurves, sketchPoint } from './modelProtocol';
 import { sketchPathCurve } from './pathCurve';
@@ -35,6 +35,8 @@ export class ConstructionController {
 	readonly constructionSettings = element<HTMLFormElement>('construction-settings');
 	readonly constructionApply = button('construction-apply');
 	private readonly constructionClear = button('construction-clear');
+	// With no explicit choice the picked reference determines the point mode.
+	private pointModeExplicit = false;
 	constructionDraft: (ConstructionDefinition & { id?: number }) | undefined;
 	selectedConstructionId: number | undefined;
 	private constructionDragStart = 0;
@@ -46,7 +48,10 @@ export class ConstructionController {
 			this.applyConstruction();
 		};
 		this.constructionClear.onclick = () => {
-			if (this.constructionDraft) this.constructionDraft.inputs = [];
+			const draft = this.constructionDraft;
+			if (!draft) return;
+			draft.inputs = [];
+			if (constructionModes[draft.mode].kind === 'point' && !this.pointModeExplicit) this.resetConstructionControls();
 			this.refreshConstruction();
 		};
 		button('construction-cancel').onclick = this.cancelConstruction.bind(this);
@@ -143,6 +148,8 @@ export class ConstructionController {
 	}
 
 	private constructionHint(draft: ConstructionDefinition): string {
+		if (draft.mode === 'vertexPoint' && this.pointModeExplicit) return 'Select a vertex, edge midpoint, center, sketch point or construction point.';
+		if (draft.mode === 'spacePoint' && this.pointModeExplicit) return 'Pick a point, surface or sketch, or click empty space on XY. Adjust the X, Y and Z offsets.';
 		if (constructionDraftPick(draft) === 'scenePoint') switch (draft.mode) {
 			case 'perpendicularFace': return 'Select a vertex, edge midpoint, face center or construction point, or apply at the face midpoint.';
 			case 'planeAlongPath': return 'Select a vertex, edge midpoint, sketch point or construction point that the plane should pass through.';
@@ -260,13 +267,13 @@ export class ConstructionController {
 		}
 		const result = draft && resolver.evaluate(draft);
 		const spec = draft && constructionModes[draft.mode];
-		const pickMode = draft && constructionDraftPick(draft);
+		const pickMode = draft?.mode === 'vertexPoint' && this.pointModeExplicit ? 'point' : draft && constructionDraftPick(draft);
 		if (draft && spec) {
 			element('construction-hint').textContent = this.constructionHint(draft);
 			const caption = this.constructionCaption(draft);
 			this.syncConstructionFields(draft);
 			const refs = element('construction-inputs');
-			refs.textContent = caption && spec.kind === 'point' ? spec.label : caption || 'Select';
+			refs.textContent = caption || 'Select';
 			refs.title = caption;
 			refs.classList.toggle('empty', !caption);
 			this.constructionValues.hidden = spec.kind === 'point' && !draft.inputs.length;
@@ -478,28 +485,26 @@ export class ConstructionController {
 	acceptConstructionInput(picked: ConstructionViewportInput): void {
 		const draft = this.constructionDraft;
 		if (this.workspace.tool !== 'construct' || !draft || this.workspace.documents.isOpening) return;
-		if (constructionModes[draft.mode].kind === 'point') {
-			let mode: 'spacePoint' | 'vertexPoint';
+		if (draft.mode === 'spacePoint' || draft.mode === 'vertexPoint') {
+			const free = picked.kind === 'planePoint' || picked.kind === 'surfacePoint';
+			if (this.pointModeExplicit && draft.mode === 'vertexPoint' && free) return;
 			let anchor: ConstructionInput;
 			if (picked.kind === 'planePoint') {
-				mode = 'spacePoint';
 				anchor = { kind: 'position', point: [picked.point[0], picked.point[1], 0], normal: [0, 0, 1], plane: { kind: 'datum', axis: 'XY' } };
 			} else if (picked.kind === 'surfacePoint') {
-				mode = 'spacePoint';
 				anchor = picked.reference;
 			} else if (picked.kind === 'perpendicularBase' || picked.kind === 'pathCurve' || picked.kind === 'pathPoint') {
 				return;
 			} else {
-				mode = 'vertexPoint';
 				anchor = picked;
 			}
+			const mode = this.pointModeExplicit ? draft.mode : free ? 'spacePoint' : 'vertexPoint';
+			const firstPick = !draft.inputs.length;
 			const changed = draft.mode !== mode || (mode === 'vertexPoint' && JSON.stringify(draft.inputs[0]) !== JSON.stringify(anchor));
 			draft.mode = mode;
 			draft.inputs = [anchor];
-			if (changed) {
-				draft.values = constructionModes[mode].fields.map(field => field.value);
-				this.resetConstructionControls();
-			}
+			if (changed) draft.values = constructionModes[mode].fields.map(field => field.value);
+			if (changed || firstPick) this.resetConstructionControls();
 			this.refreshConstruction();
 			return;
 		}
@@ -573,19 +578,21 @@ export class ConstructionController {
 		element('construction-title').textContent = `Construct ${name}`;
 		element('construction-icon').innerHTML = mircadIcons[spec.kind];
 		element('construction-hint').textContent = spec.hint;
-		const modes = spec.kind === 'point' ? [] : this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind);
-		this.constructionModeButtons.hidden = !modes.length;
+		const modes = this.constructionModeIds.filter(mode => constructionModes[mode].kind === spec.kind);
 		this.constructionModeButtons.replaceChildren(...modes.map((mode, index) => {
 			const control = document.createElement('button');
 			control.type = 'button';
 			control.className = 'tool-btn';
-			const active = mode === draft.mode;
+			const active = mode === draft.mode && (spec.kind !== 'point' || this.pointModeExplicit || draft.inputs.length > 0);
 			control.classList.toggle('active', active);
 			const label = constructionModes[mode].label;
+			const graphic = document.createElement('span');
+			graphic.className = 'mircad-icon';
+			graphic.innerHTML = constructionModeIcons[mode];
 			const caption = document.createElement('span');
 			caption.className = 'mircad-tool-mode-label';
 			caption.textContent = label;
-			control.append(caption);
+			control.append(graphic, caption);
 			control.dataset.mode = mode;
 			control.title = `${label} (Alt+${index + 1})`;
 			control.setAttribute('aria-keyshortcuts', `Alt+${index + 1}`);
@@ -674,10 +681,15 @@ export class ConstructionController {
 
 	switchConstructionMode(mode: ConstructionMode, focus = false): void {
 		const draft = this.constructionDraft;
-		if (!draft || draft.mode === mode) return;
-		draft.mode = mode;
-		draft.inputs = [];
-		draft.values = constructionModes[mode].fields.map(field => field.value);
+		if (!draft) return;
+		const point = constructionModes[mode].kind === 'point';
+		if (draft.mode === mode && (!point || this.pointModeExplicit)) return;
+		this.pointModeExplicit = point;
+		if (draft.mode !== mode) {
+			draft.mode = mode;
+			draft.inputs = [];
+			draft.values = constructionModes[mode].fields.map(field => field.value);
+		}
 		this.resetConstructionControls();
 		if (focus) this.constructionModeButtons.querySelector<HTMLButtonElement>(`[data-mode="${mode}"]`)?.focus();
 		this.refreshConstruction();
@@ -695,6 +707,7 @@ export class ConstructionController {
 		this.workspace.finishInlineRename(true, false);
 		this.workspace.profileRequestSeq++;
 		const mode = entry?.mode ?? this.constructionModeIds.find(id => constructionModes[id].kind === kind)!;
+		this.pointModeExplicit = false;
 		this.constructionDraft = entry ? structuredClone(entry)
 			: { mode, inputs: [], values: constructionModes[mode].fields.map(field => field.value) };
 		this.selectConstruction(entry?.id);

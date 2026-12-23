@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M19.58 10.18L22.5 10.55L22.5 13.45L19.58 13.82L18.65 16.08L20.45 18.4L18.4 20.45L16.08 18.65L13.82 19.58L13.45 22.5L10.55 22.5L10.18 19.58L7.92 18.65L5.6 20.45L3.55 18.4L5.35 16.08L4.42 13.82L1.5 13.45L1.5 10.55L4.42 10.18L5.35 7.92L3.55 5.6L5.6 3.55L7.92 5.35L10.18 4.42L10.55 1.5L13.45 1.5L13.82 4.42L16.08 5.35L18.4 3.55L20.45 5.6L18.65 7.92Z" fill="var(--cad-icon-blue-light, #bce0fb)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="12" r="5.1" fill="var(--cad-icon-blue-mid, #2e8ad6)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.05"/>
+  <circle cx="12" cy="12" r="2.5" fill="var(--cad-icon-base-light, #e8edf2)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.05"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M2 6.4V18.1C2 22.1 14.4 22.1 14.4 18.1V6.4Z" fill="var(--cad-icon-base-mid, #bcc5cf)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="8.2" cy="6.4" rx="6.2" ry="3" fill="var(--cad-icon-base-light, #e8edf2)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2"/>
+  <path d="M10 7.8L21.7 1.6V16.2L10 22.4Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M10 7.8L21.7 1.6L10 18.4Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <path d="M10 7.8L21.7 1.6V16.2L10 22.4Z"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14.4 6.8V18.2"
+    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2.3 2"/>
+</svg>

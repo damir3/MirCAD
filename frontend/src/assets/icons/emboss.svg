@@ -1,10 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M4.2 5.2V18.8C4.2 23.4 19.8 23.4 19.8 18.8V5.2Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
-  <ellipse cx="12" cy="5.2" rx="7.8" ry="3.4" fill="var(--cad-icon-base-light, #e8edf2)"/>
-  <path d="M4.2 5.2V18.8C4.2 23.4 19.8 23.4 19.8 18.8V5.2M19.8 5.2C19.8 9.8 4.2 9.8 4.2 5.2C4.2 0.6 19.8 0.6 19.8 5.2Z"
+  <path d="M1.4 5.5Q10.6 -1 19.6 3.3L22.6 5Q13.6 .7 4.4 7.2Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M1.4 5.5L4.4 7.2V22.5L1.4 20.8Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M4.4 7.2Q13.6 .7 22.6 5V20.3Q13.6 16 4.4 22.5Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M1.4 5.5Q10.6 -1 19.6 3.3L22.6 5V20.3Q13.6 16 4.4 22.5L1.4 20.8ZM1.4 5.5L4.4 7.2Q13.6 .7 22.6 5M4.4 7.2V22.5"
     stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
-  <path d="M10.2 11.2L14 11.2L18 19.2L15 19.6L14.3 18.1L9.9 18.1L9.2 19.6L6.2 19.2Z" transform="translate(0.9 0.9)"
-    fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
-  <path d="M10.2 11.2L14 11.2L18 19.2L15 19.6L14.3 18.1L9.9 18.1L9.2 19.6L6.2 19.2ZM12.1 13.4L10.9 16.1H13.3Z" fill-rule="evenodd"
-    fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="0.9" stroke-linejoin="round"/>
+  <g stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1" stroke-linejoin="round">
+    <path d="M8.6 17.6L6.6 16.3L10.4 5.8L12.4 7.1ZM16.8 16.7L14.8 15.4L14.1 13.5L16.1 14.8Z"
+      fill="var(--cad-icon-blue-dark, #1e6bb0)"/>
+    <path d="M10.4 5.8L14 5.4L16 6.7L12.4 7.1Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+    <path d="M8.6 17.6L12.4 7.1L16 6.7L19.9 16.4L16.8 16.7L16.1 14.8L12.3 15.2L11.7 17.3ZM14.2 9.4L12.85 13.1L15.55 12.8Z"
+      fill="var(--cad-icon-blue-light, #bce0fb)" fill-rule="evenodd"/>
+  </g>
 </svg>

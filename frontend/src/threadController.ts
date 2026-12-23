@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import { sameEdge, sameFacePick, type BodyPick, type FacePick, type LocatedThreadGuide, type ModelRequest, type ModelResult, type Point3, type ThreadFaceInfo, type ThreadReference, type ThreadStep } from './modelProtocol';
 import type { Feature } from './project';
 import { nearestThreadEntry, threadCatalogVersion, threadEntries, threadEntry, threadEntryForWall, threadFitForWall, threadFits, threadMajorDiameter, threadSeries, type ThreadEntry, type ThreadFit, type ThreadSeries } from './threadCatalog';
@@ -46,11 +46,11 @@ export class ThreadController {
 	private readonly rememberSize = input('thread-remember-size');
 	private readonly fit = select('thread-fit');
 	private readonly diameterOffset = input('thread-diameter-offset');
-	private readonly extent = select('thread-extent');
+	private readonly extent = segmented<'full' | 'length'>('thread-extent');
 	private readonly offset = input('thread-offset');
 	private readonly length = input('thread-length');
 	private readonly modeled = input('thread-modeled');
-	private readonly direction = select('thread-direction');
+	private readonly direction = segmented<'right' | 'left'>('thread-direction');
 	private readonly pickButton = button('thread-pick-face');
 	private readonly clearButton = button('thread-clear-face');
 	private readonly flip = input('thread-flip-start');
@@ -76,8 +76,11 @@ export class ThreadController {
 		this.toolButton.onclick = () => this.begin();
 		button('cancel-thread').onclick = () => this.cancel();
 		this.form.onsubmit = event => { event.preventDefault(); this.apply(); };
-		this.form.oninput = () => this.sync();
-		this.form.onchange = () => this.sync();
+		const refreshSettings = () => this.sync();
+		this.form.oninput = refreshSettings;
+		this.form.onchange = refreshSettings;
+		this.direction.onchange = refreshSettings;
+		this.extent.onchange = refreshSettings;
 		this.series.onchange = () => this.updateDesignations(this.edit?.size ?? this.selectedSize());
 		this.designation.onchange = () => {
 			const size = this.selectedSize();

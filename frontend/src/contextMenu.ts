@@ -26,6 +26,8 @@ export interface ContextMenuOpenOptions {
 	items: readonly ContextMenuEntry[];
 	label?: string;
 	anchorEl?: HTMLElement | null;
+	/** Open as a single-choice field menu with this action selected. */
+	selectedId?: string;
 	highlightEl?: HTMLElement | null;
 	focusFirst?: boolean;
 }
@@ -81,6 +83,9 @@ export class ContextMenu {
 		if (options.label) this.menu.setAttribute('aria-label', options.label);
 		else this.menu.removeAttribute('aria-label');
 
+		const field = options.selectedId !== undefined ? this.anchorEl : null;
+		this.menu.classList.toggle('mircad-option-menu', Boolean(field));
+		this.menu.style.minWidth = field ? `${field.offsetWidth}px` : '';
 		const buttons: HTMLButtonElement[] = [];
 		const nodes: HTMLElement[] = [];
 
@@ -96,8 +101,14 @@ export class ContextMenu {
 			btn.type = 'button';
 			btn.className = 'mircad-context-menu-item';
 			if (entry.tone === 'danger') btn.classList.add('danger');
-			btn.setAttribute('role', entry.checked ? 'menuitemcheckbox' : 'menuitem');
-			if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
+			if (field) {
+				btn.setAttribute('role', 'menuitemradio');
+				btn.setAttribute('aria-label', entry.label);
+				btn.setAttribute('aria-checked', String(entry.id === options.selectedId));
+			} else {
+				btn.setAttribute('role', entry.checked ? 'menuitemcheckbox' : 'menuitem');
+				if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
+			}
 			btn.dataset.action = entry.id;
 			btn.disabled = Boolean(entry.disabled);
 			if (entry.title) btn.title = entry.title;
@@ -150,13 +161,14 @@ export class ContextMenu {
 			}
 		}
 
-		this.positionAt(options.x, options.y);
+		this.positionAt(options.x, options.y, field);
 		this.openState = true;
 		this.attachGlobalListeners();
 
 		if (options.focusFirst) {
-			const first = this.enabledButtons()[0];
-			(first ?? this.menu).focus({ preventScroll: true });
+			const enabled = this.enabledButtons();
+			const selected = enabled.find(btn => btn.dataset.action === options.selectedId);
+			(selected ?? enabled[0] ?? this.menu).focus({ preventScroll: true });
 		} else {
 			this.menu.focus({ preventScroll: true });
 		}
@@ -209,22 +221,23 @@ export class ContextMenu {
 		return result;
 	}
 
-	private positionAt(x: number, y: number): void {
-		const rect = this.menu.getBoundingClientRect();
-		const width = rect.width;
-		const height = rect.height;
+	private positionAt(x: number, y: number, field: HTMLElement | null): void {
+		// Measure the final size even during the opening scale animation.
+		const width = this.menu.offsetWidth;
+		const height = this.menu.offsetHeight;
 		const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
 		const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
 
-		let left = x;
-		if (left + width > window.innerWidth - VIEWPORT_MARGIN) {
+		const bounds = field?.getBoundingClientRect();
+		let left = bounds ? bounds.right - width : x;
+		if (!bounds && left + width > window.innerWidth - VIEWPORT_MARGIN) {
 			left = x - width;
 		}
 		left = Math.min(Math.max(left, VIEWPORT_MARGIN), maxLeft);
 
 		let top = y;
 		if (top + height > window.innerHeight - VIEWPORT_MARGIN) {
-			top = y - height;
+			top = (bounds ? bounds.top - 4 : y) - height;
 		}
 		top = Math.min(Math.max(top, VIEWPORT_MARGIN), maxTop);
 
@@ -276,6 +289,7 @@ export class ContextMenu {
 	private handleWindowPointerDown = (event: PointerEvent): void => {
 		if (!this.openState) return;
 		if (event.target instanceof Node && this.menu.contains(event.target)) return;
+		if (this.menu.classList.contains('mircad-option-menu') && event.target instanceof Node && this.anchorEl?.contains(event.target)) return;
 		this.close(false);
 	};
 

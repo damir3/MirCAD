@@ -14,6 +14,24 @@ export interface SegmentedControl<T extends string = string> {
 	onchange: (() => void) | null;
 }
 
+export function iconOptions<T extends string>(id: string, labels: Record<T, string>, icons: Record<T, string>) {
+	const group = element(id);
+	group.replaceChildren(...(Object.keys(labels) as T[]).map(value => {
+		const control = document.createElement('button');
+		control.type = 'button';
+		control.className = 'mircad-seg-btn';
+		control.dataset.value = value;
+		control.title = labels[value];
+		control.setAttribute('aria-label', labels[value]);
+		const graphic = document.createElement('span');
+		graphic.className = 'mircad-icon';
+		graphic.innerHTML = icons[value];
+		control.append(graphic);
+		return control;
+	}));
+	return segmented<T>(id);
+}
+
 export function segmented<T extends string = string>(id: string): SegmentedControl<T> {
 	const container = element<HTMLElement>(id);
 	const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.mircad-seg-btn'));
@@ -27,6 +45,7 @@ export function segmented<T extends string = string>(id: string): SegmentedContr
 			btn.setAttribute('aria-pressed', String(active));
 		}
 	};
+	sync();
 	const syncDisabled = () => {
 		for (const btn of buttons) {
 			const value = btn.dataset.value as T;

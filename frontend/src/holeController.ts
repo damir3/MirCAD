@@ -1,6 +1,6 @@
 import { planeNormal } from './construction';
 import { resolveSketchPoint } from './constructionSnap';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import { activeHoleFields, defaultHoleSettings, holeCenterKey, holeDiameter, holeError, holeLocalPoint, holeMetricCatalog, holeNumericFields, holeReferenceNormal, holeStep,
 	type HoleCenterReference, type HoleNumericField, type HoleReference, type HoleSettings } from './holeParameters';
 import { HoleSection } from './holeSection';
@@ -43,11 +43,11 @@ export class HoleController {
 	readonly missingReference = 'A Hole face, edge or sketch point is missing. Select it again.';
 	edit: HoleEdit | undefined;
 
-	private readonly placement = select('hole-placement');
-	private readonly holeType = select('hole-type');
-	private readonly tapType = select('hole-tap-type');
-	private readonly extent = select('hole-extent');
-	private readonly drillPoint = select('hole-drill-point');
+	private readonly placement = segmented<'single' | 'multiple'>('hole-placement');
+	private readonly holeType = segmented<HoleSettings['holeType']>('hole-type');
+	private readonly tapType = segmented<HoleSettings['tapType']>('hole-tap-type');
+	private readonly extent = segmented<HoleSettings['extent']>('hole-extent');
+	private readonly drillPoint = segmented<HoleSettings['drillPoint']>('hole-drill-point');
 	private readonly size = select('hole-size');
 	private readonly fit = select('hole-fit');
 	private readonly pitch = select('hole-pitch');
@@ -72,10 +72,15 @@ export class HoleController {
 		this.form.oninput = event => {
 			if (event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') this.sync();
 		};
-		this.form.onchange = () => {
+		const refreshSettings = () => {
 			this.updatePitches(Number(this.pitch.value));
 			this.workspace.updateInspector(false);
 		};
+		this.form.onchange = refreshSettings;
+		this.holeType.onchange = refreshSettings;
+		this.tapType.onchange = refreshSettings;
+		this.extent.onchange = refreshSettings;
+		this.drillPoint.onchange = refreshSettings;
 		this.placement.onchange = () => {
 			const edit = this.edit;
 			if (!edit) return;
@@ -88,6 +93,7 @@ export class HoleController {
 				if (frame && point) this.setSingleCenter(holeLocalPoint(frame, point), edit.points[0]);
 			}
 			this.pickError = undefined;
+			refreshSettings();
 		};
 		this.override.onchange = () => {
 			if (this.override.checked) {
@@ -331,8 +337,8 @@ export class HoleController {
 
 	private readSettings(): HoleSettings {
 		const settings: HoleSettings = { ...(this.edit?.feature?.settings ?? defaultHoleSettings),
-			holeType: this.holeType.value as HoleSettings['holeType'], tapType: this.tapType.value as HoleSettings['tapType'],
-			extent: this.extent.value as HoleSettings['extent'], drillPoint: this.drillPoint.value as HoleSettings['drillPoint'],
+			holeType: this.holeType.value, tapType: this.tapType.value,
+			extent: this.extent.value, drillPoint: this.drillPoint.value,
 			size: Number(this.size.value), pitch: Number(this.pitch.value), fit: this.fit.value as HoleSettings['fit'],
 			overrideDiameter: this.override.checked, fullThreadDepth: this.fullThreadDepth.checked,
 		};

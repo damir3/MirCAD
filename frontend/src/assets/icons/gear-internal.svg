@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M1.5 12a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0ZM19.97 10.09L17.55 11.23L17.55 12.77L19.97 13.91L18.99 16.28L16.46 15.38L15.38 16.46L16.28 18.99L13.91 19.97L12.77 17.55L11.23 17.55L10.09 19.97L7.72 18.99L8.62 16.46L7.54 15.38L5.01 16.28L4.03 13.91L6.45 12.77L6.45 11.23L4.03 10.09L5.01 7.72L7.54 8.62L8.62 7.54L7.72 5.01L10.09 4.03L11.23 6.45L12.77 6.45L13.91 4.03L16.28 5.01L15.38 7.54L16.46 8.62L18.99 7.72Z" fill="var(--cad-icon-blue-light, #bce0fb)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" fill-rule="evenodd"/>
+  <path d="M2.9499999999999993 12a9.05 9.05 0 1 0 18.1 0a9.05 9.05 0 1 0 -18.1 0Z" stroke="var(--cad-icon-blue-mid, #2e8ad6)" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

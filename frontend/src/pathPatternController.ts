@@ -1,6 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
-import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
@@ -9,7 +9,7 @@ import {
 	sameEdgePick, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance,
 	validPathStartFraction,
 	type BodyPick, type ModelResult, type Operation,
-	type PathOrientation, type PathPatternObject, type PathPatternObjectType,
+	type PathOrientation, type PathPatternObject,
 	type PathPatternStep, type PathStartType, type PatternDirection, type Point3,
 	type SampledPath,
 } from './modelProtocol';
@@ -115,7 +115,7 @@ function samePathRef(a: SweepPathRef, b: SweepPathRef): boolean {
 export class PathPatternController {
 	readonly pathPatternTool = button('path-pattern-tool');
 	readonly pathPatternSettings = element<HTMLFormElement>('path-pattern-settings');
-	private readonly objectSelect = select('path-pattern-object');
+	private readonly objectSelect = patternObjectControl('path-pattern-object');
 	private readonly pickObjectsBtn = button('path-pattern-pick-objects');
 	private readonly clearObjectsBtn = button('path-pattern-clear-objects');
 	private readonly pickPathBtn = button('path-pattern-pick-path');
@@ -176,7 +176,7 @@ export class PathPatternController {
 		button('cancel-path-pattern').onclick = () => this.cancelPathPattern();
 		this.objectSelect.onchange = () => {
 			if (!this.pathEdit || this.pathEdit.feature) return;
-			this.pathEdit.object = this.objectSelect.value as PathPatternObjectType;
+			this.pathEdit.object = this.objectSelect.value;
 			this.pathEdit.pickSlot = 'objects';
 			this.workspace.updateInspector(false);
 		};

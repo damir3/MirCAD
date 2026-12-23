@@ -1,0 +1,92 @@
+import type { ContextMenu } from './contextMenu';
+
+function optionName(button: HTMLButtonElement): string {
+	return button.getAttribute('aria-label') ?? button.title;
+}
+
+function optionId(button: HTMLButtonElement): string {
+	return button.dataset.value ?? optionName(button);
+}
+
+/** The original buttons own selection, disabled state and the tool's change handler. */
+function createField(group: HTMLElement, menu: ContextMenu) {
+	const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('.mircad-seg-btn'));
+	const selected = () => buttons.find(btn => btn.getAttribute('aria-pressed') === 'true') ?? buttons[0];
+	const label = group.getAttribute('aria-label') ?? '';
+	const field = document.createElement('button');
+	field.type = 'button';
+	field.className = 'mircad-field mircad-icon-field';
+	field.setAttribute('aria-haspopup', 'menu');
+	field.setAttribute('aria-expanded', 'false');
+	const value = document.createElement('span');
+	const sync = () => {
+		const active = selected();
+		const name = optionName(active);
+		if (value.textContent !== name) {
+			value.textContent = name;
+			field.replaceChildren(active.querySelector('.mircad-icon')!.cloneNode(true), value);
+			field.setAttribute('aria-label', `${label}: ${name}`);
+			field.title = name;
+		}
+		const disabled = buttons.every(btn => btn.disabled);
+		if (field.disabled !== disabled) field.disabled = disabled;
+	};
+	sync();
+	const changes = new MutationObserver(sync);
+	changes.observe(group, { subtree: true, attributeFilter: ['aria-pressed', 'disabled'] });
+	field.onkeydown = event => {
+		if (event.key === 'Enter') event.stopPropagation();
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			field.click();
+		}
+	};
+	field.onclick = () => {
+		if (field.getAttribute('aria-expanded') === 'true') return menu.close(true);
+		const bounds = field.getBoundingClientRect();
+		menu.open({
+			anchorEl: field, x: bounds.left, y: bounds.bottom + 4, label, focusFirst: true,
+			selectedId: optionId(selected()),
+			items: buttons.map(btn => ({
+				kind: 'action',
+				id: optionId(btn),
+				label: optionName(btn),
+				title: btn.title,
+				icon: btn.querySelector('.mircad-icon')!.innerHTML,
+				disabled: btn.disabled,
+				onSelect: () => {
+					field.focus({ preventScroll: true });
+					btn.click();
+				},
+			})),
+		});
+	};
+	group.after(field);
+	return () => {
+		if (field.getAttribute('aria-expanded') === 'true') menu.close();
+		changes.disconnect();
+		field.remove();
+	};
+}
+
+export function installInspectorIconFields(root: HTMLElement, menu: ContextMenu): void {
+	const groups = root.querySelectorAll<HTMLElement>('.inspector-param-row > .mircad-segmented-icons');
+	for (const group of Array.from(groups)) {
+		const row = group.parentElement!;
+		let removeField: (() => void) | undefined;
+		const resize = new ResizeObserver(() => {
+			if (!row.clientWidth) return;
+			// Measure the full group beside its label, including the row gap.
+			group.hidden = false;
+			const overflow = group.getBoundingClientRect().right > row.getBoundingClientRect().right;
+			group.hidden = overflow;
+			if (overflow) {
+				removeField ??= createField(group, menu);
+			} else if (removeField) {
+				removeField();
+				removeField = undefined;
+			}
+		});
+		resize.observe(row);
+	}
+}

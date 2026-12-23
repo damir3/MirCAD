@@ -1,6 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
-import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
@@ -9,7 +9,7 @@ import {
 	computeCircularPatternInstances, globalAxisDirection,
 	validCircularQuantity, validCircularTotalAngle,
 	type BodyPick, type CircularAxis, type CircularDistribution, type CircularPatternObject,
-	type CircularPatternObjectType, type CircularPatternStep, type EdgePick,
+	type CircularPatternStep, type EdgePick,
 	type ModelResult, type Operation, type Point3,
 } from './modelProtocol';
 import type { CircularPatternFeature, Feature } from './project';
@@ -44,7 +44,7 @@ function rotationMatrix(origin: Point3, direction: Point3, angleRad: number): Ma
 export class CircularPatternController {
 	readonly circularPatternTool = button('circular-pattern-tool');
 	readonly circularPatternSettings = element<HTMLFormElement>('circular-pattern-settings');
-	private readonly objectSelect = select('circular-pattern-object');
+	private readonly objectSelect = patternObjectControl('circular-pattern-object');
 	private readonly pickObjectsBtn = button('circular-pattern-pick-objects');
 	private readonly clearObjectsBtn = button('circular-pattern-clear-objects');
 	private readonly pickAxisBtn = button('circular-pattern-pick-axis');
@@ -89,7 +89,7 @@ export class CircularPatternController {
 		button('cancel-circular-pattern').onclick = () => this.cancelCircularPattern();
 		this.objectSelect.onchange = () => {
 			if (!this.circularEdit || this.circularEdit.feature) return;
-			this.circularEdit.object = this.objectSelect.value as CircularPatternObjectType;
+			this.circularEdit.object = this.objectSelect.value;
 			this.circularEdit.pickSlot = 'objects';
 			this.workspace.updateInspector(false);
 		};

@@ -1,4 +1,4 @@
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented, select } from './dom';
 import {
 	cellGridPresetList, cellGridPresetNamed, cellGridPresetOf, cellGridPresetStorageKey, deleteCellGridPreset, loadCellGridPresets,
 	restoreCellGridPresets, saveCellGridPreset, storeCellGridPresets, type CellGridPresetStore,
@@ -71,27 +71,27 @@ export class CellGridController {
 	private readonly profilesStatus = element('cell-grid-profiles-status');
 	private readonly clearProfiles = button('cell-grid-clear-profiles');
 	private readonly bodies = select('cell-grid-bodies');
-	private readonly mode = select('cell-grid-mode');
+	private readonly mode = segmented<CellGridMode>('cell-grid-mode');
 	private readonly preset = select('cell-grid-preset');
 	private readonly presetSave = button('cell-grid-preset-save');
 	private readonly presetDelete = button('cell-grid-preset-delete');
 	private readonly presetNameRow = element('cell-grid-preset-name-row');
 	private readonly presetName = input('cell-grid-preset-name');
 	private presets: CellGridPresetStore = loadCellGridPresets();
-	private readonly shape = select('cell-grid-shape');
+	private readonly shape = segmented<CellGridShape>('cell-grid-shape');
 	private readonly sides = input('cell-grid-sides');
 	private readonly cornerRadius = input('cell-grid-corner');
 	private readonly seed = input('cell-grid-seed');
 	private readonly irregularity = input('cell-grid-irregularity');
-	private readonly clip = select('cell-grid-clip');
-	private readonly keepOutClip = select('cell-grid-keep-out-clip');
+	private readonly clip = segmented<CellGridClip>('cell-grid-clip');
+	private readonly keepOutClip = segmented<CellGridKeepOutClip>('cell-grid-keep-out-clip');
 	private readonly snapInset = input('cell-grid-snap-inset');
 	private readonly anchorButton = button('cell-grid-anchor');
 	private readonly clearAnchor = button('cell-grid-clear-anchor');
 	private readonly cellSize = input('cell-grid-size');
 	private readonly web = input('cell-grid-web');
 	private readonly throughAll = input('cell-grid-through-all');
-	private readonly direction = select('cell-grid-direction');
+	private readonly direction = segmented<CellGridDirection>('cell-grid-direction');
 	private readonly depth = input('cell-grid-depth');
 	private readonly margin = input('cell-grid-margin');
 	private readonly angle = input('cell-grid-angle');
@@ -163,18 +163,26 @@ export class CellGridController {
 		this.form.oninput = event => {
 			if (event.target instanceof HTMLInputElement && event.target.type !== 'checkbox') this.sync();
 		};
-		this.form.onchange = event => {
+		const refreshSettings = () => this.workspace.updateInspector(false);
+		this.form.onchange = refreshSettings;
+		this.direction.onchange = refreshSettings;
+		this.clip.onchange = refreshSettings;
+		this.keepOutClip.onchange = refreshSettings;
+		this.mode.onchange = () => {
 			// Raised cells need a height: leaving Cut turns Through all off.
-			if (event.target === this.mode && this.mode.value === 'raised') this.throughAll.checked = false;
+			if (this.mode.value === 'raised') this.throughAll.checked = false;
 			// On a face, cut cells go into its body and raised ones stand out of it.
-			if (event.target === this.mode && this.onFace()) this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
+			if (this.onFace()) this.direction.value = this.mode.value === 'raised' ? 'along' : 'reverse';
+			refreshSettings();
+		};
+		this.shape.onchange = () => {
 			// Voronoi and sketch cells have no grid lines to snap edges to: Snap becomes Free.
-			if (event.target === this.shape && !cellGridSnaps(this.shape.value as CellGridShape)) {
+			if (!cellGridSnaps(this.shape.value)) {
 				if (this.clip.value === 'snap') this.clip.value = 'free';
 				if (this.keepOutClip.value === 'snap') this.keepOutClip.value = 'free';
 			}
 			// A sketch cell still to choose: the next profile clicked is the cell, not more field.
-			if (event.target === this.shape && this.shape.value === 'sketch' && !this.cellSource) {
+			if (this.shape.value === 'sketch' && !this.cellSource) {
 				this.pickingCell = true;
 				this.pickingAnchor = false;
 				this.workspace.show(cellPrompt);
@@ -291,11 +299,11 @@ export class CellGridController {
 
 	readSettings(): CellGridSettings {
 		const number = (field: HTMLInputElement) => this.workspace.fieldNumber(field);
-		const mode = this.mode.value as CellGridMode;
-		const shape = this.shape.value as CellGridShape;
+		const mode = this.mode.value;
+		const shape = this.shape.value;
 		const throughAll = mode === 'cut' && this.throughAll.checked;
-		const clip = this.clip.value as CellGridClip;
-		const keepOutClip = this.keepOutClip.value as CellGridKeepOutClip;
+		const clip = this.clip.value;
+		const keepOutClip = this.keepOutClip.value;
 		const snapping = clip === 'snap' || keepOutClip === 'snap';
 		// Hidden fields keep their last values without being read as expressions.
 		const hidden = (field: HTMLInputElement, saved: number | undefined, fallback: number) =>
@@ -324,7 +332,7 @@ export class CellGridController {
 			throughAll,
 			// A hidden depth keeps its last value without being read as an expression.
 			depth: throughAll ? this.feature?.depth ?? (Number(this.depth.value) || defaultCellGridSettings.depth) : number(this.depth),
-			direction: this.direction.value as CellGridDirection,
+			direction: this.direction.value,
 		};
 	}
 
@@ -541,11 +549,11 @@ export class CellGridController {
 		element('cell-grid-irregularity-row').hidden = settings.shape !== 'voronoi';
 		element('cell-grid-snap-inset-row').hidden = settings.clip !== 'snap' && settings.keepOutClip !== 'snap';
 		const snaps = cellGridSnaps(settings.shape);
-		for (const select of [this.clip, this.keepOutClip]) {
-			const snap = select.querySelector<HTMLOptionElement>('option[value="snap"]');
+		for (const control of [this.clip, this.keepOutClip]) {
 			// Never chosen for these; an older grid that has it still shows it, and its error.
-			if (snap) snap.disabled = !snaps;
-			if (snap) snap.title = snaps ? '' : 'Snap is not available for Voronoi or sketch cells';
+			control.setDisabledOptions(value => value === 'snap' && !snaps);
+			const snap = control.element.querySelector<HTMLButtonElement>('[data-value="snap"]')!;
+			snap.title = snaps ? 'Snap' : 'Snap is not available for Voronoi or sketch cells';
 		}
 		const explicitAnchor = Boolean(this.anchorPoint || this.anchorReference);
 		const anchor = this.anchor();

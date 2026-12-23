@@ -2,7 +2,7 @@ import type { ChamferCornerType, ChamferFrame, ChamferParameters, EdgePick, Fill
 import { sameEdgePick, validChamferParameters, validFilletParameters } from './modelProtocol';
 import type { ChamferFeature, FilletFeature } from './project';
 import { type SelectionMode } from './viewport';
-import { button, input, segmented, select, element } from './dom';
+import { button, input, segmented, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -16,7 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 export class EdgeToolController {
 	readonly filletTool = button('fillet-tool');
 	readonly filletSettings = element<HTMLFormElement>('fillet-settings');
-	private readonly filletRadiusType = select('fillet-radius-type');
+	private readonly filletRadiusType = segmented<FilletParameters['type']>('fillet-radius-type');
 	private readonly filletRadius = input('fillet-radius');
 	private readonly filletChord = input('fillet-chord');
 	private readonly filletStartRadius = input('fillet-start-radius');
@@ -27,20 +27,19 @@ export class EdgeToolController {
 	private readonly filletTangentChain = input('fillet-tangent-chain');
 	private readonly filletFlip = input('fillet-flip');
 	private readonly filletParameterRows = Array.from(this.filletSettings.querySelectorAll<HTMLElement>('[data-fillet-radius-type]'));
-	private readonly filletVariableOption = this.filletRadiusType.querySelector<HTMLOptionElement>('option[value="variable"]')!;
 	readonly fillet = button('fillet');
 	private readonly filletEdgeStatus = element('fillet-edge-status');
 	private readonly clearFilletEdge = button('fillet-clear-edge');
 	readonly chamferTool = button('chamfer-tool');
 	readonly chamferSettings = element<HTMLFormElement>('chamfer-settings');
-	private readonly chamferType = select('chamfer-type');
+	private readonly chamferType = segmented<ChamferParameters['type']>('chamfer-type');
 	private readonly chamferDistance = input('chamfer-distance');
 	private readonly chamferDistance1 = input('chamfer-distance-1');
 	private readonly chamferDistance2 = input('chamfer-distance-2');
 	private readonly chamferAngleDistance = input('chamfer-angle-distance');
 	private readonly chamferAngle = input('chamfer-angle');
 	private readonly chamferFlip = input('chamfer-flip');
-	private readonly chamferCornerType = select('chamfer-corner-type');
+	private readonly chamferCornerType = segmented<ChamferCornerType>('chamfer-corner-type');
 	private readonly chamferTangentChain = input('chamfer-tangent-chain');
 	private readonly chamferParameterRows = Array.from(this.chamferSettings.querySelectorAll<HTMLElement>('[data-chamfer-type]'));
 	readonly chamfer = button('chamfer');
@@ -239,7 +238,7 @@ export class EdgeToolController {
 		}
 		const count = this.filletEdges.length;
 		if (active) {
-			this.filletVariableOption.disabled = count !== 1;
+			this.filletRadiusType.setDisabledOptions(type => type === 'variable' && count !== 1);
 			if (count !== 1 && this.filletRadiusType.value === 'variable') this.filletRadiusType.value = 'constant';
 			for (const row of this.filletParameterRows) row.hidden = row.dataset.filletRadiusType !== this.filletRadiusType.value;
 		}
@@ -424,7 +423,7 @@ export class EdgeToolController {
 		}
 		const parameters = this.readChamferParameters();
 		const tangentChain = this.chamferTangentChain.checked;
-		const cornerType = this.chamferCornerType.value as ChamferCornerType;
+		const cornerType = this.chamferCornerType.value;
 		const usable = ready && count > 0 && this.chamferEdges.every(this.workspace.hasEdge);
 
 		const nextFrameKey = usable ? JSON.stringify([this.workspace.modelBuild.revision, this.chamferFeature?.id, tangentChain, this.chamferEdges]) : '';

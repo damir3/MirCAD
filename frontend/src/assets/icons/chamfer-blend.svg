@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M12 1.2L18.85 5.15L22.2 10.95V18.75L15.35 22.7H8.65L1.8 18.75V10.95L5.15 5.15Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M5.15 5.15L12 1.2L18.85 5.15L15.35 7.15H8.65Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M1.8 10.95L5.3 12.95L8.65 18.75V22.7L1.8 18.75Z" fill="var(--cad-icon-base-dark, #8e9eac)" opacity="0.68"/>
+  <path d="M22.2 10.95L18.7 12.95L15.35 18.75V22.7L22.2 18.75Z" fill="var(--cad-icon-base-dark, #8e9eac)"/>
+  <path d="M5.15 5.15L1.8 10.95L5.3 12.95L8.65 7.15Z" fill="var(--cad-icon-base-light, #e8edf2)" opacity="0.38"/>
+  <path d="M5.15 5.15L8.65 7.15M18.85 5.15L15.35 7.15M1.8 10.95L5.3 12.95M22.2 10.95L18.7 12.95M8.65 18.75V22.7M15.35 18.75V22.7"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="0.85" stroke-linejoin="round"/>
+  <path d="M12 1.2L18.85 5.15L22.2 10.95V18.75L15.35 22.7H8.65L1.8 18.75V10.95L5.15 5.15Z"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M8.65 7.15H15.35L18.7 12.95L15.35 18.75H8.65L5.3 12.95Z" fill="var(--cad-icon-blue-light, #bce0fb)"
+    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.25" stroke-linejoin="round"/>
+</svg>

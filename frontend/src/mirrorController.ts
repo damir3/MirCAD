@@ -1,7 +1,7 @@
 import { planeFromNormal } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry } from './patternConstruction';
-import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import { datumFrame, faceIndices, mirrorStep } from './modelInputs';
 import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
@@ -22,7 +22,7 @@ type Workspace = Pick<WorkspaceBindings,
 export class MirrorController {
 	readonly mirrorTool = button('mirror-tool');
 	readonly mirrorSettings = element<HTMLFormElement>('mirror-settings');
-	private readonly mirrorObject = select('mirror-object');
+	private readonly mirrorObject = patternObjectControl('mirror-object');
 	private readonly operationRow = element('mirror-operation-row');
 	private constructionPreview: ConstructionDisplay[] = [];
 	private readonly mirrorPickObjects = button('mirror-pick-objects');
@@ -59,7 +59,7 @@ export class MirrorController {
 		this.mirrorObject.onchange = () => {
 			const edit = this.mirrorEdit;
 			if (!edit || edit.feature) return;
-			edit.object = this.mirrorObject.value as PatternSelection['object'];
+			edit.object = this.mirrorObject.value;
 			edit.pickingPlane = false;
 			this.workspace.updateInspector(false);
 		};

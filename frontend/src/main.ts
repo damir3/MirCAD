@@ -35,6 +35,7 @@ import { BomController } from './bomController';
 import { BomDialog } from './bomDialog';
 import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
+import { installInspectorIconFields } from './inspectorIconFields';
 import { EdgeToolController } from './edgeToolController';
 import { RemoveController } from './removeController';
 import { PullController } from './pullController';
@@ -1180,6 +1181,8 @@ assembly = new AssemblyController({
 	showHint,
 });
 
+installInspectorIconFields(modelShell, treeContextMenu);
+
 function canSwitchWorkspace(): boolean {
 	return sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving
 		&& !assemblyView?.isDragging();
@@ -1356,7 +1359,6 @@ bindWorkspaceKeyboard({
 		construct: index => {
 			if (!construction.constructionDraft) return false;
 			const kind = constructionModes[construction.constructionDraft.mode].kind;
-			if (kind === 'point') return false;
 			const mode = construction.constructionModeIds.filter(id => constructionModes[id].kind === kind)[index];
 			if (!mode) return false;
 			construction.switchConstructionMode(mode, construction.constructionModeButtons.contains(document.activeElement));

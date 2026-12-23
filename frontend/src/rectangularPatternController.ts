@@ -1,6 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
-import { initialPatternSelection, toggleFace, toggleId, type PatternSelection } from './patternObjects';
+import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { button, element, input, segmented, select } from './dom';
@@ -9,7 +9,7 @@ import {
 	computePatternInstances, globalAxisDirection, perpendicularPatternAxis, sameEdgePick,
 	validPatternQuantity, validPatternSpacing,
 	type BodyPick, type EdgePick, type ModelResult, type Operation,
-	type PatternAxis, type PatternDirection, type PatternObject, type PatternObjectType,
+	type PatternAxis, type PatternDirection, type PatternObject,
 	type Point3, type RectangularPatternStep,
 } from './modelProtocol';
 import type { Feature, RectangularPatternFeature } from './project';
@@ -56,7 +56,7 @@ function axisFrame(dir: Point3): { x: Point3; y: Point3; z: Point3 } {
 export class RectangularPatternController {
 	readonly patternTool = button('pattern-tool');
 	readonly patternSettings = element<HTMLFormElement>('pattern-settings');
-	private readonly patternObject = select('pattern-object');
+	private readonly patternObject = patternObjectControl('pattern-object');
 	private readonly patternPickObjects = button('pattern-pick-objects');
 	private readonly patternClearObjects = button('pattern-clear-objects');
 	private readonly patternPickAxes = button('pattern-pick-axes');
@@ -102,7 +102,7 @@ export class RectangularPatternController {
 		button('cancel-pattern').onclick = () => this.cancelPattern();
 		this.patternObject.onchange = () => {
 			if (!this.patternEdit || this.patternEdit.feature) return;
-			this.patternEdit.object = this.patternObject.value as PatternObjectType;
+			this.patternEdit.object = this.patternObject.value;
 			this.patternEdit.pickSlot = 'objects';
 			this.workspace.updateInspector(false);
 		};

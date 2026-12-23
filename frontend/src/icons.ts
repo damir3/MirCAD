@@ -1,13 +1,38 @@
+import type { ConstructionMode } from './construction';
+import type { PatternObjectType } from './modelProtocol';
+import type { BoreType, CoilSection, GearType } from './primitives';
 import box from './assets/icons/box.svg?raw';
 import cylinder from './assets/icons/cylinder.svg?raw';
 import cone from './assets/icons/cone.svg?raw';
 import sphere from './assets/icons/sphere.svg?raw';
 import torus from './assets/icons/torus.svg?raw';
 import coil from './assets/icons/coil.svg?raw';
+import coilCircular from './assets/icons/coil-circular.svg?raw';
+import coilSquare from './assets/icons/coil-square.svg?raw';
+import coilTriangularExternal from './assets/icons/coil-triangular-external.svg?raw';
+import coilTriangularInternal from './assets/icons/coil-triangular-internal.svg?raw';
 import gear from './assets/icons/gear.svg?raw';
+import gearSpur from './assets/icons/gear-spur.svg?raw';
+import gearHelical from './assets/icons/gear-helical.svg?raw';
+import gearHerringbone from './assets/icons/gear-herringbone.svg?raw';
+import gearInternal from './assets/icons/gear-internal.svg?raw';
+import gearRack from './assets/icons/gear-rack.svg?raw';
+import gearBevel from './assets/icons/gear-bevel.svg?raw';
+import gearWorm from './assets/icons/gear-worm.svg?raw';
+import gearWormWheel from './assets/icons/gear-worm-wheel.svg?raw';
+import boreRound from './assets/icons/bore-round.svg?raw';
+import boreKeyway from './assets/icons/bore-keyway.svg?raw';
+import boreDFlat from './assets/icons/bore-d-flat.svg?raw';
 import pipe from './assets/icons/pipe.svg?raw';
+import pipeSolid from './assets/icons/pipe-solid.svg?raw';
+import pipeHollow from './assets/icons/pipe-hollow.svg?raw';
 import ambientOcclusion from './assets/icons/ambient-occlusion.svg?raw';
 import axis from './assets/icons/axis.svg?raw';
+import surfaceAxis from './assets/icons/axis-surface.svg?raw';
+import perpendicularFace from './assets/icons/axis-perpendicular.svg?raw';
+import twoPlanes from './assets/icons/axis-through-planes.svg?raw';
+import twoPoints from './assets/icons/axis-through-points.svg?raw';
+import edgeAxis from './assets/icons/axis-edge.svg?raw';
 import body from './assets/icons/body.svg?raw';
 import assembly from './assets/icons/assembly.svg?raw';
 import check from './assets/icons/check.svg?raw';
@@ -17,6 +42,13 @@ import ground from './assets/icons/ground.svg?raw';
 import insertFile from './assets/icons/insert-file.svg?raw';
 import insertPart from './assets/icons/insert-part.svg?raw';
 import joint from './assets/icons/joint.svg?raw';
+import jointRigid from './assets/icons/joint-rigid.svg?raw';
+import jointRevolute from './assets/icons/joint-revolute.svg?raw';
+import jointSlider from './assets/icons/joint-slider.svg?raw';
+import jointCylindrical from './assets/icons/joint-cylindrical.svg?raw';
+import jointPinSlot from './assets/icons/joint-pin-slot.svg?raw';
+import jointPlanar from './assets/icons/joint-planar.svg?raw';
+import jointBall from './assets/icons/joint-ball.svg?raw';
 import asBuiltJoint from './assets/icons/as-built-joint.svg?raw';
 import rigidGroup from './assets/icons/rigid-group.svg?raw';
 import folder from './assets/icons/folder.svg?raw';
@@ -26,7 +58,17 @@ import explode from './assets/icons/explode.svg?raw';
 import autoExplode from './assets/icons/auto-explode.svg?raw';
 import bom from './assets/icons/bom.svg?raw';
 import chamfer from './assets/icons/chamfer.svg?raw';
+import chamferEqual from './assets/icons/chamfer-equal.svg?raw';
+import chamferTwoDistances from './assets/icons/chamfer-two-distances.svg?raw';
+import chamferAngle from './assets/icons/chamfer-angle.svg?raw';
+import chamferMiter from './assets/icons/chamfer-miter.svg?raw';
+import chamferFacet from './assets/icons/chamfer-facet.svg?raw';
+import chamferBlend from './assets/icons/chamfer-blend.svg?raw';
+import chamferSmoothBlend from './assets/icons/chamfer-smooth-blend.svg?raw';
 import circularPattern from './assets/icons/circular-pattern.svg?raw';
+import circularPatternFull from './assets/icons/circular-pattern-full.svg?raw';
+import circularPatternPartial from './assets/icons/circular-pattern-partial.svg?raw';
+import circularPatternSymmetric from './assets/icons/circular-pattern-symmetric.svg?raw';
 import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
@@ -35,15 +77,52 @@ import extrudeOne from './assets/icons/extrude-one.svg?raw';
 import extrudeTwo from './assets/icons/extrude-two.svg?raw';
 import extrudeSymmetric from './assets/icons/extrude-symmetric.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
+import filletConstant from './assets/icons/fillet-constant.svg?raw';
+import filletChord from './assets/icons/fillet-chord.svg?raw';
+import filletVariable from './assets/icons/fillet-variable.svg?raw';
+import filletAsymmetric from './assets/icons/fillet-asymmetric.svg?raw';
+import filletRollingBall from './assets/icons/fillet-rolling-ball.svg?raw';
+import filletSetback from './assets/icons/fillet-setback.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
+import holeSimple from './assets/icons/hole-simple.svg?raw';
+import holeCounterbore from './assets/icons/hole-counterbore.svg?raw';
+import holeCountersink from './assets/icons/hole-countersink.svg?raw';
+import holeSingle from './assets/icons/hole-single.svg?raw';
+import holeMultiple from './assets/icons/hole-multiple.svg?raw';
+import holePlain from './assets/icons/hole-plain.svg?raw';
+import holeClearance from './assets/icons/hole-clearance.svg?raw';
+import holeTapped from './assets/icons/hole-tapped.svg?raw';
+import holeDistance from './assets/icons/hole-distance.svg?raw';
+import holeThrough from './assets/icons/hole-through.svg?raw';
+import holeFlat from './assets/icons/hole-flat.svg?raw';
+import holeAngle from './assets/icons/hole-angle.svg?raw';
 import cellGrid from './assets/icons/cell-grid.svg?raw';
+import cellCut from './assets/icons/cell-cut.svg?raw';
+import cellRaised from './assets/icons/cell-raised.svg?raw';
+import cellReverse from './assets/icons/cell-reverse.svg?raw';
+import cellWhole from './assets/icons/cell-whole.svg?raw';
+import cellFree from './assets/icons/cell-free.svg?raw';
+import cellSnap from './assets/icons/cell-snap.svg?raw';
+import cellSameClip from './assets/icons/cell-same-clip.svg?raw';
+import cellHexagon from './assets/icons/cell-hexagon.svg?raw';
+import cellSquare from './assets/icons/cell-square.svg?raw';
+import cellCircle from './assets/icons/cell-circle.svg?raw';
+import cellTriangle from './assets/icons/cell-triangle.svg?raw';
+import cellPolygon from './assets/icons/cell-polygon.svg?raw';
+import cellVoronoi from './assets/icons/cell-voronoi.svg?raw';
 import emboss from './assets/icons/emboss.svg?raw';
 import embossRaised from './assets/icons/emboss-raised.svg?raw';
 import embossSunk from './assets/icons/emboss-sunk.svg?raw';
 import thread from './assets/icons/thread.svg?raw';
+import threadRight from './assets/icons/thread-right.svg?raw';
+import threadLeft from './assets/icons/thread-left.svg?raw';
+import threadFull from './assets/icons/thread-full.svg?raw';
+import threadLength from './assets/icons/thread-length.svg?raw';
 import shuffle from './assets/icons/shuffle.svg?raw';
 import loft from './assets/icons/loft.svg?raw';
 import mirror from './assets/icons/mirror.svg?raw';
+import patternFeatures from './assets/icons/pattern-features.svg?raw';
+import patternConstruction from './assets/icons/pattern-construction.svg?raw';
 import newDocument from './assets/icons/new-document.svg?raw';
 import newPart from './assets/icons/new-part.svg?raw';
 import newSketch from './assets/icons/new.svg?raw';
@@ -52,13 +131,31 @@ import opIntersect from './assets/icons/op-intersect.svg?raw';
 import opJoin from './assets/icons/op-join.svg?raw';
 import opNewBody from './assets/icons/op-new-body.svg?raw';
 import pathPattern from './assets/icons/path-pattern.svg?raw';
+import pathPatternDistance from './assets/icons/path-pattern-distance.svg?raw';
+import pathPatternFraction from './assets/icons/path-pattern-fraction.svg?raw';
+import pathPatternOneDirection from './assets/icons/path-pattern-one-direction.svg?raw';
+import pathPatternSymmetric from './assets/icons/path-pattern-symmetric.svg?raw';
+import pathPatternIdentical from './assets/icons/path-pattern-identical.svg?raw';
+import pathPatternDirection from './assets/icons/path-pattern-direction.svg?raw';
 import pause from './assets/icons/pause.svg?raw';
 import plane from './assets/icons/plane.svg?raw';
+import offsetPlane from './assets/icons/plane-offset.svg?raw';
+import angledPlane from './assets/icons/plane-angle.svg?raw';
+import midplane from './assets/icons/plane-mid.svg?raw';
+import planeThroughEdges from './assets/icons/plane-through-edges.svg?raw';
+import planeThroughPoints from './assets/icons/plane-through-points.svg?raw';
+import tangentPlane from './assets/icons/plane-tangent.svg?raw';
+import perpendicularPlane from './assets/icons/plane-perpendicular.svg?raw';
+import planeAlongPath from './assets/icons/plane-along-path.svg?raw';
 import point from './assets/icons/point.svg?raw';
+import spacePoint from './assets/icons/point-space.svg?raw';
+import vertexPoint from './assets/icons/point-vertex.svg?raw';
 import projectionOrtho from './assets/icons/projection-ortho.svg?raw';
 import projectionPerspective from './assets/icons/projection-perspective.svg?raw';
 import pull from './assets/icons/pull.svg?raw';
 import rectangularPattern from './assets/icons/rectangular-pattern.svg?raw';
+import patternOneDirection from './assets/icons/pattern-one-direction.svg?raw';
+import patternSymmetric from './assets/icons/pattern-symmetric.svg?raw';
 import removeFeature from './assets/icons/remove-feature.svg?raw';
 import edit from './assets/icons/rename.svg?raw';
 import rename from './assets/icons/text-rename.svg?raw';
@@ -72,11 +169,21 @@ import revolveSymmetric from './assets/icons/revolve-symmetric.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
+import moveFaces from './assets/icons/move-faces.svg?raw';
+import moveTranslate from './assets/icons/move-translate.svg?raw';
+import moveRotate from './assets/icons/move-rotate.svg?raw';
+import movePointToPoint from './assets/icons/move-point-to-point.svg?raw';
+import movePointToPosition from './assets/icons/move-point-to-position.svg?raw';
 import align from './assets/icons/align.svg?raw';
 import scale from './assets/icons/scale.svg?raw';
+import scaleUniform from './assets/icons/scale-uniform.svg?raw';
+import scalePerAxis from './assets/icons/scale-per-axis.svg?raw';
 import section from './assets/icons/section.svg?raw';
 import measure from './assets/icons/measure.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
+import shellInside from './assets/icons/shell-inside.svg?raw';
+import shellOutside from './assets/icons/shell-outside.svg?raw';
+import shellBoth from './assets/icons/shell-both.svg?raw';
 import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import surface from './assets/icons/surface.svg?raw';
@@ -130,6 +237,55 @@ import themeLight from '../../vendor/svg-sketcher/src/assets/icons/theme-light.s
 import remove from '../../vendor/svg-sketcher/src/assets/icons/delete.svg?raw';
 import undo from '../../vendor/svg-sketcher/src/assets/icons/undo.svg?raw';
 
+export const constructionModeIcons: Record<ConstructionMode, string> = {
+	offsetPlane,
+	angledPlane,
+	midplane,
+	planeThroughEdges,
+	planeThroughPoints,
+	tangentPlane,
+	perpendicularPlane,
+	planeAlongPath,
+	surfaceAxis,
+	perpendicularFace,
+	twoPlanes,
+	twoPoints,
+	edgeAxis,
+	spacePoint,
+	vertexPoint,
+};
+
+export const patternObjectIcons: Record<PatternObjectType, string> = {
+	bodies: box,
+	faces: moveFaces,
+	features: patternFeatures,
+	construction: patternConstruction,
+};
+
+export const coilSectionIcons: Record<CoilSection, string> = {
+	circular: coilCircular,
+	square: coilSquare,
+	triangular_external: coilTriangularExternal,
+	triangular_internal: coilTriangularInternal,
+};
+
+export const gearTypeIcons: Record<GearType, string> = {
+	spur: gearSpur,
+	helical: gearHelical,
+	herringbone: gearHerringbone,
+	internal: gearInternal,
+	rack: gearRack,
+	bevel: gearBevel,
+	worm: gearWorm,
+	worm_wheel: gearWormWheel,
+};
+
+export const boreTypeIcons: Record<BoreType, string> = {
+	round: boreRound,
+	keyway: boreKeyway,
+	d_flat: boreDFlat,
+};
+
 export const mircadIcons = {
 	plane,
 	axis,
@@ -176,6 +332,13 @@ export const mircadIcons = {
 	insertFile,
 	insertPart,
 	joint,
+	jointRigid,
+	jointRevolute,
+	jointSlider,
+	jointCylindrical,
+	jointPinSlot,
+	jointPlanar,
+	jointBall,
 	asBuiltJoint,
 	rigidGroup,
 	folder,
@@ -192,6 +355,8 @@ export const mircadIcons = {
 	coil,
 	gear,
 	pipe,
+	pipeSolid,
+	pipeHollow,
 	revolve,
 	revolvePartial,
 	revolveFull,
@@ -203,7 +368,20 @@ export const mircadIcons = {
 	extrudeTwo,
 	extrudeSymmetric,
 	fillet,
+	filletConstant,
+	filletChord,
+	filletVariable,
+	filletAsymmetric,
+	filletRollingBall,
+	filletSetback,
 	chamfer,
+	chamferEqual,
+	chamferTwoDistances,
+	chamferAngle,
+	chamferMiter,
+	chamferFacet,
+	chamferBlend,
+	chamferSmoothBlend,
 	pull,
 	combine,
 	splitBody,
@@ -212,24 +390,74 @@ export const mircadIcons = {
 	sweepParallel,
 	sweepPerpendicular,
 	hole,
+	holeSimple,
+	holeCounterbore,
+	holeCountersink,
+	holeSingle,
+	holeMultiple,
+	holePlain,
+	holeClearance,
+	holeTapped,
+	holeDistance,
+	holeThrough,
+	holeFlat,
+	holeAngle,
 	cellGrid,
+	cellCut,
+	cellRaised,
+	cellReverse,
+	cellWhole,
+	cellFree,
+	cellSnap,
+	cellSameClip,
+	cellHexagon,
+	cellSquare,
+	cellCircle,
+	cellTriangle,
+	cellPolygon,
+	cellVoronoi,
 	emboss,
 	embossRaised,
 	embossSunk,
 	thread,
+	threadRight,
+	threadLeft,
+	threadFull,
+	threadLength,
 	draft,
 	mirror,
 	rectangularPattern,
+	patternOneDirection,
+	patternSymmetric,
 	circularPattern,
+	circularPatternFull,
+	circularPatternPartial,
+	circularPatternSymmetric,
 	pathPattern,
+	pathPatternDistance,
+	pathPatternFraction,
+	pathPatternOneDirection,
+	pathPatternSymmetric,
+	pathPatternIdentical,
+	pathPatternDirection,
 	move,
+	moveFaces,
+	moveTranslate,
+	moveRotate,
+	movePointToPoint,
+	movePointToPosition,
 	align,
 	scale,
+	scaleUniform,
+	scalePerAxis,
 	section,
 	measure,
 	removeFeature,
 	remove,
 	shell,
+	shellInside,
+	shellOutside,
+	shellBoth,
 	save,
 	open,
 	undo,

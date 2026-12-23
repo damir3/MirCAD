@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M2 9.4L12 4L22 9.4V17L12 22.4L2 17Z" fill="var(--cad-icon-base-mid, #bcc5cf)"/>
+  <path d="M2 9.4L12 4L22 9.4L12 14.8Z" fill="var(--cad-icon-base-light, #e8edf2)"/>
+  <path d="M12 14.8L22 9.4V17L12 22.4Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"/>
+  <path d="M2 9.4L12 4L22 9.4V17L12 22.4L2 17ZM2 9.4L12 14.8L22 9.4M12 14.8V22.4" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8.7 7V5.1A3.3 3.3 0 0 1 15.3 5.1V7" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="6.5" y="6.4" width="11" height="8.6" rx="1.5" fill="var(--cad-icon-blue-light, #bce0fb)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2"/>
+  <path d="M12 10.2V12.3" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="10" r="1.35" fill="var(--cad-icon-stroke, #2f4054)"/>
+</svg>

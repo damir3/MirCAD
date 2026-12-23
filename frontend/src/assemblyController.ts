@@ -23,7 +23,7 @@ import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, Sna
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
-import { button, element, input } from './dom';
+import { button, element, input, segmented } from './dom';
 import { controlExpression } from './featureParameters';
 import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
@@ -287,7 +287,7 @@ export class AssemblyController {
 	private readonly jointHint = element('assembly-joint-hint');
 	private readonly jointOptions = element('assembly-joint-options');
 	private readonly jointComponents = button('assembly-joint-components');
-	private readonly jointType = element('assembly-joint-type') as HTMLSelectElement;
+	private readonly jointType = segmented<JointType>('assembly-joint-type');
 	private readonly jointAxis = element('assembly-joint-axis') as HTMLSelectElement;
 	private readonly jointAxisRow = element('assembly-joint-axis-row');
 	private readonly jointFields = {
@@ -2462,7 +2462,7 @@ export class AssemblyController {
 			for (const [key, field] of Object.entries(this.jointFields)) this.setExpression(draft, key as JointExpressionKey, field);
 		}
 		if (draft.type !== this.jointType.value) delete draft.passive;
-		draft.type = this.jointType.value as JointType;
+		draft.type = this.jointType.value;
 		draft.axis = this.jointAxis.value as JointAxis;
 		if (this.jointFlip.checked) draft.flip = true;
 		else delete draft.flip;

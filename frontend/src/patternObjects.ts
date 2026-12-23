@@ -1,6 +1,17 @@
+import { iconOptions } from './dom';
+import { patternObjectIcons } from './icons';
 import type { FacePick, PatternObjectType } from './modelProtocol';
 import { sameFace } from './modelInputs';
 import type { WorkspaceBindings } from './workspaceBindings';
+
+export function patternObjectControl(id: string) {
+	return iconOptions<PatternObjectType>(id, {
+		bodies: 'Bodies',
+		faces: 'Faces',
+		features: 'Features',
+		construction: 'Construction Geometry',
+	}, patternObjectIcons);
+}
 
 export interface PatternSelection {
 	object: PatternObjectType;
