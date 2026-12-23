@@ -16,7 +16,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'boundaryFill' | 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'liveSweepPath' | 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -230,7 +230,9 @@ export class ConstructionController {
 				}
 			}
 		}
-		const patternSelected = this.workspace.tool === 'mirror'
+		const patternSelected = this.workspace.tool === 'boundaryFill'
+			? new Set(this.workspace.boundaryFill.selectedConstructionIds())
+			: this.workspace.tool === 'mirror'
 			? new Set(this.workspace.mirrorToolController.selectedConstructionIds())
 			: this.workspace.tool === 'pattern'
 			? new Set(this.workspace.patternToolController.selectedConstructionIds())

@@ -92,7 +92,7 @@ export interface ViewportOverlay {
 	sections?(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined;
 }
 
-export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 
 /** The modes whose arrows and rings are those of the transform gizmo. */
 const transformArrowModes: ReadonlySet<ViewportPickMode> = new Set(['moveBody', 'moveFace', 'construction', 'extrude', 'sweepPath', 'section', 'sectionPlane', 'emboss']);
@@ -283,7 +283,8 @@ export function createViewport(
 	onFit: (direction?: Vector3) => void,
 	onPattern?: PatternViewportCallbacks,
 	onSplitToolPick?: (target: SplitToolPickTarget) => void,
-	onTrimPiecePick?: (id: number) => void,
+	/** A piece of a Trim or a cell of a Boundary Fill. */
+	onPiecePick?: (id: number) => void,
 	onHolePick?: (target: HoleViewportPick) => void,
 	onThreadPick?: (pick: BodyPick, point: Point3, addOnly: boolean) => void,
 	onMeasurePick?: (target: MeasureTarget) => void,
@@ -768,6 +769,15 @@ export function createViewport(
 	/** The pieces of a surface that Trim removes, and the one under the pointer. */
 	let trimmedPieces: ReadonlySet<number> = new Set();
 	let hoveredPiece: number | undefined;
+	/** The cells that Boundary Fill fills, while its cells show. */
+	let filledCells: ReadonlySet<number> | undefined;
+	let fillOperation: Operation = 'new';
+	/** The origin planes among the tools of Boundary Fill, while it is open. */
+	let fillPlanes: readonly DatumAxis[] | undefined;
+	const { fillCell } = VIEWPORT_STYLES.previews;
+	const [cellMaterial, hoveredCellMaterial, filledCellMaterial, hoveredFilledCellMaterial] = [fillCell.opacity, fillCell.hoverOpacity,
+		fillCell.chosenOpacity, fillCell.chosenHoverOpacity].map(opacity =>
+		new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial, transparent: true, depthWrite: false, opacity }));
 	const trimmedPieceMaterials = [VIEWPORT_STYLES.previews.trimmedPiece.opacity, VIEWPORT_STYLES.previews.trimmedPiece.hoverOpacity].map(opacity =>
 		new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial, side: DoubleSide, transparent: true, depthWrite: false, opacity }));
 	let splitToolFace: BodyPick | undefined;
@@ -1148,7 +1158,8 @@ export function createViewport(
 		const idleFillOpacity = resolveNumber(fillOpacity.idle, theme) * idleScale;
 		const hoverFillOpacity = resolveNumber(fillOpacity.hover, theme);
 		for (const view of originPlaneViews) {
-			const selected = !altHeld && pickMode === 'construction' && constructionSelection?.datums.includes(view.axis);
+			const selected = !altHeld && (pickMode === 'construction' ? constructionSelection?.datums.includes(view.axis)
+				: pickMode === 'splitTool' && fillPlanes?.includes(view.axis));
 			const active = selected || (!altHeld && hoveredPlane === view.axis);
 			view.fillMaterial.opacity = selected ? resolveNumber(fillOpacity.selected, theme) : active ? hoverFillOpacity : idleFillOpacity;
 			view.outlineMaterial.linewidth = active ? outlineWidth.hover : outlineWidth.idle;
@@ -2430,9 +2441,14 @@ export function createViewport(
 		return mode === 'edge' || mode === 'openEdge';
 	}
 
-	/** Whether what Split or Trim cuts with shows. */
+	/** Whether a click takes a piece of a Trim or a cell of a Boundary Fill. */
+	function picksPieces(mode = pickMode): boolean {
+		return mode === 'trimPiece' || mode === 'fillCell';
+	}
+
+	/** Whether what Split, Trim or Boundary Fill works with shows. */
 	function showsSplitTool(): boolean {
-		return pickMode === 'splitBody' || pickMode === 'splitTool' || pickMode === 'trimPiece';
+		return pickMode === 'splitBody' || pickMode === 'splitTool' || picksPieces();
 	}
 
 	/** Whether the bodies that a split or an operation on surfaces makes show in place of its own. */
@@ -2440,13 +2456,13 @@ export function createViewport(
 		return showsSplitTool() || isSheetTool(pickMode) || pickMode === 'openEdge';
 	}
 
-	/** The piece of the trimmed surface under the pointer, whatever is in front of it. */
-	function pickTrimPieceAt(x: number, y: number): number | undefined {
+	/** The piece or the cell under the pointer, whatever else is in front of it. `behind` passes the filled cells by. */
+	function pickPieceAt(x: number, y: number, behind: boolean): number | undefined {
 		const pointer = pointerNdc(x, y);
 		if (!pointer || !splitBodyPreview) return;
 		camera.updateMatrixWorld();
 		raycaster.setFromCamera(pointer, camera);
-		const { meshes } = splitBodyPreview;
+		const meshes = splitBodyPreview.meshes.filter(piece => !behind || !filledCells?.has(piece.id));
 		const hit = raycaster.intersectObjects(meshes.map(piece => piece.surface), false).find(entry => !isPointClipped(entry.point));
 		return meshes.find(piece => piece.surface === hit?.object)?.id;
 	}
@@ -2577,7 +2593,8 @@ export function createViewport(
 
 	function pickSplitToolAt(x: number, y: number, preferFace: boolean, curveRadius: number): { target: SplitToolPickTarget; points?: readonly Point3[] } | undefined {
 		if (!preferFace) {
-			const curve = pickSketchCurveAt(x, y, curveRadius);
+			// A curve encloses nothing.
+			const curve = fillPlanes ? undefined : pickSketchCurveAt(x, y, curveRadius);
 			if (curve) return { target: curve.target, points: curve.points };
 			const plane = pickReferencePlaneAt(x, y);
 			if (plane) return { target: plane };
@@ -2740,7 +2757,7 @@ export function createViewport(
 		const activePlaneFace = faceTool === 'draft' ? draftNeutralFace
 			: isMirrorMode() ? mirrorPlaneFace
 				: showsSplitTool() ? splitToolFace : undefined;
-		const pointerHoverActive = isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || picksSheets() || pickMode === 'patternBody'
+		const pointerHoverActive = isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || (pickMode === 'splitTool' && fillPlanes) || picksSheets() || pickMode === 'patternBody'
 			? []
 			: hovered && !combineSelected && !samePick(hovered, activePlaneFace) && !activeSelections.some(entry => samePick(hovered, entry)) ? [hovered] : [];
 		const externalFaces = externalHover?.kind === 'feature' ? externalHover.faces : [];
@@ -2922,9 +2939,9 @@ export function createViewport(
 			} else if (pickMode === 'remove' || picksSheetFaces() || (pickMode === 'select' && altKey)) {
 				hoveredPlane = hoveredProfile = undefined;
 				hovered = pickRemovalAt(x, y, altKey);
-			} else if (pickMode === 'trimPiece') {
+			} else if (picksPieces()) {
 				hoveredPlane = hoveredProfile = hovered = undefined;
-				hoveredPiece = pickTrimPieceAt(x, y);
+				hoveredPiece = pickPieceAt(x, y, altKey);
 				constructionGizmo.setMarkers([]);
 			} else if (picksEdges() || hoveredEdge || hoveredLine) {
 				hoveredPlane = hoveredProfile = hovered = undefined;
@@ -3020,7 +3037,7 @@ export function createViewport(
 			const bodyHoverChanged = hoveredBody() !== previousHoveredBody || hoveredMovePreview !== previousHoveredMovePreview;
 			if (bodyHoverChanged) syncSelection();
 			const pieceChanged = hoveredPiece !== previousPiece;
-			if (pieceChanged) syncTrimPieces();
+			if (pieceChanged) syncPieces();
 			if (planeChanged) syncOriginPlaneStyles();
 			if (originAxisChanged) syncOriginAxisStyles();
 			const profSync = syncProfileHighlights();
@@ -3301,9 +3318,9 @@ export function createViewport(
 					: cellGridFaces.some(face => samePick(face, target.pick)));
 				if (key) onCellGridCell(key);
 				else if (target && !chosen) onProfilePick(target);
-			} else if (pickMode === 'trimPiece') {
-				const piece = pickTrimPieceAt(event.clientX, event.clientY);
-				if (piece !== undefined) onTrimPiecePick?.(piece);
+			} else if (picksPieces()) {
+				const piece = pickPieceAt(event.clientX, event.clientY, event.altKey);
+				if (piece !== undefined) onPiecePick?.(piece);
 			} else if (picksEdges()) {
 				const edge = pickEdgeAt(event.clientX, event.clientY, event.pointerType === 'touch' ? EDGE_TOUCH_PICK_RADIUS_PX : EDGE_PICK_RADIUS_PX);
 				if (edge) {
@@ -3526,8 +3543,8 @@ export function createViewport(
 			const active = showsSplitPreview();
 			const visible = active || heldPreviews.has('splitBody');
 			for (const { id, surface, edges, featureEdges } of splitBodyPreview.meshes) {
-				// Once Trim is done, what it removed is gone.
-				surface.visible = edges.visible = visible && (active || !trimmedPieces.has(id));
+				// Once the tool is done, what Trim removed and what Boundary Fill left empty is gone.
+				surface.visible = edges.visible = visible && (active || (filledCells ? filledCells.has(id) : !trimmedPieces.has(id)));
 				if (featureEdges) featureEdges.visible = visible && active;
 			}
 			if (visible) {
@@ -3717,7 +3734,7 @@ export function createViewport(
 			sweepPreviewEdges.material,
 			primitivePreviewMaterial,
 			primitivePreviewEdgeMaterial,
-			...trimmedPieceMaterials,
+			...trimmedPieceMaterials, cellMaterial, hoveredCellMaterial, filledCellMaterial, hoveredFilledCellMaterial,
 		];
 		for (const entry of bodyMaterials.values()) {
 			targets.push(entry.material, ...entry.highlights.values());
@@ -4485,7 +4502,7 @@ export function createViewport(
 	}
 
 	function hoveredBody(): number | undefined {
-		if (isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || picksSheets() || pickMode === 'patternBody' || ((pickMode === 'select' || pickMode === 'remove' || picksSheetFaces() || pickMode === 'measure') && hovered?.face === undefined)) {
+		if (isTransformBodyMode() || pickMode === 'mirror' || pickMode === 'splitBody' || (pickMode === 'splitTool' && fillPlanes) || picksSheets() || pickMode === 'patternBody' || ((pickMode === 'select' || pickMode === 'remove' || picksSheetFaces() || pickMode === 'measure') && hovered?.face === undefined)) {
 			return hovered?.body;
 		}
 	}
@@ -4608,9 +4625,9 @@ export function createViewport(
 		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'cellGrid' && mode !== 'emboss' && mode !== 'select') hoveredProfile = undefined;
 		if (mode === 'cellGrid') hovered = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
-		if (mode !== 'trimPiece' && hoveredPiece !== undefined) {
+		if (!picksPieces(mode) && hoveredPiece !== undefined) {
 			hoveredPiece = undefined;
-			syncTrimPieces();
+			syncPieces();
 		}
 		if (!picksEdges(mode) && mode !== 'select' && mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredEdge = undefined;
 		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
@@ -5049,10 +5066,15 @@ export function createViewport(
 		render();
 	}
 
-	/** Draws the pieces that Trim removes as such, and marks the one under the pointer. */
-	function syncTrimPieces(): void {
+	/** Draws the pieces that Trim removes and the cells that Boundary Fill fills as such, and marks the one under the pointer. */
+	function syncPieces(): void {
 		for (const { id, surface } of splitBodyPreview?.meshes ?? []) {
 			const over = id === hoveredPiece;
+			if (filledCells) {
+				surface.material = filledCells.has(id) ? over ? hoveredFilledCellMaterial : filledCellMaterial
+					: over ? hoveredCellMaterial : cellMaterial;
+				continue;
+			}
 			surface.userData.kept ??= surface.material;
 			surface.material = trimmedPieces.has(id) ? trimmedPieceMaterials[over ? 1 : 0]
 				: over ? sheetMaterials.of(selectedMaterial) : surface.userData.kept as MeshPhysicalMaterial;
@@ -5061,7 +5083,29 @@ export function createViewport(
 
 	function setTrimmedPieces(ids: readonly number[]): void {
 		trimmedPieces = new Set(ids);
-		syncTrimPieces();
+		syncPieces();
+		render();
+	}
+
+	function syncCellColors(): void {
+		for (const material of [cellMaterial, hoveredCellMaterial]) material.color.set(resolveColor(VIEWPORT_STYLES.operations.default, theme));
+		const color = resolveColor(operationColor(fillOperation, VIEWPORT_STYLES.operations.join), theme);
+		for (const material of [filledCellMaterial, hoveredFilledCellMaterial]) material.color.set(color);
+	}
+
+	/** Shows the bodies of the preview as the cells of a Boundary Fill, those in `ids` filled. */
+	function setFilledCells(ids: readonly number[], operation: Operation): void {
+		filledCells = new Set(ids);
+		fillOperation = operation;
+		syncCellColors();
+		syncPieces();
+		render();
+	}
+
+	/** The origin planes chosen in Boundary Fill, or undefined when it closes. */
+	function setFillPlanes(axes?: readonly DatumAxis[]): void {
+		fillPlanes = axes;
+		syncOriginPlaneStyles();
 		render();
 	}
 
@@ -5069,6 +5113,7 @@ export function createViewport(
 		if (!splitBodyPreview && !bodies.length) return;
 		splitBodyPreview?.meshes.forEach(releaseFilletPreview);
 		trimmedPieces = new Set();
+		filledCells = undefined;
 		hoveredPiece = undefined;
 		splitBodyPreview = bodies.length
 			? {
@@ -5225,8 +5270,9 @@ export function createViewport(
 		render();
 	}
 
-	function makeFilletPreview(mesh: ModelMesh, edgeIndices: readonly number[]) {
-		const base = makeSolidPreview(mesh);
+	function makeFilletPreview({ mesh, featureEdges: edgeIndices, openEdges }: EdgeToolPreviewBody) {
+		const base = makeSolidPreview(mesh, openEdges ? sheetMaterials.of(material) : material);
+		if (openEdges) addOpenEdges(base.edges, { mesh, openEdges }, sheetMaterials);
 		const positions: number[] = [];
 		for (const index of edgeIndices) {
 			if (index >= 0 && index + 1 < mesh.edgeOffsets.length) appendEdge(positions, mesh, index);
@@ -5256,9 +5302,7 @@ export function createViewport(
 		filletAutomatic = tangent;
 		for (const preview of filletPreviews.values()) releaseFilletPreview(preview);
 		filletPreviews.clear();
-		for (const { id, mesh, featureEdges } of bodies) {
-			filletPreviews.set(id, makeFilletPreview(mesh, featureEdges));
-		}
+		for (const body of bodies) filletPreviews.set(body.id, makeFilletPreview(body));
 		syncEdgeHighlights();
 		render();
 	}
@@ -5542,6 +5586,7 @@ export function createViewport(
 		edgeToolPreviewEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.edgeTool.edgeColor, theme));
 		splitSeamEdgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.splitSeam.color, theme));
 		for (const piece of trimmedPieceMaterials) piece.color.set(resolveColor(VIEWPORT_STYLES.operations.cut, theme));
+		syncCellColors();
 		profileIdleMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.idle.color, theme));
 		profileHoverMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.hover.color, theme));
 		profileSelectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.profiles.selected.color, theme));
@@ -5799,5 +5844,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

@@ -6,11 +6,11 @@ import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
 import { embossRaises, type ChamferParameters, type FilletParameters, type LostEdges, type RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
-import { revolutionAngles, type Feature, type SketchFeature, type TrimFeatureTool } from './project';
+import { revolutionAngles, type Feature, type SketchFeature, type SplitBodyFeatureTool } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -40,7 +40,7 @@ export interface FeaturePresentationContext {
 
 /** What to say of a fillet or chamfer built without some of its edges, which were not found. */
 /** What Split and Trim cut with. */
-function toolDetail(tool: TrimFeatureTool, { bodyName, constructionName }: Pick<FeaturePresentationContext, 'bodyName' | 'constructionName'>): string {
+function toolDetail(tool: SplitBodyFeatureTool, { bodyName, constructionName }: Pick<FeaturePresentationContext, 'bodyName' | 'constructionName'>): string {
 	switch (tool.kind) {
 		case 'body': return bodyName(tool.body);
 		case 'datum': return tool.axis;
@@ -203,6 +203,9 @@ export function describeFeature(
 	} else if (feature.kind === 'thicken') {
 		icon = 'thicken';
 		detail = `${context.number.format(feature.thickness)} mm`;
+	} else if (feature.kind === 'boundary_fill') {
+		icon = 'boundaryFill';
+		detail = `${feature.cells.length} ${feature.cells.length === 1 ? 'cell' : 'cells'}`;
 	} else if (feature.kind === 'trim') {
 		icon = 'trim';
 		detail = toolDetail(feature.tool, context);

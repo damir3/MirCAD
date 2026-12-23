@@ -7,7 +7,7 @@ import type { SplitToolPickTarget } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'constructionEntry' | 'constructionResolver' | 'documents' | 'hasFace' | 'modelBuild' | 'resolveFacePicks'
+	| 'bodyName' | 'constructionEntry' | 'constructionResolver' | 'documents' | 'hasFace' | 'modelBuild' | 'resolveFacePicks'
 	| 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession'
 >;
 
@@ -19,16 +19,17 @@ interface ShownTool {
 	curve?: readonly Point3[];
 }
 
-/** Whether a tool has no ends to run on past. */
+/** Whether a tool has no ends to run on past, or is taken as it is. */
 export function isEndlessTool(tool: { kind: string } | undefined): boolean {
-	return tool?.kind === 'datum' || tool?.kind === 'construction' || tool?.kind === 'frame';
+	return tool?.kind === 'body' || tool?.kind === 'datum' || tool?.kind === 'construction' || tool?.kind === 'frame';
 }
 
-/** The planes, faces and sketch curves that Split and Trim cut with. */
+/** The bodies, faces, planes and sketch curves that Split and Trim cut with, and the planes of Boundary Fill. */
 export class CuttingTools {
 	constructor(private readonly workspace: Workspace) {}
 
-	private constructionPlane(id: number): SketchPlane | undefined {
+	/** Where a construction plane is now. */
+	constructionPlane(id: number): SketchPlane | undefined {
 		const geometry = this.workspace.constructionResolver().item(id)?.geometry;
 		return geometry?.kind === 'plane' ? geometry.plane : undefined;
 	}
@@ -73,6 +74,7 @@ export class CuttingTools {
 
 	label(tool: SplitBodyFeatureTool | undefined): string {
 		if (!tool) return 'Select tool';
+		if (tool.kind === 'body') return this.workspace.bodyName(tool.body);
 		if (tool.kind === 'datum') return tool.axis;
 		if (tool.kind === 'construction') return this.workspace.constructionEntry(tool.id)?.name ?? tool.name ?? 'Construction plane';
 		if (tool.kind === 'frame') return tool.name ?? 'Construction plane';
@@ -112,6 +114,7 @@ export class CuttingTools {
 
 	/** Whether an earlier change took the tool away. Only the built model can tell. */
 	missing(tool: SplitBodyFeatureTool | undefined): boolean {
+		if (tool?.kind === 'body') return !this.workspace.modelBuild.bodies.some(body => body.id === tool.body);
 		if (tool?.kind === 'face') return !this.workspace.hasFace(tool);
 		if (tool?.kind === 'construction') return !this.shown(tool, false).plane;
 		return tool?.kind === 'sketch' && !this.sketchCurve(tool.sketch, tool.curve);

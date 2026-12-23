@@ -13,7 +13,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -111,14 +111,11 @@ function readDisplayMesh(result: DisplayMesh, transfer: Transferable[]): ModelMe
 	}
 }
 
-function readFeatureEdges(preview: Model, id: number, featureId: number): number[] {
+/** A body as a fillet or a chamfer leaves it, with the edges that the operation has made. */
+function readEdgeToolBody(preview: Model, id: number, featureId: number, transfer: Transferable[]): EdgeToolPreviewBody {
 	const [summary] = JSON.parse(preview.bodies(BigInt(id))) as BodySummary[];
-	if (!summary) return [];
-	const indices: number[] = [];
-	summary.edges.forEach((edge, index) => {
-		if (edge && 'feature' in edge && edge.feature === featureId) indices.push(index);
-	});
-	return indices;
+	const featureEdges = summary?.edges.flatMap((edge, index) => edge && 'feature' in edge && edge.feature === featureId ? [index] : []) ?? [];
+	return { id, mesh: readMesh(preview, id, transfer), featureEdges, ...(summary?.kind === 'surface' ? { openEdges: summary.openEdges } : {}) };
 }
 
 function pointSource(part: Model, source: PointSource): PointSourceResult {
@@ -495,7 +492,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 							openEdges: summary.openEdges,
 						}));
 						const pieces = data.type === 'sheet-preview' && data.step.kind === 'trim'
-							? { pieces: JSON.parse(preview.trim_pieces()) as TrimPiece[] } : {};
+							? { pieces: JSON.parse(preview.trim_pieces()) as TrimPiece[] }
+							: data.type === 'sheet-preview' && data.step.kind === 'boundary_fill'
+								? { cells: JSON.parse(preview.fill_cells()) as FillCell[] } : {};
 						send({ type: data.type, request, bodies, ...pieces }, transfer);
 					} finally {
 						preview.free();
@@ -587,11 +586,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				try {
 					const transfer: Transferable[] = [];
 					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
-						.map(id => ({
-							id,
-							mesh: readMesh(preview, id, transfer),
-							featureEdges: readFeatureEdges(preview, id, data.step.id),
-						}));
+						.map(id => readEdgeToolBody(preview, id, data.step.id, transfer));
 					send({ type: 'fillet-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
 				} finally {
 					preview.free();
@@ -617,11 +612,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				try {
 					const transfer: Transferable[] = [];
 					const bodies = [...new Set(data.step.edges.map(({ body }) => body))]
-						.map(id => ({
-							id,
-							mesh: readMesh(preview, id, transfer),
-							featureEdges: readFeatureEdges(preview, id, data.step.id),
-						}));
+						.map(id => readEdgeToolBody(preview, id, data.step.id, transfer));
 					send({ type: 'chamfer-preview', request, bodies, chain: JSON.parse(preview.fillet_chain()) }, transfer);
 				} finally {
 					preview.free();

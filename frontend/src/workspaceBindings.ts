@@ -11,6 +11,7 @@ import type { LoftController } from './loftController';
 import type { PrimitiveController, PrimitiveDraft } from './primitiveController';
 import type { SheetTool, SheetToolController } from './sheetToolController';
 import type { TrimToolController } from './trimToolController';
+import type { BoundaryFillController } from './boundaryFillController';
 import type { SurfaceTool, SurfaceToolController } from './surfaceToolController';
 import type { SweepController } from './sweepController';
 import type { ConstructionController } from './constructionController';
@@ -218,6 +219,7 @@ export interface WorkspaceBindings {
 	readonly sweepFeatureId: number | undefined;
 	readonly sheetTools: SheetToolController;
 	readonly trimTool: TrimToolController;
+	readonly boundaryFill: BoundaryFillController;
 	readonly surfaceTools: SurfaceToolController;
 	readonly sweeping: SweepController;
 	readonly sweepOperationManual: boolean;
@@ -227,7 +229,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | SurfaceTool | SheetTool | 'trim' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

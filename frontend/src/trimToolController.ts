@@ -3,7 +3,7 @@ import { button, element, input } from './dom';
 import { trimStep } from './modelInputs';
 import { splitBodyId } from './modelProtocol';
 import type { BodyPick, ModelResult, RegionPick, TrimStep } from './modelProtocol';
-import type { TrimFeature, TrimFeatureTool } from './project';
+import type { SplitBodyFeatureTool, TrimFeature } from './project';
 import type { SplitToolPickTarget, ViewportPickMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -23,7 +23,7 @@ type Picking = 'tool' | 'target' | 'pieces';
 interface TrimEdit {
 	/** The saved operation, unless a new one is made. */
 	feature?: TrimFeature;
-	tool?: TrimFeatureTool;
+	tool?: SplitBodyFeatureTool;
 	target?: number;
 	extendTool: boolean;
 	picking: Picking;
@@ -133,11 +133,11 @@ export class TrimToolController {
 	}
 
 	/** A surface cuts with all its faces, a solid with the one that is picked. */
-	private toolOf(pick: BodyPick): TrimFeatureTool | undefined {
+	private toolOf(pick: BodyPick): SplitBodyFeatureTool | undefined {
 		return pick.face === undefined || this.workspace.isSurface(pick.body) ? { kind: 'body', body: pick.body } : this.tools.picked({ kind: 'face', pick });
 	}
 
-	private setTool(edit: TrimEdit, tool: TrimFeatureTool | undefined): void {
+	private setTool(edit: TrimEdit, tool: SplitBodyFeatureTool | undefined): void {
 		if (!tool) return;
 		const body = 'body' in tool ? tool.body : undefined;
 		if (body !== undefined && edit.target === body) edit.target = undefined;
@@ -206,7 +206,7 @@ export class TrimToolController {
 	/** The operation as the kernel takes it, once there is a tool and a surface. */
 	private step(edit: TrimEdit): TrimStep | undefined {
 		if (!edit.tool || edit.target === undefined) return;
-		const tool = edit.tool.kind === 'body' ? edit.tool : this.tools.resolved(edit.tool);
+		const tool = this.tools.resolved(edit.tool);
 		return tool && trimStep({
 			id: edit.feature?.id ?? this.workspace.newId(), target: edit.target, extendTool: edit.extendTool, remove: edit.remove,
 		}, tool);
@@ -224,23 +224,21 @@ export class TrimToolController {
 		if (!edit) return;
 		if (workspace.tool !== 'trim' || workspace.documents.isOpening) return this.close();
 		const { tool, target } = edit;
-		const cutting = tool?.kind === 'body' ? undefined : tool;
 		const ready = this.baseReady;
 		const { bodies } = workspace.modelBuild;
-		const endless = isEndlessTool(tool) || tool?.kind === 'body';
-		const shown = this.tools.shown(cutting, edit.extendTool);
+		const shown = this.tools.shown(tool, edit.extendTool);
 		workspace.view?.setSplitBodyState(shown.face, shown.plane, shown.curve, target === undefined ? [] : [target]);
-		const missingTool = ready && (tool?.kind === 'body' ? !bodies.some(body => body.id === tool.body) : this.tools.missing(cutting));
+		const missingTool = ready && this.tools.missing(tool);
 		const missingTarget = ready && target !== undefined && !bodies.some(body => body.id === target);
 		this.syncPreview(ready && !missingTool && !missingTarget ? this.step(edit) : undefined);
 
 		const pieces = this.preview?.pieces;
 		const removed = edit.remove.length;
-		this.syncSlot('tool', tool && (tool.kind === 'body' ? workspace.bodyName(tool.body) : this.tools.label(tool)), 'Select tool');
+		this.syncSlot('tool', tool && this.tools.label(tool), 'Select tool');
 		this.syncSlot('target', target === undefined ? undefined : workspace.bodyName(target), 'Select surface');
 		this.syncSlot('pieces', removed ? `${removed} to remove` : undefined, 'Select pieces');
 		this.slots.pieces.pick.disabled = !tool || target === undefined;
-		this.extendRow.hidden = endless;
+		this.extendRow.hidden = isEndlessTool(tool);
 		this.extend.checked = edit.extendTool;
 
 		const error = missingTool ? 'The trim tool is unavailable. Select it again.'
@@ -326,7 +324,7 @@ export class TrimToolController {
 		const { feature, target } = edit;
 		const updated: TrimFeature = {
 			kind: 'trim', id: feature?.id ?? workspace.newId(), target,
-			tool: edit.tool.kind === 'body' ? edit.tool : this.tools.saved(edit.tool),
+			tool: this.tools.saved(edit.tool),
 			extendTool: edit.extendTool, remove: edit.remove,
 			...(feature?.name ? { name: feature.name } : {}), suppressed: feature?.suppressed,
 		};

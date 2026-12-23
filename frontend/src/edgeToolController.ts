@@ -6,7 +6,7 @@ import { button, input, segmented, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'isSurface' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasEdge' | 'history'
+	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasEdge' | 'history'
 	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'restoreFeatureExpressions' | 'saveFeatureExpressions'
 	| 'sceneSelection' | 'selectScenePicks' | 'selectedEdges' | 'selectedFeatureId' | 'show' | 'sketchSession'
@@ -187,7 +187,7 @@ export class EdgeToolController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'fillet';
 		this.filletFeature = feature;
-		this.filletEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(edge => !this.workspace.isSurface(edge.body)))];
+		this.filletEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(({ edge }) => !('border' in edge)))];
 		this.droppedEdges = 0;
 		this.filletSettings.reset();
 		this.filletTangentChain.checked = feature?.tangentChain ?? true;
@@ -201,6 +201,10 @@ export class EdgeToolController {
 	pickFilletEdge(target: EdgePick, mode: SelectionMode): void {
 		if (this.workspace.documents.isOpening || (this.workspace.tool !== 'fillet' && this.workspace.tool !== 'chamfer' && this.workspace.tool !== 'select')) return;
 		if ((this.workspace.tool === 'fillet' || this.workspace.tool === 'chamfer') && this.workspace.modelBuild.filletBaseRevision !== this.workspace.modelBuild.revision) return;
+		if (this.workspace.tool !== 'select' && 'border' in target.edge) {
+			this.workspace.show('Select edges between two faces. An open edge has only one.', true);
+			return;
+		}
 		const edges = this.workspace.tool === 'fillet' ? this.filletEdges : this.workspace.tool === 'chamfer' ? this.chamferEdges : this.workspace.selectedEdges;
 		const exists = edges.some(edge => sameEdgePick(edge, target));
 		const next = mode === 'replace' ? [target] : !exists ? [...edges, target]
@@ -388,7 +392,7 @@ export class EdgeToolController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'chamfer';
 		this.chamferFeature = feature;
-		this.chamferEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(edge => !this.workspace.isSurface(edge.body)))];
+		this.chamferEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(({ edge }) => !('border' in edge)))];
 		this.droppedEdges = 0;
 		this.chamferSettings.reset();
 		this.chamferTangentChain.checked = feature?.tangentChain ?? true;

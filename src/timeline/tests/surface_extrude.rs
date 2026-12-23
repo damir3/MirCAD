@@ -276,8 +276,6 @@ fn a_sketch_on_a_wall_of_the_surface_finds_the_wall() {
 /// Operations that need a solid, on the surface of [`hook`], body 1, beside the box of body 9.
 fn solid_steps() -> Vec<(&'static str, Value)> {
     let face = json!({ "feature": 1, "role": "side:Line-1" });
-    let border = json!({ "face": face, "border": "end" });
-    let shared = json!({ "faces": [face, { "feature": 1, "role": "side:Arc-2" }] });
     let plane = json!({ "axis": "XY", "offset": 0.0 });
     let square = |at: f64| {
         json!({ "outer": { "segs": [
@@ -292,10 +290,6 @@ fn solid_steps() -> Vec<(&'static str, Value)> {
             "profile": square(-1.0), "depth": 5.0, "operation": operation, "target": 1,
             "reverse": false })
     };
-    let fillet = |edge: &Value| {
-        json!({ "kind": "fillet", "id": 2, "edges": [{ "body": 1, "edge": edge }],
-            "parameters": { "type": "constant", "radius": 1.0 }, "tangentChain": false })
-    };
     let combine = |target: u32, tool: u32, operation: &str| {
         json!({ "kind": "combine", "id": 2, "target": target, "tools": [tool],
             "operation": operation })
@@ -304,14 +298,6 @@ fn solid_steps() -> Vec<(&'static str, Value)> {
         ("extrude join", extrude("join")),
         ("extrude cut", extrude("cut")),
         ("extrude intersect", extrude("intersect")),
-        ("fillet open edge", fillet(&border)),
-        ("fillet", fillet(&shared)),
-        (
-            "chamfer",
-            json!({ "kind": "chamfer", "id": 2, "edges": [{ "body": 1, "edge": shared }],
-                "parameters": { "type": "equal_distance", "distance": 1.0 },
-                "tangentChain": false }),
-        ),
         (
             "pull",
             json!({ "kind": "pull", "id": 2, "faces": [{ "body": 1, "face": face }],
@@ -335,11 +321,6 @@ fn solid_steps() -> Vec<(&'static str, Value)> {
             "draft",
             json!({ "kind": "draft", "id": 2, "target": 1, "faces": [face],
                 "neutralPlane": { "kind": "datum", "axis": "XY" }, "angle": 5.0 }),
-        ),
-        (
-            "split",
-            json!({ "kind": "split_body", "id": 2, "bodies": [1],
-                "tool": { "kind": "datum", "axis": "YZ" }, "extendTool": true }),
         ),
         ("combine surface with solid", combine(1, 9, "join")),
         ("combine solid with surface", combine(9, 1, "join")),

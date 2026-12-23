@@ -589,9 +589,11 @@ impl ModelBody {
                 .members;
         }
         let (body, history) =
-            step.parameters
-                .round(base, &record, &order, &indices, step.corner_type)?;
-        let mut body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+            self.blended(&record, &order, &indices, |body, record, order, edges| {
+                step.parameters
+                    .round(body, record, order, edges, step.corner_type)
+            })?;
+        let mut body = self.finish_blend(body, &history, step.id)?;
         body.name_blend_faces(self, &record, &history, &indices, step.id)?;
         let rounded = RoundedBody {
             body,
@@ -626,9 +628,11 @@ impl ModelBody {
                 .members;
         }
         let (body, history) =
-            step.parameters
-                .bevel(base, &record, &order, &indices, step.corner_type)?;
-        let mut body = finish_body(self.id, body, Some((self, &history)), step.id, &[])?;
+            self.blended(&record, &order, &indices, |body, record, order, edges| {
+                step.parameters
+                    .bevel(body, record, order, edges, step.corner_type)
+            })?;
+        let mut body = self.finish_blend(body, &history, step.id)?;
         body.name_blend_faces(self, &record, &history, &indices, step.id)?;
         let rounded = RoundedBody {
             body,

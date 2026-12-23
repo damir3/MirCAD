@@ -22,7 +22,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
 	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
-	| 'selectedBody' | 'selectedSketch' | 'sheetTools' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
+	| 'selectedBody' | 'selectedSketch' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
 	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
 	| 'checkpoint' | 'history' | 'updateHistoryButtons'
@@ -386,7 +386,8 @@ export class ProjectTreeController {
 			|| (this.workspace.tool === 'scale' && Boolean(this.workspace.scaleToolController.scaleEdit?.bodies.includes(id)))
 			|| (this.workspace.tool === 'align' && Boolean(this.workspace.alignToolController.alignEdit?.bodies.includes(id)))
 			|| this.workspace.sheetTools.hasBody(id) || this.workspace.trimTool.hasBody(id)
-			|| (this.workspace.tool === 'splitBody' && Boolean(this.workspace.splitBodyToolController.splitEdit?.bodies.includes(id)))
+			|| this.workspace.boundaryFill.hasBody(id)
+			|| this.workspace.splitBodyToolController.selection().some(pick => pick.body === id)
 			|| (this.workspace.removeToolController.removeEdit?.selection ?? this.workspace.sceneSelection).some(pick => pick.body === id);
 	}
 
@@ -555,6 +556,7 @@ export class ProjectTreeController {
 		if (this.workspace.tool === 'mirror') this.workspace.mirrorToolController.syncMirror();
 		if (this.workspace.tool === 'splitBody') this.workspace.splitBodyToolController.syncSplitBody();
 		if (this.workspace.tool === 'trim') this.workspace.trimTool.sync();
+		if (this.workspace.tool === 'boundaryFill') this.workspace.boundaryFill.sync();
 		if (this.workspace.tool === 'scale') this.workspace.scaleToolController.syncScale();
 		if (this.workspace.tool === 'align') this.workspace.alignToolController.syncAlign();
 		if (this.workspace.tool === 'pattern') this.workspace.patternToolController.syncPattern(false);

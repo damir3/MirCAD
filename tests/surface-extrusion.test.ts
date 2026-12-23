@@ -126,8 +126,8 @@ test('deleting the sketch of a surface deletes the surface', async () => {
 test('tools that work on material need solids', () => {
 	const contents = (bodies: number, solidBodies: number): ModelContents =>
 		({ failed: false, bodies, solidBodies, surfaces: bodies - solidBodies, builtBodies: bodies, sketches: 1, construction: 0, constructionPoints: 0 });
-	const solidTools = ['hole', 'cellGrid', 'emboss', 'thread', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'interference'] as const;
-	const anyTools = ['move', 'align', 'scale', 'mirror', 'pattern', 'remove', 'section', 'measure', 'bom', 'extrude'] as const;
+	const solidTools = ['hole', 'cellGrid', 'emboss', 'thread', 'pull', 'draft', 'shell', 'combine', 'interference'] as const;
+	const anyTools = ['fillet', 'chamfer', 'splitBody', 'boundaryFill', 'move', 'align', 'scale', 'mirror', 'pattern', 'remove', 'section', 'measure', 'bom', 'extrude'] as const;
 	for (const tool of solidTools) {
 		assert.ok(modelToolBlock(tool, contents(2, 0)), tool);
 		assert.equal(modelToolBlock(tool, contents(3, 2)), undefined, tool);
@@ -137,7 +137,7 @@ test('tools that work on material need solids', () => {
 		assert.equal(modelToolBlock(tool, contents(1, 0)), undefined, tool);
 		assert.ok(!takesSolidsOnly(tool), tool);
 	}
-	assert.equal(modelToolBlock('fillet', contents(1, 0)), 'Needs a solid.');
+	assert.equal(modelToolBlock('pull', contents(1, 0)), 'Needs a solid.');
 	assert.equal(modelToolBlock('combine', contents(2, 1)), 'Needs two solids.');
 });
 

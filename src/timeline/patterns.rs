@@ -20,7 +20,7 @@ use super::projection::straight_edge_points;
 use super::steps::{FaceKey, FacePick, Operation, SweepPathItem};
 use super::sweep::{assemble_sweep_path, eval_sweep_curve, reverse_sweep_curve, sweep_curve_ends};
 use super::transform::CopyTransforms;
-use super::{BodyId, MISSING_PATTERN_REFERENCE, MirrorResult, Part};
+use super::{BodyId, BodyKind, MISSING_PATTERN_REFERENCE, MirrorResult, Part};
 
 impl Part {
     fn resolve_pattern_axis(&self, axis: &PatternAxis) -> Result<Vec3, String> {
@@ -267,6 +267,12 @@ impl Part {
                     if indices.len() == record.faces.len() {
                         whole_bodies.push(source.id);
                         continue;
+                    }
+                    if source.kind == BodyKind::Surface {
+                        return Err(format!(
+                            "The features make only a part of surface #{}. Select the whole body instead.",
+                            source.id
+                        ));
                     }
                     let (body, history) = pattern_faces_on_body_with_transforms(
                         base,

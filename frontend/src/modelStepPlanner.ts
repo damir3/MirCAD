@@ -8,8 +8,8 @@ import { resolveFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
-import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool, TrimStep } from './modelProtocol';
-import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
+import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
+import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
@@ -401,6 +401,12 @@ export async function prepareModelSteps(
 							tool: { kind: 'frame', plane, ...(feature.tool.name ? { name: feature.tool.name } : {}) },
 						};
 					}
+				} else if (feature.kind === 'boundary_fill') {
+					const step = boundaryFillStep(feature, id => {
+						const geometry = resolver.item(id)?.geometry;
+						return geometry?.kind === 'plane' ? geometry.plane : undefined;
+					});
+					if (step) located = { ...feature, tools: step.tools };
 				}
 			} catch {
 				if (!context.isCurrent()) return;
@@ -408,6 +414,7 @@ export async function prepareModelSteps(
 			if (!located) {
 				block(feature, feature.kind === 'mirror' ? 'The mirror construction plane is unavailable. Select a plane again.'
 					: feature.kind === 'trim' ? 'The construction plane of the trim tool is unavailable. Select the tool again.'
+					: feature.kind === 'boundary_fill' ? 'A construction plane of the fill is unavailable. Select the tools again.'
 					: feature.kind === 'split_body'
 					? 'The selected splitting plane is unavailable. Select a splitting tool again.'
 					: 'The selected point is unavailable. Select a point again.');
@@ -441,7 +448,7 @@ export async function prepareModelSteps(
 			continue;
 		}
 		if (feature.kind === 'split_body' || feature.kind === 'trim') {
-			let stepTool: SplitBodyStepTool | TrimStep['tool'] | undefined;
+			let stepTool: SplitBodyStepTool | undefined;
 			if (feature.tool.kind === 'body' || feature.tool.kind === 'datum' || feature.tool.kind === 'frame' || feature.tool.kind === 'face') {
 				stepTool = feature.tool;
 			} else if (feature.tool.kind === 'construction') {
@@ -481,7 +488,7 @@ export async function prepareModelSteps(
 				break;
 			}
 			if (feature.kind === 'trim') steps.push(trimStep(feature, stepTool));
-			else if (stepTool.kind !== 'body') steps.push({ kind: 'split_body', id: feature.id, bodies: feature.bodies, tool: stepTool, extendTool: feature.extendTool });
+			else steps.push({ kind: 'split_body', id: feature.id, bodies: feature.bodies, tool: stepTool, extendTool: feature.extendTool });
 			await acceptFeature(feature, true);
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
@@ -528,6 +535,18 @@ export async function prepareModelSteps(
 		if (feature.kind === 'circular_pattern') {
 			steps.push(circularPatternStep(feature));
 			await acceptFeature(feature, (feature.object === 'bodies' && (feature.operation === 'new' || feature.operation === 'intersect')) || feature.object === 'features');
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
+		if (feature.kind === 'boundary_fill') {
+			const step = boundaryFillStep(feature);
+			if (!step) {
+				block(feature, 'A construction plane of the fill is unavailable. Select the tools again.');
+				continue;
+			}
+			steps.push(step);
+			await acceptFeature(feature, feature.operation === 'intersect' || (feature.operation === 'new' && feature.cells.length > 1));
 			if (!context.isCurrent()) return;
 			if (incomplete) break;
 			continue;

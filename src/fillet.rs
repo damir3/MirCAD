@@ -460,6 +460,7 @@ fn round_asymmetric(
     let mut kernel = new_kernel();
     let (mut body, order) =
         to_kernel(&mut kernel, record, true).map_err(at("Read asymmetric fillet target"))?;
+    let solid = is_manifold_solid(&body).map_err(at("Check asymmetric fillet target"))?;
     let prior = body.face_list().to_vec();
     let faces = order.faces.iter().copied().map(EntityRef::Face);
     let edges = order.edges.iter().copied().map(EntityRef::Edge);
@@ -556,7 +557,7 @@ fn round_asymmetric(
     stitch_and_orient(&mut kernel, &mut body, &StitchAndOrientOptions::default())
         .map_err(at("Close asymmetric fillet"))?;
     body.refresh_cached_topology();
-    if !is_manifold_solid(&body).map_err(at("Check asymmetric fillet"))? {
+    if solid && !is_manifold_solid(&body).map_err(at("Check asymmetric fillet"))? {
         return Err("The asymmetric fillet must leave a closed solid.".into());
     }
 
@@ -600,7 +601,7 @@ fn round_asymmetric(
     Ok((rounded, History { faces, edges }))
 }
 
-fn marks(body: &Brep, entity: EntityRef) -> Vec<usize> {
+pub(crate) fn marks(body: &Brep, entity: EntityRef) -> Vec<usize> {
     let mut indices = body
         .entity_attributes(entity)
         .into_iter()

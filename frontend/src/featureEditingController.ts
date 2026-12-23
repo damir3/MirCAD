@@ -11,7 +11,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'showToolset' | 'sketchFeatureIndex'
-	| 'sheetTools' | 'trimTool' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
+	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
 export class FeatureEditingController {
@@ -65,6 +65,7 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId;
 		if (isSurfaceTool(this.workspace.tool)) return this.workspace.surfaceTools.feature?.id;
 		if (this.workspace.tool === 'trim') return this.workspace.trimTool.feature?.id;
+		if (this.workspace.tool === 'boundaryFill') return this.workspace.boundaryFill.feature?.id;
 		if (isSheetTool(this.workspace.tool)) return this.workspace.sheetTools.feature?.id;
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
 		if (this.workspace.tool === 'fillet') return this.workspace.edgeTools.filletFeature?.id;
@@ -100,6 +101,7 @@ export class FeatureEditingController {
 		if (feature.kind === 'loft') return this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id;
 		if (isSurfaceFeature(feature)) return this.workspace.surfaceTools.feature === feature;
 		if (feature.kind === 'trim') return this.workspace.trimTool.feature === feature;
+		if (feature.kind === 'boundary_fill') return this.workspace.boundaryFill.feature === feature;
 		if (isSheetFeature(feature)) return this.workspace.sheetTools.feature === feature;
 		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'chamfer') return this.workspace.tool === 'chamfer' && this.workspace.edgeTools.chamferFeature === feature;
@@ -136,6 +138,8 @@ export class FeatureEditingController {
 			this.workspace.surfaceTools.editFeature(feature);
 		} else if (feature.kind === 'trim') {
 			this.workspace.trimTool.begin(feature);
+		} else if (feature.kind === 'boundary_fill') {
+			this.workspace.boundaryFill.begin(feature);
 		} else if (isSheetFeature(feature)) {
 			this.workspace.sheetTools.editFeature(feature);
 		} else if (feature.kind === 'extrusion') {

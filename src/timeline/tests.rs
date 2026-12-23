@@ -1,6 +1,7 @@
 //! Timeline tests by step family, and the helpers they share.
 
 mod blends;
+mod boundary_fill;
 mod cells;
 mod combine;
 mod draft_pull;
@@ -14,6 +15,7 @@ mod primitives;
 mod projection;
 mod remove;
 mod revolve;
+mod sheet_edits;
 mod sheets;
 mod shell;
 mod split_body;

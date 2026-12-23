@@ -42,6 +42,7 @@ import { DraftController } from './draftController';
 import { MirrorController } from './mirrorController';
 import { SplitBodyController } from './splitBodyController';
 import { TrimToolController } from './trimToolController';
+import { BoundaryFillController } from './boundaryFillController';
 import { HoleController } from './holeController';
 import { CellGridController } from './cellGridController';
 import { EmbossController } from './embossController';
@@ -484,6 +485,7 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'unstitch') return `Unstitch ${index + 1}`;
 	if (feature.kind === 'reverse_normal') return `Reverse Normal ${index + 1}`;
 	if (feature.kind === 'thicken') return `Thicken ${index + 1}`;
+	if (feature.kind === 'boundary_fill') return `Boundary Fill ${index + 1}`;
 	if (feature.kind === 'trim') return `Trim ${index + 1}`;
 	if (feature.kind === 'extend') return `Extend ${index + 1}`;
 	if (feature.kind === 'untrim') return `Untrim ${index + 1}`;
@@ -772,6 +774,7 @@ const workspace: WorkspaceBindings = {
 	get sweepFeatureId() { return sweeping.sweepFeatureId; },
 	get sheetTools() { return sheetTools; },
 	get trimTool() { return trimTool; },
+	get boundaryFill() { return boundaryFill; },
 	get surfaceTools() { return surfaceTools; },
 	get sweeping() { return sweeping; },
 	get sweepOperationManual() { return sweeping.sweepOperationManual; },
@@ -816,6 +819,7 @@ const sweeping: SweepController = new SweepController(workspace);
 const surfaceTools: SurfaceToolController = new SurfaceToolController(workspace);
 const sheetTools: SheetToolController = new SheetToolController(workspace);
 const trimTool: TrimToolController = new TrimToolController(workspace);
+const boundaryFill: BoundaryFillController = new BoundaryFillController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
@@ -928,8 +932,12 @@ try {
 			pickPath: target => pathPatternToolController.pickPath(target),
 			pathStart: (value, commit) => pathPatternToolController.handleStartDrag(value, commit),
 		},
-		target => { if (selection.tool === 'trim') trimTool.pickTool(target); else splitBodyToolController.pickTool(target); },
-		id => trimTool.pickPiece(id),
+		target => {
+			if (selection.tool === 'trim') trimTool.pickTool(target);
+			else if (selection.tool === 'boundaryFill') boundaryFill.pickTool(target);
+			else splitBodyToolController.pickTool(target);
+		},
+		id => { if (selection.tool === 'boundaryFill') boundaryFill.pickCell(id); else trimTool.pickPiece(id); },
 		target => { if (target.kind === 'point' || !modelTools.refuses(target.pick.body)) void holeToolController.pick(target); },
 		(pick, point, addOnly) => { if (!modelTools.refuses(pick.body)) threadToolController.pick(pick, point, addOnly); },
 		target => measurements.pick(target),
@@ -1020,7 +1028,7 @@ modelWorker.connect(data => {
 		return;
 	}
 	if (data.type === 'sheet-preview') {
-		if (!trimTool.receivePreview(data)) sheetTools.receivePreview(data);
+		if (!trimTool.receivePreview(data) && !boundaryFill.receivePreview(data)) sheetTools.receivePreview(data);
 		return;
 	}
 	if (data.type === 'hole-preview') {
@@ -1140,6 +1148,7 @@ modelWorker.connect(data => {
 	surfaceTools.workerFailed();
 	sheetTools.workerFailed();
 	trimTool.workerFailed();
+	boundaryFill.workerFailed();
 	modelBuild.workerFailed(error);
 });
 
@@ -1329,7 +1338,7 @@ const solidShortcuts = new Map<string, HTMLButtonElement>([
 const surfaceShortcuts = new Map<string, HTMLButtonElement>([
 	['KeyE', surfaceTools.panels.surfaceExtrude.toolButton], ['KeyR', surfaceTools.panels.surfaceRevolve.toolButton],
 	['KeyL', surfaceTools.panels.surfaceLoft.toolButton], ['KeyS', surfaceTools.panels.surfaceSweep.toolButton],
-	['KeyT', trimTool.toolButton],
+	['KeyT', trimTool.toolButton], ['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool],
 	...commonShortcuts,
 ]);
 

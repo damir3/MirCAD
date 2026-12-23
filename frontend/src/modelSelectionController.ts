@@ -11,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -185,6 +185,16 @@ export class ModelSelectionController {
 			}
 			if (target.kind === 'construction') {
 				this.workspace.trimTool.pickTool({ kind: 'construction', id: target.id });
+				return;
+			}
+		}
+		if (this.tool === 'boundaryFill') {
+			if (target.kind === 'body') {
+				this.workspace.boundaryFill.pickBody(target.id);
+				return;
+			}
+			if (target.kind === 'construction') {
+				this.workspace.boundaryFill.pickTool({ kind: 'construction', id: target.id });
 				return;
 			}
 		}

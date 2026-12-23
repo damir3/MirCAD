@@ -34,6 +34,10 @@ fn default_true() -> bool {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SplitTool {
+    /// All the faces of a surface, or of a solid that cuts a surface.
+    Body {
+        body: BodyId,
+    },
     Datum {
         axis: DatumAxis,
     },

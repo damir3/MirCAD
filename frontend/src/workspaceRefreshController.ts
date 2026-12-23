@@ -14,7 +14,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sheetTools' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -98,6 +98,7 @@ export class WorkspaceRefreshController {
 				tool('sweep', this.workspace.sweeping.sweepTool, this.workspace.sweeping.sweepSettings),
 				...Object.values(this.workspace.surfaceTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
 				...Object.values(this.workspace.sheetTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
+				tool('boundaryFill', this.workspace.boundaryFill.toolButton, this.workspace.boundaryFill.form),
 				tool('trim', this.workspace.trimTool.toolButton, this.workspace.trimTool.form),
 				tool('mirror', this.workspace.mirrorToolController.mirrorTool, this.workspace.mirrorToolController.mirrorSettings),
 				tool('pattern', this.workspace.patternToolController.patternTool, this.workspace.patternToolController.patternSettings),
@@ -159,13 +160,14 @@ export class WorkspaceRefreshController {
 				: isSheetTool(this.workspace.tool) ? this.workspace.sheetTools.selectedEdges()
 				: this.workspace.selectedEdges,
 		);
-		const sheetPicks = this.workspace.tool === 'trim' ? this.workspace.trimTool.selection() : this.workspace.sheetTools.selection();
+		const sheetPicks = this.workspace.tool === 'trim' ? this.workspace.trimTool.selection()
+			: this.workspace.tool === 'boundaryFill' ? this.workspace.boundaryFill.selection() : this.workspace.sheetTools.selection();
 		const picks = sheetPicks.length ? sheetPicks : this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
 			? [{ body: this.workspace.combine.selection.target }]
 			: mirroring && this.workspace.mirrorToolController.mirrorEdit?.object === 'bodies'
 				? this.workspace.mirrorToolController.mirrorEdit.bodies.map(body => ({ body }))
 				: splitting && this.workspace.splitBodyToolController.splitEdit
-					? this.workspace.splitBodyToolController.splitEdit.bodies.map(body => ({ body }))
+					? this.workspace.splitBodyToolController.selection()
 				: patterning && this.workspace.patternToolController.patternEdit?.object === 'bodies'
 					? this.workspace.patternToolController.patternEdit.bodies.map(body => ({ body }))
 					: circularPatterning && this.workspace.circularPatternToolController.circularEdit?.object === 'bodies'
@@ -191,6 +193,7 @@ export class WorkspaceRefreshController {
 		this.workspace.surfaceTools.sync();
 		this.workspace.sheetTools.sync();
 		this.workspace.trimTool.sync();
+		this.workspace.boundaryFill.sync();
 		this.workspace.edgeTools.syncFillet();
 		this.workspace.edgeTools.syncChamfer();
 		this.workspace.pullToolController.syncPull();
@@ -252,6 +255,7 @@ export class WorkspaceRefreshController {
 					: edit?.object === 'construction' ? 'mirrorConstruction' : 'mirror';
 			}
 			case 'trim': return this.workspace.trimTool.pickMode;
+			case 'boundaryFill': return this.workspace.boundaryFill.pickMode;
 			case 'splitBody': return this.workspace.splitBodyToolController.splitEdit?.picking === 'tool' ? 'splitTool' : 'splitBody';
 			case 'hole': return this.workspace.holeToolController.pickMode();
 			case 'thread': return 'thread';

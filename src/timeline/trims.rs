@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use solidcore_ops::history::{History, Made, recorded_into};
+use solidcore_ops::history::{Change, FaceHistory, FaceOrigin, History, Made, recorded_into};
 use solidcore_ops::provenance::Carrier;
 use solidcore_ops::stitch::{KeptEdges, MergeOptions, gather, merge_faces_with};
 use solidcore_ops::sweep::{Curve as SweepCurve, DraftCorner, extrude};
@@ -22,7 +22,7 @@ use super::math::{cross, dot, magnitude, unit};
 use super::naming::{edge_middle, finish_surface, is_open, open_edges, piece_name, surface_plane};
 use super::sheets::{Label, MISSING_SHEET_EDGE, MISSING_SHEET_FACE, SheetChange, through};
 use super::steps::{
-    BorderKey, DatumPlane, EdgeKey, FaceKey, RegionPick, TrimStep, TrimTool, UntrimMode, UntrimStep,
+    BorderKey, DatumPlane, EdgeKey, FaceKey, RegionPick, TrimStep, UntrimMode, UntrimStep,
 };
 use super::{BodyId, BodyKind, ModelBody, Part, surface_parts};
 
@@ -56,10 +56,11 @@ pub struct TrimPiece {
 struct Piece {
     body: Body,
     pick: RegionPick,
+    history: History,
 }
 
-/// A trim tool as a surface, and the names its faces give the edges they cut.
-struct CutTool {
+/// A cutting tool as a surface, and the names its faces give the edges they cut.
+pub(super) struct CutTool {
     sheet: Body,
     names: Vec<String>,
 }
@@ -162,16 +163,28 @@ impl Part {
             .body
             .bounds()
             .map_err(at("Measure the surface"))?;
-        let own = format!("cut:{}", step.id);
+        self.cut_tool(&step.tool, step.extend_tool, step.id, &[target.id], bounds)
+    }
+
+    /// What `tool` of `step` cuts the surfaces `targets` with. They lie within `bounds`.
+    pub(super) fn cut_tool(
+        &self,
+        tool: &SplitTool,
+        extend: bool,
+        step: u32,
+        targets: &[BodyId],
+        bounds: Bounds,
+    ) -> Result<CutTool, String> {
+        let own = format!("cut:{step}");
         let named = |key: Option<&FaceKey>| match key {
             Some(key) => format!("{own}:{}:{}", key.feature, key.role),
             None => own.clone(),
         };
-        let cut = match &step.tool {
-            TrimTool::Body { body } if *body == target.id => {
+        let sheet = match tool {
+            SplitTool::Body { body } if targets.contains(body) => {
                 return Err("Choose something other than the surface itself as the tool.".into());
             }
-            TrimTool::Body { body } => {
+            SplitTool::Body { body } => {
                 let tool = self
                     .bodies
                     .iter()
@@ -185,9 +198,6 @@ impl Part {
                     .collect();
                 return Ok(CutTool { sheet, names });
             }
-            TrimTool::Cut(cut) => cut,
-        };
-        let sheet = match cut {
             SplitTool::Datum { axis } => {
                 let plane = DatumPlane {
                     axis: *axis,
@@ -205,7 +215,7 @@ impl Part {
                     .ok_or(MISSING_TRIM_TOOL)?;
                 let index = tool.face_index(face).ok_or(MISSING_TRIM_TOOL)?;
                 return Ok(CutTool {
-                    sheet: face_sheet(&tool.solid.body, index, bounds, step.extend_tool)?,
+                    sheet: face_sheet(&tool.solid.body, index, bounds, extend)?,
                     names: vec![named(Some(face))],
                 });
             }
@@ -218,7 +228,7 @@ impl Part {
                     Some(key) => self.support(key).map_err(|_| MISSING_TRIM_TOOL)?.2.frame,
                     None => self.profile_plane(None, *plane, &[])?,
                 };
-                sketch_sheet(&frame, segments, bounds, step.extend_tool)?
+                sketch_sheet(&frame, segments, bounds, extend)?
             }
         };
         Ok(CutTool {
@@ -310,6 +320,7 @@ impl ModelBody {
                 let carried = body
                     .carried::<Label>(&order)
                     .map_err(at("Read a cut piece"))?;
+                let history = labelled_history(&carried.faces, &carried.edges, run);
                 let from = |labels: &[Option<Label>]| -> Vec<usize> {
                     labels
                         .iter()
@@ -339,9 +350,68 @@ impl ModelBody {
                         borders,
                         point,
                     },
+                    history,
                 })
             })
             .collect()
+    }
+
+    /// The surfaces `tool` divides this one into, in the order they lie in space, each as the
+    /// body `id` gives for its place. With each come the edges the cut made.
+    pub(super) fn split_by(
+        &self,
+        tool: &CutTool,
+        feature: u32,
+        mut id: impl FnMut(usize) -> Result<BodyId, String>,
+    ) -> Result<Vec<(ModelBody, Vec<usize>)>, String> {
+        let mut pieces = Vec::new();
+        for piece in self.cut_by(&tool.sheet)? {
+            let (min, max) = piece
+                .body
+                .bounds()
+                .map_err(at("Measure a piece of the surface"))?;
+            pieces.push(([min, max].concat(), piece));
+        }
+        pieces.sort_by(|(a, _), (b, _)| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| a.total_cmp(b))
+                .find(|order| !order.is_eq())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // A face cut in two keeps its name on neither piece, as a face of a split solid does:
+        // a sketch on it would not know which one it lies on.
+        let mut uses: HashMap<usize, usize> = HashMap::new();
+        for face in pieces.iter().flat_map(|(_, piece)| &piece.history.faces) {
+            if let [FaceOrigin::Face(source)] = face.origins[..] {
+                *uses.entry(source).or_default() += 1;
+            }
+        }
+        let mut made = Vec::with_capacity(pieces.len());
+        for (index, (_, piece)) in pieces.into_iter().enumerate() {
+            let Piece {
+                body, mut history, ..
+            } = piece;
+            let borders = tool.cuts(&body, &history)?;
+            let (record, _) = body.to_record().map_err(at("Read a cut piece"))?;
+            let seams = open_edges(&record)
+                .into_iter()
+                .filter(|&edge| history.edges[edge].is_empty())
+                .collect();
+            for face in &mut history.faces {
+                if let [FaceOrigin::Face(source)] = face.origins[..]
+                    && uses[&source] > 1
+                {
+                    face.origins.clear();
+                }
+            }
+            let previous = Some((self, &history));
+            let mut body = finish_surface(id(index)?, body, previous, feature, &[], &borders)?;
+            body.number_borders(&format!("cut:{feature}"))?;
+            body.name_generated_faces(feature, true)?;
+            made.push((body, seams));
+        }
+        Ok(made)
     }
 
     /// Tells apart the open edges of one face that share the name `name`, or one that goes on
@@ -385,9 +455,10 @@ impl ModelBody {
             let (face, edges) = match &done {
                 None => (Some(*source), edges.clone()),
                 Some((_, history)) => (
-                    history.faces.iter().position(|face| {
-                        face.origins == [solidcore_ops::history::FaceOrigin::Face(*source)]
-                    }),
+                    history
+                        .faces
+                        .iter()
+                        .position(|face| face.origins == [FaceOrigin::Face(*source)]),
                     edges
                         .iter()
                         .filter_map(|&edge| history.edges.iter().position(|from| *from == [edge]))
@@ -479,6 +550,30 @@ impl CutTool {
             cuts.push((nearest.1.clone(), middle));
         }
         Ok(cuts)
+    }
+}
+
+/// What the labels of `run` say about where the faces and edges of a body come from.
+fn labelled_history(faces: &[Option<Label>], edges: &[Option<Label>], run: u64) -> History {
+    let source = |label: &Option<Label>| label.as_ref()?.only(run);
+    History {
+        faces: faces
+            .iter()
+            .map(|label| match source(label) {
+                Some(face) => FaceHistory {
+                    change: Change::Kept,
+                    origins: vec![FaceOrigin::Face(face)],
+                },
+                None => FaceHistory {
+                    change: Change::Generated,
+                    origins: Vec::new(),
+                },
+            })
+            .collect(),
+        edges: edges
+            .iter()
+            .map(|label| source(label).into_iter().collect())
+            .collect(),
     }
 }
 
@@ -580,7 +675,7 @@ fn shares_outline(record: &Brep, face: usize) -> bool {
 }
 
 /// All the faces of `body` as a surface, and which face of it each one is.
-fn shell_of(body: &ModelBody) -> Result<(Body, Vec<Option<usize>>), String> {
+pub(super) fn shell_of(body: &ModelBody) -> Result<(Body, Vec<Option<usize>>), String> {
     let base = &body.solid.body;
     let (record, order) = base.to_record().map_err(at("Read the trim tool"))?;
     let all: Vec<usize> = (0..record.faces.len()).collect();
@@ -614,7 +709,7 @@ fn shell_of(body: &ModelBody) -> Result<(Body, Vec<Option<usize>>), String> {
     Ok((sheet, faces))
 }
 
-type Bounds = ([f64; 3], [f64; 3]);
+pub(super) type Bounds = ([f64; 3], [f64; 3]);
 
 /// `segments` swept both ways square to their plane, past `bounds`.
 fn swept(frame: &Plane, segments: &[Seg2], bounds: Bounds) -> Result<Body, String> {
@@ -642,7 +737,7 @@ fn swept(frame: &Plane, segments: &[Seg2], bounds: Bounds) -> Result<Body, Strin
 }
 
 /// The part of a plane that reaches past `bounds`.
-fn plane_sheet(plane: &Plane, bounds: Bounds) -> Result<Body, String> {
+pub(super) fn plane_sheet(plane: &Plane, bounds: Bounds) -> Result<Body, String> {
     let x = unit(plane.x).ok_or("The plane of the tool has no direction.")?;
     let normal = unit(cross(x, plane.y)).ok_or("The plane of the tool has no direction.")?;
     let margin = split_tool::bounds_margin(bounds);

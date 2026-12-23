@@ -1,11 +1,11 @@
 import type { SceneVisibility } from './visibility';
 import type { BodyPick, ModelStep } from './modelProtocol';
-import { featureSketchIds } from './project';
+import { featureSketchIds, fillBodies, isSurfaceBody } from './project';
 import type { ProjectScene } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'documents' | 'projectTree' | 'sameScenePick' | 'sceneSelection' | 'updateInspector' | 'view'
+	| 'documents' | 'modelBuild' | 'projectTree' | 'sameScenePick' | 'sceneSelection' | 'updateInspector' | 'view'
 >;
 
 export class SceneVisibilityController {
@@ -16,11 +16,11 @@ export class SceneVisibilityController {
 		construction: { group: true, hidden: new Set<number>() },
 		sections: { group: true, hidden: new Set<number>() },
 	};
-	/** The thickened surfaces this has hidden, and the Thicken operations they were hidden for. */
-	private readonly thickened = new Set<number>();
-	/** Those of them that show while the model is rolled back to before they are thickened. */
+	/** The surfaces under solids made from them that this has hidden, and the operations they were hidden for. */
+	private readonly covered = new Set<number>();
+	/** Those of them that show while the model is rolled back to before those operations. */
 	private readonly revealed = new Set<number>();
-	private appliedThickens: Set<number> | undefined = new Set();
+	private appliedCovers: Set<number> | undefined = new Set();
 	private appliedExtrusionSketches: Map<number, Set<number>> | undefined = new Map();
 
 	constructor(private readonly workspace: Workspace) {}
@@ -40,18 +40,18 @@ export class SceneVisibilityController {
 		this.workspace.updateInspector();
 	}
 
-	/** Hides what the built operations have used: sketches that are extruded and surfaces that are thickened. */
+	/** Hides what the built operations have used: sketches that are extruded and surfaces that solids are made from. */
 	syncUsedItems(steps: readonly ModelStep[]): void {
-		this.syncThickenedSurfaces(steps);
+		this.syncCoveredSurfaces(steps);
 		this.syncExtrudedSketches(steps);
 		this.syncViewportVisibility();
 	}
 
-	/** Shows the surfaces that are not thickened yet while an earlier operation, or Thicken itself, is edited. */
+	/** Shows the surfaces that are not covered yet while an earlier operation, or the one that covers them, is edited. */
 	revealUnusedSurfaces(steps: readonly ModelStep[]): void {
 		const { hidden } = this.visibility.bodies;
-		const used = new Set(steps.flatMap(step => step.kind === 'thicken' ? step.bodies : []));
-		for (const id of this.thickened) {
+		const used = new Set(steps.flatMap(step => this.coveredBy(step)));
+		for (const id of this.covered) {
 			if (!used.has(id) && hidden.delete(id)) this.revealed.add(id);
 		}
 		this.syncViewportVisibility();
@@ -62,27 +62,35 @@ export class SceneVisibilityController {
 		return [...new Set([...this.visibility.bodies.hidden, ...this.revealed])];
 	}
 
-	/** A thickened surface lies in a face of the solid. It shows again once nothing has thickened it. */
-	private syncThickenedSurfaces(steps: readonly ModelStep[]): void {
+	/** The surfaces that lie in the faces of what Thicken or Boundary Fill makes. */
+	private coveredBy(step: ModelStep): number[] {
+		if (step.kind === 'thicken') return step.bodies;
+		if (step.kind !== 'boundary_fill' || step.removeTools) return [];
+		const { documents, modelBuild } = this.workspace;
+		return fillBodies(step.tools).filter(id => isSurfaceBody(documents.project, id, undefined, modelBuild.bodies));
+	}
+
+	/** A surface in the face of a solid shows again once no solid is made from it. */
+	private syncCoveredSurfaces(steps: readonly ModelStep[]): void {
 		const { hidden } = this.visibility.bodies;
-		const thickens = steps.filter(step => step.kind === 'thicken');
-		const used = new Set(thickens.flatMap(step => step.bodies));
+		const covers = steps.filter(step => step.kind === 'thicken' || step.kind === 'boundary_fill');
+		const used = new Set(covers.flatMap(step => this.coveredBy(step)));
 		for (const id of this.revealed) if (used.has(id)) hidden.add(id);
 		this.revealed.clear();
-		for (const step of thickens) {
-			if (this.appliedThickens?.has(step.id)) continue;
-			for (const id of step.bodies) {
+		for (const step of covers) {
+			if (this.appliedCovers?.has(step.id)) continue;
+			for (const id of this.coveredBy(step)) {
 				// A saved scene has its own choice of what is hidden.
-				if (this.appliedThickens) hidden.add(id);
-				if (hidden.has(id)) this.thickened.add(id);
+				if (this.appliedCovers) hidden.add(id);
+				if (hidden.has(id)) this.covered.add(id);
 			}
 		}
-		for (const id of this.thickened) {
+		for (const id of this.covered) {
 			if (used.has(id)) continue;
-			this.thickened.delete(id);
+			this.covered.delete(id);
 			hidden.delete(id);
 		}
-		this.appliedThickens = new Set(thickens.map(step => step.id));
+		this.appliedCovers = new Set(covers.map(step => step.id));
 	}
 
 	private syncExtrudedSketches(steps: readonly ModelStep[]): void {
@@ -120,8 +128,8 @@ export class SceneVisibilityController {
 		for (const id of scene?.sketchVisibilityOverrides ?? []) this.sketchVisibilityOverrides.add(id);
 		// The first rebuild of a saved scene must keep its manual sketch visibility overrides.
 		this.appliedExtrusionSketches = scene ? undefined : new Map();
-		this.appliedThickens = scene ? undefined : new Set();
-		this.thickened.clear();
+		this.appliedCovers = scene ? undefined : new Set();
+		this.covered.clear();
 		this.revealed.clear();
 		this.syncViewportVisibility();
 	}

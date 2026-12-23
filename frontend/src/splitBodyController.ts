@@ -1,12 +1,12 @@
 import { CuttingTools, isEndlessTool } from './cuttingTool';
-import type { ModelResult, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
+import type { BodyPick, ModelResult, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
 import type { SplitBodyFeature, SplitBodyFeatureTool } from './project';
 import type { SplitToolPickTarget } from './viewport';
 import { button, element, input } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'isSurface' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
+	| 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
 	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId' | 'show'
@@ -85,7 +85,7 @@ export class SplitBodyController {
 	beginSplitBody(feature?: SplitBodyFeature): void {
 		if (!this.workspace.modelTools.canOpen('splitBody', Boolean(feature))
 			|| (this.workspace.tool === 'splitBody' && this.splitEdit?.feature === feature)) return;
-		const preselected = feature ? [] : this.workspace.selectedBodyIds().filter(id => !this.workspace.isSurface(id));
+		const preselected = feature ? [] : this.workspace.selectedBodyIds();
 		this.splitEdit = {
 			feature,
 			bodies: feature ? [...feature.bodies] : preselected,
@@ -123,9 +123,15 @@ export class SplitBodyController {
 			: this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision;
 	}
 
+	/** A body clicked in the viewport as one to split, or in the tree as what the panel asks for. */
 	pickBody(id: number): void {
 		const edit = this.splitEdit;
 		if (!edit || !this.baseReady() || !this.workspace.modelBuild.bodies.some(body => body.id === id)) return;
+		if (edit.picking === 'tool') return this.setTool({ kind: 'body', body: id });
+		if (edit.tool?.kind === 'body' && edit.tool.body === id) {
+			this.workspace.show('This body is the splitting tool. Select another one to split.', true);
+			return;
+		}
 		edit.bodies = edit.bodies.includes(id)
 			? edit.bodies.filter(body => body !== id)
 			: [...edit.bodies, id];
@@ -133,13 +139,26 @@ export class SplitBodyController {
 	}
 
 	pickTool(target: SplitToolPickTarget): void {
-		const edit = this.splitEdit;
-		if (!edit || !this.baseReady()) return;
-		const tool = this.tools.picked(target);
-		if (!tool) return;
+		if (!this.splitEdit || !this.baseReady()) return;
+		// A surface of several faces cuts with all of them. A single face can run on past its ends.
+		const body = target.kind === 'face' ? this.workspace.modelBuild.bodies.find(entry => entry.id === target.pick.body) : undefined;
+		const tool = body?.kind === 'surface' && body.faceKeys.length > 1 ? { kind: 'body' as const, body: body.id } : this.tools.picked(target);
+		if (tool) this.setTool(tool);
+	}
+
+	private setTool(tool: SplitBodyFeatureTool): void {
+		const edit = this.splitEdit!;
+		if (tool.kind === 'body') edit.bodies = edit.bodies.filter(body => body !== tool.body);
 		edit.tool = tool;
 		edit.picking = 'bodies';
 		this.workspace.updateInspector(false);
+	}
+
+	/** What is chosen, to mark in the viewport and the tree. */
+	selection(): BodyPick[] {
+		const edit = this.splitEdit;
+		if (!edit || this.workspace.tool !== 'splitBody') return [];
+		return [...edit.bodies.map(body => ({ body })), ...(edit.tool?.kind === 'body' ? [{ body: edit.tool.body }] : [])];
 	}
 
 	selectedConstructionId(): number | undefined {
@@ -243,7 +262,7 @@ export class SplitBodyController {
 		this.status.toggleAttribute('data-error', Boolean(error));
 
 		if (error) this.workspace.show(error, true);
-		else if (ready && edit.picking === 'tool') this.workspace.show('Select a plane, face, or sketch curve as the splitting tool.');
+		else if (ready && edit.picking === 'tool') this.workspace.show('Select a surface, face, plane, or sketch curve as the splitting tool.');
 		else if (ready && !edit.bodies.length) this.workspace.show('Select bodies to split in the viewport or tree.');
 		else if (ready && !tool) this.workspace.show('Select a splitting tool.');
 		else if (ready && this.preview?.ready) this.workspace.show(`Select OK to create ${previewCount} bodies.`);

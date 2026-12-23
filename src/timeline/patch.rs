@@ -319,7 +319,7 @@ pub(super) fn in_a_chain(mut sides: Vec<PatchSide>) -> Result<(Vec<PatchSide>, b
 }
 
 /// The plane all the curves lie in, facing the way they turn round it.
-fn common_plane(curves: &[SweepCurve]) -> Option<Plane> {
+pub(super) fn common_plane(curves: &[SweepCurve]) -> Option<Plane> {
     let points: Vec<Vec3> = curves
         .iter()
         .flat_map(|curve| (0..16).map(|k| eval_sweep_curve(curve, f64::from(k) / 16.0).0))

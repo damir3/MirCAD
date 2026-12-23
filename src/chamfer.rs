@@ -270,6 +270,7 @@ fn bevel_with_session(
     let mut kernel = new_kernel();
     let (mut body, order) =
         to_kernel(&mut kernel, record, true).map_err(at("Read chamfer target"))?;
+    let solid = is_manifold_solid(&body).map_err(at("Check chamfer target"))?;
     let prior = body.face_list().to_vec();
     let faces = order.faces.iter().copied().map(EntityRef::Face);
     let edges = order.edges.iter().copied().map(EntityRef::Edge);
@@ -368,7 +369,7 @@ fn bevel_with_session(
     stitch_and_orient(&mut kernel, &mut body, &StitchAndOrientOptions::default())
         .map_err(at("Close chamfer"))?;
     body.refresh_cached_topology();
-    if !is_manifold_solid(&body).map_err(at("Check chamfer"))? {
+    if solid && !is_manifold_solid(&body).map_err(at("Check chamfer"))? {
         return Err("The chamfer must leave a closed solid.".into());
     }
     if body.face_list().iter().all(|face| prior.contains(face)) {

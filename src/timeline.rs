@@ -3,6 +3,7 @@
 //! This file holds the part, its bodies and the replay. Each module holds one family of steps.
 
 mod axes;
+mod boundary_fill;
 mod cells;
 mod combine;
 mod emboss;
@@ -20,6 +21,7 @@ mod profile;
 mod projection;
 mod revolve;
 mod ruled;
+mod sheet_blend;
 mod sheets;
 mod skins;
 mod smooth;
@@ -97,6 +99,8 @@ pub struct Part {
     pub(crate) gears: HashMap<u32, primitive::PlacedGear>,
     /// What each body of a Trim preview is, in the order of the bodies.
     pub(crate) trim_pieces: Vec<trims::TrimPiece>,
+    /// What each body of a Boundary Fill preview is, in the order of the bodies.
+    pub(crate) fill_cells: Vec<boundary_fill::FillCell>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) split_seam_edges: HashMap<BodyId, Vec<usize>>,
 }
@@ -298,6 +302,7 @@ impl Part {
             | Step::ReverseNormal(_)
             | Step::Thicken(_)
             | Step::Trim(_)
+            | Step::BoundaryFill(_)
             | Step::Extend(_)
             | Step::Untrim(_)
             | Step::OffsetSurface(_)) => {

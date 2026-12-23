@@ -17,6 +17,7 @@ use solidcore_record::brep::Brep;
 use crate::model::{Solid, at};
 
 use super::axes::{FaceAxis, populate_axis_boundaries};
+use super::boundary_fill::{MISSING_FILL_CELL, MISSING_FILL_TOOL};
 use super::combine::{separate_solids, split_body_id};
 use super::naming::{
     carried_face, edge_middle, finish_body, finish_surface, is_open, open_edges, oriented_face,
@@ -34,11 +35,13 @@ pub(super) const MISSING_SHEET_EDGE: &str = "An edge is missing or ambiguous. Se
 
 /// The errors that ask for a new choice, not another value: the step waits for it, and the
 /// steps after it carry on.
-pub(super) const MISSING: [&str; 4] = [
+pub(super) const MISSING: [&str; 6] = [
     MISSING_SHEET_FACE,
     MISSING_SHEET_EDGE,
     MISSING_TRIM_TOOL,
     MISSING_TRIM_PIECE,
+    MISSING_FILL_TOOL,
+    MISSING_FILL_CELL,
 ];
 
 const ATTACHED: &str =
@@ -67,6 +70,10 @@ impl Part {
             (part.bodies, part.trim_pieces) = self.trim_preview(step)?;
             return Ok(part);
         }
+        if let Step::BoundaryFill(step) = step {
+            (part.bodies, part.fill_cells) = self.fill_preview(step)?;
+            return Ok(part);
+        }
         part.change_sheets(self.changed_sheets(step)?);
         Ok(part)
     }
@@ -78,6 +85,7 @@ impl Part {
             Step::ReverseNormal(step) => self.reverse_normal(step),
             Step::Thicken(step) => self.thicken(step),
             Step::Trim(step) => self.trim(step),
+            Step::BoundaryFill(step) => self.boundary_fill(step),
             Step::Extend(step) => self.extend(step),
             Step::Untrim(step) => self.untrim(step),
             Step::OffsetSurface(step) => self.offset_surface(step),
@@ -481,7 +489,7 @@ impl ModelBody {
 
     /// Names the faces `feature` made by the labels of `run` they carry. A name several faces
     /// carry, as a wall cut in two, names none of them.
-    fn name_labelled(
+    pub(super) fn name_labelled(
         &mut self,
         feature: u32,
         run: u64,

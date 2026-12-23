@@ -126,8 +126,7 @@ export interface TrimStep {
 	kind: 'trim';
 	id: number;
 	target: number;
-	/** All the faces of a body, or what Split takes. */
-	tool: { kind: 'body'; body: number } | SplitBodyStepTool;
+	tool: SplitBodyStepTool;
 	/** Runs a face or a sketch curve on past its ends. */
 	extendTool: boolean;
 	remove: RegionPick[];
@@ -172,10 +171,35 @@ export interface OffsetSurfaceStep {
 	tangentChain: boolean;
 }
 
-export type SheetStep = StitchStep | UnstitchStep | ReverseNormalStep | ThickenStep | TrimStep | ExtendStep | UntrimStep | OffsetSurfaceStep;
+/** What encloses the cells of a Boundary Fill: a surface or a solid, or a plane without an end. */
+export type FillStepTool =
+	| { kind: 'body'; body: number }
+	| { kind: 'datum'; axis: DatumAxis }
+	| { kind: 'frame'; plane: SketchPlane; name?: string };
+
+/** A space that tools enclose: the names of the faces round it, and a point inside. */
+export interface CellPick {
+	faces: string[];
+	point: Point3;
+}
+
+/** Solids out of the spaces that surfaces, solids and planes enclose together. */
+export interface BoundaryFillStep {
+	kind: 'boundary_fill';
+	id: number;
+	tools: FillStepTool[];
+	/** The cells to fill, each a body of its own when they are new bodies. */
+	cells: CellPick[];
+	operation: Operation;
+	target: number | null;
+	/** Whether the bodies among the tools go. */
+	removeTools: boolean;
+}
+
+export type SheetStep = StitchStep | UnstitchStep | ReverseNormalStep | ThickenStep | TrimStep | ExtendStep | UntrimStep | OffsetSurfaceStep | BoundaryFillStep;
 
 const sheetKinds: ReadonlySet<string> = new Set<SheetStep['kind']>([
-	'stitch', 'unstitch', 'reverse_normal', 'thicken', 'trim', 'extend', 'untrim', 'offset_surface',
+	'stitch', 'unstitch', 'reverse_normal', 'thicken', 'trim', 'extend', 'untrim', 'offset_surface', 'boundary_fill',
 ]);
 
 /** Whether an operation works on surfaces that are already there, by its kind. */
@@ -327,7 +351,9 @@ export interface MirrorPreviewBody {
 	openEdges?: number[];
 }
 
+/** What Split and Trim cut with: all the faces of a body, one of them, a plane or a sketch curve. */
 export type SplitBodyStepTool =
+	| { kind: 'body'; body: number }
 	| { kind: 'datum'; axis: DatumAxis }
 	| { kind: 'frame'; plane: SketchPlane; name?: string }
 	| ({ kind: 'face' } & FacePick)
@@ -405,6 +431,12 @@ export interface LocatedThreadGuide {
 export interface TrimPiece {
 	pick: RegionPick;
 	removed: number | null;
+}
+
+/** What a body of a Boundary Fill preview is: a cell, and which of the picks to fill takes it, if one does. */
+export interface FillCell {
+	pick: CellPick;
+	chosen: number | null;
 }
 
 export interface SplitBodyPreviewBody {
@@ -1872,6 +1904,8 @@ export interface EdgeToolPreviewBody {
 	id: number;
 	mesh: ModelMesh;
 	featureEdges: number[];
+	/** The open edges of a surface, absent for a solid. */
+	openEdges?: number[];
 }
 
 export type ModelResult =
@@ -1899,8 +1933,8 @@ export type ModelResult =
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
-	/** The pieces are those of a Trim, one for each body. */
-	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; failure?: string }
+	/** The pieces are those of a Trim and the cells those of a Boundary Fill, one for each body. */
+	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; cells?: FillCell[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
 	| { type: 'emboss-preview'; request: number; preview?: EmbossPreview; failure?: string }

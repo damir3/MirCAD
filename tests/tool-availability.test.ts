@@ -14,7 +14,7 @@ const model = (contents: Partial<ModelContents> = {}): ModelContents => ({
 });
 const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents => ({ components: 0, solids: contents.components ?? 0, motions: 0, selected: 0, exploded: false, ...contents });
 
-const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
+const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'boundaryFill', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
 	'circularPattern', 'pattern', 'pathPattern', 'mirror', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'move', 'align', 'scale',
 	'remove', 'section', 'measure', 'interference', 'bom'];
 const assemblyTools: AssemblyTool[] = ['insert', 'insertFile', 'newPart', 'move', 'align', 'joint', 'asBuilt', 'ground', 'rigidGroup', 'motionLink', 'explode',
@@ -28,7 +28,7 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.deepEqual(startable(model()), fromOrigin);
 	assert.deepEqual(startable(model({ sketches: 1 })), [...fromOrigin, ...fromProfiles]);
 	assert.deepEqual(startable(model({ sketches: 2 })), [...fromOrigin, ...fromProfiles, 'loft']);
-	assert.deepEqual(startable(model({ construction: 1 })), [...fromOrigin, 'circularPattern', 'pattern', 'mirror']);
+	assert.deepEqual(startable(model({ construction: 1 })), [...fromOrigin, 'boundaryFill', 'circularPattern', 'pattern', 'mirror']);
 	assert.equal(modelToolBlock('pathPattern', model({ construction: 1, sketches: 1 })), undefined);
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
 

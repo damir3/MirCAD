@@ -3,7 +3,7 @@ import { sheetStep } from './modelInputs';
 import { defaultStitchTolerance, maxStitchTolerance, sameEdgePick, sameFacePick, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
 import type { BodyPick, BodySummary, EdgePick, ExtendMode, FacePick, ModelResult, Operation, SheetStep, SplitBodyPreviewBody, UntrimMode } from './modelProtocol';
 import { sheetBodies, sheetEdges, sheetFaces, sheetSources } from './project';
-import type { Feature, SheetFeature as AnySheetFeature, TrimFeature } from './project';
+import type { BoundaryFillFeature, Feature, SheetFeature as AnySheetFeature, TrimFeature } from './project';
 import type { SelectionMode, ViewportPickMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -16,8 +16,8 @@ type Workspace = Pick<WorkspaceBindings,
 >;
 
 export type SheetTool = 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'offsetSurface' | 'extend' | 'untrim';
-/** Trim has a controller of its own. */
-type SheetFeature = Exclude<AnySheetFeature, TrimFeature>;
+/** Trim and Boundary Fill have controllers of their own. */
+type SheetFeature = Exclude<AnySheetFeature, TrimFeature | BoundaryFillFeature>;
 
 const toolOf: Record<SheetFeature['kind'], SheetTool> = {
 	stitch: 'stitch', unstitch: 'unstitch', reverse_normal: 'reverseNormal', thicken: 'thicken',
@@ -86,7 +86,7 @@ export function stitchSummary(before: number, bodies: readonly Pick<SplitBodyPre
 	return `${result}: ${plural(stitched, 'edge')} stitched, ${open} open.`;
 }
 
-/** Operations on surfaces that are already there: all but Trim, which picks a tool and pieces. */
+/** Operations on surfaces that are already there: all but Trim and Boundary Fill, which pick tools and pieces. */
 export class SheetToolController {
 	readonly panels: Record<SheetTool, SheetPanel> = {
 		stitch: new SheetPanel('stitch', 'stitch'),

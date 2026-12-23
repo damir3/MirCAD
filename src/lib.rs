@@ -3,6 +3,7 @@ mod cell_grid;
 mod chamfer;
 mod draft;
 mod emboss;
+mod enclosed;
 mod fillet;
 mod gear;
 mod hole;
@@ -721,6 +722,13 @@ mod browser {
             serde_json::to_string(&frame)
                 .map(Some)
                 .map_err(model::at("Write chamfer frame"))
+                .map_err(js_error)
+        }
+
+        /// The cells of a Boundary Fill preview, in the order of its bodies.
+        pub fn fill_cells(&self) -> Result<String, JsError> {
+            serde_json::to_string(&self.part()?.fill_cells)
+                .map_err(model::at("Write cells"))
                 .map_err(js_error)
         }
 

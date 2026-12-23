@@ -441,8 +441,12 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         | Step::Extend(_)
         | Step::Untrim(_)
         | Step::OffsetSurface(_)
+        | Step::Fillet(_)
+        | Step::Chamfer(_)
+        | Step::SplitBody(_)
         | Step::Scale(_) => Vec::new(),
         Step::Thicken(step) => target(step.operation, step.target),
+        Step::BoundaryFill(step) => target(step.operation, step.target),
         Step::Extrusion(step) => target(step.operation, step.target),
         Step::Revolution(step) => target(step.operation, step.target),
         Step::Loft(step) => target(step.operation, step.target),
@@ -450,8 +454,6 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
         Step::Primitive(step) => target(step.operation, step.target),
         Step::Pipe(step) => target(step.operation, step.target),
         Step::Emboss(step) => vec![step.target],
-        Step::Fillet(step) => step.edges.iter().map(|edge| edge.body).collect(),
-        Step::Chamfer(step) => step.edges.iter().map(|edge| edge.body).collect(),
         Step::Pull(step) => step.faces.iter().map(|pick| pick.body).collect(),
         Step::Shell(step) => vec![step.target],
         Step::Hole(step) => vec![step.target],
@@ -501,7 +503,6 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
             })
             .collect(),
         Step::Combine(step) => step.tools.iter().copied().chain([step.target]).collect(),
-        Step::SplitBody(step) => step.bodies.clone(),
         Step::CellGrid(step) => step.targets.clone(),
         Step::Union { target, source, .. } => vec![*target, *source],
     }

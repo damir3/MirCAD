@@ -180,9 +180,9 @@
           <section class="toolbar-section">
             <h2 class="toolbar-title">Modify</h2>
             <div class="toolbar-grid">
-              <button id="fillet-tool" class="tool-btn solid-only" type="button" data-icon="fillet"
+              <button id="fillet-tool" class="tool-btn" type="button" data-icon="fillet"
                 title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false" disabled></button>
-              <button id="chamfer-tool" class="tool-btn solid-only" type="button" data-icon="chamfer"
+              <button id="chamfer-tool" class="tool-btn" type="button" data-icon="chamfer"
                 title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false" disabled></button>
               <button id="pull-tool" class="tool-btn solid-only" type="button" data-icon="pull"
                 title="Pull (P)" aria-label="Pull" aria-keyshortcuts="P" aria-pressed="false" disabled></button>
@@ -192,7 +192,7 @@
                 title="Shell" aria-label="Shell" aria-pressed="false" disabled></button>
               <button id="combine-tool" class="tool-btn solid-only" type="button" data-icon="combine"
                 title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
-              <button id="split-body-tool" class="tool-btn solid-only" type="button" data-icon="splitBody"
+              <button id="split-body-tool" class="tool-btn" type="button" data-icon="splitBody"
                 title="Split" aria-label="Split" aria-pressed="false" disabled></button>
               <button id="trim-tool" class="tool-btn surface-only" type="button" data-icon="trim"
                 title="Trim (T)" aria-label="Trim" aria-keyshortcuts="T" aria-pressed="false" disabled></button>
@@ -208,6 +208,8 @@
                 title="Reverse Normal" aria-label="Reverse Normal" aria-pressed="false" disabled></button>
               <button id="thicken-tool" class="tool-btn" type="button" data-icon="thicken"
                 title="Thicken" aria-label="Thicken" aria-pressed="false" disabled></button>
+              <button id="boundary-fill-tool" class="tool-btn" type="button" data-icon="boundaryFill"
+                title="Boundary Fill" aria-label="Boundary Fill" aria-pressed="false" disabled></button>
               <button id="move-tool" class="tool-btn" type="button" data-icon="move"
                 title="Move / Copy (M)" aria-label="Move / Copy" aria-keyshortcuts="M" aria-pressed="false" disabled></button>
               <button id="align-tool" class="tool-btn" type="button" data-icon="align"
@@ -1675,6 +1677,49 @@
                 <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
               <p id="thicken-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="boundary-fill-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="boundaryFill"></span>Boundary Fill</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="boundary-fill-pick-tools">Tools</label>
+                <span class="mircad-profile-picker">
+                  <button id="boundary-fill-pick-tools" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select tools" aria-pressed="true">Select tools</button>
+                  <button id="boundary-fill-clear-tools" class="mircad-clear-btn" type="button"
+                    title="Clear tools" aria-label="Clear tools" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="boundary-fill-pick-cells">Cells</label>
+                <span class="mircad-profile-picker">
+                  <button id="boundary-fill-pick-cells" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select cells to fill" aria-pressed="false" disabled>Select cells</button>
+                  <button id="boundary-fill-clear-cells" class="mircad-clear-btn" type="button"
+                    title="Clear cells" aria-label="Clear cells" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Operation</span>
+                <div id="boundary-fill-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
+              <label id="boundary-fill-target-row" class="inspector-param-row" for="boundary-fill-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="boundary-fill-target" class="mircad-field"></select>
+              </label>
+              <label id="boundary-fill-remove-row" class="inspector-param-row" for="boundary-fill-remove">
+                <span class="inspector-param-label">Remove Tools</span>
+                <input id="boundary-fill-remove" type="checkbox">
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="boundary-fill-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="boundary-fill-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="offset-surface-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="offsetSurface"></span>Offset</h2>

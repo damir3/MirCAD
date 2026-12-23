@@ -396,14 +396,38 @@ pub struct ThickenStep {
     pub target: Option<BodyId>,
 }
 
-/// What a surface is trimmed by.
+/// What encloses the spaces of a [`BoundaryFillStep`]: a surface or a solid, or a plane without
+/// an end.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum TrimTool {
-    /// All the faces of a surface or a solid.
+pub enum FillTool {
     Body { body: BodyId },
-    #[serde(untagged)]
-    Cut(SplitTool),
+    Datum { axis: DatumAxis },
+    Frame { plane: ProfilePlane },
+}
+
+/// A space the tools enclose. It is found again by the faces it lies between, and among those
+/// alike by a point inside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellPick {
+    pub faces: Vec<String>,
+    pub point: [f64; 3],
+}
+
+/// Solids out of the spaces that tools enclose together.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundaryFillStep {
+    pub id: u32,
+    pub tools: Vec<FillTool>,
+    #[serde(default)]
+    pub cells: Vec<CellPick>,
+    pub operation: Operation,
+    #[serde(default)]
+    pub target: Option<BodyId>,
+    /// Whether the bodies among the tools are used up.
+    #[serde(default)]
+    pub remove_tools: bool,
 }
 
 /// A piece the tool cuts off a surface. It is found again by the faces it is made of and the
@@ -428,7 +452,7 @@ pub struct BorderKey {
 pub struct TrimStep {
     pub id: u32,
     pub target: BodyId,
-    pub tool: TrimTool,
+    pub tool: SplitTool,
     /// Runs a face or a sketch curve on past its ends, so that it cuts right across.
     #[serde(default)]
     pub extend_tool: bool,
@@ -692,6 +716,8 @@ pub enum Step {
     ReverseNormal(ReverseNormalStep),
     Thicken(ThickenStep),
     Trim(TrimStep),
+    #[serde(rename = "boundary_fill")]
+    BoundaryFill(BoundaryFillStep),
     Extend(ExtendStep),
     Untrim(UntrimStep),
     #[serde(rename = "offset_surface")]
@@ -747,6 +773,7 @@ impl Step {
             Self::ReverseNormal(step) => step.id,
             Self::Thicken(step) => step.id,
             Self::Trim(step) => step.id,
+            Self::BoundaryFill(step) => step.id,
             Self::Extend(step) => step.id,
             Self::Untrim(step) => step.id,
             Self::OffsetSurface(step) => step.id,

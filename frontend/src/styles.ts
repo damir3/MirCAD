@@ -344,6 +344,13 @@ export const VIEWPORT_STYLES = {
 			opacity: 0.22,
 			hoverOpacity: 0.45,
 		},
+		/** Cells of a Boundary Fill: those to choose from, and the chosen ones in the color of the operation. */
+		fillCell: {
+			opacity: 0.16,
+			hoverOpacity: 0.34,
+			chosenOpacity: 0.62,
+			chosenHoverOpacity: 0.8,
+		},
 		patternPending: {
 			color: (t: Theme) => t.ui['cad-blue'],
 			opacity: 0.35,

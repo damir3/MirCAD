@@ -9,12 +9,15 @@ use solidcore_ops::{Body, BooleanOp, Error};
 use solidcore_record::Plane;
 
 use crate::model::at;
-use crate::split_body::{self as split_tool, MISSING_SPLIT_TOOL, SplitBodyStep, SplitTool};
+use crate::split_body::{
+    self as split_tool, MISSING_SPLIT_TOOL, ResolvedSplitTool, SplitBodyStep, SplitTool,
+};
 
 use super::axes::{FaceAxis, clear_ambiguous_axes, populate_axis_boundaries};
 use super::naming::{clear_ambiguous_faces, finish_body, lies_on_plane, oriented_face};
 use super::steps::{CombineOperation, CombineStep, DatumPlane, Operation};
-use super::{BodyId, ModelBody, Part};
+use super::trims::{Bounds, MISSING_TRIM_TOOL};
+use super::{BodyId, BodyKind, ModelBody, Part};
 
 // Extra bodies from one feature live above the u32 feature ID range. Keep this encoding in
 // sync with splitBodyOwner in the frontend, and within JavaScript's safe integer range.
@@ -53,7 +56,114 @@ impl Part {
             }
         }
         let bounds = (min, max);
-        let resolved_tool = match &step.tool {
+        // Solids and surfaces are cut by one tool, made for each of them in its own way.
+        let has = |kind: BodyKind| -> Result<bool, String> {
+            for &id in &step.bodies {
+                if self.body(id)?.kind == kind {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let solid_tool = has(BodyKind::Solid)?
+            .then(|| self.solid_split_tool(step, bounds))
+            .transpose()?;
+        let sheet_tool = has(BodyKind::Surface)?
+            .then(|| {
+                self.cut_tool(&step.tool, step.extend_tool, step.id, &step.bodies, bounds)
+                    .map_err(|error| match error.as_str() {
+                        MISSING_TRIM_TOOL => MISSING_SPLIT_TOOL.into(),
+                        _ => error,
+                    })
+            })
+            .transpose()?;
+
+        let mut updated = Vec::with_capacity(step.bodies.len());
+        let mut created = Vec::new();
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let mut seam_edges = HashMap::new();
+        let mut extra_index = 0usize;
+        for &body_id in &step.bodies {
+            let source = self.body(body_id)?;
+            let mut next_id = |piece: usize| {
+                if piece == 0 {
+                    return Ok(body_id);
+                }
+                extra_index += 1;
+                if extra_index as u64 > SPLIT_BODY_STRIDE {
+                    return Err("Split Body produced too many separate bodies.".to_owned());
+                }
+                Ok(split_body_id(body_id, step.id, extra_index))
+            };
+            let pieces = match (source.kind, &solid_tool, &sheet_tool) {
+                (BodyKind::Surface, _, Some(tool)) => source.split_by(tool, step.id, next_id)?,
+                (BodyKind::Solid, Some(tool), _) => {
+                    split_tool::split_single_body(&source.solid.body, tool)?
+                        .into_iter()
+                        .enumerate()
+                        .map(|(piece, (solid, history, seams))| {
+                            let previous = Some((source, &history));
+                            let mut built =
+                                finish_body(next_id(piece)?, solid, previous, step.id, &[])?;
+                            built.name_generated_faces(step.id, true)?;
+                            Ok((built, seams))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                }
+                _ => return Err(MISSING_SPLIT_TOOL.into()),
+            };
+            for (piece, (built, seams)) in pieces.into_iter().enumerate() {
+                #[cfg(any(test, target_arch = "wasm32"))]
+                seam_edges.insert(built.id, seams);
+                #[cfg(not(any(test, target_arch = "wasm32")))]
+                let _ = seams;
+                if piece == 0 {
+                    updated.push(built);
+                } else {
+                    created.push((built, body_id));
+                }
+            }
+        }
+        Ok(SplitBodyResult {
+            updated,
+            created,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            seam_edges,
+        })
+    }
+
+    /// What the tool of `step` cuts solids within `bounds` with.
+    fn solid_split_tool(
+        &self,
+        step: &SplitBodyStep,
+        bounds: Bounds,
+    ) -> Result<ResolvedSplitTool, String> {
+        Ok(match &step.tool {
+            SplitTool::Body { body } => {
+                let tool = self
+                    .bodies
+                    .iter()
+                    .find(|other| other.id == *body)
+                    .ok_or(MISSING_SPLIT_TOOL)?;
+                if tool.kind != BodyKind::Surface {
+                    return Err(
+                        "A solid cannot split another one. Choose a surface, a face or a plane, \
+                         or use Combine."
+                            .into(),
+                    );
+                }
+                let sheet = tool
+                    .solid
+                    .body
+                    .copy()
+                    .map_err(at("Copy splitting surface"))?;
+                let (_, order) = sheet.to_record().map_err(at("Read splitting surface"))?;
+                ResolvedSplitTool::Sheet {
+                    body: sheet,
+                    order,
+                    face: 0,
+                }
+            }
             SplitTool::Datum { axis } => {
                 let plane = DatumPlane {
                     axis: *axis,
@@ -95,48 +205,6 @@ impl Part {
                 };
                 split_tool::sketch_tool_for_bounds(&frame, segments, bounds, step.extend_tool)?
             }
-        };
-
-        let mut updated = Vec::with_capacity(step.bodies.len());
-        let mut created = Vec::new();
-        #[cfg(any(test, target_arch = "wasm32"))]
-        let mut seam_edges = HashMap::new();
-        let mut extra_index = 0usize;
-        for &body_id in &step.bodies {
-            let source = self.body(body_id)?;
-            let pieces = split_tool::split_single_body(&source.solid.body, &resolved_tool)?;
-            for (piece_idx, (solid, history, seams)) in pieces.into_iter().enumerate() {
-                if piece_idx == 0 {
-                    let mut built =
-                        finish_body(body_id, solid, Some((source, &history)), step.id, &[])?;
-                    built.name_generated_faces(step.id, true)?;
-                    #[cfg(any(test, target_arch = "wasm32"))]
-                    seam_edges.insert(body_id, seams);
-                    #[cfg(not(any(test, target_arch = "wasm32")))]
-                    let _ = seams;
-                    updated.push(built);
-                } else {
-                    extra_index += 1;
-                    if extra_index as u64 > SPLIT_BODY_STRIDE {
-                        return Err("Split Body produced too many separate solids.".into());
-                    }
-                    let new_id = split_body_id(body_id, step.id, extra_index);
-                    let mut built =
-                        finish_body(new_id, solid, Some((source, &history)), step.id, &[])?;
-                    built.name_generated_faces(step.id, true)?;
-                    #[cfg(any(test, target_arch = "wasm32"))]
-                    seam_edges.insert(new_id, seams);
-                    #[cfg(not(any(test, target_arch = "wasm32")))]
-                    let _ = seams;
-                    created.push((built, body_id));
-                }
-            }
-        }
-        Ok(SplitBodyResult {
-            updated,
-            created,
-            #[cfg(any(test, target_arch = "wasm32"))]
-            seam_edges,
         })
     }
 
