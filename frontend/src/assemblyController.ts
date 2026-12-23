@@ -18,7 +18,7 @@ import { insertDocument, moveComponents } from './documentInsert';
 import { interferenceKey, type PlacedBody } from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
 import { cylinderPath } from './assemblyLinkage';
-import { driveAssembly, settleAssembly, solveAssembly, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
+import { driveAssembly, settleAssembly, solveAssembly, solvedValues, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
@@ -133,6 +133,9 @@ interface Motion {
 	/** The degrees of freedom the drag sets: the dragged ones, or what drives them through motion links. */
 	heads?: DofRef[];
 	pose?: { id: number; pose: Pose };
+	/** The dragged joint's values as far as its loops close, and the loops that were open before it moved. */
+	reached?: Joint['values'];
+	open: ReadonlySet<number>;
 }
 
 /** A joint moving through its range; the document does not change until it stops with Keep position. */
@@ -146,6 +149,22 @@ interface Animation {
 	origin: number;
 	value: number;
 	frame: number;
+	/** Joints on loops that were open before it moved: they do not stop it. */
+	open: ReadonlySet<number>;
+	/** Whether a loop has turned it back. */
+	turned?: boolean;
+}
+
+/** Whether moving opened a loop that was closed before. */
+function opened(solution: AssemblySolution | undefined, before: ReadonlySet<number>): boolean {
+	return [...solution?.open ?? []].some(joint => !before.has(joint));
+}
+
+/** How far of the way from 0, where loops close, to 1, where they do not, they still close. */
+function reachable(opens: (part: number) => boolean): number {
+	let part = 0;
+	for (let step = 0.5; step > 1 / 1024; step /= 2) if (!opens(part + step)) part += step;
+	return part;
 }
 
 /** The Motion Link tool: the link as the form sets it. */
@@ -704,10 +723,14 @@ export class AssemblyController {
 
 	/** Change the assembly as one undo step; components the joints place are saved where they land. */
 	private edit(change: (assembly: Assembly) => void): boolean {
+		const guess = this.active ? this.solution?.values : undefined;
 		return this.workspace.documents.editAssembly(assembly => {
+			const before = new Map(assembly.joints.map(joint => [joint.id, JSON.stringify(joint.values)]));
 			change(assembly);
 			assembly.joints = assembly.joints.map(joint => this.evaluated(joint));
-			const solution = solveAssembly(assembly, { frame: origin => this.frameOf(origin, assembly) });
+			// Loops close around the joints this changed, from where they show.
+			const pinned = assembly.joints.filter(joint => before.get(joint.id) !== JSON.stringify(joint.values)).map(joint => joint.id);
+			const solution = solveAssembly(assembly, { frame: origin => this.frameOf(origin, assembly), pinned, guess });
 			settleAssembly(assembly, solution);
 			for (const joint of assembly.joints) {
 				for (const origin of [joint.child, joint.parent]) {
@@ -764,7 +787,8 @@ export class AssemblyController {
 		return { ...assembly, joints, motionLinks };
 	}
 
-	private solve(): AssemblySolution | undefined {
+	/** Place the components as they show. In motion, loops close from `shown`, the solution shown last. */
+	private solve(shown = this.motion || this.armPreview || this.animation || this.tool ? this.solution : undefined): AssemblySolution | undefined {
 		if (this.armPreview && this.armPreview.assembly !== this.assembly) this.stopArmPreview();
 		const assembly = this.working();
 		const motionPose = this.motion?.pose ?? this.alignPose();
@@ -772,6 +796,8 @@ export class AssemblyController {
 		this.solution = assembly && solveAssembly(assembly, {
 			frame: origin => this.frameOf(origin), poses,
 			values: this.armPreview?.values ?? this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
+			pinned: this.tool?.draft && [this.tool.draft.id],
+			guess: shown?.values,
 		});
 		return this.solution;
 	}
@@ -886,14 +912,17 @@ export class AssemblyController {
 			const next = this.evaluated(joint);
 			if (next !== joint && JSON.stringify(next) !== JSON.stringify(joint)) evaluated.set(joint.id, next);
 		}
-		if (!poses.size && !frames.length && !evaluated.size) return;
+		const closed = solvedValues(assembly, solution, 1e-6);
+		if (!poses.size && !frames.length && !evaluated.size && !closed.size) return;
 		this.workspace.documents.refreshAssembly(target => {
 			for (const joint of target.joints) {
 				const next = evaluated.get(joint.id);
-				if (!next) continue;
-				joint.values = next.values;
-				joint.offset = next.offset;
-				joint.angle = next.angle;
+				if (next) {
+					joint.values = next.values;
+					joint.offset = next.offset;
+					joint.angle = next.angle;
+				}
+				joint.values = closed.get(joint.id) ?? joint.values;
 			}
 			for (const occurrence of target.occurrences) {
 				const pose = poses.get(occurrence.id);
@@ -1023,7 +1052,7 @@ export class AssemblyController {
 		const drag = beginComponentDrag({ assembly, solution, frame: origin => this.frameOf(origin), ...input });
 		if (!drag) return false;
 		this.stopArmPreview();
-		this.motion = { drag };
+		this.motion = { drag, open: solution.open, reached: drag.joint === undefined ? undefined : solution.values.get(drag.joint) };
 		return true;
 	}
 
@@ -1040,14 +1069,34 @@ export class AssemblyController {
 			}
 		}
 		const assembly = this.working();
-		if (result.joint && assembly) {
-			const moved = motion.drag.dofs.map(dof => ({ joint: result.joint!.id, dof }));
-			const back = this.drive(assembly, new Map([[result.joint.id, result.joint.values]]), moved);
+		const stopped = Boolean(result.joint && assembly) && this.dragJoint(motion, result.joint!, assembly!);
+		if (result.pose) motion.pose = result.pose;
+		this.showDrag(motion, result, assembly, stopped);
+	}
+
+	/**
+	 * Move the dragged joint, and what drives it. Where a loop cannot follow, it goes as far
+	 * towards the pointer as the loop still closes. Whether a loop stopped it.
+	 */
+	private dragJoint(motion: Motion, target: NonNullable<DragResult['joint']>, assembly: Assembly): boolean {
+		const { dofs } = motion.drag;
+		const moved = dofs.map(dof => ({ joint: target.id, dof }));
+		const shown = this.solution;
+		const opens = (values: Joint['values']) => {
+			const back = this.drive(assembly, new Map([[target.id, values]]), moved);
 			motion.values = back.values;
 			motion.heads = back.heads;
+			return opened(this.solve(shown), motion.open);
+		};
+		const wanted = target.values, reached = motion.reached;
+		const stopped = opens(wanted) && reached !== undefined;
+		if (stopped) {
+			const towards = (t: number) => ({ ...wanted, ...Object.fromEntries(dofs.map(dof => [dof, (reached[dof] ?? 0) + ((wanted[dof] ?? 0) - (reached[dof] ?? 0)) * t])) });
+			target.values = towards(reachable(part => opens(towards(part))));
+			opens(target.values);
 		}
-		if (result.pose) motion.pose = result.pose;
-		this.showDrag(motion, result, assembly);
+		motion.reached = target.values;
+		return stopped;
 	}
 
 	private stopArmPreview(): void {
@@ -1075,13 +1124,13 @@ export class AssemblyController {
 		preview.frame = requestAnimationFrame(tick);
 	}
 
-	private showDrag(motion: Motion, result: DragResult, assembly: Assembly | undefined): void {
+	private showDrag(motion: Motion, result: DragResult, assembly: Assembly | undefined, stopped = false): void {
 		this.updateView();
 		this.updateInspector();
 		const joint = result.joint && this.assembly?.joints.find(entry => entry.id === result.joint!.id);
 		if (joint) {
 			const values = result.joint!.values;
-			this.workspace.show(`${jointName(joint)}: ${motion.drag.dofs.map(dof => `${dofLabel(dof)} ${number.format(values[dof] ?? 0)}${dofUnit(dof) === '°' ? '°' : ' mm'}`).join(', ')}`);
+			this.workspace.show(`${jointName(joint)}: ${motion.drag.dofs.map(dof => `${dofLabel(dof)} ${number.format(values[dof] ?? 0)}${dofUnit(dof) === '°' ? '°' : ' mm'}`).join(', ')}${stopped ? ' (a loop stops it here)' : ''}`);
 			this.lastStatus = '';
 		} else if (result.chain && assembly) {
 			const { values, heads } = result.chain;
@@ -1115,7 +1164,15 @@ export class AssemblyController {
 			return;
 		}
 		const shown = new Map(this.solution?.poses ?? []);
-		const settled = this.dragSettled(motion);
+		let settled = this.dragSettled(motion);
+		if (settled.rested) {
+			// A rest value a loop cannot reach does not pull it apart: the joint stays where it was dragged.
+			const assembly = this.working();
+			const at = assembly && structuredClone(assembly);
+			for (const { ref, value } of settled.values) if (at) setJointValue(at, ref, value);
+			const solution = at && solveAssembly(at, { frame: origin => this.frameOf(origin), pinned: settled.values.map(({ ref }) => ref.joint), guess: this.solution?.values });
+			if (opened(solution, motion.open)) settled = this.dragSettled(motion, false);
+		}
 		const rested = settled.rested;
 		this.edit(assembly => {
 			if (motion.pose) {
@@ -1134,14 +1191,14 @@ export class AssemblyController {
 
 	/**
 	 * Where a drag leaves the degrees of freedom it sets. A rest value springs back: the dragged
-	 * joint's, or else that of what it moves through motion links.
+	 * joint's, or else that of what it moves through motion links; without `spring`, none does.
 	 */
-	private dragSettled(motion: Motion): { values: { ref: DofRef; value: number }[]; rested: boolean } {
+	private dragSettled(motion: Motion, spring = true): { values: { ref: DofRef; value: number }[]; rested: boolean } {
 		const assembly = this.working();
 		const dragged = assembly?.joints.find(entry => entry.id === motion.drag.joint);
 		if (!assembly || !motion.values) return { values: [], rested: false };
 		let values = motion.values, heads = motion.heads ?? [];
-		const rests = dragged ? motion.drag.dofs.filter(dof => dragged.limits?.[dof]?.rest !== undefined) : [];
+		const rests = dragged && spring ? motion.drag.dofs.filter(dof => dragged.limits?.[dof]?.rest !== undefined) : [];
 		if (dragged && rests.length) {
 			const back = this.drive(assembly, new Map([...values, [dragged.id, {
 				...values.get(dragged.id) ?? dragged.values, ...Object.fromEntries(rests.map(dof => [dof, dragged.limits![dof]!.rest])),
@@ -1151,7 +1208,7 @@ export class AssemblyController {
 		}
 		let rested = rests.length > 0;
 		const settled = heads.map(ref => {
-			const rest = rests.length ? undefined : assembly.joints.find(entry => entry.id === ref.joint)?.limits?.[ref.dof]?.rest;
+			const rest = rests.length || !spring ? undefined : assembly.joints.find(entry => entry.id === ref.joint)?.limits?.[ref.dof]?.rest;
 			if (rest !== undefined) rested = true;
 			return { ref, value: rest ?? values.get(ref.joint)?.[ref.dof] ?? 0 };
 		});
@@ -1199,7 +1256,7 @@ export class AssemblyController {
 		const speed = animationSpeed(dof as Dof, range) * Number(this.animateSpeed.value);
 		// Begin where the joint stands when that is inside the range.
 		const along = start >= range.from && start <= range.to ? start - range.from : 0;
-		this.animation = { joint: saved.id, dof: dof as Dof, range, mode, speed, origin: performance.now() - (along / speed) * 1000, value: start, frame: 0 };
+		this.animation = { joint: saved.id, dof: dof as Dof, range, mode, speed, origin: performance.now() - (along / speed) * 1000, value: start, frame: 0, open: this.solution?.open ?? new Set() };
 		this.tick();
 		this.updateToolbar();
 	}
@@ -1207,8 +1264,34 @@ export class AssemblyController {
 	private tick(): void {
 		const animation = this.animation;
 		if (!animation) return;
+		const shown = this.solution, previous = animation.value;
 		animation.value = animationValue(animation.range, animation.mode, animation.speed, (performance.now() - animation.origin) / 1000);
 		this.updateView();
+		if (opened(this.solution, animation.open)) {
+			// A loop goes no further: turn back, and swing between where it stops from now on.
+			const { range } = animation, by = animation.value - previous, rising = by > 0;
+			const end = previous + by * reachable(part => {
+				animation.value = previous + by * part;
+				return opened(this.solve(shown), animation.open);
+			});
+			// The first time, it goes back past where it began, to a limit or wherever a loop stops it there.
+			const working = this.working();
+			const limits = working && chainLimits(working.joints, working.motionLinks, { joint: animation.joint, dof: animation.dof });
+			const from = animation.turned ? range.from : limits?.min ?? end - 360, to = animation.turned ? range.to : limits?.max ?? end + 360;
+			animation.range = rising ? { from, to: end } : { from: end, to };
+			animation.turned = true;
+			animation.mode = 'pingPong';
+			animation.value = end;
+			const length = animation.range.to - animation.range.from;
+			animation.origin = performance.now() - (rising ? length / animation.speed : 0) * 1000;
+			this.solve(shown);
+			if (length < 1e-6) {
+				this.stopAnimation(false);
+				this.workspace.show('A loop holds this joint.');
+				return;
+			}
+			this.updateView();
+		}
 		this.updateInspector();
 		animation.frame = requestAnimationFrame(() => this.tick());
 	}
@@ -1218,7 +1301,7 @@ export class AssemblyController {
 		const animation = this.animation;
 		if (!animation) return;
 		const travelled = ((performance.now() - animation.origin) / 1000) * animation.speed;
-		animation.mode = this.animateMode.value as AnimateMode;
+		animation.mode = animation.turned ? 'pingPong' : this.animateMode.value as AnimateMode;
 		animation.speed = animationSpeed(animation.dof, animation.range) * Number(this.animateSpeed.value);
 		animation.origin = performance.now() - (travelled / animation.speed) * 1000;
 	}

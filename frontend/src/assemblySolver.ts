@@ -3,6 +3,7 @@ import {
 	clampDof, driveBack, frameMatrix, jointDofs, linkedValues, matrixPose, poseMatrix,
 	type Assembly, type Dof, type DofRef, type Frame, type Joint, type JointOrigin, type Pose,
 } from './assembly';
+import { angleTolerance, closeLoops, positionTolerance, type LoopEdge } from './assemblyLoops';
 import { cylinderAngle, cylinderPath, solveLinkages, type LinkageFrames, type PassiveJoint } from './assemblyLinkage';
 
 export type JointStatus = 'ok' | 'lost' | 'conflict' | 'suppressed';
@@ -24,20 +25,26 @@ export interface AssemblySolution {
 	fixed: Set<number>;
 	/** How each placed component was reached: from which component, through which joint (none for a rigid group), and whether it is that joint's child. */
 	via: Map<number, { from: number; joint?: number; forward: boolean }>;
-	/** The values the joints were solved with: saved or overridden, with motion links applied. */
+	/** The values the joints were solved with: saved or overridden, with motion links applied and loops closed. */
 	values: Map<number, Joint['values']>;
+	/** Joints on loops whose values were free to change so that the loops close. Passive joints are apart. */
+	solved: Set<number>;
+	/** Joints on loops that their joints cannot close. */
+	open: Set<number>;
 }
 
 export interface SolveOptions {
 	frame?: FrameResolver;
 	/** Poses in place of the saved ones, for roots while they are moved. */
 	poses?: ReadonlyMap<number, Pose>;
-	/** Joint values in place of the saved ones, while a joint is dragged or animated. */
+	/** Joint values in place of the saved ones, while a joint is dragged or animated. Loops close around them. */
 	values?: ReadonlyMap<number, Joint['values']>;
+	/** Other joints whose values loops leave as they are, such as the one being edited. */
+	pinned?: Iterable<number>;
+	/** The values shown last, which loops close from, so a mechanism in motion does not flip over. */
+	guess?: ReadonlyMap<number, Joint['values']>;
 }
 
-const positionTolerance = 1e-3;
-const angleTolerance = 1e-4;
 const degrees = Math.PI / 180;
 
 const savedFrame: FrameResolver = origin => ({ frame: origin.frame });
@@ -111,9 +118,10 @@ function sameMatrix(a: Matrix4, b: Matrix4): boolean {
 
 /**
  * Place every component. Grounded components and the root of each free group keep their own pose
- * (or the one in `poses`); the rest follow through joints and rigid groups, breadth first. A joint
- * that closes a loop and does not fit is a conflict. A suppressed component stays where it was saved,
- * held by nothing: its joints are suppressed and it leaves its rigid groups.
+ * (or the one in `poses`); the rest follow through joints and rigid groups, breadth first. Joints
+ * on loops first move until the loops close; passive joints are solved as linkages on the way. A
+ * joint that closes a loop and still does not fit is a conflict. A suppressed component stays where
+ * it was saved, held by nothing: its joints are suppressed and it leaves its rigid groups.
  */
 export function solveAssembly(
 	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'> & Partial<Pick<Assembly, 'motionLinks'>>,
@@ -139,8 +147,10 @@ export function solveAssembly(
 		if (options.values.get(joint.id)?.[dof] !== undefined) strokes.push({ joint: joint.id, dof });
 	}
 	const overrides = strokes.length ? driveAssembly(assembly, options.values!, strokes, resolve).values : options.values;
-	const values = linkedValues(assembly.joints, assembly.motionLinks ?? [], overrides);
+	const own = (id: number) => poseMatrix(options.poses?.get(id) ?? occurrences.get(id)!.pose);
 
+	const active: { joint: Joint; frames: [Frame, Frame] }[] = [];
+	const ties: LoopEdge[] = [];
 	for (const joint of assembly.joints) {
 		const { child, parent } = joint;
 		if (joint.suppressed || occurrences.get(child.occurrence)?.suppressed || occurrences.get(parent.occurrence)?.suppressed) {
@@ -153,28 +163,49 @@ export function solveAssembly(
 		}
 		const a = resolve(parent), b = resolve(child);
 		joints.set(joint.id, a.lost || b.lost ? 'lost' : 'ok');
+		active.push({ joint, frames: [a.frame, b.frame] });
+	}
+	for (const group of assembly.rigidGroups) {
+		const [first, ...rest] = group.members.filter(member => occurrences.has(member.occurrence) && !occurrences.get(member.occurrence)!.suppressed);
+		if (!first) continue;
+		const base = poseMatrix(first.pose).invert();
+		for (const member of rest) {
+			const matrix = base.clone().multiply(poseMatrix(member.pose));
+			ties.push({ from: first.occurrence, to: member.occurrence, place: () => matrix.clone() });
+		}
+	}
+
+	const { values, solved, open } = closeLoops({
+		joints: assembly.joints, motionLinks: assembly.motionLinks ?? [],
+		edges: [...active.filter(({ joint }) => !joint.passive).map(({ joint, frames }): LoopEdge => ({
+			from: joint.parent.occurrence, to: joint.child.occurrence, joint,
+			place: values => jointTransform({ ...joint, values: values ?? joint.values }, ...frames),
+		})), ...ties],
+		grounded: new Map(assembly.occurrences.filter(entry => entry.grounded && !entry.suppressed).map(entry => [entry.id, own(entry.id)])),
+		values: linkedValues(assembly.joints, assembly.motionLinks ?? [], overrides),
+		held: new Set([...overrides?.keys() ?? [], ...options.pinned ?? []]),
+		guess: options.guess,
+	});
+
+	for (const { joint, frames: [a, b] } of active) {
+		const { child, parent } = joint;
 		const evaluated = { ...joint, values: values.get(joint.id)! };
-		const matrix = jointTransform(evaluated, a.frame, b.frame);
+		const matrix = jointTransform(evaluated, a, b);
 		const inverse = link(parent.occurrence, child.occurrence, matrix, joint.id);
 		if (joint.passive) {
 			const dof = jointDofs(joint.type, joint.axis)[0];
 			pending.set(joint.id, {
-				...linkageFrames(joint, a.frame, b.frame),
+				...linkageFrames(joint, a, b),
 				setMotion(value) {
 					evaluated.values[dof] = clampDof(joint, dof, value);
-					matrix.copy(jointTransform(evaluated, a.frame, b.frame));
+					matrix.copy(jointTransform(evaluated, a, b));
 					inverse.copy(matrix).invert();
 				},
 			});
 		}
 		children.add(child.occurrence);
 	}
-	for (const group of assembly.rigidGroups) {
-		const [first, ...rest] = group.members.filter(member => occurrences.has(member.occurrence) && !occurrences.get(member.occurrence)!.suppressed);
-		if (!first) continue;
-		const base = poseMatrix(first.pose).invert();
-		for (const member of rest) link(first.occurrence, member.occurrence, base.clone().multiply(poseMatrix(member.pose)));
-	}
+	for (const { from, to, place } of ties) link(from, to, place(undefined));
 
 	// Connected groups of components, so each free group gets one root.
 	const group = new Map<number, number>();
@@ -198,7 +229,6 @@ export function solveAssembly(
 	const fixed = new Set<number>();
 	const via = new Map<number, { from: number; joint?: number; forward: boolean }>();
 	const queue: number[] = [];
-	const own = (id: number) => poseMatrix(options.poses?.get(id) ?? occurrences.get(id)!.pose);
 	for (const ids of members.values()) {
 		ids.sort((a, b) => a - b);
 		const grounded = ids.filter(id => occurrences.get(id)!.grounded);
@@ -237,11 +267,27 @@ export function solveAssembly(
 			}
 		}
 	}
-	return { poses: new Map([...poses].map(([id, matrix]) => [id, matrixPose(matrix)])), joints, roots, fixed, via, values };
+	return { poses: new Map([...poses].map(([id, matrix]) => [id, matrixPose(matrix)])), joints, roots, fixed, via, values, solved, open };
 }
 
-/** Save placed components and the passive motions needed to hold this configuration. */
+/**
+ * The values closed loops gave joints, for those whose saved values differ by more than `tolerance`.
+ * Loops that stay open give none.
+ */
+export function solvedValues(assembly: Pick<Assembly, 'joints'>, solution: AssemblySolution, tolerance = 0): Map<number, Joint['values']> {
+	const changed = new Map<number, Joint['values']>();
+	for (const joint of assembly.joints) {
+		if (!solution.solved.has(joint.id) || solution.open.has(joint.id)) continue;
+		const values = solution.values.get(joint.id)!;
+		if (jointDofs(joint.type, joint.axis).some(dof => Math.abs((values[dof] ?? 0) - (joint.values[dof] ?? 0)) > tolerance)) changed.set(joint.id, { ...values });
+	}
+	return changed;
+}
+
+/** Save placed components, and the motions of passive joints and closed loops that hold this configuration. */
 export function settleAssembly(assembly: Assembly, solution: AssemblySolution): void {
+	const closed = solvedValues(assembly, solution);
+	for (const joint of assembly.joints) joint.values = closed.get(joint.id) ?? joint.values;
 	for (const joint of assembly.joints) {
 		if (joint.passive && solution.joints.get(joint.id) === 'ok') joint.values = { ...solution.values.get(joint.id) };
 	}

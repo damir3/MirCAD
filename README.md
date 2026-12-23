@@ -69,7 +69,7 @@ npm run dev
 
 Open [MirCAD on localhost](http://127.0.0.1:5174). To make a part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view. To build an assembly, switch the workspace selector in the header from **Model** to **Assembly**.
 
-For ready-made assemblies, open the `.mircad` files in [`tests/assets`](./tests/assets): a hinged box, a gear train, a row of robot arms, and an excavator with hydraulic linkages.
+For ready-made assemblies, open the `.mircad` files in [`tests/assets`](./tests/assets): a hinged box, a gear train, a row of robot arms, a four-bar linkage, and an excavator with hydraulic linkages.
 
 For surfaces, [`tests/assets`](./tests/assets) has a vase (revolved, patched, stitched, and thickened), a computer mouse filled between its walls and crown, and a panel with one hole patched three ways to compare in Surface Analysis.
 
