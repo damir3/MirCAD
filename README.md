@@ -1,6 +1,6 @@
 # MirCAD
 
-MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and preparing them for 3D printing. Start with a constrained sketch, a solid primitive, or an imported STEP model. Sketch solving and solid modeling run locally in your browser, and changes to parameters or earlier features rebuild the geometry that depends on them.
+MirCAD is a browser-based parametric 3D CAD editor for designing solid parts, assembling them with moving joints, and preparing them for 3D printing. Start with a constrained sketch, a solid primitive, or an imported STEP model. Sketch solving and solid modeling run locally in your browser, and changes to parameters or earlier features rebuild the geometry that depends on them.
 
 ## Live Demo
 
@@ -8,16 +8,17 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts and
 
 ## Features
 
-- **Sketches and parameters.** Draw and dimension profiles with lines, arcs, circles, and splines in the embedded SVG Sketcher. Text in a sketch works as a profile too, so you can extrude or emboss lettering. Sketch on an origin plane, a construction plane, or a supported planar face. Projected face boundaries, including holes, can serve as snap points and constraints. Use Project to bring in other edges, vertices, and curves or points of other sketches: they stay fixed in the sketch and follow the model. Use named parameters and expressions such as `width / 2` in sketch dimensions and 3D feature settings.
+### Part modeling
+
+- **Sketches and parameters.** Draw and dimension profiles with lines, arcs, circles, and splines in the embedded SVG Sketcher. Text in a sketch works as a profile too, so you can extrude or emboss lettering. In browsers that support it, text can also use the fonts installed on your computer once you allow access. Sketch on an origin plane, a construction plane, or a supported planar face. Projected face boundaries, including holes, can serve as snap points and constraints. Use Project to bring in other edges, vertices, and curves or points of other sketches: they stay fixed in the sketch and follow the model. Use named parameters and expressions such as `width / 2` in sketch dimensions and 3D feature settings.
 - **Solid modeling.** Extrude profiles in one or both directions with optional taper, revolve them around an axis, loft between sections, or sweep along a path. Create boxes, cylinders, cones, spheres, tori, coils, and solid or hollow pipes.
-- **Holes and threads.** Place blind or through holes on faces or from sketch points. Add counterbores or countersinks, and create modeled or cosmetic internal and external threads. Choose modeled threads when the thread profile needs to be part of an STL or 3MF export.
+- **Gears.** Generate involute spur, helical, herringbone, internal, and bevel gears, racks, worms, and worm wheels. Size teeth by module or diametral pitch, and start from ISO 53, AGMA, or 3D printing tooth proportions. Mesh a gear with an existing one to match its teeth and position, or enter a ratio. Bores can be round, keyed, or D-shaped.
+- **Holes and threads.** Place blind or through holes on faces or from sketch points, with metric clearance and tap sizes. Add counterbores or countersinks. Create modeled or cosmetic internal and external threads from the ISO metric, Unified, BSP, NPT, trapezoidal, and ACME series. Choose modeled threads when the thread profile needs to be part of an STL or 3MF export.
 - **Body and face editing.** Apply fillets, chamfers, Pull, Draft, and Shell. Join, cut, or intersect bodies with Combine, or split a body using a plane, a face, or sketch curves. Move, rotate, copy, scale, and remove geometry. Align bodies by snapping a face center, an axis, or a point on an edge onto another snap, with flip, angle, and offset; the bodies follow when the target changes.
 - **Emboss.** Raise sketch profiles or text from a face, or sink them into it. The profile wraps around flat, cylindrical, and conical faces without stretching, and Tangent Chain carries it across rounded edges onto the faces that continue smoothly. Set the depth, position, and angle in the panel or by dragging the handles in the model.
 - **Cell grids.** Cut or raise a grid of hexagons, squares, circles, triangles, polygons, Voronoi cells, or your own sketched cell across a sketch profile or a planar face. Holes in the profile or face become keep-out zones. Choose how cells meet the edges: whole cells only, clipped freely, or snapped to a solid rim. Set cell size, web, margin, rotation, and corner radius, reseed Voronoi layouts, leave individual cells out, or start from presets such as vent grilles and honeycombs.
 - **Patterns and symmetry.** Pattern or mirror bodies, faces, features, and construction geometry. Rectangular, circular, and path patterns support suppression of individual instances. Mirrors of solids follow edits to their construction plane. Copies of construction geometry are independent.
-- **Construction and feature history.** Create reference planes, axes, and points. Planes can be tangent to a round face, perpendicular to a face, or placed along a path. Edit and suppress features, roll the timeline back to inspect or insert operations at an earlier stage, play back the history, and undo or redo changes.
-- **Inspection.** Measure lengths, distances, angles, radii, areas, volumes, and masses, and see a body's center of mass. Use Section Analysis to inspect the interior with adjustable section planes and hatching. Check a part's bodies, or an assembly's components, for interference, and list them in a bill of materials with volumes and masses.
-- **3D workspace.** Navigate with the view cube, switch between perspective and orthographic views, and use the model tree to control visibility. Assign appearances to individual bodies and toggle the grid and ambient occlusion.
+- **Construction and feature history.** Create reference planes, axes, and points. Planes can be offset, angled, midway between two planes, through edges or points, tangent to a round face, perpendicular to a face, or placed along a path. Edit and suppress features, roll the timeline back to inspect or insert operations at an earlier stage, play back the history, and undo or redo changes.
 
 ### Surface modeling
 
@@ -28,19 +29,31 @@ Switch the workspace selector to **Surface** to work with surfaces in the same p
 - **Turning surfaces into solids.** Stitch joins surfaces along their edges, and a closed result becomes a solid. Unstitch takes a body apart again. Thicken gives surfaces a wall, and Boundary Fill makes solids of the spaces that surfaces, solids, and planes enclose.
 - **Surface Analysis.** Check how smooth faces are, on surfaces and solids. Zebra stripes show breaks and kinks, a color map shows curvature, and the continuity report grades each seam as a gap, G0, G1, or G2 by your tolerances.
 
+### Assemblies
+
+- **Parts and components.** Keep several parts in one document and switch between them in the header. In the **Assembly** workspace, place parts as components, then move, align, ground, suppress, or isolate them. Editing a part updates every component that uses it. Copy or move bodies into new parts, replace a component's part, or insert parts and whole assemblies from another file.
+- **Joints and motion.** Connect components with rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints, or hold them together in rigid groups. Drag components to move them within their joints, set limits and rest positions, and animate a joint. Motion links make one joint drive another by a ratio, as in a gear train or a rack and pinion.
+- **Exploded views.** Separate components automatically or in your own steps, then play the steps or scrub through them. The assembled positions stay unchanged.
+
+### Inspection and workspace
+
+- **Inspection.** Measure lengths, distances, angles, radii, areas, volumes, and masses, and see a body's center of mass. Use Section Analysis to inspect the interior with adjustable section planes and hatching. Check a part's bodies, or an assembly's components, for interference. List them in a bill of materials with volumes and masses, and download it as CSV.
+- **Materials.** Assign plastics, metals, wood, stone, and other materials from the library, or create your own with a color, finish, texture, and density. Densities provide the masses in Measure and the bill of materials. Materials are shared by all parts in the document.
+- **3D workspace.** Navigate with the view cube and switch between perspective and orthographic views. Use the browser tree to select, rename, hide, and group items. Toggle the grid and ambient occlusion.
+
 ## File formats
 
 | Format | What MirCAD supports |
 | --- | --- |
-| `.mircad` | Open and save an editable project with sketches, parameters, imported geometry, feature history, and the current view. |
-| STEP | Open `.step` or `.stp` files as editable solid base bodies, or **Import** one to add its bodies to the open part as a single STEP Import feature. Supported assembly placements are preserved as separate bodies. Export the current solids as STEP AP242. |
-| STL | Export the current solids in one binary STL file using millimeter coordinates. |
-| 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. |
+| `.mircad` | Open and save an editable project with its parts, assembly, sketches, parameters, materials, imported geometry, feature history, and views. In the Assembly workspace, **Import** adds another project's parts and assembly to the open one. |
+| STEP | Open `.step` or `.stp` files as editable solid base bodies, or **Import** one to add its bodies to the open part as a single STEP Import feature. In the Assembly workspace, **Import** inserts the file's parts as components. A file that places parts as an assembly opens in the Assembly workspace with parts and components. Nested subassemblies are flattened to one level. Export the current solids as STEP AP242; an assembly keeps its parts, components, and body colors. |
+| STL | Export the current solids, or the assembly as positioned, in one binary STL file using millimeter coordinates. |
+| 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. Export an assembly as assembled, or as a print plate with every copy of each part laid out on the bed. |
 | SVG | Import and export 2D geometry in the embedded sketch editor. |
 
 Surfaces are saved in `.mircad` and STEP files, and open shells in a STEP file open as surfaces. STL and 3MF contain solids only, so MirCAD leaves surfaces out and tells you. Stitch or thicken them first to print them.
 
-To prepare an existing part for a slicer, choose **Open** and select its STEP file. Make your edits, save a `.mircad` project so you can return to it later, then choose **STL** or **3MF** from the **Export** menu. The saved project includes the imported bodies and opens without the original STEP file.
+To prepare an existing part for a slicer, choose **Open** and select its STEP file. Make your edits, save a `.mircad` project so you can return to it later, then choose **File > Export Model…** and select **STL** or **3MF**. The saved project includes the imported bodies and opens without the original STEP file.
 
 ## Try it locally
 
@@ -54,7 +67,9 @@ cargo install wasm-bindgen-cli --version 0.2.105 --locked
 npm run dev
 ```
 
-Open [MirCAD on localhost](http://127.0.0.1:5174). To make a part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
+Open [MirCAD on localhost](http://127.0.0.1:5174). To make a part, choose **New Sketch**, select a plane, and draw a closed profile. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view. To build an assembly, switch the workspace selector in the header from **Model** to **Assembly**.
+
+For ready-made assemblies, open the `.mircad` files in [`tests/assets`](./tests/assets): a hinged box, a gear train, a row of robot arms, and an excavator with hydraulic linkages.
 
 For surfaces, [`tests/assets`](./tests/assets) has a vase (revolved, patched, stitched, and thickened), a computer mouse filled between its walls and crown, and a panel with one hole patched three ways to compare in Surface Analysis.
 
@@ -71,7 +86,7 @@ When **Available offline** appears, the browser has cached the app, the sketch e
 
 ## Development
 
-The TypeScript frontend uses Three.js for the 3D viewport. The SolidCore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling, STEP exchange, and tessellation for STL and 3MF export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
+The TypeScript frontend uses Three.js for the 3D viewport. The SolidCore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling, measurement, interference checks, STEP exchange, and tessellation for STL and 3MF export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
 
 - `npm run typecheck` checks the frontend TypeScript.
 - `npm test` runs the frontend and WebAssembly integration tests. Run `npm run build` first to generate the WebAssembly files used by the tests.
