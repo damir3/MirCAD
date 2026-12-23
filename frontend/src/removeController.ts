@@ -6,7 +6,7 @@ import { button, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'history' | 'insertFeature' | 'modelBuild'
+	| 'isSurface' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'history' | 'insertFeature' | 'modelBuild' | 'modelTools'
 	| 'modelWorker' | 'newId' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks' | 'sceneSelection'
 	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'tool' | 'updateInspector'
 >;
@@ -39,8 +39,8 @@ export class RemoveController {
 	}
 
 	beginRemove(feature?: RemoveFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (!feature && !this.workspace.modelBuild.bodies.length) || (this.removeEdit && this.removeEdit.feature === feature)) return;
-		const wholeBodies = new Set(this.workspace.sceneSelection.filter(pick => pick.face === undefined).map(pick => pick.body));
+		if (!this.workspace.modelTools.canOpen('remove', Boolean(feature)) || (this.removeEdit && this.removeEdit.feature === feature)) return;
+		const wholeBodies = new Set(this.workspace.sceneSelection.filter(pick => pick.face === undefined || this.workspace.isSurface(pick.body)).map(pick => pick.body));
 		const selection: RemovePick[] = feature ? [...feature.selection] : [
 			...[...wholeBodies].map((body): RemovePick => ({ kind: 'body', body })),
 			...this.workspace.selectedFaceRefs().filter(pick => !wholeBodies.has(pick.body)).map((pick): RemovePick => ({ kind: 'face', ...pick })),
@@ -67,8 +67,10 @@ export class RemoveController {
 		if (!edit || edit.applying || !this.removeBaseReady(edit)) return;
 		const body = this.workspace.modelBuild.bodies.find(body => body.id === pick.body);
 		if (!body) return;
-		const face = pick.face === undefined ? undefined : body.faceKeys[pick.face];
-		if (pick.face !== undefined && !face) return;
+		// A click on a surface takes all of it: Remove heals over the faces of solids only.
+		const wanted = body.kind === 'surface' ? undefined : pick.face;
+		const face = wanted === undefined ? undefined : body.faceKeys[wanted];
+		if (wanted !== undefined && !face) return;
 		const target: RemovePick = face ? { kind: 'face', body: body.id, face } : { kind: 'body', body: body.id };
 		const alreadySelected = edit.selection.some(other => sameRemovePick(other, target));
 		edit.selection = alreadySelected ? edit.selection.filter(other => !sameRemovePick(other, target))

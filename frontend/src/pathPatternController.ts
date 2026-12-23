@@ -22,7 +22,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint' | 'constructionEntry'
 	| 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'featureName' | 'fieldNumber'
-	| 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
+	| 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection'
 	| 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions' | 'saveFeatureExpressions'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedConstructionId' | 'selectedEdges'
@@ -303,12 +303,9 @@ export class PathPatternController {
 	}
 
 	beginPathPattern(feature?: PathPatternFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('pathPattern', Boolean(feature))
 			|| (this.workspace.tool === 'pathPattern' && this.pathEdit?.feature === feature)) return;
-		const hasBodies = this.workspace.modelBuild.bodies.length > 0
-			&& this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision;
-		const hasConstruction = this.workspace.documents.project.construction.length > 0;
-		if (!feature && !hasBodies && !hasConstruction) return;
+		const hasBodies = this.workspace.modelTools.contents().bodies > 0;
 
 		const useSelection = !feature && this.workspace.tool === 'select';
 		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);

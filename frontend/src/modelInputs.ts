@@ -2,9 +2,9 @@ import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference } from './construction';
 import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
+import type { ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStep, SplitBodyStepTool, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
-import type { AlignFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
+import type { AlignFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeature, SplitBodyFeatureTool, SweepPathRef } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -50,6 +50,27 @@ export function sketchPlaneFacingCamera(plane: ProfilePlane, camera?: ModelCamer
 	const turned = (['x_dir', 'y_dir'] as const).some(key =>
 		new Vector3(...frame[key]).distanceToSquared(new Vector3(...upright[key])) > 1e-16);
 	return turned ? upright : plane;
+}
+
+export function sheetStep(feature: SheetFeature): SheetStep {
+	switch (feature.kind) {
+		case 'stitch': {
+			const { kind, id, bodies, tolerance } = feature;
+			return { kind, id, bodies, tolerance };
+		}
+		case 'unstitch': {
+			const { kind, id, bodies, faces } = feature;
+			return { kind, id, bodies, faces };
+		}
+		case 'reverse_normal': {
+			const { kind, id, bodies } = feature;
+			return { kind, id, bodies };
+		}
+		case 'thicken': {
+			const { kind, id, bodies, faces, thickness, symmetric, operation, target } = feature;
+			return { kind, id, bodies, faces, thickness, symmetric, operation, target };
+		}
+	}
 }
 
 export function sameFace(a: FaceKey | null, b: FaceKey): boolean {

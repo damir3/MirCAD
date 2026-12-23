@@ -4,7 +4,7 @@ import { InterferenceTool, type InterferenceBodies } from './interferenceTool';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'fit' | 'modelBuild' | 'modelWorker' | 'sceneSelection' | 'selectedBodyIds'
+	| 'isSurface' | 'bodyName' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'fit' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'sceneSelection' | 'selectedBodyIds'
 	| 'selectedEdges' | 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
@@ -36,16 +36,10 @@ export class InterferenceController {
 		return this.tool.panel;
 	}
 
-	/** Whether the part has bodies to check against each other. */
-	get available(): boolean {
-		const { bodies, solidRevision, revision } = this.workspace.modelBuild;
-		return bodies.length > 1 && solidRevision === revision;
-	}
-
 	private open(): void {
-		if (!this.available || this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || !this.workspace.view) return;
+		if (!this.workspace.modelTools.canOpen('interference') || this.workspace.sketchSession.phase !== 'model' || !this.workspace.view) return;
 		this.workspace.finishInlineRename(true, false);
-		const selected = this.workspace.selectedBodyIds();
+		const selected = this.workspace.selectedBodyIds().filter(id => !this.workspace.isSurface(id));
 		this.workspace.sceneSelection = selected.map(body => ({ body }));
 		this.workspace.selectedEdges = [];
 		this.workspace.currentUnion = undefined;
@@ -73,9 +67,10 @@ export class InterferenceController {
 		const { modelBuild, modelWorker, view, visibility } = this.workspace;
 		if (modelBuild.solidRevision === undefined || modelBuild.solidRevision !== modelBuild.revision) return 'Wait for the model to build.';
 		const chosen = new Set(this.workspace.selectedBodyIds());
-		const ids = modelBuild.bodies.map(body => body.id)
-			.filter(id => visibility.bodies.group && !visibility.bodies.hidden.has(id) && (!selected || chosen.has(id)));
-		if (ids.length < 2) return selected ? 'Select two or more bodies to check.' : 'Show two or more bodies to check.';
+		const checked = modelBuild.bodies
+			.filter(({ id }) => visibility.bodies.group && !visibility.bodies.hidden.has(id) && (!selected || chosen.has(id)));
+		const ids = checked.filter(body => body.kind !== 'surface').map(body => body.id);
+		if (ids.length < 2) return `${selected ? 'Select' : 'Show'} two or more ${checked.length > ids.length ? 'solids' : 'bodies'} to check.`;
 		const positions = ids.map(id => view?.bodyPositions(id));
 		const key = String(modelBuild.solidRevision);
 		const records = await modelWorker.bodyRecords(modelBuild.solidRevision, ids);
@@ -84,7 +79,7 @@ export class InterferenceController {
 			const points = positions[index];
 			return points ? [{ occurrence: id, body: id, record: records[index], positions: points, pose: { position: [0, 0, 0], rotation: [0, 0, 0, 1] } }] : [];
 		});
-		return { bodies, key, skipped: ids.length - bodies.length };
+		return { bodies, components: ids, key, skipped: checked.length - bodies.length };
 	}
 
 	refresh(): void {

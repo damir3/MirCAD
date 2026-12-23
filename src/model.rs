@@ -7,6 +7,8 @@ use solidcore_tess::{Mesh, MeshTolerance, plan};
 use std::fmt::Display;
 use std::sync::Once;
 
+use crate::timeline::BodyKind;
+
 pub(crate) fn enable_kernel_fixes() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
@@ -77,6 +79,12 @@ pub(crate) fn mesh_body(body: &Body) -> Result<Mesh, String> {
         return Err("Inconsistent tessellation buffers".into());
     }
     Ok(mesh)
+}
+
+/// Whether a body is a surface: faces that enclose no material.
+pub(crate) fn is_surface(body: &Body) -> Result<bool, String> {
+    let (record, _) = body.to_record().map_err(at("Read B-rep"))?;
+    Ok(BodyKind::of(&record) == BodyKind::Surface)
 }
 
 pub(crate) fn body_size(body: &Body) -> Result<f64, String> {

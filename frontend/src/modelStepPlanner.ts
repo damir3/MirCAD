@@ -9,10 +9,11 @@ import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, shellStep, sketchProjectionSteps } from './modelInputs';
+import { alignStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps } from './modelInputs';
 import { sketchParameterResults } from './parameters';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
+import { surfaceStep } from './surfaceCurves';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
 import { MISSING_REFERENCES } from './sketchProtocol';
 import type { NamedCircle, NamedCurve, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
@@ -92,6 +93,7 @@ export async function prepareModelSteps(
 				const ids = await context.bodyIds(steps, checkGeometry ? feature.id : undefined);
 				if (!context.isCurrent()) return;
 				if (split) splitBodies.set(feature.id, ids.filter(body => splitBodyOwner(body) === feature.id
+					|| (feature.kind === 'stitch' && feature.bodies.includes(body))
 					|| ('object' in feature && feature.object === 'features' && body === feature.id)));
 			} catch (error) {
 				if (!context.isCurrent()) return;
@@ -528,6 +530,15 @@ export async function prepareModelSteps(
 			if (incomplete) break;
 			continue;
 		}
+		if (isSheetFeature(feature)) {
+			steps.push(sheetStep(feature));
+			await acceptFeature(feature, feature.kind === 'stitch' || feature.kind === 'unstitch'
+				|| (feature.kind === 'thicken' && (feature.operation === 'intersect'
+					|| (feature.operation === 'new' && feature.bodies.length + feature.faces.length > 1))));
+			if (!context.isCurrent()) return;
+			if (incomplete) break;
+			continue;
+		}
 		if (feature.kind === 'remove') {
 			steps.push(removeStep(feature));
 			await acceptFeature(feature);
@@ -558,6 +569,51 @@ export async function prepareModelSteps(
 		if (feature.kind === 'primitive') {
 			const { kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target } = feature;
 			steps.push({ kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target });
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (isSurfaceFeature(feature)) {
+			const placed = new Map<number, { state: SketchState; frame: SketchPlane; projection?: FaceProjection }>();
+			let failure: string | undefined;
+			let lost = false;
+			for (const id of featureSketchIds(feature)) {
+				const sketch = project.sketches.find(entry => entry.id === id);
+				let state = sketch && context.sketchStates.get(sketch.id);
+				if (!sketch || !state) return;
+				let projection = applied.get(sketch.id)?.projection;
+				if (!projection && (needsProjection(sketch) || sketch.links.length)) {
+					try {
+						const solved = await projectSketch(sketch);
+						if (!solved) return;
+						({ state, projection } = solved);
+					} catch (error) {
+						if (!context.isCurrent()) return;
+						const message = error instanceof Error ? error.message : String(error);
+						lost = lostToSuppression(message);
+						failure = lost ? message : `${sketch.name}: ${message}`;
+						break;
+					}
+				}
+				if (state.projectionError) {
+					failure = `${sketch.name}: ${state.projectionError}`;
+					break;
+				}
+				placed.set(id, { state, projection, frame: projection?.frame ?? staticPlane(sketch) });
+			}
+			if (failure === undefined) {
+				const step = surfaceStep(feature, id => placed.get(id));
+				if (typeof step === 'string') failure = `Operation ${feature.id}: ${step}`;
+				else steps.push(step);
+			}
+			if (failure !== undefined) {
+				if (validateGeometry || lost) {
+					block(feature, failure);
+					continue;
+				}
+				incomplete = failure;
+				break;
+			}
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
 			continue;

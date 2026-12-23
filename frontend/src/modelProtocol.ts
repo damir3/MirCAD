@@ -58,8 +58,10 @@ export interface CombineStep {
 	keepTools: boolean;
 }
 
+/** An edge by the faces it runs between, an open edge by its face and its place on it, or by the topology of the operation that made it. */
 export type EdgeKey =
 	| { faces: [FaceKey, FaceKey] }
+	| { face: FaceKey; border: string }
 	| { feature: number; signature: string; index: number };
 
 export interface EdgePick {
@@ -74,6 +76,63 @@ export interface FacePick {
 
 export function sameFacePick(a: FacePick, b: FacePick): boolean {
 	return a.body === b.body && a.face.feature === b.face.feature && a.face.role === b.face.role;
+}
+
+/** Surfaces joined along the edges that meet within the tolerance. What closes becomes a solid. */
+export interface StitchStep {
+	kind: 'stitch';
+	id: number;
+	bodies: number[];
+	tolerance: number;
+}
+
+/** Faces taken off their bodies, and bodies taken apart into faces, each a surface of its own. */
+export interface UnstitchStep {
+	kind: 'unstitch';
+	id: number;
+	bodies: number[];
+	faces: FacePick[];
+}
+
+/** Surfaces turned over. */
+export interface ReverseNormalStep {
+	kind: 'reverse_normal';
+	id: number;
+	bodies: number[];
+}
+
+/** Whole surfaces and faces of bodies given a thickness, along their normals or against them when it is below zero. */
+export interface ThickenStep {
+	kind: 'thicken';
+	id: number;
+	bodies: number[];
+	faces: FacePick[];
+	thickness: number;
+	/** Half of the thickness to each side. */
+	symmetric: boolean;
+	operation: Operation;
+	target: number | null;
+}
+
+export type SheetStep = StitchStep | UnstitchStep | ReverseNormalStep | ThickenStep;
+
+const sheetKinds: ReadonlySet<string> = new Set<SheetStep['kind']>(['stitch', 'unstitch', 'reverse_normal', 'thicken']);
+
+/** Whether an operation works on surfaces that are already there, by its kind. */
+export function isSheetKind(kind: string): kind is SheetStep['kind'] {
+	return sheetKinds.has(kind);
+}
+
+/** The widest gap the kernel stitches, in mm. */
+export const maxStitchTolerance = 10;
+export const defaultStitchTolerance = 0.01;
+
+export function validStitchTolerance(tolerance: number): boolean {
+	return Number.isFinite(tolerance) && tolerance > 0 && tolerance <= maxStitchTolerance;
+}
+
+export function validThickness(thickness: number): boolean {
+	return Number.isFinite(thickness) && Math.abs(thickness) >= 1e-6 && Math.abs(thickness) <= 1e6;
 }
 
 export type RemovePick = { kind: 'body'; body: number } | ({ kind: 'face' } & FacePick);
@@ -196,6 +255,8 @@ export interface MirrorStep {
 export interface MirrorPreviewBody {
 	id: number;
 	mesh: ModelMesh;
+	/** Set for a mirrored surface. */
+	openEdges?: number[];
 }
 
 export type SplitBodyStepTool =
@@ -277,6 +338,9 @@ export interface SplitBodyPreviewBody {
 	sourceBody: number;
 	mesh: ModelMesh;
 	seamEdges: number[];
+	kind?: BodySummary['kind'];
+	/** The open edges of a surface, by edge index. */
+	openEdges?: number[];
 }
 
 export type PatternObject = 'bodies' | 'faces' | 'features';
@@ -714,11 +778,25 @@ export function sameEdge(a: EdgeKey, b: EdgeKey): boolean {
 	if ('faces' in a) {
 		return 'faces' in b && a.faces.every((face, i) => face.feature === b.faces[i].feature && face.role === b.faces[i].role);
 	}
+	if ('face' in a) {
+		return 'face' in b && a.border === b.border && a.face.feature === b.face.feature && a.face.role === b.face.role;
+	}
 	return 'feature' in b && a.feature === b.feature && a.signature === b.signature && a.index === b.index;
+}
+
+/** The features whose names an edge's name uses. */
+export function edgeFeatures(edge: EdgeKey): number[] {
+	if ('faces' in edge) return edge.faces.map(face => face.feature);
+	return ['face' in edge ? edge.face.feature : edge.feature];
 }
 
 export function sameEdgePick(a: EdgePick, b: EdgePick): boolean {
 	return a.body === b.body && sameEdge(a.edge, b.edge);
+}
+
+/** Whether a value is a topology signature of the kernel. Later copies of a body add their number to it: `9ff866aa9e047576:1`. */
+export function isTopologySignature(value: unknown): value is string {
+	return typeof value === 'string' && /^[0-9a-f]{16}(?::[1-9][0-9]*)?$/.test(value);
 }
 
 export type FilletParameters =
@@ -926,6 +1004,44 @@ export type ExtrusionStep = ProfileInputs & ExtrusionExtents & {
 	/** The profiles' splines and ellipses, so the walls made from them are named by them. */
 	curveSides?: NamedCurve[];
 };
+
+/** Curves of one sketch raised into an open surface, with no profile between them. */
+export interface SurfaceExtrusionStep extends Omit<ExtrusionExtents, 'taperAngle' | 'taperAngle2'> {
+	kind: 'surface_extrusion';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	/** They join end to end in one chain, open or closed, in any order. */
+	curves: NamedCurve[];
+	reverse: boolean;
+}
+
+/** Curves of one sketch turned about an axis in their plane into an open surface. */
+export interface SurfaceRevolutionStep {
+	kind: 'surface_revolution';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	/** As those of `SurfaceExtrusionStep`. */
+	curves: NamedCurve[];
+	axis: RevolveAxis;
+	startAngle: number;
+	sweepAngle: number;
+}
+
+/** A side of a patch. A sketch curve has a name, which its edge of the patch takes. */
+export type PatchCurveStep =
+	| Extract<SweepPathStep, { kind: 'edge' }>
+	| (Extract<SweepPathStep, { kind: 'sketch' }> & { name: string });
+
+/** A surface that closes a loop of curves, given in any order. */
+export interface PatchStep {
+	kind: 'patch';
+	id: number;
+	boundary: PatchCurveStep[];
+}
+
+export type SurfaceStep = SurfaceExtrusionStep | SurfaceRevolutionStep | PatchStep;
 
 export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi' | 'sketch';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
@@ -1183,6 +1299,8 @@ export interface ImportedStep {
 export type ModelStep =
 	| StepImportStep
 	| ExtrusionStep
+	| SurfaceStep
+	| SheetStep
 	| RevolutionStep
 	| LoftStep
 	| SweepStep
@@ -1217,9 +1335,15 @@ export interface ModelMesh {
 	edgePoints: Float32Array;
 }
 
+/** What a body is, by its topology: a closed solid, or a connected sheet of faces. */
+export type BodyKind = 'solid' | 'surface';
+
 export interface BodySummary {
 	threads?: ThreadGuide[];
 	id: number;
+	kind: BodyKind;
+	/** Indices of the edges only one face uses: the borders of a surface. A solid has none. */
+	openEdges: number[];
 	sourceBody?: number;
 	seamEdges?: number[];
 	faces: ({ key: FaceKey } | null)[];
@@ -1551,6 +1675,25 @@ export interface AssemblyExportSpec {
 	components: { part: number; name: string; pose: number[] }[];
 }
 
+/** How much there is of a body: a solid's volume in mm³, or a surface's area in mm². */
+export type BodySize = { volume: number; area?: undefined } | { area: number; volume?: undefined };
+
+export interface ExportedModel {
+	contents: string | ArrayBuffer;
+	/** How many surfaces an STL or 3MF file leaves out: it holds solids only. */
+	surfaces?: number;
+}
+
+/** Why there is no STL or 3MF file of these bodies. */
+export const NO_SOLIDS_TO_EXPORT = 'There are no solids to export. STL and 3MF hold solids only; export STEP to keep surfaces.';
+
+/** What to tell of a file that has started downloading. */
+export function exportStatus(format: string, surfaces = 0): string {
+	const started = `${format.toUpperCase()} download started.`;
+	if (!surfaces) return started;
+	return `${started} ${surfaces === 1 ? '1 surface was' : `${surfaces} surfaces were`} left out: ${format.toUpperCase()} holds solids only.`;
+}
+
 export type ModelRequest =
 	/** `flat` reads an assembly's bodies placed in its world frame, as one part's. */
 	| { type: 'import-step'; request: number; contents: string; flat?: boolean }
@@ -1560,7 +1703,7 @@ export type ModelRequest =
 	| { type: 'build-part'; request: number; steps: ModelStep[] }
 	| { type: 'interference'; request: number; records: Uint8Array[]; pairs: InterferencePair[] }
 	| { type: 'cancel-interference'; request: number }
-	| { type: 'assembly-volumes'; request: number; records: Uint8Array[] }
+	| { type: 'body-sizes'; request: number; records: Uint8Array[] }
 	| { type: 'assembly-export'; request: number; format: AssemblyExportFormat; spec: AssemblyExportSpec }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: ProjectionSupport; steps: ModelStep[] }
@@ -1569,6 +1712,7 @@ export type ModelRequest =
 	| { type: 'rebuild'; revision: number; baseRevision?: number; steps: ModelStep[]; drafts: SketchSupport[]; incomplete?: string }
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
+	| { type: 'sheet-preview'; request: number; steps: ModelStep[]; step: SheetStep }
 	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
 	| { type: 'cell-grid-preview'; request: number; steps: ModelStep[]; step: CellGridStep }
 	| { type: 'emboss-preview'; request: number; steps: ModelStep[]; step: EmbossStep }
@@ -1590,6 +1734,7 @@ export type ModelRequest =
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
 	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
+	| { type: 'surface-preview'; request: number; steps: ModelStep[]; step: SurfaceStep }
 	| { type: 'primitive-preview'; request: number; steps: ModelStep[]; step: PrimitiveStep | PipeStep }
 	| { type: 'edge-chain'; request: number; steps: ModelStep[]; edges: EdgePick[] }
 	| { type: 'export'; revision: number; format: ExportFormat; names?: Record<number, string> }
@@ -1614,8 +1759,8 @@ export type ModelResult =
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
 	| { type: 'interference-error'; request: number; message: string }
-	| { type: 'assembly-volumes'; request: number; volumes: (number | null)[] }
-	| { type: 'assembly-exported'; request: number; contents?: string | ArrayBuffer; failure?: string }
+	| { type: 'body-sizes'; request: number; sizes: (BodySize | null)[] }
+	| { type: 'assembly-exported'; request: number; exported?: ExportedModel; failure?: string }
 	| { type: 'build-part-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }
@@ -1626,6 +1771,7 @@ export type ModelResult =
 	| { type: 'extrusion-targets'; request: number; result?: ExtrusionTargets }
 	| { type: 'combine-preview'; request: number; meshes?: ModelMesh[]; failure?: string }
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
+	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
 	| { type: 'emboss-preview'; request: number; preview?: EmbossPreview; failure?: string }
@@ -1647,8 +1793,9 @@ export type ModelResult =
 	| { type: 'revolve-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'loft-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'sweep-preview'; request: number; mesh?: ModelMesh; failure?: string }
+	| { type: 'surface-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
-	| { type: 'exported'; revision: number; format: ExportFormat; contents: string | ArrayBuffer }
+	| ({ type: 'exported'; revision: number; format: ExportFormat } & ExportedModel)
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

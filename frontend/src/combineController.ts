@@ -6,7 +6,8 @@ import type { CombineFeature, Feature } from './project';
 import type { createViewport } from './viewport';
 
 interface CombineWorkspace {
-	editorReady(): boolean;
+	/** Whether Combine can open: on the part's bodies, or to edit a saved one. */
+	canOpen(editing: boolean): boolean;
 	isOpening(): boolean;
 	isActive(): boolean;
 	selectedBodies(): readonly BodyPick[];
@@ -118,8 +119,7 @@ export class CombineController {
 	}
 
 	begin(feature?: CombineFeature): void {
-		if (!this.workspace.editorReady() || this.workspace.isOpening() || (this.workspace.isActive() && this.draft?.feature === feature)) return;
-		if (!feature && (this.model.bodies.length < 2 || this.model.solidRevision !== this.model.revision)) return;
+		if (!this.workspace.canOpen(Boolean(feature)) || (this.workspace.isActive() && this.draft?.feature === feature)) return;
 		const preselected = [...new Set(this.workspace.selectedBodies().map(pick => pick.body))];
 		const target = feature?.target ?? preselected[0];
 		this.workspace.activate(feature?.id);

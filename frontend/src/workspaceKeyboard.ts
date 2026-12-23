@@ -1,4 +1,5 @@
 import type { HistoryDirection } from './projectHistory';
+import { toolButtonReason } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Tool = WorkspaceBindings['tool'];
@@ -53,6 +54,8 @@ interface KeyboardActions {
 	documentCommands: Record<DocumentCommand, () => void>;
 	documentBlocked(): boolean;
 	tool(): Tool;
+	/** Shows why a shortcut did nothing. */
+	showHint(message: string): void;
 	blocked(): boolean;
 	opening(): boolean;
 	modeShortcuts: ToolActions<(index: number) => boolean>;
@@ -63,7 +66,8 @@ interface KeyboardActions {
 	/** H: hides or shows the selection; false when nothing selected can be hidden. */
 	toggleHidden(): boolean;
 	resetSelection(): void;
-	shortcuts: ReadonlyMap<string, HTMLButtonElement>;
+	/** The tool buttons that keys press now. */
+	shortcuts(): ReadonlyMap<string, HTMLButtonElement>;
 }
 
 export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
@@ -104,10 +108,16 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 				event.preventDefault();
 				return;
 			}
-			const shortcut = actions.shortcuts.get(event.code);
+			const shortcut = actions.shortcuts().get(event.code);
 			if (shortcut && !shortcut.disabled) {
 				event.preventDefault();
 				shortcut.click();
+				return;
+			}
+			const reason = shortcut && toolButtonReason(shortcut);
+			if (reason) {
+				event.preventDefault();
+				actions.showHint(reason);
 				return;
 			}
 		}

@@ -1,12 +1,14 @@
 import type { BodyPick, BodySummary } from './modelProtocol';
 import type { Feature } from './project';
 
-type FeatureBodies = readonly Pick<BodySummary, 'id' | 'faceKeys'>[];
+type FeatureBodies = readonly Pick<BodySummary, 'id' | 'faceKeys' | 'kind'>[];
 
 export function patternableFeatureIds(features: readonly Feature[], activeCount: number, bodies: FeatureBodies, editing?: Feature): Set<number> {
 	const end = Math.min(activeCount, editing ? features.indexOf(editing) : features.length);
 	const available = new Set<number>();
 	for (const body of bodies) {
+		// Faces are cut from solids and joined to them, not to surfaces.
+		if (body.kind === 'surface') continue;
 		for (const key of body.faceKeys) if (key) available.add(key.feature);
 	}
 	const ids = new Set<number>();

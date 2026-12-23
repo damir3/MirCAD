@@ -2,9 +2,9 @@ import { edgePathCurve } from './pathCurve';
 import { planeFromNormal } from './construction';
 import { resolveBodyPoint } from './constructionSnap';
 import { snapFrame } from './snapFrames';
-import { sameEdge, UNRESOLVED_REFERENCE } from './modelProtocol';
+import { isSheetKind, NO_SOLIDS_TO_EXPORT, sameEdge, UNRESOLVED_REFERENCE } from './modelProtocol';
 import { faceIndices } from './modelInputs';
-import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, type PrintablePart } from './printExport';
+import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, solidsOf, type PrintablePart } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { AssemblyBodies, import_step_document, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
@@ -12,7 +12,7 @@ import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, ExtrusionTargets, FaceProjection, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
@@ -305,22 +305,23 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'assembly-volumes') {
+	if (data.type === 'body-sizes') {
 		const { request } = data;
 		let bodies: AssemblyBodies | undefined;
 		try {
 			await (initialization ??= init());
 			bodies = new AssemblyBodies();
-			const volumes = data.records.map(record => {
+			const sizes = data.records.map((record): BodySize | null => {
 				try {
-					return bodies!.volume(bodies!.add(record));
+					const index = bodies!.add(record);
+					return bodies!.is_surface(index) ? { area: bodies!.area(index) } : { volume: bodies!.volume(index) };
 				} catch {
 					return null;
 				}
 			});
-			send({ type: 'assembly-volumes', request, volumes });
+			send({ type: 'body-sizes', request, sizes });
 		} catch {
-			send({ type: 'assembly-volumes', request, volumes: data.records.map(() => null) });
+			send({ type: 'body-sizes', request, sizes: data.records.map(() => null) });
 		} finally {
 			bodies?.free();
 		}
@@ -335,7 +336,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const indices = spec.records.map(record => bodies!.add(record));
 			if (format === 'step') {
 				const parts = spec.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ body: indices[body.record], name: body.name, color: body.color })) }));
-				send({ type: 'assembly-exported', request, contents: bodies.step(JSON.stringify({ name: spec.name, parts, components: spec.components })) });
+				send({ type: 'assembly-exported', request, exported: { contents: bodies.step(JSON.stringify({ name: spec.name, parts, components: spec.components })) } });
 				return;
 			}
 			const meshes = new Map<number, { positions: Float64Array; indices: Uint32Array }>();
@@ -352,12 +353,14 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 				return found;
 			};
-			const parts: PrintablePart[] = spec.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ name: body.name, ...mesh(body.record) })) }));
+			const solids = solidsOf(spec, spec.records.map((_, record) => bodies!.is_surface(indices[record])));
+			if (!solids.components.length) throw new Error(NO_SOLIDS_TO_EXPORT);
+			const parts: PrintablePart[] = solids.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ name: body.name, ...mesh(body.record) })) }));
 			const items = format === '3mf-print'
-				? printLayout(parts, parts.map((_, index) => spec.components.filter(component => component.part === index).length))
-				: spec.components.map(component => ({ part: component.part, transform: component.pose }));
+				? printLayout(parts, parts.map((_, index) => solids.components.filter(component => component.part === index).length))
+				: solids.components.map(component => ({ part: component.part, transform: component.pose }));
 			const contents = format === 'stl' ? exportStl(placedBodies(parts, items)) : export3mfParts(parts, items);
-			send({ type: 'assembly-exported', request, contents }, [contents]);
+			send({ type: 'assembly-exported', request, exported: { contents, surfaces: solids.surfaces } }, [contents]);
 		} catch (error) {
 			send({ type: 'assembly-exported', request, failure: error instanceof Error ? error.message : String(error) });
 		} finally {
@@ -434,7 +437,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
@@ -462,9 +465,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 								: part.preview_path_pattern(JSON.stringify(data.step));
 					try {
 						const transfer: Transferable[] = [];
+						// Only a mirror of whole bodies makes new surfaces here.
+						const mirrored = data.type === 'mirror-preview' && data.step.object === 'bodies'
+							? JSON.parse(preview.bodies(undefined)) as BodySummary[] : [];
+						const openEdges = new Map(mirrored.map(body => [body.id, body.openEdges]));
 						const bodies = Array.from(preview.body_ids(), rawId => {
 							const id = Number(rawId);
-							return { id, mesh: readMesh(preview, id, transfer) };
+							return { id, mesh: readMesh(preview, id, transfer), openEdges: openEdges.get(id) };
 						});
 						send({ type: data.type, request, bodies }, transfer);
 					} finally {
@@ -472,8 +479,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					}
 					return;
 				}
-				if (data.type === 'split-body-preview') {
-					const preview = part.preview_split_body(JSON.stringify(data.step));
+				if (data.type === 'split-body-preview' || data.type === 'sheet-preview') {
+					const step = JSON.stringify(data.step);
+					const preview = data.type === 'sheet-preview' ? part.preview_sheets(step) : part.preview_split_body(step);
 					try {
 						const transfer: Transferable[] = [];
 						const summaries = JSON.parse(preview.bodies(undefined)) as BodySummary[];
@@ -482,8 +490,10 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 							sourceBody: summary.sourceBody ?? summary.id,
 							mesh: readMesh(preview, summary.id, transfer),
 							seamEdges: summary.seamEdges ?? [],
+							kind: summary.kind,
+							openEdges: summary.openEdges,
 						}));
-						send({ type: 'split-body-preview', request, bodies }, transfer);
+						send({ type: data.type, request, bodies }, transfer);
 					} finally {
 						preview.free();
 					}
@@ -791,6 +801,27 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
+	if (data.type === 'surface-preview') {
+		const { request, steps, step, type } = data;
+		try {
+			await (initialization ??= init());
+			const needsBody = step.kind === 'patch' ? step.boundary.some(item => item.kind === 'edge')
+				: step.support !== null || (step.kind === 'surface_revolution' && step.axis.kind !== 'line');
+			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep(step)]);
+			try {
+				const failure = part.failure();
+				if (failure) throw new Error(failure.replace(/^Operation \d+: /, ''));
+				const transfer: Transferable[] = [];
+				const mesh = readMesh(part, step.id, transfer);
+				send({ type, request, mesh }, transfer);
+			} finally {
+				part.free();
+			}
+		} catch (error) {
+			send({ type, request, failure: error instanceof Error ? error.message : String(error) });
+		}
+		return;
+	}
 	if (data.type === 'sample-path') {
 		const { request } = data;
 		try {
@@ -842,7 +873,9 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				send({ type: 'exported', revision, format, contents: part.step() });
 				return;
 			}
-			const bodies = current.bodies.map(({ id }) => {
+			const solids = current.bodies.filter(body => body.kind !== 'surface');
+			if (!solids.length) throw new Error(NO_SOLIDS_TO_EXPORT);
+			const bodies = solids.map(({ id }) => {
 				const mesh = part.print_mesh(BigInt(id));
 				try {
 					return { name: names?.[id] ?? `Body ${id}`, positions: mesh.positions(), indices: mesh.indices() };
@@ -851,7 +884,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 			});
 			const contents = format === 'stl' ? exportStl(bodies) : export3mf(bodies);
-			send({ type: 'exported', revision, format, contents }, [contents]);
+			send({ type: 'exported', revision, format, contents, surfaces: current.bodies.length - solids.length }, [contents]);
 			return;
 		}
 		const requested = ++generation;
@@ -882,7 +915,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid';
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid'
+				|| (changed !== undefined && isSheetKind(changed.kind));
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'step_import' && changed.records.length > 1)
 				|| (changed?.kind === 'extrusion' && changed.operation === 'new'

@@ -12,7 +12,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'bodyOptions' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
-	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
+	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId' | 'show' | 'sketchSession'
 	| 'timeline' | 'timelineActiveCount' | 'selectedConstructionId' | 'selectedFaceRefs' | 'featureName' | 'refreshConstruction'
@@ -99,11 +99,9 @@ export class MirrorController {
 	}
 
 	beginMirror(feature?: MirrorFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('mirror', Boolean(feature))
 			|| (this.workspace.tool === 'mirror' && this.mirrorEdit?.feature === feature)) return;
-		const hasBodies = this.workspace.modelBuild.bodies.length > 0
-			&& this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision;
-		if (!feature && !hasBodies && !this.workspace.documents.project.construction.length) return;
+		const hasBodies = this.workspace.modelTools.contents().bodies > 0;
 		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		this.mirrorEdit = {
 			feature,
@@ -251,7 +249,7 @@ export class MirrorController {
 			const hiddenBodies = this.mirrorPreview.step.object === 'bodies' && this.mirrorPreview.step.operation === 'new'
 				? []
 				: (data.bodies ?? []).map(body => body.id).filter(id => existing.has(id));
-			this.workspace.view?.setMirrorPreview(data.bodies?.map(body => body.mesh), hiddenBodies);
+			this.workspace.view?.setMirrorPreview(data.bodies, hiddenBodies);
 		}
 		this.syncMirror();
 	}

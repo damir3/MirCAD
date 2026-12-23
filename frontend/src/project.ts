@@ -5,7 +5,8 @@ import { constructionDependents, constructionModes, pointReferenceInputs, readCo
 import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
-import type { StepImportStep, ThreadReference } from './modelProtocol';
+import type { BodySummary, ReverseNormalStep, SheetStep, StepImportStep, StitchStep, ThickenStep, ThreadReference, UnstitchStep } from './modelProtocol';
+import { defaultStitchTolerance, isSheetKind, validStitchTolerance, validThickness } from './modelProtocol';
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { isMaterialId, type DocumentMaterial } from './materials';
@@ -14,7 +15,7 @@ import { bodyOwner, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellT
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
-import { sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep } from './modelProtocol';
+import { isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type RemovePick, type RemoveStep, type SurfaceExtrusionStep, type SurfaceStep } from './modelProtocol';
 import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
@@ -81,6 +82,105 @@ export interface ExtrusionFeature extends ExtrusionExtents {
 	target: number | null;
 	reverse: boolean;
 	region: RegionRef | null;
+}
+
+/** Curves of a sketch extruded into a surface: a body of its own, with no volume. */
+export interface SurfaceExtrusionFeature extends Omit<SurfaceExtrusionStep, 'support' | 'plane' | 'curves'> {
+	name?: string;
+	suppressed?: boolean;
+	sketch: number;
+	/** The curves by their names in the sketch (see `sketchCurves`), joined end to end in one chain. */
+	curves: string[];
+}
+
+/** Curves of a sketch turned about an axis into a surface. The parameters are those of Revolve. */
+export interface SurfaceRevolutionFeature {
+	kind: 'surface_revolution';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	sketch: number;
+	/** As those of `SurfaceExtrusionFeature`. */
+	curves: string[];
+	axis: AxisRef;
+	extent: ExtentType;
+	direction: RevolveDirection;
+	angle: number;
+	angle2: number;
+}
+
+/** A surface that closes a loop of sketch curves and edges. */
+export interface PatchFeature {
+	kind: 'patch';
+	id: number;
+	name?: string;
+	suppressed?: boolean;
+	boundary: SweepPathRef[];
+}
+
+export type SurfaceFeature = SurfaceExtrusionFeature | SurfaceRevolutionFeature | PatchFeature;
+
+const surfaceKinds: ReadonlySet<string> = new Set<SurfaceFeature['kind']>(['surface_extrusion', 'surface_revolution', 'patch']);
+
+/** Whether an operation makes a surface of its own from curves. */
+export function isSurfaceFeature(feature: Feature): feature is SurfaceFeature;
+export function isSurfaceFeature(feature: Feature | ModelStep): feature is SurfaceFeature | SurfaceStep;
+export function isSurfaceFeature(feature: Feature | ModelStep): boolean {
+	return surfaceKinds.has(feature.kind);
+}
+
+export type StitchFeature = StitchStep & { name?: string; suppressed?: boolean };
+export type UnstitchFeature = UnstitchStep & { name?: string; suppressed?: boolean };
+export type ReverseNormalFeature = ReverseNormalStep & { name?: string; suppressed?: boolean };
+export type ThickenFeature = ThickenStep & { name?: string; suppressed?: boolean };
+/** Operations on surfaces that are already there. */
+export type SheetFeature = StitchFeature | UnstitchFeature | ReverseNormalFeature | ThickenFeature;
+
+export function isSheetFeature(feature: Feature): feature is SheetFeature;
+export function isSheetFeature(feature: Feature | ModelStep): feature is SheetFeature | SheetStep;
+export function isSheetFeature(feature: Feature | ModelStep): boolean {
+	return isSheetKind(feature.kind);
+}
+
+/** The faces chosen of bodies, next to the bodies chosen whole. */
+export function sheetFaces(feature: SheetFeature | SheetStep): readonly FacePick[] {
+	return feature.kind === 'unstitch' || feature.kind === 'thicken' ? feature.faces : [];
+}
+
+/** The bodies chosen, whole or by some of their faces. */
+export function sheetSources(feature: SheetFeature | SheetStep): number[] {
+	return [...new Set([...feature.bodies, ...sheetFaces(feature).map(pick => pick.body)])];
+}
+
+/** The bodies an operation on surfaces cannot do without. */
+function sheetInputs(feature: SheetFeature): number[] {
+	return [...sheetSources(feature), ...(feature.kind === 'thicken' && feature.target !== null ? [feature.target] : [])];
+}
+
+/** The bodies an operation on surfaces leaves or makes, as far as is known before it runs. */
+export function sheetResults(feature: SheetFeature | SheetStep): number[] {
+	return feature.kind !== 'thicken' ? sheetSources(feature) : [feature.target ?? feature.id];
+}
+
+/** The toolset an operation is edited in, or undefined when both have its tool. */
+export function featureToolset(feature: Feature): 'solid' | 'surface' | undefined {
+	if (isSurfaceFeature(feature)) return 'surface';
+	switch (feature.kind) {
+		case 'stitch':
+		case 'unstitch':
+		case 'reverse_normal': return 'surface';
+		case 'thicken':
+		case 'mirror':
+		case 'rectangular_pattern':
+		case 'circular_pattern':
+		case 'path_pattern':
+		case 'move':
+		case 'align':
+		case 'scale':
+		case 'remove':
+		case 'step_import': return undefined;
+		default: return 'solid';
+	}
 }
 
 export type AxisRef = Extract<RevolveAxis, { kind: 'face' | 'edge' }> | { kind: 'line'; sketch: number; line: string };
@@ -286,20 +386,23 @@ export type StepImportFeature = StepImportStep & { name?: string; suppressed?: b
 export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
-export type Feature = (ProfileFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | SurfaceFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature {
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid' || feature.kind === 'emboss'
-		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern'
+		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern' || isSurfaceFeature(feature)
 		|| (feature.kind === 'split_body' && feature.tool.kind === 'sketch')
 		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
 	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
 	if (feature.kind === 'split_body') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
 	}
+	if (feature.kind === 'surface_extrusion') return new Set([feature.sketch]);
+	if (feature.kind === 'surface_revolution') return new Set([feature.sketch, ...(feature.axis.kind === 'line' ? [feature.axis.sketch] : [])]);
+	if (feature.kind === 'patch') return new Set(feature.boundary.flatMap(item => item.kind === 'sketch' ? [item.sketch] : []));
 	const sources = feature.kind === 'pipe' || feature.kind === 'path_pattern' ? [] : profileSources(feature);
 	const ids = new Set(sources.flatMap(source => source.kind === 'sketch' ? [source.sketch] : []));
 	if (feature.kind === 'revolution' && feature.axis.kind === 'line') ids.add(feature.axis.sketch);
@@ -391,15 +494,18 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = feature.kind === 'step_import' || cellGridCreatesBody(feature)
-				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss') || feature.kind === 'primitive') && feature.operation === 'new')
+			const createsBody = feature.kind === 'step_import' || isSurfaceFeature(feature) || cellGridCreatesBody(feature)
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss' && !isSurfaceFeature(feature)) || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'align' && feature.createCopy)
+				|| (feature.kind === 'thicken' && feature.operation === 'new')
 				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'path_pattern' && feature.object === 'bodies' && feature.operation === 'new');
-			const splitBodies = splitBodiesByFeature.get(feature.id) ?? [];
+			// Stitch lists what it leaves of the bodies it takes too: those are not its own.
+			const splitBodies = (splitBodiesByFeature.get(feature.id) ?? [])
+				.filter(body => feature.kind !== 'stitch' || splitBodyOwner(body) === feature.id);
 			const selected = (item.kind === 'feature' && feature.id === item.id)
 				|| (item.kind === 'body' && (createsBody && feature.id === item.id || splitBodies.includes(item.id)));
 			const missing = (body: number) => removedFeatures.has(bodyOwner(body));
@@ -438,6 +544,10 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 											|| (feature.target != null && missing(feature.target))
 										: feature.kind === 'cell_grid'
 											? feature.targets.some(missing)
+											: isSurfaceFeature(feature)
+											? surfaceInputBodies(feature).some(missing)
+											: isSheetFeature(feature)
+											? sheetInputs(feature).some(missing)
 											: (feature.kind !== 'step_import' && feature.target !== null && missing(feature.target))
 							|| (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && missing(feature.neutralPlane.body))
 							|| (feature.kind === 'union' && missing(feature.source))
@@ -472,6 +582,12 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
 }
 
+/** The bodies whose edges a surface is made on. */
+function surfaceInputBodies(feature: SurfaceFeature): number[] {
+	if (feature.kind === 'patch') return feature.boundary.flatMap(item => item.kind === 'edge' ? [item.body] : []);
+	return feature.kind === 'surface_revolution' && feature.axis.kind === 'edge' ? [feature.axis.body] : [];
+}
+
 /** Track the inputs available after each successfully scheduled operation. */
 export class FeatureChain {
 	readonly bodies = new Set<number>();
@@ -481,6 +597,13 @@ export class FeatureChain {
 	private inputBodies(feature: Feature): number[] {
 		switch (feature.kind) {
 			case 'step_import': return [];
+			case 'surface_extrusion':
+			case 'surface_revolution':
+			case 'patch': return surfaceInputBodies(feature);
+			case 'stitch':
+			case 'unstitch':
+			case 'reverse_normal':
+			case 'thicken': return sheetInputs(feature);
 			case 'fillet':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
 			case 'pull':
@@ -530,7 +653,13 @@ export class FeatureChain {
 	block(feature: Feature): void {
 		let outputs: number[];
 		switch (feature.kind) {
-			case 'step_import': outputs = []; break;
+			case 'step_import':
+			case 'surface_extrusion':
+			case 'surface_revolution':
+			case 'patch': outputs = []; break;
+			case 'stitch':
+			case 'unstitch':
+			case 'reverse_normal': outputs = sheetInputs(feature); break;
 			case 'move':
 			case 'align': outputs = feature.createCopy ? [] : this.inputBodies(feature); break;
 			case 'scale': outputs = this.inputBodies(feature); break;
@@ -650,6 +779,14 @@ export class FeatureChain {
 			const missing = feature.targets.find(body => !this.bodies.has(body));
 			return missing === undefined ? undefined : `Target ${defaultBodyName(missing)} is unavailable.`;
 		}
+		if (isSurfaceFeature(feature)) {
+			const missing = surfaceInputBodies(feature).find(body => !this.bodies.has(body));
+			return missing === undefined ? undefined : `${feature.kind === 'patch' ? 'Boundary' : 'Axis'} ${defaultBodyName(missing)} is unavailable.`;
+		}
+		if (isSheetFeature(feature)) {
+			const missing = sheetInputs(feature).find(body => !this.bodies.has(body));
+			return missing === undefined ? undefined : `${defaultBodyName(missing)} is unavailable.`;
+		}
 		const target = feature.target;
 		if (target !== null && !this.bodies.has(target)) return `Target ${defaultBodyName(target)} is unavailable.`;
 		if (feature.kind === 'draft' && feature.neutralPlane.kind === 'face' && !this.bodies.has(feature.neutralPlane.body)) {
@@ -670,8 +807,11 @@ export class FeatureChain {
 		}
 	}
 
+	/** `splitBodies` are the bodies only the kernel can tell: those a split makes, and those a stitch leaves. */
 	add(feature: Feature | ModelStep, splitBodies: readonly number[] = []): void {
 		this.solids.add(feature.id);
+		// Until the kernel tells, every stitched surface may be the one that stays.
+		if (feature.kind === 'stitch' && splitBodies.length) for (const id of feature.bodies) this.bodies.delete(id);
 		if (feature.kind === 'union') {
 			this.bodies.delete(feature.source);
 		} else if (feature.kind === 'combine') {
@@ -689,7 +829,7 @@ export class FeatureChain {
 			if (cellGridCreatesBody(feature)) this.bodies.add(feature.id);
 		} else if (feature.kind === 'step_import') {
 			feature.records.forEach((_, index) => this.bodies.add(splitBodyId(feature.id, index)));
-		} else if ('operation' in feature && feature.operation === 'new') {
+		} else if (isSurfaceFeature(feature) || ('operation' in feature && feature.operation === 'new')) {
 			this.bodies.add(feature.id);
 		}
 		for (const id of splitBodies) this.bodies.add(id);
@@ -697,7 +837,8 @@ export class FeatureChain {
 }
 
 function edgeSupports(edge: EdgeKey): FaceKey[] {
-	return 'faces' in edge ? edge.faces : [{ feature: edge.feature, role: '' }];
+	if ('faces' in edge) return edge.faces;
+	return ['face' in edge ? edge.face : { feature: edge.feature, role: '' }];
 }
 
 export function featureSupports(project: Project, feature: Feature): FaceKey[] {
@@ -730,6 +871,7 @@ function patternSupports(feature: PatternFeature): FaceKey[] {
 
 function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	if (feature.kind === 'union' || feature.kind === 'combine') return [];
+	if (isSheetFeature(feature)) return sheetFaces(feature).map(pick => pick.face);
 	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
 	}
@@ -791,6 +933,18 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	}
 	if (feature.kind === 'primitive') return feature.support ? [feature.support] : [];
 	if (feature.kind === 'step_import') return [];
+	if (isSurfaceFeature(feature)) {
+		const keys = [...featureSketchIds(feature)].flatMap(id => project.sketches.find(sketch => sketch.id === id)?.support ?? []);
+		for (const item of feature.kind === 'patch' ? feature.boundary : []) {
+			if (item.kind === 'edge') keys.push({ feature: bodyOwner(item.body), role: '' }, ...edgeSupports(item.edge));
+		}
+		if (feature.kind === 'surface_revolution') {
+			const { axis } = feature;
+			if (axis.kind === 'edge') keys.push({ feature: bodyOwner(axis.body), role: '' }, ...edgeSupports(axis.edge));
+			else if (axis.kind === 'face') keys.push(axis.face);
+		}
+		return keys;
+	}
 	const keys: FaceKey[] = [];
 	for (const source of feature.kind === 'pipe' ? [] : profileSources(feature)) {
 		if (source.kind === 'face') {
@@ -858,6 +1012,47 @@ export function bodyIdsBefore(project: Project, end: number, splitBodiesByFeatur
 	return [...chain.bodies];
 }
 
+/** Whether a body is a surface before operation `end`, or undefined when only the kernel can tell. */
+function surfaceKind(project: Pick<Project, 'features'>, id: number, end = project.features.length): boolean | undefined {
+	const index = project.features.findIndex(feature => feature.id === bodyOwner(id));
+	const owner = project.features[index];
+	if (!owner) return false;
+	let kind: boolean | undefined = false;
+	if (isSurfaceFeature(owner) || owner.kind === 'unstitch') kind = true;
+	else if (owner.kind === 'stitch' || owner.kind === 'step_import') kind = undefined;
+	else {
+		let sources: readonly number[] = [];
+		if (owner.kind === 'align' || (owner.kind === 'move' && owner.object === 'bodies')) {
+			if (owner.createCopy) sources = owner.bodies;
+		} else if (owner.kind === 'mirror' || owner.kind === 'rectangular_pattern' || owner.kind === 'circular_pattern' || owner.kind === 'path_pattern') {
+			if (owner.object === 'bodies' && owner.operation === 'new') sources = owner.bodies;
+		}
+		const kinds = sources.filter(source => bodyOwner(source) !== owner.id).map(source => surfaceKind(project, source, index));
+		if (kinds.length) kind = kinds.every(entry => entry === kinds[0]) ? kinds[0] : undefined;
+	}
+	for (const feature of project.features.slice(index + 1, end)) {
+		if (feature.suppressed) continue;
+		if (feature.kind === 'stitch' && feature.bodies.includes(id)) kind = undefined;
+		else if (feature.kind === 'unstitch' && sheetSources(feature).includes(id)) kind = true;
+	}
+	return kind;
+}
+
+/** Whether a body is a surface before operation `end`, all of them by default. `built` settles what the document leaves open. */
+export function isSurfaceBody(
+	project: Pick<Project, 'features'>, id: number, end?: number, built: readonly Pick<BodySummary, 'id' | 'kind'>[] = [],
+): boolean {
+	return surfaceKind(project, id, end) ?? built.find(body => body.id === id)?.kind === 'surface';
+}
+
+/** The bodies an operation on material can take as its target. */
+export function solidIdsBefore(
+	project: Project, end: number,
+	{ splitBodiesByFeature, bodies }: { splitBodiesByFeature: ReadonlyMap<number, number[]>; bodies: readonly Pick<BodySummary, 'id' | 'kind'>[] },
+): number[] {
+	return bodyIdsBefore(project, end, splitBodiesByFeature).filter(id => !isSurfaceBody(project, id, end, bodies));
+}
+
 function object(value: unknown): Record<string, unknown> {
 	if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid MirCAD document.');
 	return value as Record<string, unknown>;
@@ -876,6 +1071,26 @@ function readTaperAngle(value: unknown): number | undefined {
 		throw new Error('Invalid extrusion taper angle.');
 	}
 	return value;
+}
+
+/** How far an extrusion of a profile or of curves goes. */
+function readExtrusionDistances({ direction, depth, depth2, offset }: Record<string, unknown>): Omit<ExtrusionExtents, 'taperAngle' | 'taperAngle2'> {
+	if (direction !== undefined && direction !== 'one' && direction !== 'two' && direction !== 'symmetric') {
+		throw new Error('Invalid extrusion direction.');
+	}
+	const distance2 = depth2 === undefined ? 0 : depth2;
+	if (typeof depth !== 'number' || depth < 0 || typeof distance2 !== 'number' || !Number.isFinite(distance2)
+		|| !validExtrudeDistances(depth, direction === 'two' ? distance2 : 0)) {
+		throw new Error('Invalid extrusion depth.');
+	}
+	const shift = offset === undefined ? 0 : offset;
+	if (typeof shift !== 'number' || !Number.isFinite(shift)) throw new Error('Invalid extrusion offset.');
+	return {
+		depth,
+		...(direction && direction !== 'one' ? { direction } : {}),
+		...(depth2 !== undefined ? { depth2: distance2 } : {}),
+		...(offset !== undefined ? { offset: shift } : {}),
+	};
 }
 
 function snapshot(value: unknown): unknown {
@@ -1262,8 +1477,9 @@ export function readProjectData(value: unknown): ProjectFile {
 				const a = readFace(ref.faces[0]), b = readFace(ref.faces[1]);
 				if (a.feature < b.feature || (a.feature === b.feature && a.role < b.role)) return { faces: [a, b] };
 			}
+			if (ref.face !== undefined && typeof ref.border === 'string' && ref.border) return { face: readFace(ref.face), border: ref.border };
 			const { index, signature } = ref;
-			if (typeof signature === 'string' && /^[0-9a-f]{16}$/.test(signature)
+			if (isTopologySignature(signature)
 				&& typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index <= 0xffffffff) {
 				const feature = id(ref.feature);
 				if (priorFeatures.has(feature)) return { feature, signature, index };
@@ -1510,6 +1726,47 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), target, faces,
 				direction, insideThickness, outsideThickness, tangentChain, suppressed };
+		}
+		if (kind === 'stitch' || kind === 'unstitch' || kind === 'reverse_normal' || kind === 'thicken') {
+			const common = { id: featureId, ...(customName ? { name: customName } : {}), suppressed };
+			const rawBodies = feature.bodies ?? [], rawFaces = feature.faces ?? [];
+			if (!Array.isArray(rawBodies) || !Array.isArray(rawFaces)) throw new Error('Invalid selection of surfaces.');
+			const bodies = rawBodies.map(body);
+			if (new Set(bodies).size !== bodies.length) throw new Error('A surface is selected twice.');
+			const faces: FacePick[] = [];
+			if (kind === 'unstitch' || kind === 'thicken') {
+				for (const value of rawFaces) {
+					const ref = object(value);
+					const pick: FacePick = { body: body(ref.body), face: readFace(ref.face) };
+					if (bodies.includes(pick.body) || faces.some(other => sameFacePick(other, pick))) throw new Error('A face is selected twice.');
+					faces.push(pick);
+				}
+			}
+			if (!bodies.length && !faces.length) throw new Error('Select surfaces.');
+			if (kind === 'stitch') {
+				const tolerance = feature.tolerance ?? defaultStitchTolerance;
+				if (typeof tolerance !== 'number' || !validStitchTolerance(tolerance)) throw new Error('Invalid Stitch tolerance.');
+				priorFeatures.add(featureId);
+				priorSplitFeatures.add(featureId);
+				return { kind, ...common, bodies, tolerance };
+			}
+			if (kind === 'reverse_normal') {
+				priorFeatures.add(featureId);
+				return { kind, ...common, bodies };
+			}
+			if (kind === 'unstitch') {
+				priorFeatures.add(featureId);
+				priorSplitFeatures.add(featureId);
+				return { kind, ...common, bodies, faces };
+			}
+			const { thickness, symmetric = false } = feature;
+			if (typeof thickness !== 'number' || !validThickness(thickness) || typeof symmetric !== 'boolean') throw new Error('Invalid Thicken settings.');
+			const operation = readSolidOperation(feature.operation);
+			const target = readSolidTarget(operation, feature.target ?? null);
+			priorFeatures.add(featureId);
+			priorSplitFeatures.add(featureId);
+			if (operation === 'new') priorBodies.add(featureId);
+			return { kind, ...common, bodies, faces, thickness, symmetric, operation, target };
 		}
 		if (kind === 'pull') {
 			if (!Array.isArray(feature.faces) || !feature.faces.length) throw new Error('Select at least one pull face.');
@@ -1970,7 +2227,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, target, faces, ...settings, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
+		if (kind !== 'extrusion' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
 			const entry = sketches.find(candidate => candidate.id === sketch);
@@ -1978,6 +2235,65 @@ export function readProjectData(value: unknown): ProjectFile {
 				throw new Error('Invalid sketch dependency.');
 			}
 			return sketch;
+		}
+		function readRevolution(value: Record<string, unknown>): Pick<RevolutionFeature, 'axis' | 'extent' | 'direction' | 'angle' | 'angle2'> {
+			const { extent, direction, angle, angle2 } = value;
+			if ((extent !== 'partial' && extent !== 'full')
+				|| (direction !== 'one' && direction !== 'two' && direction !== 'symmetric')
+				|| typeof angle !== 'number' || !Number.isFinite(angle)
+				|| typeof angle2 !== 'number' || !Number.isFinite(angle2)) {
+				throw new Error('Invalid Revolve parameters.');
+			}
+			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
+			const ref = object(value.axis);
+			let axis: AxisRef;
+			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
+				&& (ref.boundary === undefined || typeof ref.boundary === 'string')) {
+				axis = { kind: 'face', face: readFace(ref.face), ...(ref.intersection ? { intersection: true } : {}),
+					...(ref.boundary ? { boundary: ref.boundary } : {}) };
+			} else if (ref.kind === 'line' && typeof ref.line === 'string') {
+				axis = { kind: 'line', sketch: readSketch(ref.sketch), line: ref.line };
+			} else if (ref.kind === 'edge') {
+				axis = { kind: 'edge', body: body(ref.body), edge: readEdge(ref.edge) };
+			} else throw new Error('Invalid Revolve axis.');
+			return { axis, extent, direction, angle, angle2 };
+		}
+		function readCurvePath(entries: unknown, label: string): SweepPathRef[] {
+			if (!Array.isArray(entries) || !entries.length) throw new Error(`Choose a path for ${label}.`);
+			return entries.map((entry): SweepPathRef => {
+				const item = object(entry);
+				if (item.kind === 'sketch' && typeof item.curve === 'string') {
+					return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
+				}
+				if (item.kind === 'edge') {
+					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
+				}
+				throw new Error(`Invalid ${label} path.`);
+			});
+		}
+		if (kind === 'patch') {
+			const boundary = readCurvePath(feature.boundary, 'Patch');
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), boundary, suppressed };
+		}
+		if (kind === 'surface_extrusion' || kind === 'surface_revolution') {
+			const sketch = readSketch(feature.sketch);
+			const { curves } = feature;
+			if (!Array.isArray(curves) || !curves.length || !curves.every((curve): curve is string => typeof curve === 'string' && curve !== '')
+				|| new Set(curves).size !== curves.length) throw new Error('Choose the sketch curves of the surface.');
+			if (kind === 'surface_revolution') {
+				const turn = readRevolution(feature);
+				priorFeatures.add(featureId);
+				priorBodies.add(featureId);
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...turn, suppressed };
+			}
+			const { reverse } = feature;
+			if (typeof reverse !== 'boolean') throw new Error('Invalid extrusion direction.');
+			const distances = readExtrusionDistances(feature);
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, ...distances, reverse, suppressed };
 		}
 		let sketchId: number | null = null;
 		let face: FaceKey | null | undefined;
@@ -1992,17 +2308,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		}
 		if (kind === 'sweep' || kind === 'pipe') {
 			const label = kind === 'sweep' ? 'Sweep' : 'Pipe';
-			if (!Array.isArray(feature.path) || !feature.path.length) throw new Error(`Choose a path for ${label}.`);
-			const path: SweepPathRef[] = feature.path.map((entry): SweepPathRef => {
-				const item = object(entry);
-				if (item.kind === 'sketch' && typeof item.curve === 'string') {
-					return { kind: 'sketch', sketch: readSketch(item.sketch), curve: item.curve };
-				}
-				if (item.kind === 'edge') {
-					return { kind: 'edge', body: body(item.body), edge: readEdge(item.edge) };
-				}
-				throw new Error(`Invalid ${label} path.`);
-			});
+			const path = readCurvePath(feature.path, label);
 			const chainSelection = feature.chainSelection ?? true;
 			if (typeof chainSelection !== 'boolean') throw new Error('Invalid Chain Selection setting.');
 			if (kind === 'pipe') {
@@ -2053,35 +2359,18 @@ export function readProjectData(value: unknown): ProjectFile {
 		}
 		if (kind === 'revolution') {
 			if (!sources?.length) throw new Error('Choose a profile for Revolve.');
-			const { extent, direction, angle: savedAngle, angle2, operation } = feature;
-			if ((extent !== 'partial' && extent !== 'full')
-				|| (direction !== 'one' && direction !== 'two' && direction !== 'symmetric')
-				|| typeof savedAngle !== 'number' || !Number.isFinite(savedAngle)
-				|| typeof angle2 !== 'number' || !Number.isFinite(angle2)
-				|| (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect')) {
+			const operation = feature.operation;
+			if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
 				throw new Error('Invalid Revolve parameters.');
 			}
-			const angle = savedAngle;
-			if (!revolutionAngles(extent, direction, angle, angle2)) throw new Error('Invalid Revolve angles.');
-			const ref = object(feature.axis);
-			let axis: AxisRef;
-			if (ref.kind === 'face' && (ref.intersection === undefined || typeof ref.intersection === 'boolean')
-				&& (ref.boundary === undefined || typeof ref.boundary === 'string')) {
-				axis = { kind: 'face', face: readFace(ref.face), ...(ref.intersection ? { intersection: true } : {}),
-					...(ref.boundary ? { boundary: ref.boundary } : {}) };
-			}
-			else if (ref.kind === 'line' && typeof ref.line === 'string') {
-				axis = { kind: 'line', sketch: readSketch(ref.sketch), line: ref.line };
-			} else if (ref.kind === 'edge') {
-				axis = { kind: 'edge', body: body(ref.body), edge: readEdge(ref.edge) };
-			} else throw new Error('Invalid Revolve axis.');
+			const turn = readRevolution(feature);
 			if (operation === 'new' && feature.target !== null) throw new Error('A new solid cannot target an existing body.');
 			const target = operation === 'new' ? null : body(feature.target);
 			priorFeatures.add(featureId);
 			priorBodies.add(featureId);
 			return {
 				kind, id: featureId, ...(customName ? { name: customName } : {}),
-				suppressed, sources, axis, extent, direction, angle, angle2, operation, target,
+				suppressed, sources, ...turn, operation, target,
 			};
 		}
 		if (sources) {
@@ -2113,19 +2402,8 @@ export function readProjectData(value: unknown): ProjectFile {
 		priorBodies.add(featureId);
 		priorSplitFeatures.add(featureId);
 		const taperAngle = readTaperAngle(feature.taperAngle);
-		const direction = feature.direction;
-		if (direction !== undefined && direction !== 'one' && direction !== 'two' && direction !== 'symmetric') {
-			throw new Error('Invalid extrusion direction.');
-		}
-		const distance = feature.depth;
-		const distance2 = feature.depth2 === undefined ? 0 : feature.depth2;
-		if (typeof distance !== 'number' || distance < 0 || typeof distance2 !== 'number' || !Number.isFinite(distance2)
-			|| !validExtrudeDistances(distance, direction === 'two' ? distance2 : 0)) {
-			throw new Error('Invalid extrusion depth.');
-		}
+		const distances = readExtrusionDistances(feature);
 		const taperAngle2 = readTaperAngle(feature.taperAngle2);
-		const offset = feature.offset === undefined ? 0 : feature.offset;
-		if (typeof offset !== 'number' || !Number.isFinite(offset)) throw new Error('Invalid extrusion offset.');
 		const firstRegion = sources?.[0]?.kind === 'sketch'
 			? sources[0].region
 			: sketchId === null ? null : region(feature.region);
@@ -2136,12 +2414,9 @@ export function readProjectData(value: unknown): ProjectFile {
 			...(face ? { face } : {}),
 			...(sources ? { sources } : {}),
 			operation, target, suppressed,
-			depth: distance,
+			...distances,
 			...(taperAngle !== undefined ? { taperAngle } : {}),
-			...(direction && direction !== 'one' ? { direction } : {}),
-			...(feature.depth2 !== undefined ? { depth2: distance2 } : {}),
 			...(taperAngle2 !== undefined ? { taperAngle2 } : {}),
-			...(feature.offset !== undefined ? { offset } : {}),
 			reverse: feature.reverse,
 			region: firstRegion,
 		};

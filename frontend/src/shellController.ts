@@ -7,8 +7,8 @@ import { button, input, segmented, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace'
-	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'previewHold'
+	| 'isSurface' | 'bodyName' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace'
+	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold'
 	| 'primaryScenePick' | 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'resolveFacePicks'
 	| 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFaceRefs' | 'selectedFeatureId'
 	| 'show' | 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
@@ -57,8 +57,9 @@ export class ShellController {
 	}
 
 	beginShell(feature?: ShellFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'shell' && this.shellFeature === feature)) return;
-		this.shellTarget = feature?.target ?? this.workspace.primaryScenePick()?.body;
+		if (!this.workspace.modelTools.canOpen('shell', Boolean(feature)) || (this.workspace.tool === 'shell' && this.shellFeature === feature)) return;
+		const picked = this.workspace.primaryScenePick()?.body;
+		this.shellTarget = feature?.target ?? (picked !== undefined && !this.workspace.isSurface(picked) ? picked : undefined);
 		this.shellFaces = feature ? [...feature.faces] : this.workspace.selectedFaceRefs(this.shellTarget).map(pick => pick.face);
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;

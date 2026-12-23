@@ -29,12 +29,17 @@ pub struct FaceKey {
     pub role: String,
 }
 
-/// A blendable edge, identified by its adjacent faces or by its operation and topology.
+/// An edge, identified by its adjacent faces, by its face and its place on it where only one
+/// face uses it (a border of a surface), or by its operation and topology.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EdgeKey {
     Faces {
         faces: [FaceKey; 2],
+    },
+    Border {
+        face: FaceKey,
+        border: String,
     },
     Topology {
         feature: u32,
@@ -214,6 +219,97 @@ pub struct ExtrusionStep {
     pub curve_sides: Vec<CurveSide>,
 }
 
+/// A surface raised straight over sketch curves that join end to end, open or closed.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceExtrusionStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub curves: Vec<CurveSide>,
+    pub depth: f64,
+    #[serde(default)]
+    pub direction: ExtrudeDirection,
+    #[serde(default)]
+    pub depth2: f64,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+/// A surface sketch curves that join end to end sweep about an axis in their plane.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceRevolutionStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub curves: Vec<CurveSide>,
+    pub axis: RevolutionAxis,
+    pub start_angle: f64,
+    pub sweep_angle: f64,
+}
+
+/// One curve round a patch.
+#[derive(Deserialize)]
+pub struct PatchCurve {
+    /// Names the patch's edge on a sketch curve. A body's edge names it itself.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub curve: SweepPathItem,
+}
+
+/// A surface that closes a loop of curves.
+#[derive(Deserialize)]
+pub struct PatchStep {
+    pub id: u32,
+    pub boundary: Vec<PatchCurve>,
+}
+
+/// Surfaces joined along edges that meet within `tolerance`.
+#[derive(Deserialize)]
+pub struct StitchStep {
+    pub id: u32,
+    pub bodies: Vec<BodyId>,
+    pub tolerance: f64,
+}
+
+/// Faces taken off their bodies, and bodies taken apart into faces, each a surface of its own.
+#[derive(Deserialize)]
+pub struct UnstitchStep {
+    pub id: u32,
+    #[serde(default)]
+    pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+}
+
+/// Surfaces turned over.
+#[derive(Deserialize)]
+pub struct ReverseNormalStep {
+    pub id: u32,
+    pub bodies: Vec<BodyId>,
+}
+
+/// Whole surfaces and faces of bodies given a thickness: along their normals, or against them
+/// when it is below zero.
+#[derive(Deserialize)]
+pub struct ThickenStep {
+    pub id: u32,
+    #[serde(default)]
+    pub bodies: Vec<BodyId>,
+    #[serde(default)]
+    pub faces: Vec<FacePick>,
+    pub thickness: f64,
+    /// Half of the thickness to each side.
+    #[serde(default)]
+    pub symmetric: bool,
+    pub operation: Operation,
+    pub target: Option<BodyId>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmbossEffect {
@@ -270,7 +366,7 @@ pub struct RevolutionStep {
     pub target: Option<BodyId>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RevolutionAxis {
     Line {
@@ -393,6 +489,16 @@ pub enum Step {
         records: Vec<Vec<u8>>,
     },
     Extrusion(ExtrusionStep),
+    #[serde(rename = "surface_extrusion")]
+    SurfaceExtrusion(SurfaceExtrusionStep),
+    #[serde(rename = "surface_revolution")]
+    SurfaceRevolution(SurfaceRevolutionStep),
+    Patch(PatchStep),
+    Stitch(StitchStep),
+    Unstitch(UnstitchStep),
+    #[serde(rename = "reverse_normal")]
+    ReverseNormal(ReverseNormalStep),
+    Thicken(ThickenStep),
     Emboss(EmbossStep),
     Revolution(RevolutionStep),
     Loft(LoftStep),
@@ -433,6 +539,13 @@ impl Step {
         match self {
             Self::NativeImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
+            Self::SurfaceExtrusion(step) => step.id,
+            Self::SurfaceRevolution(step) => step.id,
+            Self::Patch(step) => step.id,
+            Self::Stitch(step) => step.id,
+            Self::Unstitch(step) => step.id,
+            Self::ReverseNormal(step) => step.id,
+            Self::Thicken(step) => step.id,
             Self::Emboss(step) => step.id,
             Self::Revolution(step) => step.id,
             Self::Loft(step) => step.id,

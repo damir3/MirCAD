@@ -31,6 +31,9 @@ import combine from './assets/icons/combine.svg?raw';
 import eyeOff from './assets/icons/eye-off.svg?raw';
 import eye from './assets/icons/eye.svg?raw';
 import extrude from './assets/icons/extrude.svg?raw';
+import extrudeOne from './assets/icons/extrude-one.svg?raw';
+import extrudeTwo from './assets/icons/extrude-two.svg?raw';
+import extrudeSymmetric from './assets/icons/extrude-symmetric.svg?raw';
 import fillet from './assets/icons/fillet.svg?raw';
 import hole from './assets/icons/hole.svg?raw';
 import cellGrid from './assets/icons/cell-grid.svg?raw';
@@ -61,6 +64,11 @@ import edit from './assets/icons/rename.svg?raw';
 import rename from './assets/icons/text-rename.svg?raw';
 import resume from './assets/icons/resume.svg?raw';
 import revolve from './assets/icons/revolve.svg?raw';
+import revolvePartial from './assets/icons/revolve-partial.svg?raw';
+import revolveFull from './assets/icons/revolve-full.svg?raw';
+import revolveOne from './assets/icons/revolve-one.svg?raw';
+import revolveTwo from './assets/icons/revolve-two.svg?raw';
+import revolveSymmetric from './assets/icons/revolve-symmetric.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
@@ -71,6 +79,14 @@ import measure from './assets/icons/measure.svg?raw';
 import shell from './assets/icons/shell.svg?raw';
 import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
+import surface from './assets/icons/surface.svg?raw';
+import surfaceExtrude from './assets/icons/surface-extrude.svg?raw';
+import surfaceRevolve from './assets/icons/surface-revolve.svg?raw';
+import patch from './assets/icons/patch.svg?raw';
+import stitch from './assets/icons/stitch.svg?raw';
+import unstitch from './assets/icons/unstitch.svg?raw';
+import reverseNormal from './assets/icons/reverse-normal.svg?raw';
+import thicken from './assets/icons/thicken.svg?raw';
 import sweep from './assets/icons/sweep.svg?raw';
 import timelineEnd from './assets/icons/timeline-end.svg?raw';
 import timelineMarker from './assets/icons/timeline-marker.svg?raw';
@@ -98,6 +114,14 @@ export const mircadIcons = {
 	newDocument,
 	newPart,
 	body,
+	surface,
+	surfaceExtrude,
+	surfaceRevolve,
+	patch,
+	stitch,
+	unstitch,
+	reverseNormal,
+	thicken,
 	assembly,
 	check,
 	chevronDown,
@@ -123,7 +147,15 @@ export const mircadIcons = {
 	gear,
 	pipe,
 	revolve,
+	revolvePartial,
+	revolveFull,
+	revolveOne,
+	revolveTwo,
+	revolveSymmetric,
 	extrude,
+	extrudeOne,
+	extrudeTwo,
+	extrudeSymmetric,
 	fillet,
 	chamfer,
 	pull,

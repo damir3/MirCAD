@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Group, type Intersection, type Matrix4, Mesh, MeshBasicMaterial, Sphere, Vector2, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, DoubleSide, FrontSide, Group, type Side, type Intersection, type Matrix4, Mesh, MeshBasicMaterial, Sphere, Vector2, Vector3 } from 'three';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { type ViewportCamera, worldPerPixelAt } from './camera';
 import { isCircularLoop, meshEdgePoints } from './constructionSnap';
@@ -27,6 +27,8 @@ export interface AssemblyMeasureState {
 
 /** A shown body of a component, where it stands. */
 export interface PlacedMesh {
+	/** A surface body: its back shows too. */
+	sheet?: boolean;
 	occurrence: number;
 	body: number;
 	mesh: ModelMesh;
@@ -108,12 +110,15 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 	}
 
 	/** The triangles of the targets' faces, or of whole bodies, in assembly coordinates. */
-	function paintFaces(mesh: Mesh, targets: readonly AssemblyMeasureTarget[]): void {
+	function paintFaces(mesh: Mesh<BufferGeometry, MeshBasicMaterial>, targets: readonly AssemblyMeasureTarget[]): void {
 		const positions: number[] = [];
+		// The face of a surface shows from behind too.
+		let side: Side = FrontSide;
 		for (const target of targets) {
 			if (target.kind !== 'face' && target.kind !== 'body') continue;
 			const entry = placed(target);
 			if (!entry) continue;
+			if (entry.sheet) side = DoubleSide;
 			const { indices, faces, positions: source } = entry.mesh;
 			for (let triangle = 0; triangle < faces.length; triangle++) {
 				if (target.kind === 'face' && faces[triangle] !== target.face) continue;
@@ -125,6 +130,10 @@ export function createAssemblyMeasureLayer(context: AssemblyMeasureContext) {
 			}
 		}
 		mesh.visible = positions.length > 0;
+		if (mesh.material.side !== side) {
+			mesh.material.side = side;
+			mesh.material.needsUpdate = true;
+		}
 		mesh.geometry.dispose();
 		mesh.geometry = new BufferGeometry();
 		if (mesh.visible) mesh.geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));

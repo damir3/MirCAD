@@ -30,9 +30,11 @@ function wideGeometry(source: BufferGeometry): LineSegmentsGeometry {
 	return wide;
 }
 
+const outlineName = 'body-outline';
+
 /** Outline a body along its edges, or stop. The outline is a child of the edges: it shows and moves with them. */
 export function setBodyOutline(edges: LineSegments, material: LineMaterial | undefined): void {
-	const current = edges.children.find((child): child is LineSegments2 => child instanceof LineSegments2);
+	const current = edges.children.find((child): child is LineSegments2 => child instanceof LineSegments2 && child.name === outlineName);
 	if (!material || !edges.geometry.getAttribute('position')?.count) {
 		current?.removeFromParent();
 		return;
@@ -42,6 +44,7 @@ export function setBodyOutline(edges: LineSegments, material: LineMaterial | und
 		return;
 	}
 	const outline = new LineSegments2(wideGeometry(edges.geometry), material);
+	outline.name = outlineName;
 	outline.renderOrder = VIEWPORT_STYLES.renderOrder.bodyOutline;
 	edges.add(outline);
 }

@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'three/addons/libs/fflate.module.js';
+import type { AssemblyExportSpec } from './modelProtocol';
 
 export interface PrintableBody {
 	name: string;
@@ -84,6 +85,28 @@ export function transformed(positions: Float64Array, matrix: Matrix): Float64Arr
 		out[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
 	}
 	return out;
+}
+
+/** The solids of an assembly's parts, with the components that have any, and how many surfaces that leaves out. */
+export function solidsOf({ parts, components }: Pick<AssemblyExportSpec, 'parts' | 'components'>, isSurface: readonly boolean[]) {
+	const kept = new Map<number, number>();
+	const solids: AssemblyExportSpec['parts'] = [];
+	let surfaces = 0;
+	parts.forEach((part, index) => {
+		const bodies = part.bodies.filter(body => !isSurface[body.record]);
+		surfaces += part.bodies.length - bodies.length;
+		if (!bodies.length) return;
+		kept.set(index, solids.length);
+		solids.push({ ...part, bodies });
+	});
+	return {
+		parts: solids,
+		components: components.flatMap(component => {
+			const part = kept.get(component.part);
+			return part === undefined ? [] : [{ ...component, part }];
+		}),
+		surfaces,
+	};
 }
 
 /** Every part's bodies placed by each item, as one list of meshes, for STL. */

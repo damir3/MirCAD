@@ -9,6 +9,8 @@ import type { ExtrusionController } from './extrusionController';
 import type { RevolveController } from './revolveController';
 import type { LoftController } from './loftController';
 import type { PrimitiveController, PrimitiveDraft } from './primitiveController';
+import type { SheetTool, SheetToolController } from './sheetToolController';
+import type { SurfaceToolController } from './surfaceToolController';
 import type { SweepController } from './sweepController';
 import type { ConstructionController } from './constructionController';
 import type { SectionController } from './sectionController';
@@ -37,8 +39,10 @@ import type { CombineController } from './combineController';
 import type { SketchSession } from './sketchSession';
 import type { BodyPartCommands } from './bodyPartCommands';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
+import type { ModelTools } from './toolAvailability';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import type { DocumentController } from './documentController';
+import type { Toolset } from './mircadDocument';
 import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, FaceProjection, ModelStep, Point3, SketchPlane, SweepPathStep, WorldCurveCandidate } from './modelProtocol';
 import type { AxisRef, CellGridFeature, DeletionPlan, EmbossFeature, ExtrusionFeature, Feature, LoftFeature, ProfileSourceRef, ProjectItem, RevolutionFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import type { HistoryEntry, ProjectHistory } from './projectHistory';
@@ -101,6 +105,7 @@ export interface WorkspaceBindings {
 	readonly insertFeature: (feature: Feature) => void;
 	readonly bodyPartCommands: BodyPartCommands;
 	readonly inspector: InspectorView;
+	readonly isSurface: (body: number) => boolean;
 	readonly isFeatureRolledBackByMarker: (featureId: number) => boolean;
 	readonly isTimelineRolledBack: () => boolean;
 	readonly liveSweepPath: (path: readonly SweepPathRef[], chainSelection: boolean) => { curves: WorldCurveCandidate[]; edgePicks: EdgePick[]; pathSteps: SweepPathStep[]; };
@@ -115,6 +120,7 @@ export interface WorkspaceBindings {
 	readonly embossToolController: EmbossController;
 	readonly threadToolController: ThreadController;
 	readonly modelBuild: ModelBuildCoordinator;
+	readonly modelTools: ModelTools;
 	readonly modelShell: HTMLElement;
 	readonly modelWorker: ModelWorkerClient;
 	readonly moveToolController: MoveController;
@@ -195,6 +201,8 @@ export interface WorkspaceBindings {
 	readonly setTimelineMarkerCount: (nextCount: number) => void;
 	readonly shellToolController: ShellController;
 	readonly show: (message: string, error?: boolean) => void;
+	/** Show the tools that work on solids or those that make surfaces. */
+	readonly showToolset: (toolset: Toolset) => void;
 	readonly showProfileHint: () => void;
 	readonly sidebarTreePane: HTMLElement;
 	readonly sketchEditor: SketchEditorClient;
@@ -207,6 +215,8 @@ export interface WorkspaceBindings {
 	readonly startInlineRename: (target?: ProjectItem | undefined) => void;
 	readonly straightBodyEdge: ({ body, edge }: EdgePick) => [Point3, Point3] | undefined;
 	readonly sweepFeatureId: number | undefined;
+	readonly sheetTools: SheetToolController;
+	readonly surfaceTools: SurfaceToolController;
 	readonly sweeping: SweepController;
 	readonly sweepOperationManual: boolean;
 	readonly sweepPath: SweepPathRef[];
@@ -215,7 +225,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'surfaceExtrude' | 'surfaceRevolve' | 'patch' | SheetTool | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

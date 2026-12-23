@@ -14,6 +14,7 @@ import { InspectorView } from './inspectorView';
 import { ProjectTreeController } from './projectTreeController';
 import { TimelineBarController } from './timelineBarController';
 import { TimelineController } from './timelineController';
+import { ModelTools } from './toolAvailability';
 import { stepImportFeature } from './stepDocument';
 import { importGroup } from './itemGroups';
 import { ProjectParametersController } from './projectParametersController';
@@ -22,6 +23,8 @@ import { ExtrusionController } from './extrusionController';
 import { RevolveController } from './revolveController';
 import { LoftController } from './loftController';
 import { PrimitiveController } from './primitiveController';
+import { SheetToolController } from './sheetToolController';
+import { SurfaceToolController } from './surfaceToolController';
 import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
 import { SectionController } from './sectionController';
@@ -72,7 +75,8 @@ import { primitiveNames } from './primitives';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu, type ContextMenuEntry } from './contextMenu';
-import { PartsHeaderController } from './partsHeaderController';
+import type { Toolset } from './mircadDocument';
+import { PartsHeaderController, type WorkspaceChoice } from './partsHeaderController';
 import { BodyPartCommands } from './bodyPartCommands';
 import { addOccurrence, type WorkspaceMode } from './assembly';
 import { AssemblyController } from './assemblyController';
@@ -175,7 +179,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 	captureAssemblyCamera: () => shownMode === 'assembly' && !assembly?.waitingForInitialFit ? view?.captureCamera() : assemblyCamera,
 	captureScene: () => ({
 		camera: shownMode === 'assembly' ? modelCamera : view?.captureCamera(),
-		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: [...sceneVisibility.visibility.bodies.hidden] },
+		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: sceneVisibility.savedHiddenBodies },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
 		sections: { group: sceneVisibility.visibility.sections.group, hidden: [...sceneVisibility.visibility.sections.hidden] },
 		sketchVisibilityOverrides: [...sceneVisibility.sketchVisibilityOverrides],
@@ -200,7 +204,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		if (newScene) projectTree.showPartFolders(documents.activePartId, partChanged !== true);
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
-		if (!documents.project.features.length) sceneVisibility.syncExtrudedSketchVisibility([]);
+		if (!documents.project.features.length) sceneVisibility.syncUsedItems([]);
 		modelBuild.clear();
 		const candidate = restore?.entry.sketch;
 		const restoredSketch = documents.project.sketches.some(sketch => sketch.id === candidate) ? candidate : documents.project.sketches.at(-1)?.id;
@@ -249,8 +253,8 @@ const partsHeader = new PartsHeaderController({
 	menu: treeContextMenu,
 	confirmDialog,
 	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
-	mode: () => shownMode,
-	setMode: mode => void setWorkspaceMode(mode),
+	mode: () => shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : 'model',
+	setMode: choice => void chooseWorkspace(choice),
 	show,
 });
 const sketchResolver = new SketchResolver(request => sketchEditor.send(request), nextRequest);
@@ -327,7 +331,8 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		},
 		releasePreview: () => { workspaceRefresh.previewHold = false; },
 		clearPreview: (...args) => workspaceRefresh.clearPreviewHold(...args),
-		syncSketchVisibility: (...args) => sceneVisibility.syncExtrudedSketchVisibility(...args),
+		syncSketchVisibility: (...args) => sceneVisibility.syncUsedItems(...args),
+		revealUnusedSurfaces: (...args) => sceneVisibility.revealUnusedSurfaces(...args),
 		refresh: (...args) => workspaceRefresh.updateInspector(...args),
 		refreshConstruction: () => {
 			construction.refreshConstruction();
@@ -362,13 +367,23 @@ const sketchSession: SketchSession = new SketchSession(
 		show,
 	},
 );
+const modelTools = new ModelTools({
+	get documents() { return documents; },
+	get modelBuild() { return modelBuild; },
+	get sketchSession() { return sketchSession; },
+	get timeline() { return timeline; },
+	get tool() { return selection.tool; },
+	get view() { return view; },
+	// Gone with the next click: the message is about this one.
+	show: message => showHint(message, true),
+});
 const combine = new CombineController(
 	modelBuild, modelWorker, () => view, nextRequest,
 	{
-		editorReady: () => sketchSession.isReady,
+		canOpen: editing => modelTools.canOpen('combine', editing),
 		isOpening: () => documents.isOpening,
 		isActive: () => selection.tool === 'combine',
-		selectedBodies: () => selection.sceneSelection,
+		selectedBodies: () => selection.sceneSelection.filter(pick => !selection.isSurface(pick.body)),
 		activate: id => {
 			profiles.profileRequestSeq++;
 			selection.currentUnion = undefined;
@@ -458,6 +473,13 @@ function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'remove') return `Remove ${index + 1}`;
 	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
 	if (feature.kind === 'loft') return `Loft ${index + 1}`;
+	if (feature.kind === 'surface_extrusion') return `Extrude Surface ${index + 1}`;
+	if (feature.kind === 'surface_revolution') return `Revolve Surface ${index + 1}`;
+	if (feature.kind === 'patch') return `Patch ${index + 1}`;
+	if (feature.kind === 'stitch') return `Stitch ${index + 1}`;
+	if (feature.kind === 'unstitch') return `Unstitch ${index + 1}`;
+	if (feature.kind === 'reverse_normal') return `Reverse Normal ${index + 1}`;
+	if (feature.kind === 'thicken') return `Thicken ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
 	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[primitives.primitiveKind(feature)]} ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join'
@@ -501,6 +523,18 @@ function show(message: string, error = false): void {
 	status.toggleAttribute('data-error', error);
 }
 
+/** Shows a message until the next key or click, then brings back the status it covered. */
+function showHint(message: string, asError = false): void {
+	const covered = status.textContent ?? '', error = status.hasAttribute('data-error');
+	const done = new AbortController();
+	const restore = () => {
+		done.abort();
+		if (status.textContent === message) show(covered, error);
+	};
+	show(message, asError);
+	for (const type of ['keydown', 'pointerdown']) window.addEventListener(type, restore, { capture: true, signal: done.signal });
+}
+
 function sketchProjectionSteps(sketchId: number, steps: ModelStep[]): ModelStep[] {
 	return projectionStepsForSketch(documents.project, sketchId, steps);
 }
@@ -514,6 +548,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 	switch (selection.tool) {
 		case 'primitive': primitives.dragPoint(translation); break;
 		case 'extrude': extrusion.handleExtrudeDistance(1, translation[2]); break;
+		case 'surfaceExtrude': surfaceTools.dragDistance(1, translation[2]); break;
 		case 'construct': construction.dragPlacement(translation); break;
 		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
 		case 'move': moveToolController.dragTransform(translation, rotation, commit); break;
@@ -596,6 +631,7 @@ const workspace: WorkspaceBindings = {
 	holdToolPreview: (...args) => workspaceRefresh.holdToolPreview(...args),
 	insertFeature: (...args) => timeline.insertFeature(...args),
 	get inspector() { return inspector; },
+	isSurface: (...args) => selection.isSurface(...args),
 	isFeatureRolledBackByMarker: (...args) => timeline.isFeatureRolledBackByMarker(...args),
 	isTimelineRolledBack: (...args) => timeline.isTimelineRolledBack(...args),
 	liveSweepPath: (...args) => sweeping.liveSweepPath(...args),
@@ -611,6 +647,7 @@ const workspace: WorkspaceBindings = {
 	get threadToolController() { return threadToolController; },
 	get modelBuild() { return modelBuild; },
 	get modelShell() { return modelShell; },
+	get modelTools() { return modelTools; },
 	get modelWorker() { return modelWorker; },
 	get moveToolController() { return moveToolController; },
 	get scaleToolController() { return scaleToolController; },
@@ -697,6 +734,7 @@ const workspace: WorkspaceBindings = {
 	setTimelineMarkerCount: (...args) => timeline.setTimelineMarkerCount(...args),
 	get shellToolController() { return shellToolController; },
 	show,
+	showToolset,
 	showProfileHint: (...args) => profiles.showProfileHint(...args),
 	get sidebarTreePane() { return sidebarTreePane; },
 	get sketchEditor() { return sketchEditor; },
@@ -724,6 +762,8 @@ const workspace: WorkspaceBindings = {
 	},
 	straightBodyEdge: (...args) => selection.straightBodyEdge(...args),
 	get sweepFeatureId() { return sweeping.sweepFeatureId; },
+	get sheetTools() { return sheetTools; },
+	get surfaceTools() { return surfaceTools; },
 	get sweeping() { return sweeping; },
 	get sweepOperationManual() { return sweeping.sweepOperationManual; },
 	get sweepPath() { return sweeping.sweepPath; },
@@ -764,6 +804,8 @@ const revolution: RevolveController = new RevolveController(workspace);
 const lofting: LoftController = new LoftController(workspace);
 const primitives: PrimitiveController = new PrimitiveController(workspace);
 const sweeping: SweepController = new SweepController(workspace);
+const surfaceTools: SurfaceToolController = new SurfaceToolController(workspace);
+const sheetTools: SheetToolController = new SheetToolController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
@@ -809,17 +851,21 @@ try {
 		getTheme(),
 		selection.selectModelTarget.bind(selection),
 		sketchCommands.pickSketchTarget.bind(sketchCommands),
-		profiles.pickProfileTarget.bind(profiles),
-		revolution.pickRevolveAxis.bind(revolution),
+		target => { if (target.kind !== 'face' || !modelTools.refuses(target.pick.body)) void profiles.pickProfileTarget(target); },
+		target => { if (!surfaceTools.pickAxis(target)) revolution.pickRevolveAxis(target); },
 		extrusion.handleExtrudeTaper.bind(extrusion),
-		distance => extrusion.handleExtrudeDistance(2, distance),
-		revolution.handleRevolveAngle.bind(revolution),
-		edgeTools.pickFilletEdge.bind(edgeTools),
+		distance => {
+			if (selection.tool === 'surfaceExtrude') surfaceTools.dragDistance(2, distance);
+			else extrusion.handleExtrudeDistance(2, distance);
+		},
+		(...args) => { if (!surfaceTools.dragAngle(...args)) revolution.handleRevolveAngle(...args); },
+		(target, mode) => { if (!modelTools.refuses(target.body)) edgeTools.pickFilletEdge(target, mode); },
 		edgeTools.handleChamferChange.bind(edgeTools),
 		edgeTools.handleFilletChange.bind(edgeTools),
-		sweeping.pickSweepPath.bind(sweeping),
+		target => { if (!surfaceTools.pickCurve(target)) sweeping.pickSweepPath(target); },
 		pullToolController.handlePullChange.bind(pullToolController),
 		(target, mode) => {
+			if (modelTools.refuses(target.body, true)) return;
 			if (mode === 'pull') pullToolController.pickPullFace(target);
 			else if (mode === 'shell') shellToolController.pickShellFace(target);
 			else if (mode === 'moveFace') moveToolController.pickMoveFace(target);
@@ -851,6 +897,7 @@ try {
 				else patternToolController.toggleSuppression(copyIndex);
 			},
 			pickFace: pick => {
+				if (modelTools.refuses(pick.body, true)) return;
 				if (selection.tool === 'mirror') mirrorToolController.pickFace(pick);
 				else if (selection.tool === 'circularPattern') circularPatternToolController.pickFace(pick);
 				else if (selection.tool === 'pathPattern') pathPatternToolController.pickFace(pick);
@@ -869,8 +916,8 @@ try {
 			pathStart: (value, commit) => pathPatternToolController.handleStartDrag(value, commit),
 		},
 		target => splitBodyToolController.pickTool(target),
-		target => void holeToolController.pick(target),
-		(pick, point, addOnly) => threadToolController.pick(pick, point, addOnly),
+		target => { if (target.kind === 'point' || !modelTools.refuses(target.pick.body)) void holeToolController.pick(target); },
+		(pick, point, addOnly) => { if (!modelTools.refuses(pick.body)) threadToolController.pick(pick, point, addOnly); },
 		target => measurements.pick(target),
 		candidate => alignToolController.pickSnap(candidate),
 		createInspectorPopup(() => selection.tool, () => documents.parameterValues),
@@ -958,6 +1005,10 @@ modelWorker.connect(data => {
 		splitBodyToolController.receiveSplitBodyPreview(data);
 		return;
 	}
+	if (data.type === 'sheet-preview') {
+		sheetTools.receivePreview(data);
+		return;
+	}
 	if (data.type === 'hole-preview') {
 		holeToolController.receive(data);
 		return;
@@ -1040,6 +1091,10 @@ modelWorker.connect(data => {
 		sweeping.receiveSweepPreview(data);
 		return;
 	}
+	if (data.type === 'surface-preview') {
+		surfaceTools.receivePreview(data);
+		return;
+	}
 	if (data.type === 'primitive-preview') {
 		primitives.receivePrimitivePreview(data);
 		return;
@@ -1068,6 +1123,8 @@ modelWorker.connect(data => {
 	revolution.workerFailed();
 	lofting.workerFailed();
 	sweeping.workerFailed();
+	surfaceTools.workerFailed();
+	sheetTools.workerFailed();
 	modelBuild.workerFailed(error);
 });
 
@@ -1086,13 +1143,14 @@ assembly = new AssemblyController({
 	number: field => featureValueControls.number(field),
 	refreshFields: () => featureValueControls.refresh(),
 	checkInterference: (records, pairs, options) => modelWorker.interference(records, pairs, options),
-	measureBodies: records => modelWorker.assemblyVolumes(records),
+	measureBodies: records => modelWorker.bodySizes(records),
 	measurePlaced: (records, placements, picks) => modelWorker.measureAssembly(records, placements, picks),
 	exportAssembly: (format, spec) => modelWorker.exportAssembly(format, spec),
 	exportChanged: syncExportAction,
 	download,
 	documentName: () => documentNameLabel.textContent?.trim() || 'assembly',
 	show,
+	showHint,
 });
 
 function canSwitchWorkspace(): boolean {
@@ -1107,6 +1165,30 @@ function closeModelTool(): boolean {
 	projectTree.finishInlineRename(true, false);
 	if (!cancelModelTool() && selection.tool !== 'select') resetSelection();
 	return selection.tool === 'select' && featureEditingController.editingFeatureId() === undefined;
+}
+
+/** Show the tools for solids or those of Surface. The part, its view and the selection stay. */
+function showToolset(toolset: Toolset): void {
+	if (documents.toolset === toolset) return;
+	documents.toolset = toolset;
+	syncToolset();
+}
+
+function syncToolset(): void {
+	modelShell.dataset.toolset = documents.toolset;
+	partsHeader.refresh();
+}
+
+async function chooseWorkspace(choice: WorkspaceChoice): Promise<void> {
+	if (choice === 'assembly') return setWorkspaceMode('assembly');
+	if (!canSwitchWorkspace()) return;
+	const toolset = choice === 'surface' ? 'surface' : 'solid';
+	if (shownMode === 'model' && toolset !== documents.toolset && !closeModelTool()) {
+		show('Finish or cancel the current tool before changing the workspace.', true);
+		return;
+	}
+	showToolset(toolset);
+	await setWorkspaceMode('model');
 }
 
 async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
@@ -1156,6 +1238,7 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 
 /** Show the workspace the document asks for. */
 function syncWorkspace(opened?: { model?: ModelCameraState; assembly?: ModelCameraState }): void {
+	syncToolset();
 	const mode = view && assemblyView && assembly ? documents.mode : 'model';
 	if (opened) {
 		// A new file replaces both views, even when the workspace stays the same.
@@ -1219,10 +1302,25 @@ const documentCommands = {
 	materials: () => bodyMaterials.openDialog(),
 };
 
+const commonShortcuts = [
+	['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
+	['KeyI', measurements.toolButton], ['KeyB', bom.toolButton],
+] as const;
+const solidShortcuts = new Map<string, HTMLButtonElement>([
+	['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
+	['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool],
+	...commonShortcuts,
+]);
+const surfaceShortcuts = new Map<string, HTMLButtonElement>([
+	['KeyE', surfaceTools.panels.surfaceExtrude.toolButton], ['KeyR', surfaceTools.panels.surfaceRevolve.toolButton],
+	...commonShortcuts,
+]);
+
 bindWorkspaceKeyboard({
 	documentCommands,
 	documentBlocked: () => keyboardBlocked() || fileMenu.disabled,
 	tool: () => selection.tool,
+	showHint,
 	blocked: () => keyboardBlocked() || shownMode === 'assembly',
 	opening: () => documents.isOpening,
 	modeShortcuts: {
@@ -1243,11 +1341,7 @@ bindWorkspaceKeyboard({
 	fit: () => workspaceViewport.fit(),
 	toggleHidden: () => projectTree.toggleSelectionHidden(),
 	resetSelection,
-	shortcuts: new Map([
-		['KeyE', extrusion.extrudeTool], ['KeyR', revolution.revolveTool], ['KeyL', lofting.loftTool], ['KeyS', sweeping.sweepTool],
-		['KeyC', edgeTools.chamferTool], ['KeyF', edgeTools.filletTool], ['KeyP', pullToolController.pullTool], ['KeyM', moveToolController.moveTool], ['KeyA', alignToolController.alignTool],
-		['KeyI', measurements.toolButton], ['KeyB', bom.toolButton],
-	]),
+	shortcuts: () => documents.toolset === 'surface' ? surfaceShortcuts : solidShortcuts,
 });
 
 parametersButton.onclick = documentCommands.parameters;

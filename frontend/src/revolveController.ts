@@ -2,10 +2,10 @@ import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
 import { faceIndices } from './modelInputs';
 import { controlExpression } from './featureParameters';
-import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation } from './modelProtocol';
+import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane } from './modelProtocol';
 import { faceAxisSegment, sketchPoint } from './modelProtocol';
 import { reprojectProfile } from './extrudeGizmo';
-import { bodyIdsBefore, revolutionAngles, sketchAxis } from './project';
+import { solidIdsBefore, revolutionAngles, sketchAxis } from './project';
 import type { AxisRef, ExtentType, RevolutionFeature, RevolveDirection } from './project';
 import { type AxisPick, type AxisPickSource } from './viewport';
 import { countProfiles } from './profileSelection';
@@ -15,7 +15,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint'
 	| 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'findBodyPickForFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection'
-	| 'modelBuild' | 'modelWorker' | 'newId' | 'previewHold' | 'primaryScenePick' | 'profileRequestSeq'
+	| 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold' | 'primaryScenePick' | 'profileRequestSeq'
 	| 'profileSelection' | 'profileSteps' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
 	| 'selectedBody' | 'selectedEdges' | 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources'
 	| 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine' | 'show' | 'showProfileHint' | 'sketchPlaneFrame'
@@ -125,7 +125,7 @@ export class RevolveController {
 
 	setRevolveTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.revolveFeatureId);
-		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 		this.revolveOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.revolveOperation.value = 'new';
 		this.workspace.bodyOptions(this.revolveTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -139,7 +139,7 @@ export class RevolveController {
 	}
 
 	beginRevolve(feature?: RevolutionFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (!feature && this.workspace.tool === 'revolve' && this.revolveFeatureId === undefined)) return;
+		if (!this.workspace.modelTools.canOpen('revolve', Boolean(feature)) || (!feature && this.workspace.tool === 'revolve' && this.revolveFeatureId === undefined)) return;
 		const useSelection = !feature && this.workspace.tool === 'select';
 		const sketchId = useSelection ? this.workspace.selectedSketch() : undefined;
 		const regions = useSelection ? this.workspace.selectedRegions : undefined;
@@ -186,8 +186,8 @@ export class RevolveController {
 		this.workspace.showProfileHint();
 	}
 
-	pickRevolveAxis(target: AxisPick): void {
-		if (this.workspace.tool !== 'revolve' || !this.pickingAxis || this.workspace.documents.isOpening) return;
+	/** The axis a pick in the viewport names, or undefined with the reason shown. */
+	axisFromPick(target: AxisPick): AxisRef | undefined {
 		if (target.kind === 'line') {
 			const sketch = this.workspace.documents.project.sketches.find(sketch => sketch.id === target.sketchId);
 			if (!sketch || !sketchAxis(this.workspace.sketchSession.states.get(sketch.id), target.line, this.workspace.sketchProjection(sketch))) return;
@@ -195,25 +195,50 @@ export class RevolveController {
 				this.workspace.show('Choose a line supported by an earlier operation.', true);
 				return;
 			}
-			this.revolveAxis = { kind: 'line', sketch: sketch.id, line: target.line };
-		} else {
-			const index = target.pick.face;
-			const body = this.workspace.modelBuild.bodies.find(body => body.id === target.pick.body);
-			const axis = index === undefined ? undefined : body?.faceAxes[index];
-			if (!axis) {
-				this.workspace.show('This face has no usable axis. Choose a planar face or a face with an axis of revolution.', true);
-				return;
-			}
-			if (!this.workspace.canReferenceProfileFeature(axis.key.feature)) {
-				this.workspace.show('Choose an axis face created by an earlier operation.', true);
-				return;
-			}
-			this.revolveAxis = { kind: 'face', face: axis.key,
-				...(axis.planar ? { intersection: true, ...(target.boundary ? { boundary: target.boundary } : {}) } : {}),
-			};
+			return { kind: 'line', sketch: sketch.id, line: target.line };
 		}
+		const index = target.pick.face;
+		const body = this.workspace.modelBuild.bodies.find(body => body.id === target.pick.body);
+		const axis = index === undefined ? undefined : body?.faceAxes[index];
+		if (!axis) {
+			this.workspace.show('This face has no usable axis. Choose a planar face or a face with an axis of revolution.', true);
+			return;
+		}
+		if (!this.workspace.canReferenceProfileFeature(axis.key.feature)) {
+			this.workspace.show('Choose an axis face created by an earlier operation.', true);
+			return;
+		}
+		return { kind: 'face', face: axis.key,
+			...(axis.planar ? { intersection: true, ...(target.boundary ? { boundary: target.boundary } : {}) } : {}),
+		};
+	}
+
+	pickRevolveAxis(target: AxisPick): void {
+		if (this.workspace.tool !== 'revolve' || !this.pickingAxis || this.workspace.documents.isOpening) return;
+		const axis = this.axisFromPick(target);
+		if (!axis) return;
+		this.revolveAxis = axis;
 		this.workspace.updateInspector();
 		this.workspace.showProfileHint();
+	}
+
+	/** An axis for the kernel, and the ends of the line that shows it. `plane` holds what turns about it. */
+	axisGeometry(ref: AxisRef, plane: SketchPlane | undefined, size = 10): { axis?: RevolveAxis; points?: [Point3, Point3] } {
+		if (ref.kind === 'line') {
+			const sketch = this.workspace.documents.project.sketches.find(sketch => sketch.id === ref.sketch);
+			const frame = sketch && this.workspace.sketchPlaneFrame(sketch);
+			const line = sketch && sketchAxis(this.workspace.sketchSession.states.get(ref.sketch), ref.line, this.workspace.sketchProjection(sketch));
+			if (!line || !frame) return {};
+			const points: [Point3, Point3] = [sketchPoint(frame, line[0]), sketchPoint(frame, line[1])];
+			return { axis: { kind: 'line', a: points[0], b: points[1] }, points };
+		}
+		if (ref.kind === 'edge') return { axis: ref, points: this.workspace.straightBodyEdge(ref) };
+		for (const body of this.workspace.modelBuild.bodies) {
+			const face = faceIndices(body, ref.face).find(index => body.faceAxes[index]);
+			if (face === undefined) continue;
+			return { axis: ref, points: faceAxisSegment(body.faceAxes[face]!, size, ref.intersection ? plane : undefined, ref.boundary) };
+		}
+		return { axis: ref };
 	}
 
 	private updateRevolveButton(): void {
@@ -232,7 +257,7 @@ export class RevolveController {
 	syncRevolve(immediatePreview = false): void {
 		const active = this.workspace.tool === 'revolve' && !this.workspace.documents.isOpening;
 		if (!active) {
-			this.workspace.view?.setRevolveGizmo(undefined);
+			if (this.workspace.tool !== 'surfaceRevolve') this.workspace.view?.setRevolveGizmo(undefined);
 			if (this.previewKey && !this.workspace.previewHold) this.workspace.view?.setRevolvePreview(undefined);
 			if (this.previewKey || this.revolveAxis || this.revolveFeatureId !== undefined || this.pickingAxis) this.workspace.view?.setRevolveSelection([], []);
 			if (this.previewKey) this.previewRequest++;
@@ -270,32 +295,8 @@ export class RevolveController {
 		element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
 		this.revolveDirection.disabled = !partial;
 
-		let axis: RevolveAxis | undefined;
-		let axisPoints: [Point3, Point3] | undefined;
-
-		if (this.revolveAxis?.kind === 'line') {
-			const { sketch: sketchId, line: lineId } = this.revolveAxis;
-			const sketch = this.workspace.documents.project.sketches.find(sketch => sketch.id === sketchId);
-			const plane = sketch && this.workspace.sketchPlaneFrame(sketch);
-			const line = sketch && sketchAxis(this.workspace.sketchSession.states.get(sketchId), lineId, this.workspace.sketchProjection(sketch));
-			if (line && plane) {
-				axisPoints = [sketchPoint(plane, line[0]), sketchPoint(plane, line[1])];
-				axis = { kind: 'line', a: axisPoints[0], b: axisPoints[1] };
-			}
-		} else if (this.revolveAxis?.kind === 'edge') {
-			axis = this.revolveAxis;
-			axisPoints = this.workspace.straightBodyEdge(this.revolveAxis);
-		} else if (this.revolveAxis?.kind === 'face') {
-			const key = this.revolveAxis.face;
-			axis = this.revolveAxis;
-			for (const body of this.workspace.modelBuild.bodies) {
-				const face = faceIndices(body, key).find(index => body.faceAxes[index]);
-				if (face === undefined) continue;
-				const size = Math.max(10, ...this.workspace.profileSelection.map(item => item.kind === 'profile' ? Math.sqrt(item.region.area) : 0));
-				axisPoints = faceAxisSegment(body.faceAxes[face]!, size, this.revolveAxis.intersection ? this.workspace.profileSelection[0]?.plane : undefined, this.revolveAxis.boundary);
-				break;
-			}
-		}
+		const size = Math.max(10, ...this.workspace.profileSelection.map(item => item.kind === 'profile' ? Math.sqrt(item.region.area) : 0));
+		const { axis, points: axisPoints } = this.revolveAxis ? this.axisGeometry(this.revolveAxis, this.workspace.profileSelection[0]?.plane, size) : {};
 		const profiles = this.workspace.profileSelection.flatMap(item => item.kind === 'profile'
 			? [{ kind: 'profile' as const, sketchId: item.sketchId, regionIndex: item.regionIndex }] : []);
 		const faces = this.workspace.profileSelection.flatMap(item => {

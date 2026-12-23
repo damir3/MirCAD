@@ -7,7 +7,7 @@ import type { ImportedStep, ImportedStepBody } from './modelProtocol';
 import { stepDocument } from './stepDocument';
 import {
 	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
-	type MircadDocument, type MircadDocumentFile, type PartRecord,
+	type MircadDocument, type MircadDocumentFile, type PartRecord, type Toolset,
 } from './mircadDocument';
 import { emptyProject, type Project, type ProjectScene } from './project';
 import { projectFileType, readDocumentFile, writeDocumentFile } from './projectFile';
@@ -31,8 +31,8 @@ interface PendingOpen {
 	request: number;
 	parts: DocumentParts;
 	assembly: Assembly | undefined;
-	/** The workspace a file was saved in. */
-	mode?: WorkspaceMode;
+	/** The workspace and the tools a file was saved with. */
+	saved?: Pick<MircadDocument, 'mode' | 'toolset'>;
 	/** A history step to record once the open completes. */
 	record?: HistoryEntry;
 }
@@ -77,6 +77,8 @@ export class DocumentController {
 	private assemblyState: Assembly | undefined;
 	/** The workspace in use; it is saved with the document but not part of its history. */
 	mode: WorkspaceMode = 'model';
+	/** The tools of the Model workspace, kept as `mode` is. */
+	toolset: Toolset = 'solid';
 	private name = untitledName;
 	private pending: PendingOpen | undefined;
 	private saving = false;
@@ -127,6 +129,7 @@ export class DocumentController {
 			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
 			...(assemblyCamera ? { assemblyCamera } : {}),
 			mode: this.mode,
+			toolset: this.toolset,
 		};
 	}
 
@@ -136,10 +139,10 @@ export class DocumentController {
 
 	/** Open a part. `assembly` is the document's assembly after, none when it has no assembly. */
 	private beginOpen(project: Project, source: OpenSource, parts: DocumentParts, assembly: Assembly | undefined,
-		record?: HistoryEntry, mode?: WorkspaceMode): void {
+		record?: HistoryEntry, saved?: PendingOpen['saved']): void {
 		this.workspace.closeInteractions();
 		const request = this.nextRequest();
-		this.pending = { source, request, project, parts, assembly, mode, record };
+		this.pending = { source, request, project, parts, assembly, saved, record };
 		this.workspace.changed();
 		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
 		this.resolveSketches({ type: 'mircad:resolve', request, sketches: project.sketches, parameters: parameterGraph(project.parameters).values });
@@ -155,7 +158,10 @@ export class DocumentController {
 		this.assemblyState = pending.assembly;
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.pending = undefined;
-		if (source.fileName !== undefined) this.mode = pending.mode ?? 'model';
+		if (source.fileName !== undefined) {
+			this.mode = pending.saved?.mode ?? 'model';
+			this.toolset = pending.saved?.toolset ?? 'solid';
+		}
 		if (source.restore) {
 			this.history.restore(source.restore.direction, source.restore.current);
 		} else if (source.fileName !== undefined) {
@@ -186,7 +192,7 @@ export class DocumentController {
 			const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
 			const part = activePartRecord({ ...document, parts });
 			this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
-				{ parts, activePart: document.activePart }, document.assembly, undefined, document.mode);
+				{ parts, activePart: document.activePart }, document.assembly, undefined, document);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
@@ -245,6 +251,7 @@ export class DocumentController {
 		this.activeId = document.activePart;
 		this.assemblyState = undefined;
 		this.mode = 'model';
+		this.toolset = 'solid';
 		this.saveHandle = undefined;
 		this.setName();
 		this.parameterValues = parameterGraph(this.current.parameters).values;

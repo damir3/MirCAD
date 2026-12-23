@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'chooseSketch' | 'confirmDialog' | 'construction' | 'currentId' | 'currentSketch'
-	| 'currentUnion' | 'documents' | 'extrusion' | 'history' | 'modelBuild' | 'modelWorker' | 'newId' | 'newSketch'
+	| 'currentUnion' | 'documents' | 'extrusion' | 'history' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'newSketch'
 	| 'pickedFace' | 'planarFaceKey' | 'primitives' | 'profiles' | 'reattach' | 'sceneSelection' | 'selectedEdges'
 	| 'selectedFeatureId' | 'show' | 'sketchFeatureIndex' | 'sketchProjectionSteps' | 'sketchSession' | 'timeline' | 'tool'
 	| 'updateInspector' | 'updateSketchViewport' | 'view'
@@ -20,7 +20,7 @@ export class SketchCommands {
 
 	constructor(private readonly workspace: Workspace) {
 		this.workspace.newSketch.onclick = () => {
-			if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+			if (!this.workspace.modelTools.canOpen('sketch')) return;
 			this.workspace.timeline.stopPlayback();
 			const key = this.workspace.pickedFace();
 			if (key) {

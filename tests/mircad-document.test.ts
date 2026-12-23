@@ -197,6 +197,12 @@ test('opening a file delivers its assembly camera independently of the part came
 	assert.deepEqual(second?.scene?.camera, partCamera);
 	const model = await open({ ...snapshot, mode: 'model' });
 	assert.equal(controller.mode, 'model');
+	assert.equal(controller.toolset, 'solid', 'files that do not say open with the tools for solids');
+	await open({ ...snapshot, mode: 'model', toolset: 'surface' });
+	assert.equal(controller.toolset, 'surface');
+	assert.equal(controller.snapshot(scene(null)).toolset, 'surface');
+	await open({ ...snapshot, mode: 'model' });
+	assert.equal(controller.toolset, 'solid');
 	assert.deepEqual(model?.assemblyCamera, camera);
 	const invalid = await writeDocumentFile({ ...snapshot, assemblyCamera: { ...camera, zoom: 0 } });
 	await assert.rejects(readDocumentFile(invalid), /Invalid saved camera/);

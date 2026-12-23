@@ -231,6 +231,11 @@ test('joints and rigid groups are saved and checked when read', () => {
 	const parts = new Set([1, 2]);
 	const read = readAssembly(JSON.parse(JSON.stringify(assembly)), parts);
 	assert.deepEqual(read, assembly);
+	const copied = JSON.parse(JSON.stringify(assembly));
+	copied.joints[0].child.snap.reference.edge.signature = '0123456789abcdef:1';
+	assert.deepEqual(readAssembly(copied, parts), copied, 'An edge of a later body copy');
+	copied.joints[0].child.snap.reference.edge.signature = '0123456789abcdef:';
+	assert.throws(() => readAssembly(copied, parts), /Invalid joint reference/);
 
 	const data = JSON.parse(JSON.stringify(assembly));
 	data.joints[0].child.occurrence = 99;

@@ -3,14 +3,14 @@ import type { ProfileSelectionItem } from './profileSelection';
 import type { FaceKey, ModelResult, Operation } from './modelProtocol';
 import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, type ExtrusionStep } from './modelProtocol';
 import { reprojectProfile, type ExtrudeSide } from './extrudeGizmo';
-import { bodyIdsBefore, profileSources } from './project';
+import { solidIdsBefore, profileSources } from './project';
 import type { ExtrusionFeature, Feature } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents'
 	| 'featureExpressions' | 'featureIndexById' | 'fieldNumber' | 'findBodyPickForFace' | 'history' | 'holdToolPreview'
-	| 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'profileRequestSeq'
+	| 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'profileRequestSeq'
 	| 'profileSelection' | 'nextRequest' | 'restoreFeatureExpressions' | 'sceneSelection' | 'selectedFeatureId'
 	| 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show'
 	| 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
@@ -71,7 +71,7 @@ export class ExtrusionController {
 	}
 
 	syncExtrudeGizmo(): void {
-		if (!this.workspace.view) return;
+		if (!this.workspace.view || this.workspace.tool === 'surfaceExtrude') return;
 		if (this.workspace.tool !== 'extrude' || !this.workspace.profileSelection.length || this.workspace.documents.isOpening) {
 			this.workspace.view.setExtrudeGizmo(undefined);
 			if (this.workspace.tool !== 'move' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view.setTransformGizmo(undefined);
@@ -217,7 +217,7 @@ export class ExtrusionController {
 
 	extrusionTargets(): number[] {
 		const index = this.workspace.featureIndexById(this.extrudeFeatureId);
-		return bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		return solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 	}
 
 	setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
@@ -227,7 +227,7 @@ export class ExtrusionController {
 	}
 
 	private beginNewExtrude(): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'extrude' && this.extrudeFeatureId === undefined)) return;
+		if (!this.workspace.modelTools.canOpen('extrude') || (this.workspace.tool === 'extrude' && this.extrudeFeatureId === undefined)) return;
 		const sketchId = this.workspace.selectedSketch();
 		const regions = this.workspace.selectedRegions;
 		const preselected = this.workspace.selectedProfileFaces();

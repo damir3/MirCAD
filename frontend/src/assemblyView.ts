@@ -12,6 +12,7 @@ import type { SectionRenderBody } from './sectionRenderer';
 import { poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import type { DragView } from './assemblyDrag';
 import { bodyOutlineMaterial, setBodyOutline } from './bodyOutline';
+import { addOpenEdges, SheetMaterials } from './sheetDisplay';
 import { createAssemblyMeasureLayer, type AssemblyMeasureState, type AssemblyMeasureTarget, type PlacedMesh } from './assemblyMeasureLayer';
 import type { ViewportCamera } from './camera';
 import { createFrameMarkers, type FrameMarker } from './frameMarkers';
@@ -21,7 +22,7 @@ import { faceSnaps, partSnaps, planarFace } from './jointSnaps';
 import { createSnapPoints } from './snapPoints';
 import type { BodyMaterial } from './materials';
 import type { TriplanarTextureManager, TriplanarUniforms } from './textures';
-import type { DatumAxis, FaceAxis, Point3 } from './modelProtocol';
+import type { DatumAxis, DisplayBody, FaceAxis, Point3 } from './modelProtocol';
 import { createOverlapLayer, type Overlap } from './overlapLayer';
 import type { PartBuild } from './partBuildService';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
@@ -112,6 +113,8 @@ interface BodyGeometry {
 	id: number;
 	surface: BufferGeometry;
 	edges: BufferGeometry;
+	/** Set for a surface body. */
+	sheet?: Pick<DisplayBody, 'mesh' | 'openEdges'>;
 }
 
 interface PartGeometry {
@@ -187,6 +190,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		none: new LineBasicMaterial({ transparent: true, opacity: VIEWPORT_STYLES.body.edges.opacity, toneMapped: false }),
 		selected: new LineBasicMaterial({ transparent: true, opacity: 1, toneMapped: false }),
 	};
+	const sheetMaterials = new SheetMaterials(theme);
 	const selectedOutline = bodyOutlineMaterial(VIEWPORT_STYLES.body.highlight.outlineWidth);
 	const defaultMaterials: Record<Highlight, MeshPhysicalMaterial> = {
 		none: baseMaterial, selected: baseMaterial.clone(),
@@ -212,6 +216,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	});
 
 	function syncThemeColors(): void {
+		sheetMaterials.setTheme(theme);
 		baseMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterials.none.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		const blue = resolveColor(VIEWPORT_STYLES.body.highlight.color, theme);
@@ -259,7 +264,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		let entry = geometries.get(build);
 		if (entry) return entry;
 		const bounds = new Box3();
-		const bodies = build.bodies.flatMap(({ id, mesh }): BodyGeometry[] => {
+		const bodies = build.bodies.flatMap(({ id, kind, openEdges, mesh }): BodyGeometry[] => {
 			if (!mesh) return [];
 			const surface = new BufferGeometry();
 			surface.setAttribute('position', new BufferAttribute(mesh.positions, 3));
@@ -268,7 +273,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			surface.computeBoundingBox();
 			surface.computeBoundingSphere();
 			if (surface.boundingBox) bounds.union(surface.boundingBox);
-			return [{ id, surface, edges: new EdgesGeometry(surface, VIEWPORT_STYLES.body.edges.thresholdAngle) }];
+			return [{ id, surface, edges: new EdgesGeometry(surface, VIEWPORT_STYLES.body.edges.thresholdAngle), sheet: kind === 'surface' ? { mesh, openEdges } : undefined }];
 		});
 		entry = { bodies, bounds, used: true };
 		geometries.set(build, entry);
@@ -285,7 +290,9 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		const highlight = highlightOf(id);
 		const materials = state.parts.get(object.part)?.materials;
 		object.surfaces.forEach((surface, index) => {
-			surface.material = surfaceMaterial(materials?.[object.geometry.bodies[index].id], highlight);
+			const { id: body, sheet } = object.geometry.bodies[index];
+			const base = surfaceMaterial(materials?.[body], highlight);
+			surface.material = sheet ? sheetMaterials.of(base) : base;
 		});
 		for (const edges of object.edges) {
 			edges.material = edgeMaterials[highlight];
@@ -329,7 +336,11 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 					surface.userData.body = body.id;
 					return surface;
 				});
-				const edges = geometry.bodies.map(body => new LineSegments(body.edges, edgeMaterials.none));
+				const edges = geometry.bodies.map(body => {
+					const lines = new LineSegments(body.edges, edgeMaterials.none);
+					if (body.sheet) addOpenEdges(lines, body.sheet, sheetMaterials);
+					return lines;
+				});
 				if (surfaces.length) group.add(...surfaces, ...edges);
 				root.add(group);
 				object = { group, part: occurrence.part, geometry, surfaces, edges };
@@ -512,7 +523,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			const materials = state.parts.get(object.part)?.materials;
 			object.surfaces.forEach((surface, index) => {
 				surface.updateMatrixWorld(true);
-				bodies.push({ id: id++, mesh: surface, material: materials?.[object.geometry.bodies[index].id], boundingBox: surface.geometry.boundingBox ?? undefined });
+				bodies.push({ id: id++, mesh: surface, material: materials?.[object.geometry.bodies[index].id], surface: Boolean(object.geometry.bodies[index].sheet), boundingBox: surface.geometry.boundingBox ?? undefined });
 			});
 		}
 		return { sections: [section], bodies };
@@ -529,7 +540,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 			const build = state.parts.get(object.part)?.build;
 			for (const [index, body] of object.geometry.bodies.entries()) {
 				const source = build?.bodies.find(entry => entry.id === body.id);
-				if (source?.mesh) yield { occurrence, body: body.id, mesh: source.mesh, arcCenters: source.arcCenters, matrix: object.group.matrixWorld, sphere: object.surfaces[index]?.geometry.boundingSphere ?? null };
+				if (source?.mesh) yield { occurrence, body: body.id, sheet: Boolean(body.sheet), mesh: source.mesh, arcCenters: source.arcCenters, matrix: object.group.matrixWorld, sphere: object.surfaces[index]?.geometry.boundingSphere ?? null };
 			}
 		}
 	}

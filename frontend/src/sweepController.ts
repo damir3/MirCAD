@@ -4,7 +4,7 @@ import { resolveSweepPath } from './modelInputs';
 import type { ModelMesh, ModelResult, ModelStep, Operation, SweepOrientation, SweepStep } from './modelProtocol';
 import { bodyOwner, sameEdgePick } from './modelProtocol';
 import { reprojectProfile } from './extrudeGizmo';
-import { bodyIdsBefore } from './project';
+import { solidIdsBefore } from './project';
 import type { SweepFeature, SweepPathRef } from './project';
 import { type SweepPathPick } from './viewport';
 import { countProfiles } from './profileSelection';
@@ -14,7 +14,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint'
 	| 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
 	| 'findBodyPickForFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection'
-	| 'modelBuild' | 'modelWorker' | 'newId' | 'previewHold' | 'primitiveDraft' | 'profileRequestSeq' | 'profileSelection'
+	| 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold' | 'primitiveDraft' | 'profileRequestSeq' | 'profileSelection'
 	| 'profileSteps' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges'
 	| 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch'
 	| 'selectedSketchLine' | 'show' | 'showProfileHint' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession'
@@ -100,7 +100,7 @@ export class SweepController {
 
 	setSweepTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.sweepFeatureId);
-		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 		this.sweepOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.sweepOperation.value = 'new';
 		this.workspace.bodyOptions(this.sweepTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -114,7 +114,7 @@ export class SweepController {
 	}
 
 	beginSweep(feature?: SweepFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (!feature && this.workspace.tool === 'sweep' && this.sweepFeatureId === undefined)) return;
+		if (!this.workspace.modelTools.canOpen('sweep', Boolean(feature)) || (!feature && this.workspace.tool === 'sweep' && this.sweepFeatureId === undefined)) return;
 		const useSelection = !feature && this.workspace.tool === 'select';
 		const sketchId = useSelection ? this.workspace.selectedSketch() : undefined;
 		const regions = useSelection ? this.workspace.selectedRegions : undefined;

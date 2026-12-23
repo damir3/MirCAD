@@ -1,17 +1,19 @@
 import { bodyBom, bodyBomCsv, type BodyBomRow } from './assemblyBom';
-import { bomMass, bomVolume, type BomDialog } from './bomDialog';
+import { bomArea, bomMass, bomVolume, type BomDialog } from './bomDialog';
 import { button } from './dom';
 import { resolveBodyMaterials } from './materials';
+import type { BodySize } from './modelProtocol';
+import { setToolButton } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
 
-type Workspace = Pick<WorkspaceBindings, 'bodyName' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelWorker' | 'show' | 'sketchSession'>;
+type Workspace = Pick<WorkspaceBindings, 'bodyName' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'show' | 'sketchSession'>;
 
 /** Bill of Materials in the Model workspace: the part's bodies, with their volumes and masses. */
 export class BomController {
 	readonly toolButton = button('bom-tool');
 	private open = false;
-	/** Each body's volume in mm³ at a revision of the model; null where it could not be measured. */
-	private measured: { revision: number; volumes?: ReadonlyMap<number, number | null> } | undefined;
+	/** Each body's size at a revision of the model; null where it could not be measured. */
+	private measured: { revision: number; sizes?: ReadonlyMap<number, BodySize | null> } | undefined;
 
 	constructor(
 		private readonly workspace: Workspace,
@@ -23,8 +25,8 @@ export class BomController {
 	}
 
 	private show(): void {
-		const { documents, finishInlineRename, sketchSession } = this.workspace;
-		if (this.dialog.isOpen || documents.isOpening || sketchSession.phase !== 'model') return;
+		const { finishInlineRename, modelTools, sketchSession } = this.workspace;
+		if (this.dialog.isOpen || !modelTools.canOpen('bom') || sketchSession.phase !== 'model') return;
 		finishInlineRename(true, false);
 		this.open = true;
 		this.dialog.open({
@@ -39,23 +41,29 @@ export class BomController {
 
 	/** Show the bodies as they are now, and measure those of a new model. */
 	refresh(): void {
-		const { documents, modelBuild, sketchSession } = this.workspace;
+		const { modelBuild, modelTools } = this.workspace;
 		const { solidRevision } = modelBuild;
 		const ready = solidRevision !== undefined && solidRevision === modelBuild.revision && modelBuild.bodies.length > 0;
-		this.toolButton.disabled = !ready || documents.isOpening || !sketchSession.isReady || sketchSession.phase !== 'model';
+		setToolButton(this.toolButton, { ready: modelTools.ready, active: this.open, blocked: modelTools.blocked('bom') });
 		this.toolButton.setAttribute('aria-pressed', String(this.open));
 		if (!this.open) return;
 		if (ready && this.measured?.revision !== solidRevision) void this.measure(solidRevision);
 		const rows = ready ? this.rows() : [];
-		const measuring = ready && !this.measured?.volumes;
-		const total = (key: 'volume' | 'mass') => rows.every(row => row[key] !== undefined) ? rows.reduce((sum, row) => sum + row[key]!, 0) : undefined;
-		const totals = [bomVolume(total('volume')), bomMass(total('mass'))].filter(text => text !== '—');
+		const measuring = ready && !this.measured?.sizes;
+		// Solids add up to a volume and a mass, and surfaces to an area.
+		const surfaces = rows.filter(row => row.area !== undefined);
+		const total = (key: 'volume' | 'mass' | 'area') => {
+			const counted = key === 'area' ? surfaces : rows.filter(row => row.area === undefined);
+			return counted.length && counted.every(row => row[key] !== undefined) ? counted.reduce((sum, row) => sum + row[key]!, 0) : undefined;
+		};
+		const totals = [bomVolume(total('volume')), bomMass(total('mass')), bomArea(total('area'))].filter(text => text !== '—');
 		this.dialog.render({
 			status: !ready ? 'Building the model…'
 				: `${[`${rows.length} ${rows.length === 1 ? 'body' : 'bodies'}`, ...totals].join(', ')}${measuring ? '. Measuring…' : '.'}`,
-			columns: [{ title: 'Item', numeric: true }, { title: 'Body' }, { title: 'Volume', numeric: true }, { title: 'Mass', numeric: true }],
+			columns: [{ title: 'Item', numeric: true }, { title: 'Body' }, { title: 'Volume', numeric: true }, { title: 'Mass', numeric: true },
+				...surfaces.length ? [{ title: 'Surface Area', numeric: true }] : []],
 			rows: rows.map(row => ({
-				cells: [String(row.item), row.name, bomVolume(row.volume), bomMass(row.mass)],
+				cells: [String(row.item), row.name, bomVolume(row.volume), bomMass(row.mass), ...surfaces.length ? [bomArea(row.area)] : []],
 				appearance: { name: row.appearance, color: row.color ?? 'default' },
 			})),
 			ready: ready && !measuring,
@@ -66,7 +74,7 @@ export class BomController {
 		const { project } = this.workspace.documents;
 		const materials = resolveBodyMaterials(project.bodyMaterials, project.materials);
 		return bodyBom(this.workspace.modelBuild.bodies.map(({ id }) => ({
-			name: this.workspace.bodyName(id), material: materials?.[id], volume: this.measured?.volumes?.get(id),
+			name: this.workspace.bodyName(id), material: materials?.[id], size: this.measured?.sizes?.get(id),
 		})));
 	}
 
@@ -75,13 +83,13 @@ export class BomController {
 		this.measured = measured;
 		const { modelBuild, modelWorker } = this.workspace;
 		const ids = modelBuild.bodies.map(body => body.id);
-		let volumes: (number | null)[] = [];
+		let sizes: (BodySize | null)[] = [];
 		try {
-			volumes = await modelWorker.assemblyVolumes(await modelWorker.bodyRecords(revision, ids));
+			sizes = await modelWorker.bodySizes(await modelWorker.bodyRecords(revision, ids));
 		} catch (error) {
 			this.workspace.show(`Could not measure the bodies. ${error instanceof Error ? error.message : String(error)}`, true);
 		}
-		measured.volumes = new Map(ids.map((id, index) => [id, volumes[index] ?? null]));
+		measured.sizes = new Map(ids.map((id, index) => [id, sizes[index] ?? null]));
 		if (this.measured === measured) this.refresh();
 	}
 

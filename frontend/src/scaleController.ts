@@ -10,7 +10,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber' | 'history'
-	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'newId' | 'number' | 'previewHold'
+	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'roundCoord'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchSession' | 'tool' | 'updateInspector' | 'view'
@@ -90,10 +90,8 @@ export class ScaleController {
 	}
 
 	beginScale(feature?: ScaleFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('scale', Boolean(feature))
 			|| (this.workspace.tool === 'scale' && this.scaleEdit?.feature === feature)) return;
-		if (!feature && (!this.workspace.modelBuild.bodies.length
-			|| this.workspace.modelBuild.solidRevision !== this.workspace.modelBuild.revision)) return;
 		const preselected = feature ? [] : this.workspace.selectedBodyIds();
 		const scaleType: ScaleType = feature?.scaleType ?? 'uniform';
 		this.scaleEdit = {

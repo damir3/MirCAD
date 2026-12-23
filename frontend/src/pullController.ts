@@ -6,7 +6,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'clearPreviewHold' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace'
-	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'previewHold'
+	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession'
 	| 'tool' | 'updateInspector' | 'view'
@@ -56,7 +56,7 @@ export class PullController {
 	}
 
 	beginPull(feature?: PullFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'pull' && this.pullFeature === feature)) return;
+		if (!this.workspace.modelTools.canOpen('pull', Boolean(feature)) || (this.workspace.tool === 'pull' && this.pullFeature === feature)) return;
 		const preselected = feature ? [] : this.workspace.selectedFaceRefs();
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;

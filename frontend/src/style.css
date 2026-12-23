@@ -298,7 +298,17 @@
 #model-shell .tree-item:has(.tree-item-button:disabled) {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+#model-shell .tree-item:has(.tree-item-button:disabled) {
   pointer-events: none;
+}
+
+/* A disabled tool keeps the pointer: its title says why it is disabled. */
+#model-shell .tool-btn:disabled:hover {
+  background-color: transparent;
+  color: var(--text-secondary);
+  border-color: transparent;
 }
 
 #model-shell .tree-item {
@@ -2883,6 +2893,12 @@
 #model-shell[data-workspace="assembly"] #sidebar-settings-pane > :not(.assembly-only),
 #model-shell[data-workspace="assembly"] #timeline-bar,
 #model-shell[data-workspace="assembly"] #part-picker {
+  display: none !important;
+}
+
+/* Surface: other tools for the same part. */
+#model-shell:not([data-toolset="surface"]) .surface-only,
+#model-shell[data-toolset="surface"] .solid-only {
   display: none !important;
 }
 

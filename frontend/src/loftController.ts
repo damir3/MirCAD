@@ -3,14 +3,14 @@ import { button, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
 import { faceIndices } from './modelInputs';
 import type { LoftProfileStep, LoftStep, ModelMesh, ModelResult, ModelStep, RevolveOperation } from './modelProtocol';
-import { bodyIdsBefore } from './project';
+import { solidIdsBefore } from './project';
 import type { LoftFeature } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyName' | 'bodyOptions' | 'checkpoint' | 'chooseSketch'
 	| 'currentId' | 'currentUnion' | 'documents' | 'featureIndexById' | 'findBodyPickForFace' | 'history'
-	| 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId'
+	| 'holdToolPreview' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId'
 	| 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'profileSteps' | 'sceneSelection' | 'selectedFeatureId'
 	| 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show'
 	| 'showProfileHint' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
@@ -62,7 +62,7 @@ export class LoftController {
 
 	setLoftTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.loftFeatureId);
-		const candidates = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 		this.loftOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
 		if (!candidates.length) this.loftOperation.value = 'new';
 		this.workspace.bodyOptions(this.loftTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
@@ -76,7 +76,7 @@ export class LoftController {
 	}
 
 	beginLoft(feature?: LoftFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (!feature && this.workspace.tool === 'loft' && this.loftFeatureId === undefined)) return;
+		if (!this.workspace.modelTools.canOpen('loft', Boolean(feature)) || (!feature && this.workspace.tool === 'loft' && this.loftFeatureId === undefined)) return;
 		const useSelection = !feature && this.workspace.tool === 'select';
 		const sketchId = useSelection ? this.workspace.selectedSketch() : undefined;
 		const regions = useSelection ? this.workspace.selectedRegions : undefined;

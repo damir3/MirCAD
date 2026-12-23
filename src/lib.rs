@@ -14,7 +14,7 @@ mod model;
 mod move_copy;
 mod pattern;
 mod primitive;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 mod print_mesh;
 mod probe;
 mod pull;
@@ -407,11 +407,25 @@ mod browser {
         }
 
         pub fn preview_mirror(&self, step: &str) -> Result<Model, JsError> {
-            let step: crate::MirrorStep = serde_json::from_str(step)
+            let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read Mirror"))
                 .map_err(js_error)?;
             let mut part = Part::default();
-            part.bodies = self.part()?.mirror(&step).map_err(js_error)?.into_bodies();
+            part.bodies = self.part()?.preview_copies(&step).map_err(js_error)?;
+            Ok(Model {
+                part: Some(part),
+                failure: None,
+                fillet_chain: Vec::new(),
+                pull_meta: Vec::new(),
+            })
+        }
+
+        /// The bodies Stitch, Unstitch, Reverse Normal or Thicken would make.
+        pub fn preview_sheets(&self, step: &str) -> Result<Model, JsError> {
+            let step: crate::Step = serde_json::from_str(step)
+                .map_err(model::at("Read surface operation"))
+                .map_err(js_error)?;
+            let part = self.part()?.preview_sheets(&step).map_err(js_error)?;
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -421,15 +435,11 @@ mod browser {
         }
 
         pub fn preview_pattern(&self, step: &str) -> Result<Model, JsError> {
-            let step: crate::RectangularPatternStep = serde_json::from_str(step)
+            let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read Rectangular Pattern"))
                 .map_err(js_error)?;
             let mut part = Part::default();
-            part.bodies = self
-                .part()?
-                .rectangular_pattern(&step)
-                .map_err(js_error)?
-                .into_bodies();
+            part.bodies = self.part()?.preview_copies(&step).map_err(js_error)?;
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -439,15 +449,11 @@ mod browser {
         }
 
         pub fn preview_circular_pattern(&self, step: &str) -> Result<Model, JsError> {
-            let step: crate::CircularPatternStep = serde_json::from_str(step)
+            let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read Circular Pattern"))
                 .map_err(js_error)?;
             let mut part = Part::default();
-            part.bodies = self
-                .part()?
-                .circular_pattern(&step)
-                .map_err(js_error)?
-                .into_bodies();
+            part.bodies = self.part()?.preview_copies(&step).map_err(js_error)?;
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -457,15 +463,11 @@ mod browser {
         }
 
         pub fn preview_path_pattern(&self, step: &str) -> Result<Model, JsError> {
-            let step: crate::PathPatternStep = serde_json::from_str(step)
+            let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read Pattern on Path"))
                 .map_err(js_error)?;
             let mut part = Part::default();
-            part.bodies = self
-                .part()?
-                .path_pattern(&step)
-                .map_err(js_error)?
-                .into_bodies();
+            part.bodies = self.part()?.preview_copies(&step).map_err(js_error)?;
             Ok(Model {
                 part: Some(part),
                 failure: None,
@@ -771,6 +773,10 @@ mod browser {
             #[derive(Serialize)]
             struct DisplayBody<'a> {
                 id: BodyId,
+                kind: crate::timeline::BodyKind,
+                /// The edges only one face uses: the borders of a surface.
+                #[serde(rename = "openEdges")]
+                open_edges: Vec<usize>,
                 #[serde(rename = "sourceBody", skip_serializing_if = "Option::is_none")]
                 source_body: Option<BodyId>,
                 #[serde(rename = "seamEdges", skip_serializing_if = "Option::is_none")]
@@ -831,6 +837,8 @@ mod browser {
                         .collect();
                     Ok(DisplayBody {
                         id: body.id,
+                        kind: body.kind,
+                        open_edges: crate::timeline::open_edges(&record),
                         source_body: part.split_sources.get(&body.id).copied(),
                         seam_edges: part.split_seam_edges.get(&body.id).map(Vec::as_slice),
                         faces,
@@ -1167,7 +1175,12 @@ mod browser {
                 .ok_or_else(|| JsError::new("Unknown body"))
         }
 
-        /// A body's volume in mm³.
+        /// Whether a body is a surface, which has an area and no volume.
+        pub fn is_surface(&self, index: u32) -> Result<bool, JsError> {
+            model::is_surface(self.body(index)?).map_err(js_error)
+        }
+
+        /// A solid's volume in mm³.
         pub fn volume(&self, index: u32) -> Result<f64, JsError> {
             let volume = self
                 .body(index)?
@@ -1175,6 +1188,14 @@ mod browser {
                 .map_err(model::at("Measure body"))
                 .map_err(js_error)?;
             Ok(volume.abs())
+        }
+
+        /// A surface's area in mm², of one of its two sides.
+        pub fn area(&self, index: u32) -> Result<f64, JsError> {
+            self.body(index)?
+                .area(1e-8)
+                .map_err(model::at("Measure body"))
+                .map_err(js_error)
         }
 
         /// A body's mesh for printing, in its part's frame.

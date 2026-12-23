@@ -216,6 +216,10 @@ test('sketches that refer to each other are ordered, and cycles are refused', ()
 
 	// Unreadable references are left to the editor, which shows them as missing.
 	assert.deepEqual(sketchReferences({ snapshot: { externalReferences: [{ id: 'Ref-1', source: { kind: 'edge' } }, null] } }), []);
+	const copyEdge = (signature: string) => sketchReferences({ snapshot: { externalReferences: [{ id: 'Ref-1',
+		source: { kind: 'edge', body: 5, edge: { feature: 5, signature, index: 1 } } }] } });
+	assert.equal(copyEdge('0123456789abcdef:1').length, 1);
+	assert.equal(copyEdge('0123456789abcdef:').length, 0);
 	const support = projectionSupport(late, () => undefined)!;
 	assert.equal(isPlacedBy(late, support), true);
 	assert.equal(isPlacedBy(refer(1), support), false);

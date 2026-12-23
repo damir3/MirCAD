@@ -13,7 +13,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace' | 'history'
-	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
+	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFeatureId' | 'show' | 'sketchSession'
 	| 'tool' | 'updateInspector' | 'view'
@@ -196,7 +196,7 @@ export class MoveController {
 	}
 
 	beginMove(feature?: MoveFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'move' && this.moveEdit?.feature === feature)) return;
+		if (!this.workspace.modelTools.canOpen('move', Boolean(feature)) || (this.workspace.tool === 'move' && this.moveEdit?.feature === feature)) return;
 		let object: MoveObject = feature?.object ?? 'bodies';
 		let selectedBodies: number[] = [];
 		let selectedFaces: FacePick[] = [];
@@ -435,7 +435,7 @@ export class MoveController {
 			window.clearTimeout(this.movePreviewTimer);
 			this.movePreviewTimer = undefined;
 			this.movePreviewWanted = this.movePreviewReady = undefined;
-			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view?.setTransformGizmo(undefined);
+			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'surfaceExtrude' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view?.setTransformGizmo(undefined);
 			if (this.workspace.tool !== 'scale') {
 				if (!this.workspace.previewHold) this.workspace.view?.setMoveBodyPreview(undefined);
 				this.workspace.view?.setMovePointOverlay();

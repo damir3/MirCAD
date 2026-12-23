@@ -13,7 +13,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'history' | 'holdToolPreview'
-	| 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number' | 'previewHold' | 'profileRequestSeq'
+	| 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'nextRequest' | 'number' | 'previewHold' | 'profileRequestSeq'
 	| 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges'
 	| 'selectedFeatureId' | 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'tool' | 'updateInspector' | 'view'
 >;
@@ -106,8 +106,7 @@ export class HoleController {
 	}
 
 	begin(feature?: Extract<Feature, { kind: 'hole' }>): void {
-		const { modelBuild, sketchSession, documents } = this.workspace;
-		if (!sketchSession.isReady || documents.isOpening || (!feature && (!modelBuild.bodies.length || modelBuild.solidRevision !== modelBuild.revision))) return;
+		if (!this.workspace.modelTools.canOpen('hole', Boolean(feature))) return;
 		if (this.workspace.tool === 'hole' && this.edit?.feature === feature) return;
 		const position = feature?.position;
 		this.edit = {

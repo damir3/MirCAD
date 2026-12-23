@@ -14,8 +14,12 @@ mod primitives;
 mod projection;
 mod remove;
 mod revolve;
+mod sheets;
 mod shell;
 mod split_body;
+mod surface;
+mod surface_create;
+mod surface_extrude;
 mod sweep;
 mod transform;
 

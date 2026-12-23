@@ -16,7 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'revolveAxis' | 'revolveAxisSource' | 'revolveExtent' | 'revolveFeatureId' | 'revolveOperationManual'
 	| 'sceneSelection' | 'setDefaultsForFirstExtrudePick' | 'setLoftProfileDefaults' | 'setLoftTargets'
 	| 'setRevolveProfileDefaults' | 'setRevolveTargets' | 'setSweepProfileDefaults' | 'setSweepTargets'
-	| 'show' | 'sketchPlaneFrame' | 'sketchSession' | 'sweepFeatureId' | 'sweepOperationManual' | 'sweepPath'
+	| 'show' | 'sketchPlaneFrame' | 'sketchSession' | 'sweepFeatureId' | 'surfaceTools' | 'sweepOperationManual' | 'sweepPath'
 	| 'timelineActiveCount' | 'tool' | 'updateInspector'
 >;
 
@@ -44,6 +44,7 @@ export class ProfileSelectionController {
 		if (this.workspace.tool === 'sweep') return this.workspace.sweepFeatureId;
 		if (this.workspace.tool === 'cellGrid') return this.workspace.cellGridToolController.feature?.id;
 		if (this.workspace.tool === 'emboss') return this.workspace.embossToolController.feature?.id;
+		if (this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'surfaceRevolve' || this.workspace.tool === 'patch') return this.workspace.surfaceTools.feature?.id;
 		return this.workspace.extrudeFeatureId;
 	}
 

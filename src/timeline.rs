@@ -13,11 +13,14 @@ mod holes;
 mod loft;
 mod math;
 mod naming;
+mod patch;
 mod patterns;
 mod profile;
 mod projection;
 mod revolve;
+mod sheets;
 mod steps;
+mod surfaces;
 mod sweep;
 mod transform;
 
@@ -39,18 +42,23 @@ use crate::thread::{MISSING_THREAD_REFERENCE, ThreadStep};
 use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
 use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
+use sheets::MISSING_SHEET_FACE;
 
 pub(crate) use axes::FaceAxis;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use axes::{RoundSurface, edge_arc_normal, round_surface};
 pub(crate) use math::{cross, dot, magnitude, rotation_mat, unit};
-pub(crate) use naming::surface_plane;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use naming::open_edges;
+pub(crate) use naming::{BodyKind, surface_plane};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use projection::edge_arc_center;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use projection::{
     FaceProjection, ProjectedEdge, editable_segments, straight_edge_points,
 };
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use sheets::surface_parts;
 pub use steps::{
     ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, EmbossEffect,
     EmbossStep, ExtrudeDirection, ExtrusionExtents, ExtrusionStep, FaceKey, FacePick, FilletEdge,
@@ -103,7 +111,6 @@ pub(crate) struct MirrorResult {
     pub(crate) sources: Vec<(BodyId, BodyId)>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl MirrorResult {
     pub(crate) fn into_bodies(mut self) -> Vec<ModelBody> {
         self.updated.extend(self.created);
@@ -113,6 +120,7 @@ impl MirrorResult {
 
 pub struct ModelBody {
     pub id: BodyId,
+    pub(crate) kind: BodyKind,
     pub solid: Solid,
     /// Entries are in the same face order as the display mesh.
     pub faces: Vec<Option<NamedFace>>,
@@ -128,6 +136,9 @@ pub struct ModelBody {
     piece_faces: Vec<Option<NamedFace>>,
     topology_faces: Vec<Option<FaceKey>>,
     topology_edges: Vec<Option<EdgeKey>>,
+    /// Names of the open edges of a surface on their faces, by edge index, as the operation that
+    /// made each gave it.
+    border_names: Vec<Option<String>>,
 }
 
 pub(crate) const MISSING_FILLET_EDGE: &str =
@@ -173,7 +184,8 @@ impl Part {
         if self.used_ids.contains(&id) {
             return Err(format!("Duplicate operation {id}"));
         }
-        self.apply(step)
+        self.check_solids(&step)
+            .and_then(|()| self.apply(step))
             .map_err(|message| format!("Operation {id}: {message}"))?;
         self.used_ids.insert(id);
         Ok(())
@@ -184,6 +196,13 @@ impl Part {
             .iter()
             .find(|body| body.id == id)
             .ok_or_else(|| format!("Body #{id} is unavailable. Choose an existing body."))
+    }
+
+    /// The bodies operations on material may take by themselves.
+    fn solids(&self) -> impl Iterator<Item = &ModelBody> {
+        self.bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Solid)
     }
 
     fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, NamedFace), String> {
@@ -261,6 +280,21 @@ impl Part {
                     return Ok(());
                 }
                 results.pop().unwrap()
+            }
+            Step::SurfaceExtrusion(step) => self.extrude_surface(step)?,
+            Step::SurfaceRevolution(step) => self.revolve_surface(step)?,
+            Step::Patch(step) => self.patch(&step)?,
+            step @ (Step::Stitch(_)
+            | Step::Unstitch(_)
+            | Step::ReverseNormal(_)
+            | Step::Thicken(_)) => {
+                let id = step.id();
+                match self.changed_sheets(&step) {
+                    Ok(change) => self.change_sheets(change),
+                    Err(error) if error == MISSING_SHEET_FACE => self.blocked_fillets.push(id),
+                    Err(error) => return Err(error),
+                }
+                return Ok(());
             }
             Step::Emboss(step) => match self.emboss(&step) {
                 Ok(body) => body,

@@ -28,7 +28,12 @@ export interface MircadDocument {
 	assemblyCamera?: ProjectScene['camera'];
 	/** The workspace the document was saved in. */
 	mode?: WorkspaceMode;
+	/** The tools it was saved with; those for solids when it does not say. */
+	toolset?: Toolset;
 }
+
+/** Which tools the Model workspace shows: those for solids, or those of Surface. */
+export type Toolset = 'solid' | 'surface';
 
 export interface MircadDocumentFile extends MircadDocument {
 	/** Set when the file names no part, as a STEP file of one part: its part takes the file's name. */
@@ -181,12 +186,14 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 	const activePart = partId(data.activePart);
 	if (!ids.has(activePart)) throw new Error('The active part is missing.');
 	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly') throw new Error('Invalid workspace mode.');
+	if (data.toolset !== undefined && data.toolset !== 'solid' && data.toolset !== 'surface') throw new Error('Invalid toolset.');
 	return {
 		parameters, parts, activePart,
 		...(materials.length ? { materials } : {}),
 		...(data.assembly === undefined ? {} : { assembly: readAssembly(data.assembly, ids) }),
 		...(data.assemblyCamera === undefined ? {} : { assemblyCamera: readSceneCamera(data.assemblyCamera) }),
 		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
+		...(data.toolset === 'surface' ? { toolset: 'surface' as const } : {}),
 	};
 }
 
@@ -204,6 +211,7 @@ export function documentMetadata(document: MircadDocument, addRecord: (record: s
 		...(document.assembly ? { assembly: document.assembly } : {}),
 		...(document.assemblyCamera ? { assemblyCamera: document.assemblyCamera } : {}),
 		...(document.mode === 'assembly' ? { mode: 'assembly' } : {}),
+		...(document.toolset === 'surface' ? { toolset: 'surface' } : {}),
 		parts: document.parts.map(({ id, name, project, scene }) => {
 			const { format: _format, version: _version, parameters: _parameters, materials: _materials, ...data } = project;
 			return {

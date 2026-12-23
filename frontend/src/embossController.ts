@@ -13,7 +13,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'addSketchProfiles' | 'canReferenceProfileFeature' | 'checkpoint' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber' | 'hasFace'
-	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest'
+	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'nextRequest'
 	| 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
 	| 'selectedFaceRefs' | 'selectedFeatureId' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
 	| 'tool' | 'updateInspector' | 'view'
@@ -100,8 +100,8 @@ export class EmbossController {
 	}
 
 	async begin(feature?: EmbossFeature): Promise<void> {
-		const { sketchSession, documents, modelBuild } = this.workspace;
-		if (!sketchSession.isReady || documents.isOpening || (!feature && (!modelBuild.bodies.length || modelBuild.solidRevision !== modelBuild.revision))) return;
+		const { modelBuild } = this.workspace;
+		if (!this.workspace.modelTools.canOpen('emboss', Boolean(feature))) return;
 		if (this.workspace.tool === 'emboss' && this.feature === feature) return;
 		const sketchId = feature ? undefined : this.workspace.selectedSketch();
 		const regions = this.workspace.selectedRegions;

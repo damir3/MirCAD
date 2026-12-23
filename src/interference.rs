@@ -1,7 +1,7 @@
 use solidcore_ops::boolean::boolean;
 use solidcore_ops::{Body, BooleanOp};
 
-use crate::model::at;
+use crate::model::{at, is_surface};
 
 /// A placement as `Body::transform` takes it: the images of the X, Y and Z axes, then the origin
 /// with 1. Three.js keeps a `Matrix4` in the same order.
@@ -31,8 +31,11 @@ pub enum Contact {
     Overlap(Box<Body>, f64),
 }
 
-/// How two placed bodies meet: apart, touching, or sharing material.
+/// How two placed solids meet: apart, touching, or sharing material.
 pub fn interference(a: &Body, pose_a: &Pose, b: &Body, pose_b: &Pose) -> Result<Contact, String> {
+    if is_surface(a)? || is_surface(b)? {
+        return Err("Interference checks solids only.".into());
+    }
     let first = placed(a, pose_a)?;
     let second = placed(b, pose_b)?;
     // The boolean takes its operands, so contact is measured on copies.

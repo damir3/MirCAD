@@ -22,7 +22,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'documents' | 'featureValueControls'
-	| 'fieldNumber' | 'finishInlineRename' | 'history' | 'modelBuild' | 'newId' | 'planarFaceKey'
+	| 'fieldNumber' | 'finishInlineRename' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'planarFaceKey'
 	| 'sceneSelection' | 'selectedConstructionId' | 'show' | 'sketchPlaneFrame'
 	| 'sketchSession' | 'tool' | 'updateHistoryButtons' | 'updateInspector'
 	| 'view' | 'visibility'
@@ -242,7 +242,7 @@ export class SectionController {
 	}
 
 	private openDraft(entry?: SectionItem): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if (!this.workspace.modelTools.canOpen('section', Boolean(entry))) return;
 		this.workspace.finishInlineRename(true, false);
 		if (entry) {
 			this.selectedSectionId = entry.id;

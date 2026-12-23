@@ -11,13 +11,13 @@ import {
 	type CellGridShape, type CellGridStep, type ModelResult, type Point3, type SketchPlane,
 } from './modelProtocol';
 import { countProfiles, type ProfileSelectionItem } from './profileSelection';
-import { bodyIdsBefore, resolvedRegion, type CellGridCellSource, type CellGridFeature, type Feature } from './project';
+import { solidIdsBefore, resolvedRegion, type CellGridCellSource, type CellGridFeature, type Feature } from './project';
 import type { Profile } from './sketchProtocol';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'confirmDialog' | 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber'
-	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
+	| 'history' | 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'nextRequest' | 'number'
 	| 'profileRequestSeq' | 'profileSelection' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection'
 	| 'constructionResolver' | 'roundCoord'
 	| 'selectedFeatureId' | 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show' | 'sketchSession'
@@ -214,8 +214,8 @@ export class CellGridController {
 	}
 
 	async begin(feature?: CellGridFeature): Promise<void> {
-		const { sketchSession, documents, modelBuild } = this.workspace;
-		if (!sketchSession.isReady || documents.isOpening || (!feature && (!modelBuild.bodies.length || modelBuild.solidRevision !== modelBuild.revision))) return;
+		const { modelBuild } = this.workspace;
+		if (!this.workspace.modelTools.canOpen('cellGrid', Boolean(feature))) return;
 		if (this.workspace.tool === 'cellGrid' && this.feature === feature) return;
 		const sketchId = feature ? undefined : this.workspace.selectedSketch();
 		const regions = this.workspace.selectedRegions;
@@ -261,8 +261,8 @@ export class CellGridController {
 
 	private candidateBodies(): number[] {
 		const index = this.workspace.featureIndexById(this.feature?.id);
-		return bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index,
-			this.workspace.modelBuild.splitBodiesByFeature);
+		return solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index,
+			this.workspace.modelBuild);
 	}
 
 	private writeSettings(settings: CellGridSettings): void {

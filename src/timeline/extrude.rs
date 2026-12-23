@@ -92,7 +92,7 @@ impl Part {
         let tool = self.extrusion_tool(step, false)?.body;
         let mut joins = Vec::new();
         let mut cuts = Vec::new();
-        for body in &self.bodies {
+        for body in self.solids() {
             let base = &body.solid.body;
             if !tool
                 .meets(base, EXTRUDE_TOLERANCE)
@@ -247,9 +247,6 @@ impl ModelBody {
         curves: &[CurveSide],
         lines: &[Side],
     ) -> Result<(), String> {
-        if curves.is_empty() && lines.is_empty() {
-            return Ok(());
-        }
         let lines: Vec<CurveSide> = lines
             .iter()
             .map(|side| CurveSide {
@@ -260,6 +257,20 @@ impl ModelBody {
                 }],
             })
             .collect();
+        self.name_curve_walls(feature, plane, curves, &lines)
+    }
+
+    /// [`Self::name_extrusion_curves`] for `lines` that may each be several straight pieces.
+    pub(super) fn name_curve_walls(
+        &mut self,
+        feature: u32,
+        plane: Plane,
+        curves: &[CurveSide],
+        lines: &[CurveSide],
+    ) -> Result<(), String> {
+        if curves.is_empty() && lines.is_empty() {
+            return Ok(());
+        }
         let (record, _) = self
             .solid
             .body
@@ -283,7 +294,7 @@ impl ModelBody {
             if samples.is_empty() {
                 continue;
             }
-            let shapes = if flat { &lines } else { curves };
+            let shapes = if flat { lines } else { curves };
             let mut holding = shapes.iter().enumerate().filter_map(|(curve, side)| {
                 let mut along = Vec::with_capacity(samples.len());
                 for &sample in &samples {
@@ -301,7 +312,7 @@ impl ModelBody {
         }
         let ids: Vec<&str> = curves
             .iter()
-            .chain(&lines)
+            .chain(lines)
             .map(|curve| curve.id.as_str())
             .collect();
         self.name_walls(feature, walls, &ids);

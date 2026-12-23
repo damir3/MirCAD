@@ -163,7 +163,7 @@ impl Part {
         // Raised cells join what they stand on: touching counts.
         let raised = step.mode == CellGridMode::Raised;
         let touch = if raised { EXTRUDE_TOLERANCE } else { 0.0 };
-        for body in &self.bodies {
+        for body in self.solids() {
             let b = local_box(body)?;
             let across = (0..2).all(|k| b[k][0] <= cells_box[k][1] && cells_box[k][0] <= b[k][1]);
             let along =

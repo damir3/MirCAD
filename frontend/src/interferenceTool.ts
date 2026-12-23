@@ -8,6 +8,8 @@ import { treeRow } from './treeRow';
 /** What a check covers. */
 export interface InterferenceBodies {
 	bodies: PlacedBody[];
+	/** The components covered, also those without a body to check. */
+	components: number[];
 	/** What the results depend on; once it differs they are out of date. */
 	key: string;
 	/** How many bodies could not be checked. */
@@ -19,8 +21,8 @@ export interface InterferenceHost {
 	subject: 'assembly' | 'model';
 	/** The bodies to check, all or only the selected; a message when there is nothing to check. */
 	collect(selected: boolean): InterferenceBodies | string | Promise<InterferenceBodies | string>;
-	/** The key of checked bodies as they are now; undefined when some are gone. */
-	currentKey(bodies: readonly PlacedBody[]): string | undefined;
+	/** The key of what was checked as it is now; undefined when some components are gone. */
+	currentKey(checked: InterferenceBodies): string | undefined;
 	check(records: Uint8Array[], pairs: InterferencePair[], options: { signal?: AbortSignal; progress?(done: number): void }): Promise<InterferenceResult[]>;
 	label(end: Interference['a']): string;
 	showOverlaps(overlaps: Overlap[]): void;
@@ -148,7 +150,7 @@ export class InterferenceTool {
 
 	private get stale(): boolean {
 		const checked = this.state?.checked;
-		return checked !== undefined && this.host.currentKey(checked.bodies) !== checked.key;
+		return checked !== undefined && this.host.currentKey(checked) !== checked.key;
 	}
 
 	/** Draw the shared volumes while they are up to date. */

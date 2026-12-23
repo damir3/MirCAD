@@ -16,6 +16,11 @@ export class SceneVisibilityController {
 		construction: { group: true, hidden: new Set<number>() },
 		sections: { group: true, hidden: new Set<number>() },
 	};
+	/** The thickened surfaces this has hidden, and the Thicken operations they were hidden for. */
+	private readonly thickened = new Set<number>();
+	/** Those of them that show while the model is rolled back to before they are thickened. */
+	private readonly revealed = new Set<number>();
+	private appliedThickens: Set<number> | undefined = new Set();
 	private appliedExtrusionSketches: Map<number, Set<number>> | undefined = new Map();
 
 	constructor(private readonly workspace: Workspace) {}
@@ -35,13 +40,58 @@ export class SceneVisibilityController {
 		this.workspace.updateInspector();
 	}
 
-	syncExtrudedSketchVisibility(steps: readonly ModelStep[]): void {
-		const extrusions = new Set(steps.filter(step => step.kind === 'extrusion').map(step => step.id));
+	/** Hides what the built operations have used: sketches that are extruded and surfaces that are thickened. */
+	syncUsedItems(steps: readonly ModelStep[]): void {
+		this.syncThickenedSurfaces(steps);
+		this.syncExtrudedSketches(steps);
+		this.syncViewportVisibility();
+	}
+
+	/** Shows the surfaces that are not thickened yet while an earlier operation, or Thicken itself, is edited. */
+	revealUnusedSurfaces(steps: readonly ModelStep[]): void {
+		const { hidden } = this.visibility.bodies;
+		const used = new Set(steps.flatMap(step => step.kind === 'thicken' ? step.bodies : []));
+		for (const id of this.thickened) {
+			if (!used.has(id) && hidden.delete(id)) this.revealed.add(id);
+		}
+		this.syncViewportVisibility();
+	}
+
+	/** The hidden bodies to save: a surface that shows only while the model is rolled back is one of them. */
+	get savedHiddenBodies(): number[] {
+		return [...new Set([...this.visibility.bodies.hidden, ...this.revealed])];
+	}
+
+	/** A thickened surface lies in a face of the solid. It shows again once nothing has thickened it. */
+	private syncThickenedSurfaces(steps: readonly ModelStep[]): void {
+		const { hidden } = this.visibility.bodies;
+		const thickens = steps.filter(step => step.kind === 'thicken');
+		const used = new Set(thickens.flatMap(step => step.bodies));
+		for (const id of this.revealed) if (used.has(id)) hidden.add(id);
+		this.revealed.clear();
+		for (const step of thickens) {
+			if (this.appliedThickens?.has(step.id)) continue;
+			for (const id of step.bodies) {
+				// A saved scene has its own choice of what is hidden.
+				if (this.appliedThickens) hidden.add(id);
+				if (hidden.has(id)) this.thickened.add(id);
+			}
+		}
+		for (const id of this.thickened) {
+			if (used.has(id)) continue;
+			this.thickened.delete(id);
+			hidden.delete(id);
+		}
+		this.appliedThickens = new Set(thickens.map(step => step.id));
+	}
+
+	private syncExtrudedSketches(steps: readonly ModelStep[]): void {
+		const extrusions = new Set(steps.filter(step => step.kind === 'extrusion' || step.kind === 'surface_extrusion').map(step => step.id));
 		const applied = new Map<number, Set<number>>();
 		const usedSketches = new Set<number>();
 		const hidden = this.visibility.sketches.hidden;
 		for (const feature of this.workspace.documents.project.features) {
-			if (feature.kind !== 'extrusion' || !extrusions.has(feature.id)) continue;
+			if ((feature.kind !== 'extrusion' && feature.kind !== 'surface_extrusion') || !extrusions.has(feature.id)) continue;
 			const sketches = featureSketchIds(feature);
 			applied.set(feature.id, sketches);
 			for (const sketch of sketches) {
@@ -58,7 +108,6 @@ export class SceneVisibilityController {
 			if (usedSketches.has(id)) hidden.add(id);
 			else hidden.delete(id);
 		}
-		this.syncViewportVisibility();
 	}
 
 	resetVisibility(scene?: ProjectScene): void {
@@ -71,6 +120,9 @@ export class SceneVisibilityController {
 		for (const id of scene?.sketchVisibilityOverrides ?? []) this.sketchVisibilityOverrides.add(id);
 		// The first rebuild of a saved scene must keep its manual sketch visibility overrides.
 		this.appliedExtrusionSketches = scene ? undefined : new Map();
+		this.appliedThickens = scene ? undefined : new Set();
+		this.thickened.clear();
+		this.revealed.clear();
 		this.syncViewportVisibility();
 	}
 }

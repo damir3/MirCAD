@@ -35,60 +35,8 @@ impl Part {
             return Err("A face sketch cannot also use a separate plane.".into());
         }
         let plane = self.profile_plane(step.support.as_ref(), step.plane, &step.faces)?;
-        let (origin, direction) = match step.axis {
-            RevolutionAxis::Line { a, b } => (a, b - a),
-            RevolutionAxis::Edge { body, edge } => {
-                let body = self.body(body)?;
-                let (record, _) = body.solid.body.to_record().map_err(at("Read axis edge"))?;
-                let index = body
-                    .edge_index(&record, &edge)
-                    .ok_or("The axis edge is unavailable.")?;
-                let [a, b] = straight_edge_points(&record, &record.edges[index])
-                    .ok_or("Choose a straight edge for the axis.")?;
-                (a, b - a)
-            }
-            RevolutionAxis::Face {
-                face,
-                intersection,
-                boundary,
-            } => {
-                let mut matches = self
-                    .bodies
-                    .iter()
-                    .filter_map(|body| body.face_axes[body.face_index(&face)?].as_ref());
-                let axis = match (matches.next(), matches.next()) {
-                    (Some(axis), None) => axis,
-                    _ => return Err("The axis face is missing or ambiguous.".into()),
-                };
-                if intersection && axis.planar {
-                    let normal = cross(plane.x, plane.y);
-                    let direction = cross(normal, axis.direction);
-                    let across = cross(direction, normal);
-                    let scale = dot(across, axis.direction);
-                    if scale >= 1e-12 {
-                        let offset = dot(axis.origin - plane.origin, axis.direction) / scale;
-                        (plane.origin + across * offset, direction)
-                    } else {
-                        let edge = boundary.as_ref()
-                            .and_then(|key| axis.boundary.iter().find(|edge| &edge.key == key))
-                            .ok_or("Choose an axis face with a straight edge or a face that intersects the profile plane.")?;
-                        let project = |point| point - normal * dot(point - plane.origin, normal);
-                        let origin = project(edge.a);
-                        (origin, project(edge.b) - origin)
-                    }
-                } else {
-                    (axis.origin, axis.direction)
-                }
-            }
-        };
-        let axis = unit(direction).ok_or("Choose a line with distinct endpoints for the axis.")?;
-        if !origin.is_finite() {
-            return Err("The axis origin must be finite.".into());
-        }
+        let (origin, axis) = self.revolution_axis(step.axis, plane)?;
         let normal = cross(plane.x, plane.y);
-        if dot(normal, axis).abs() > 1e-8 || dot(normal, origin - plane.origin).abs() > 1e-6 {
-            return Err("The axis must lie in the plane of the profiles.".into());
-        }
 
         let mut profiles = step.profiles;
         let mut source_sides = step.profile_sides;
@@ -226,6 +174,69 @@ impl Part {
         })?;
         body.name_revolution_faces(step.id, origin, axis, &revolved_sides, &radial_faces)?;
         Ok(body)
+    }
+
+    /// A point of the axis and its direction. The axis must lie in `plane`.
+    pub(super) fn revolution_axis(
+        &self,
+        axis: RevolutionAxis,
+        plane: Plane,
+    ) -> Result<(Vec3, Vec3), String> {
+        let (origin, direction) = match axis {
+            RevolutionAxis::Line { a, b } => (a, b - a),
+            RevolutionAxis::Edge { body, edge } => {
+                let body = self.body(body)?;
+                let (record, _) = body.solid.body.to_record().map_err(at("Read axis edge"))?;
+                let index = body
+                    .edge_index(&record, &edge)
+                    .ok_or("The axis edge is unavailable.")?;
+                let [a, b] = straight_edge_points(&record, &record.edges[index])
+                    .ok_or("Choose a straight edge for the axis.")?;
+                (a, b - a)
+            }
+            RevolutionAxis::Face {
+                face,
+                intersection,
+                boundary,
+            } => {
+                let mut matches = self
+                    .bodies
+                    .iter()
+                    .filter_map(|body| body.face_axes[body.face_index(&face)?].as_ref());
+                let axis = match (matches.next(), matches.next()) {
+                    (Some(axis), None) => axis,
+                    _ => return Err("The axis face is missing or ambiguous.".into()),
+                };
+                if intersection && axis.planar {
+                    let normal = cross(plane.x, plane.y);
+                    let direction = cross(normal, axis.direction);
+                    let across = cross(direction, normal);
+                    let scale = dot(across, axis.direction);
+                    if scale >= 1e-12 {
+                        let offset = dot(axis.origin - plane.origin, axis.direction) / scale;
+                        (plane.origin + across * offset, direction)
+                    } else {
+                        let edge = boundary.as_ref()
+                            .and_then(|key| axis.boundary.iter().find(|edge| &edge.key == key))
+                            .ok_or("Choose an axis face with a straight edge or a face that intersects the profile plane.")?;
+                        let project = |point| point - normal * dot(point - plane.origin, normal);
+                        let origin = project(edge.a);
+                        (origin, project(edge.b) - origin)
+                    }
+                } else {
+                    (axis.origin, axis.direction)
+                }
+            }
+        };
+        let axis = unit(direction).ok_or("Choose a line with distinct endpoints for the axis.")?;
+        if !origin.is_finite() {
+            return Err("The axis origin must be finite.".into());
+        }
+        let normal = cross(plane.x, plane.y);
+        if dot(normal, axis).abs() > 1e-8 || dot(normal, origin - plane.origin).abs() > 1e-6 {
+            return Err("The axis must lie in the plane of the profiles.".into());
+        }
+        Ok((origin, axis))
     }
 }
 
@@ -368,7 +379,7 @@ fn merge_half_revolution_caps(body: Body, plane: Plane) -> Result<Body, String> 
     merge_faces(body, &order, &keep).map_err(at("Merge revolution caps"))
 }
 
-fn crosses_axis(ring: &Loop2, plane: Plane, origin: Vec3, radial: Vec3) -> bool {
+pub(super) fn crosses_axis(ring: &Loop2, plane: Plane, origin: Vec3, radial: Vec3) -> bool {
     const TOLERANCE: f64 = 1e-7;
     let distance = |p: Vec2| {
         dot(

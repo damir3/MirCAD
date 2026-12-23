@@ -439,7 +439,7 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 	}, {
 		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
 		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
-		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, revealUnusedSurfaces: noop, refresh: noop, refreshConstruction: noop,
 		downloadModel: (_format, contents) => downloads.push(contents),
 	});
 	const older = model.rebuild();
@@ -1606,7 +1606,7 @@ test('split body round-trips all tool kinds, tracks split bodies, resolves tools
 	}, {
 		setExportEnabled: noop, buildTime: noop, show: noop, status: () => ({ message: '', error: false }),
 		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
-		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, refresh: noop, refreshConstruction: noop, downloadModel: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, revealUnusedSurfaces: noop, refresh: noop, refreshConstruction: noop, downloadModel: noop,
 	});
 	coordinator.receive({
 		type: 'mesh',

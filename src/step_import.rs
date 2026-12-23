@@ -15,7 +15,7 @@ use solidcore_record::{
 use solidcore_step::{p21, topology};
 
 use crate::model::{at, enable_kernel_fixes};
-use crate::timeline::ModelBody;
+use crate::timeline::{ModelBody, surface_parts};
 
 pub(crate) struct ImportedBody {
     pub name: String,
@@ -89,7 +89,7 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// The solids and product structure of a STEP file.
+/// The solids, the open surfaces and the product structure of a STEP file.
 struct StepFile {
     solids: HashMap<u64, topology::Solid>,
     structure: ProductStructure,
@@ -127,42 +127,50 @@ fn read_file(contents: &str, progress: &Progress) -> Result<StepFile, String> {
     Ok(StepFile { solids, structure })
 }
 
-/// One STEP body as a checked solid record, placed by `transform`.
-fn imported_body(
+/// One STEP body as a checked record, placed by `transform`: a solid, or each of the connected
+/// surfaces of an open one.
+fn imported_bodies(
     file: &StepFile,
     entity: u64,
     transform: &Matrix4,
-) -> Result<ImportedBody, String> {
+) -> Result<Vec<ImportedBody>, String> {
     let solid = file
         .solids
         .get(&entity)
         .ok_or_else(|| format!("Could not resolve STEP body #{entity}."))?;
-    if solid.sheet {
-        return Err(format!(
-            "STEP body #{} is an open surface. Import requires closed solids.",
-            solid.item
-        ));
-    }
-    let (body, _) = Body::from_record(&solid.brep, false).map_err(at("Build STEP solid"))?;
+    let (body, _) = Body::from_record(&solid.brep, false).map_err(at("Build STEP body"))?;
     if *transform != IDENTITY {
-        body.transform(transform).map_err(at("Place STEP solid"))?;
+        body.transform(transform).map_err(at("Place STEP body"))?;
     }
-    if body.solid_count().map_err(at("Count STEP solids"))? != 1 {
-        return Err(format!(
-            "STEP body #{} must be one connected solid.",
-            solid.item
-        ));
-    }
-    let (record, _) = body.to_record().map_err(at("Record STEP solid"))?;
-    // Check the same record the browser will replay before replacing its open document.
-    ModelBody::from_import(1, &record)?
-        .solid
-        .mesh()
-        .map_err(at("Display STEP solid"))?;
-    Ok(ImportedBody {
-        name: solid.name.clone(),
-        record,
-    })
+    let bodies = if solid.sheet {
+        surface_parts(body)?
+            .into_iter()
+            .map(|(body, _)| body)
+            .collect()
+    } else {
+        if body.solid_count().map_err(at("Count STEP solids"))? != 1 {
+            return Err(format!(
+                "STEP body #{} must be one connected solid.",
+                solid.item
+            ));
+        }
+        vec![body]
+    };
+    bodies
+        .into_iter()
+        .map(|body| {
+            let (record, _) = body.to_record().map_err(at("Record STEP body"))?;
+            // Check the same record the browser will replay before replacing its open document.
+            ModelBody::from_import(1, &record)?
+                .solid
+                .mesh()
+                .map_err(at("Display STEP body"))?;
+            Ok(ImportedBody {
+                name: solid.name.clone(),
+                record,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn read_step(contents: &str, progress: &Progress) -> Result<Vec<ImportedBody>, String> {
@@ -236,11 +244,15 @@ impl<'a> Building<'a> {
         })
     }
 
-    fn body(&mut self, entity: u64, transform: &Matrix4) -> Result<ImportedBody, String> {
-        let body = imported_body(self.file, entity, transform)?;
-        self.done += Self::cost(self.file, entity);
-        self.progress.built(self.done, self.total);
-        Ok(body)
+    /// Every body of `placed`.
+    fn bodies(&mut self, placed: &[PlacedBody]) -> Result<Vec<ImportedBody>, String> {
+        let mut bodies = Vec::with_capacity(placed.len());
+        for PlacedBody { entity, transform } in placed {
+            bodies.extend(imported_bodies(self.file, *entity, transform)?);
+            self.done += Self::cost(self.file, *entity);
+            self.progress.built(self.done, self.total);
+        }
+        Ok(bodies)
     }
 }
 
@@ -257,17 +269,14 @@ fn flat_bodies(file: &StepFile, progress: &Progress) -> Result<Vec<ImportedBody>
         }));
     }
     if placements.is_empty() {
-        return Err("The STEP file contains no supported solid bodies.".into());
+        return Err("The STEP file contains no supported bodies.".into());
     }
     let mut building = Building::new(
         file,
         progress,
         placements.iter().map(|placement| &placement.entity),
     );
-    placements
-        .iter()
-        .map(|placement| building.body(placement.entity, &placement.transform))
-        .collect()
+    building.bodies(&placements)
 }
 
 /// A part of a STEP assembly: a product with bodies of its own, in its own frame.
@@ -324,10 +333,7 @@ fn assembly_of(file: &StepFile, progress: &Progress) -> Result<Option<StepAssemb
             .flat_map(|(_, _, placed)| placed.iter().map(|body| &body.entity)),
     );
     for (index, definition, placed) in definitions {
-        let bodies = placed
-            .iter()
-            .map(|body| building.body(body.entity, &body.transform))
-            .collect::<Result<Vec<_>, _>>()?;
+        let bodies = building.bodies(&placed)?;
         let name = structure
             .products
             .get(definition.product)
@@ -606,6 +612,68 @@ mod tests {
         let restored = native::decode(&bytes).unwrap().solid;
         assert_eq!(coordinates(&restored), positions);
         assert_eq!(restored.tolerance.to_bits(), tolerance);
+    }
+
+    #[test]
+    fn open_surfaces_come_in_as_surfaces() {
+        let sheet = |curves: serde_json::Value, id: u32| {
+            serde_json::from_value(serde_json::json!({ "kind": "surface_extrusion", "id": id,
+                "plane": { "axis": "XY", "offset": 0.0 }, "curves": curves, "depth": 5.0 }))
+            .unwrap()
+        };
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            serde_json::json!({ "id": "Line",
+                "segments": [{ "type": "line", "a": a, "b": b }] })
+        };
+        let part = crate::timeline::Part::build(vec![
+            sheet(
+                serde_json::json!([
+                    line([0.0, 0.0], [10.0, 0.0]),
+                    line([10.0, 0.0], [10.0, 6.0])
+                ]),
+                1,
+            ),
+            sheet(serde_json::json!([line([30.0, 0.0], [32.0, 0.0])]), 2),
+        ])
+        .unwrap();
+        let bodies = read_step(&part.step().unwrap(), &Progress::none()).unwrap();
+        assert_eq!(bodies.len(), 2);
+        for (imported, area) in bodies.iter().zip([80.0, 10.0]) {
+            let body = ModelBody::from_import(1, &imported.record).unwrap();
+            assert_eq!(body.kind, crate::timeline::BodyKind::Surface);
+            assert!((body.solid.body.area(1e-8).unwrap() - area).abs() < 1e-6);
+            // Every face can be picked, and every open edge.
+            assert!(body.face_keys().iter().all(Option::is_some));
+            assert!(body.edge_keys(&imported.record).iter().all(Option::is_some));
+        }
+
+        // A surface model of two surfaces apart is two bodies, here beside another of one.
+        let whole = part.step().unwrap();
+        let together = join_surface_models(&whole);
+        assert_ne!(together, whole);
+        assert_eq!(read_step(&together, &Progress::none()).unwrap().len(), 3);
+    }
+
+    /// `contents` with the shell of its second surface model in the first one too.
+    fn join_surface_models(contents: &str) -> String {
+        const MODEL: &str = "SHELL_BASED_SURFACE_MODEL('";
+        let shells: Vec<&str> = contents
+            .match_indices(MODEL)
+            .filter_map(|(at, _)| {
+                let inside = &contents[at..];
+                let from = inside.find('(').and_then(|at| {
+                    let next = inside[at + 1..].find('(')?;
+                    Some(at + next + 2)
+                })?;
+                let to = from + inside[from..].find(')')?;
+                Some(&inside[from..to])
+            })
+            .collect();
+        assert_eq!(shells.len(), 2, "{contents}");
+        contents.replace(
+            &format!("({})", shells[0]),
+            &format!("({},{})", shells[0], shells[1]),
+        )
     }
 
     #[test]

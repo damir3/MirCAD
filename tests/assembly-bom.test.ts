@@ -11,8 +11,8 @@ test('the BOM lists each used part once with how many components use it', () => 
 	const aluminum: DocumentMaterial = { ...MATERIAL_PRESETS.find(preset => preset.id === 'aluminum')!.material, id: 1, name: 'Aluminum', density: 2.7 };
 	const red: DocumentMaterial = { ...aluminum, id: 2, name: 'Red anodized', color: '#ff0000', density: 2 };
 	const rows = bom(occurrences, [
-		{ id: 1, name: 'Housing, left', bodies: [1, 2], volumes: new Map([[1, 100], [2, 50.5]]), materials: { 1: aluminum, 2: red } },
-		{ id: 2, name: 'Pin', bodies: [4], volumes: new Map([[4, null]]), materials: { 4: aluminum } },
+		{ id: 1, name: 'Housing, left', bodies: [1, 2], sizes: new Map([[1, { volume: 100 }], [2, { volume: 50.5 }]]), materials: { 1: aluminum, 2: red } },
+		{ id: 2, name: 'Pin', bodies: [4], sizes: new Map([[4, null]]), materials: { 4: aluminum } },
 		{ id: 3, name: 'Unused', bodies: [1] },
 	]);
 	assert.deepEqual(rows, [
@@ -22,7 +22,7 @@ test('the BOM lists each used part once with how many components use it', () => 
 	assert.equal(appearanceName(undefined), 'Default');
 	assert.equal(appearanceName(red), 'Red anodized');
 	// A body without a density leaves the part's mass unknown, though its volume is known.
-	const [row] = bom([{ part: 1 }], [{ id: 1, name: 'Bracket', bodies: [1, 2], volumes: new Map([[1, 1000], [2, 500]]), materials: { 1: aluminum, 2: { ...red, density: undefined } } }]);
+	const [row] = bom([{ part: 1 }], [{ id: 1, name: 'Bracket', bodies: [1, 2], sizes: new Map([[1, { volume: 1000 }], [2, { volume: 500 }]]), materials: { 1: aluminum, 2: { ...red, density: undefined } } }]);
 	assert.equal(row.volume, 1500);
 	assert.equal(row.mass, undefined);
 	assert.equal(bomCsv(rows), [
@@ -36,9 +36,9 @@ test('the BOM lists each used part once with how many components use it', () => 
 test("a part's BOM lists each body with its volume and mass", () => {
 	const brass: DocumentMaterial = { ...MATERIAL_PRESETS.find(preset => preset.id === 'aluminum')!.material, id: 1, name: 'Brass', color: '#c9a227', density: 8.5 };
 	const rows = bodyBom([
-		{ name: 'Base, upper', material: brass, volume: 2000 },
-		{ name: 'Pin', volume: 10 },
-		{ name: 'Cap', material: { ...brass, density: undefined }, volume: null },
+		{ name: 'Base, upper', material: brass, size: { volume: 2000 } },
+		{ name: 'Pin', size: { volume: 10 } },
+		{ name: 'Cap', material: { ...brass, density: undefined }, size: null },
 	]);
 	assert.deepEqual(rows, [
 		{ item: 1, name: 'Base, upper', volume: 2000, mass: 17, appearance: 'Brass', color: '#c9a227' },

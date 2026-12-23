@@ -11,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber' | 'history'
-	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'newId' | 'previewHold' | 'profileRequestSeq' | 'profileSelection'
+	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'newId' | 'previewHold' | 'profileRequestSeq' | 'profileSelection'
 	| 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchSession' | 'tool' | 'updateInspector' | 'view'
 >;
@@ -110,10 +110,8 @@ export class AlignController {
 	}
 
 	beginAlign(feature?: AlignFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('align', Boolean(feature))
 			|| (this.workspace.tool === 'align' && this.alignEdit?.feature === feature)) return;
-		if (!feature && (!this.workspace.modelBuild.bodies.length
-			|| this.workspace.modelBuild.solidRevision !== this.workspace.modelBuild.revision)) return;
 		const bodies = feature ? [...feature.bodies] : this.workspace.selectedBodyIds();
 		this.alignEdit = { feature, bodies, from: feature?.from, to: feature?.to, pickSlot: feature ? undefined : 'from' };
 		this.stopSettle();

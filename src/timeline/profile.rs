@@ -28,6 +28,36 @@ pub struct CurveSide {
     pub(super) segments: Vec<Seg2>,
 }
 
+impl CurveSide {
+    /// The curve as a side, when it is one line.
+    pub(super) fn line(&self) -> Option<Side> {
+        match self.segments.as_slice() {
+            &[Seg2::Line { a, b }] => Some(Side {
+                id: self.id.clone(),
+                a,
+                b,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// `curve` with arcs that go on one another as one, so a circle drawn in pieces raises one wall.
+pub(super) fn merge_curve_arcs(curve: CurveSide) -> CurveSide {
+    let CurveSide { id, segments } = curve;
+    let mut merged: Vec<Seg2> = Vec::with_capacity(segments.len());
+    for segment in segments {
+        match merged.last().and_then(|&last| combine_arcs(last, segment)) {
+            Some(arc) => *merged.last_mut().unwrap() = arc,
+            None => merged.push(segment),
+        }
+    }
+    CurveSide {
+        id,
+        segments: merged,
+    }
+}
+
 pub(super) fn coplanar_planes(a: Plane, b: Plane) -> bool {
     let Some(na) = unit(cross(a.x, a.y)) else {
         return false;

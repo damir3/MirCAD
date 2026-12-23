@@ -95,6 +95,18 @@ export const VIEWPORT_STYLES = {
 			opacity: 0.7,
 			thresholdAngle: 24,
 		},
+		/** A surface body: a sheet with no material inside, seen from both sides. */
+		sheet: {
+			back: {
+				color: { light: '#c98b3c', dark: '#a8712c' },
+				/** How much of it covers the body's own colour. */
+				amount: 0.75,
+			},
+			openEdges: {
+				color: { light: '#d9480f', dark: '#ff922b' },
+				linewidth: 2,
+			},
+		},
 		/** A hovered or selected body, in Model and in Assembly, whatever its material. */
 		highlight: {
 			color: '#0ea5e9',
@@ -279,6 +291,7 @@ export const VIEWPORT_STYLES = {
 		faceOverlay: 1,
 		bodyEdges: 2,
 		profileIdle: 2,
+		openEdges: 3,
 		bodyOutline: 3,
 		faceOutline: 3,
 		profileHighlighted: 4,

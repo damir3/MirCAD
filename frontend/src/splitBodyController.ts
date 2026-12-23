@@ -8,8 +8,8 @@ import { button, element, input } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
-	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
+	| 'isSurface' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
+	| 'documents' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq' | 'profileSelection' | 'resolveFacePicks'
 	| 'sceneSelection' | 'selectedBodyIds' | 'selectedEdges' | 'selectedFeatureId' | 'show'
 	| 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'tool' | 'updateInspector' | 'view'
@@ -83,11 +83,9 @@ export class SplitBodyController {
 	}
 
 	beginSplitBody(feature?: SplitBodyFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('splitBody', Boolean(feature))
 			|| (this.workspace.tool === 'splitBody' && this.splitEdit?.feature === feature)) return;
-		if (!feature && (!this.workspace.modelBuild.bodies.length
-			|| this.workspace.modelBuild.solidRevision !== this.workspace.modelBuild.revision)) return;
-		const preselected = feature ? [] : this.workspace.selectedBodyIds();
+		const preselected = feature ? [] : this.workspace.selectedBodyIds().filter(id => !this.workspace.isSurface(id));
 		this.splitEdit = {
 			feature,
 			bodies: feature ? [...feature.bodies] : preselected,

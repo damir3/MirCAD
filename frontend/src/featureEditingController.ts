@@ -1,6 +1,7 @@
-import { bodyIdsBefore } from './project';
+import { featureToolset, isSheetFeature, isSurfaceFeature, solidIdsBefore } from './project';
 import type { Feature } from './project';
 import { button, select, element } from './dom';
+import { isSheetTool } from './sheetToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -8,8 +9,8 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'pathPatternToolController' | 'threadToolController'
 	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
-	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'sketchFeatureIndex'
-	| 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
+	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'showToolset' | 'sketchFeatureIndex'
+	| 'sheetTools' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
 >;
 
 export class FeatureEditingController {
@@ -61,6 +62,8 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId;
 		if (this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId;
 		if (this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId;
+		if (this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'surfaceRevolve' || this.workspace.tool === 'patch') return this.workspace.surfaceTools.feature?.id;
+		if (isSheetTool(this.workspace.tool)) return this.workspace.sheetTools.feature?.id;
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
 		if (this.workspace.tool === 'fillet') return this.workspace.edgeTools.filletFeature?.id;
 		if (this.workspace.tool === 'chamfer') return this.workspace.edgeTools.chamferFeature?.id;
@@ -93,6 +96,8 @@ export class FeatureEditingController {
 		if (feature.kind === 'extrusion') return this.workspace.tool === 'extrude' && this.workspace.extrusion.extrudeFeatureId === feature.id;
 		if (feature.kind === 'revolution') return this.workspace.tool === 'revolve' && this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft') return this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id;
+		if (isSurfaceFeature(feature)) return this.workspace.surfaceTools.feature === feature;
+		if (isSheetFeature(feature)) return this.workspace.sheetTools.feature === feature;
 		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'chamfer') return this.workspace.tool === 'chamfer' && this.workspace.edgeTools.chamferFeature === feature;
 		if (feature.kind === 'pull') return this.workspace.tool === 'pull' && this.workspace.pullToolController.pullFeature === feature;
@@ -122,7 +127,13 @@ export class FeatureEditingController {
 			this.workspace.show('Roll the timeline marker past this feature to edit it.');
 			return;
 		}
-		if (feature.kind === 'extrusion') {
+		const toolset = featureToolset(feature);
+		if (toolset) this.workspace.showToolset(toolset);
+		if (isSurfaceFeature(feature)) {
+			this.workspace.surfaceTools.editFeature(feature);
+		} else if (isSheetFeature(feature)) {
+			this.workspace.sheetTools.editFeature(feature);
+		} else if (feature.kind === 'extrusion') {
 			if (this.workspace.tool === 'extrude' && this.workspace.extrusion.extrudeFeatureId === feature.id) return;
 			void this.workspace.extrusion.editExtrusionFeature(feature);
 		} else if (feature.kind === 'revolution') {
@@ -191,8 +202,8 @@ export class FeatureEditingController {
 
 	private unionBodies(): number[] {
 		const feature = this.workspace.currentUnion;
-		if (!feature) return this.workspace.modelBuild.bodies.map(body => body.id);
-		return bodyIdsBefore(this.workspace.documents.project, this.workspace.documents.project.features.indexOf(feature), this.workspace.modelBuild.splitBodiesByFeature);
+		if (!feature) return this.workspace.modelBuild.bodies.filter(body => body.kind !== 'surface').map(body => body.id);
+		return solidIdsBefore(this.workspace.documents.project, this.workspace.documents.project.features.indexOf(feature), this.workspace.modelBuild);
 	}
 
 	updateUnion(): void {

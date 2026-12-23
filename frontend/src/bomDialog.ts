@@ -32,6 +32,9 @@ const massFormat = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
 /** A volume in mm³, shown in cm³ as Measure shows it; the CSV keeps mm³. */
 export const bomVolume = (value: number | undefined) => value === undefined ? '—' : measureValue(value / 1000, 'cm³');
 
+/** An area in mm², shown in cm² as Measure shows it; the CSV keeps mm². */
+export const bomArea = (value: number | undefined) => value === undefined ? '—' : measureValue(value / 100, 'cm²');
+
 /** A mass in grams, shown in g, or in kg from a kilogram up; the CSV keeps grams. */
 export const bomMass = (value: number | undefined) => value === undefined ? '—'
 	: value >= 1000 ? `${massFormat.format(value / 1000)} kg` : `${massFormat.format(value)} g`;

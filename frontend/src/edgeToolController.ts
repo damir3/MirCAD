@@ -6,8 +6,8 @@ import { button, input, segmented, select, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasEdge' | 'history'
-	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
+	| 'isSurface' | 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasEdge' | 'history'
+	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'restoreFeatureExpressions' | 'saveFeatureExpressions'
 	| 'sceneSelection' | 'selectScenePicks' | 'selectedEdges' | 'selectedFeatureId' | 'show' | 'sketchSession'
 	| 'tool' | 'updateInspector' | 'view'
@@ -178,7 +178,7 @@ export class EdgeToolController {
 	}
 
 	beginFillet(feature?: FilletFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'fillet' && this.filletFeature === feature)) return;
+		if (!this.workspace.modelTools.canOpen('fillet', Boolean(feature)) || (this.workspace.tool === 'fillet' && this.filletFeature === feature)) return;
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;
 		this.workspace.currentId = undefined;
@@ -187,7 +187,7 @@ export class EdgeToolController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'fillet';
 		this.filletFeature = feature;
-		this.filletEdges = [...(feature?.edges ?? this.workspace.selectedEdges)];
+		this.filletEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(edge => !this.workspace.isSurface(edge.body)))];
 		this.droppedEdges = 0;
 		this.filletSettings.reset();
 		this.filletTangentChain.checked = feature?.tangentChain ?? true;
@@ -379,7 +379,7 @@ export class EdgeToolController {
 	}
 
 	beginChamfer(feature?: ChamferFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'chamfer' && this.chamferFeature === feature)) return;
+		if (!this.workspace.modelTools.canOpen('chamfer', Boolean(feature)) || (this.workspace.tool === 'chamfer' && this.chamferFeature === feature)) return;
 		this.workspace.profileRequestSeq++;
 		this.workspace.currentUnion = undefined;
 		this.workspace.currentId = undefined;
@@ -388,7 +388,7 @@ export class EdgeToolController {
 		this.workspace.sceneSelection = [];
 		this.workspace.tool = 'chamfer';
 		this.chamferFeature = feature;
-		this.chamferEdges = [...(feature?.edges ?? this.workspace.selectedEdges)];
+		this.chamferEdges = [...(feature?.edges ?? this.workspace.selectedEdges.filter(edge => !this.workspace.isSurface(edge.body)))];
 		this.droppedEdges = 0;
 		this.chamferSettings.reset();
 		this.chamferTangentChain.checked = feature?.tangentChain ?? true;

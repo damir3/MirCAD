@@ -19,6 +19,7 @@ test('One section editor picks, replaces and clears planes across Assembly and M
 	const bounds = () => new Box3(new Vector3(10, 20, 30), new Vector3(20, 30, 40));
 	const workspace = {
 		tool: 'select', sceneSelection: [], sketchSession: { isReady: true },
+		modelTools: { canOpen: () => true },
 		documents: { isOpening: false, project: { sections: [] as unknown[] } },
 		visibility: { sections: { group: false, hidden: new Set() } },
 		checkpoint() {}, newId: () => 1, history: { record() {} }, updateHistoryButtons() {}, show() {},

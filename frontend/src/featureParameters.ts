@@ -1,11 +1,11 @@
-import { cellGridHasCorners, cellGridSettingsError, embossSettingsError } from './modelProtocol';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validStitchTolerance, validThickness } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
 import { threadError } from './threadParameters';
-import { revolutionAngles, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature, type SplitBodyFeature } from './project';
+import { revolutionAngles, sheetSources, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
 interface NumericInput {
 	id: string;
@@ -44,6 +44,20 @@ function featureInputs(feature: Feature): NumericInput[] {
 					scalar('extrude-distance-2', feature, 'depth2', 0),
 					scalar('extrude-taper-2', feature, 'taperAngle2', -89, 89),
 				] : []),
+			];
+		case 'surface_extrusion':
+			return [
+				{ id: 'surface-extrude-distance', assign: value => {
+					feature.depth = Math.abs(value);
+					feature.reverse = value < 0;
+				} },
+				scalar('surface-extrude-offset', feature, 'offset'),
+				...(feature.direction === 'two' ? [scalar('surface-extrude-distance-2', feature, 'depth2', 0)] : []),
+			];
+		case 'surface_revolution':
+			return feature.extent === 'full' ? [] : [
+				scalar('surface-revolve-angle', feature, 'angle', feature.direction === 'symmetric' ? 0 : -360, feature.direction === 'symmetric' ? undefined : 360),
+				...(feature.direction === 'two' ? [scalar('surface-revolve-angle-2', feature, 'angle2', -360, 360)] : []),
 			];
 		case 'revolution':
 			return feature.extent === 'full' ? [] : [
@@ -130,6 +144,8 @@ function featureInputs(feature: Feature): NumericInput[] {
 				? [scalar('path-pattern-start-fraction', feature, 'startFraction', 0, 1)]
 				: [scalar('path-pattern-start-distance', feature, 'startDistance', -maxPatternSpacing, maxPatternSpacing)]),
 		];
+		case 'stitch': return [scalar('stitch-tolerance', feature, 'tolerance', 0, maxStitchTolerance)];
+		case 'thicken': return [scalar('thicken-thickness', feature, 'thickness')];
 		case 'pull': return [scalar('pull-distance', feature, 'distance')];
 		case 'shell': return [
 			...(feature.direction !== 'outside' ? [scalar('shell-inside-thickness', feature, 'insideThickness')] : []),
@@ -187,6 +203,11 @@ export function featureInputIds(feature: Feature): string[] {
 	return featureInputs(feature).map(field => field.id);
 }
 
+/** The bodies Split or Unstitch takes apart. */
+function splitBodies(feature: Feature): readonly number[] {
+	return feature.kind === 'split_body' ? feature.bodies : feature.kind === 'unstitch' ? sheetSources(feature) : [];
+}
+
 function invalidDimensions(feature: Feature): string | undefined {
 	switch (feature.kind) {
 		case 'hole': return holeError(feature.settings);
@@ -195,10 +216,14 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'pipe': return validPipe(feature.diameter, feature.wall) ? undefined : 'Invalid Pipe dimensions.';
 		case 'cell_grid': return cellGridSettingsError(feature);
 		case 'emboss': return embossSettingsError(feature);
+		case 'stitch': return validStitchTolerance(feature.tolerance) ? undefined : 'Invalid Stitch tolerance.';
+		case 'thicken': return validThickness(feature.thickness) ? undefined : 'The thickness must not be zero.';
 		case 'extrusion':
+		case 'surface_extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';
 			break;
 		case 'revolution':
+		case 'surface_revolution':
 			if (!revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)) return 'Invalid revolution angles.';
 			break;
 		case 'fillet':
@@ -293,8 +318,8 @@ export function projectDefaultBodyName(
 			const idx = project.features.findIndex(feature => feature.id === beforeFeatureId);
 			return idx >= 0 ? idx : project.features.length;
 		})();
-	const isActiveSplit = (feature: Feature): feature is SplitBodyFeature =>
-		feature.kind === 'split_body'
+	const isActiveSplit = (feature: Feature): boolean =>
+		(feature.kind === 'split_body' || feature.kind === 'unstitch')
 		&& !feature.suppressed
 		&& (!context?.activeFeatureIds || context.activeFeatureIds.has(feature.id));
 
@@ -303,8 +328,9 @@ export function projectDefaultBodyName(
 	const ownerFeature = ownerIndex >= 0 ? project.features[ownerIndex] : undefined;
 
 	let baseName: string;
-	if (ownerFeature?.kind === 'split_body' && splitBodyOwner(id) === ownerId && ownerFeature.bodies.length) {
-		const sourceId = context?.bodies?.find(body => body.id === id)?.sourceBody ?? ownerFeature.bodies[0];
+	const splitSources = ownerFeature ? splitBodies(ownerFeature) : [];
+	if (splitSources.length && splitBodyOwner(id) === ownerId) {
+		const sourceId = context?.bodies?.find(body => body.id === id)?.sourceBody ?? splitSources[0];
 		let pieceNumber = splitBodyIndex(id) + 1;
 		if (context?.bodies) {
 			const siblings = context.bodies
@@ -325,7 +351,7 @@ export function projectDefaultBodyName(
 	const startIndex = ownerIndex >= 0 ? ownerIndex + 1 : 0;
 	for (let i = startIndex; i < limit; i++) {
 		const feature = project.features[i];
-		if (isActiveSplit(feature) && feature.bodies.includes(id)) {
+		if (isActiveSplit(feature) && splitBodies(feature).includes(id)) {
 			baseName = `${baseName}-1`;
 		}
 	}

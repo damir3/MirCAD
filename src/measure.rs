@@ -5,7 +5,7 @@ use solidcore_ops::{Body as SolidBody, MembersClosest, Order};
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Brep, Curve, Edge, Frame, Surface};
 
-use crate::model::at;
+use crate::model::{at, is_surface};
 use crate::timeline::{
     BodyId, EdgeKey, FaceKey, Part, cross, dot, straight_edge_points, surface_plane, unit,
 };
@@ -283,6 +283,10 @@ impl Geometry<'_> {
             Self::Point(point) => Item {
                 position: Some(*point),
                 anchor: Some(*point),
+                ..Item::default()
+            },
+            Self::Body(body) if is_surface(body)? => Item {
+                area: Some(body.area(ACCURACY).map_err(at("Measure area"))?),
                 ..Item::default()
             },
             Self::Body(body) => match body.mass_properties(ACCURACY) {

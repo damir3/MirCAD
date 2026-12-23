@@ -1,7 +1,7 @@
 import { constructionReferences, type ConstructionItem } from './construction';
-import { bodyOwner, type BodyPick, type BodySummary, type EdgeKey, type ModelStep } from './modelProtocol';
+import { bodyOwner, edgeFeatures, type BodyPick, type BodySummary, type ModelStep } from './modelProtocol';
 import { referenceDependencies } from './sketchReferences';
-import { featurePointInputs, featureSketchIds, hasSketchInputs, type Feature, type Project, type SketchFeature } from './project';
+import { featurePointInputs, featureSketchIds, hasSketchInputs, isSheetFeature, sheetResults, type Feature, type Project, type SketchFeature } from './project';
 
 export type TimelineEntryKind = 'feature' | 'sketch' | 'construction';
 
@@ -13,11 +13,6 @@ export interface TimelineEntry {
 export interface FeatureHoverGeometry {
 	faces: BodyPick[];
 	bodies: number[];
-}
-
-function edgeFeatureIds(edge: EdgeKey): number[] {
-	if ('faces' in edge) return [edge.faces[0].feature, edge.faces[1].feature];
-	return [edge.feature];
 }
 
 function addDependency(
@@ -111,12 +106,12 @@ export function deriveTimelineOrder(project: Pick<Project, 'sketches' | 'constru
 					break;
 				case 'edge':
 					addDependency(deps, dependents, validIds, bodyOwner(input.body), item.id);
-					for (const fid of edgeFeatureIds(input.edge)) addDependency(deps, dependents, validIds, fid, item.id);
+					for (const fid of edgeFeatures(input.edge)) addDependency(deps, dependents, validIds, fid, item.id);
 					break;
 				case 'edgePoint':
 					addDependency(deps, dependents, validIds, input.face.feature, item.id);
 					addDependency(deps, dependents, validIds, bodyOwner(input.body), item.id);
-					for (const fid of edgeFeatureIds(input.edge)) addDependency(deps, dependents, validIds, fid, item.id);
+					for (const fid of edgeFeatures(input.edge)) addDependency(deps, dependents, validIds, fid, item.id);
 					break;
 			}
 		}
@@ -313,6 +308,7 @@ export function resolveFeatureHoverGeometry(
 								|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'
 									? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [feature.id])
 									: feature.kind === 'cell_grid' ? feature.targets
+								: isSheetFeature(feature) ? sheetResults(feature)
 								: feature.kind === 'remove'
 										? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
 										: ['target' in feature ? feature.target ?? feature.id : feature.id],
@@ -327,6 +323,9 @@ export function resolveFeatureHoverGeometry(
 				for (const id of step.tools) if (tracked.delete(id)) tracked.add(step.target);
 			}
 			if (step.kind === 'combine' && tracked.has(step.target)) {
+				for (const id of splitBodiesByFeature.get(step.id) ?? []) tracked.add(id);
+			}
+			if (step.kind === 'stitch' && step.bodies.some(id => tracked.has(id))) {
 				for (const id of splitBodiesByFeature.get(step.id) ?? []) tracked.add(id);
 			}
 			if (step.kind === 'remove') {

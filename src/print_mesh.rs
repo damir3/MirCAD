@@ -4,9 +4,13 @@ use solidcore_ops::Body;
 use solidcore_tess::{MeshSpec, MeshTolerance, WeldedMesh, mesh};
 
 use crate::model::{at, body_size};
+use crate::timeline::BodyKind;
 
 pub(crate) fn print_mesh(body: &Body) -> Result<WeldedMesh, String> {
     let (record, _) = body.to_record().map_err(at("Read B-rep"))?;
+    if BodyKind::of(&record) == BodyKind::Surface {
+        return Err("A surface cannot be printed. Export a solid.".into());
+    }
     let size = body_size(body)?;
     let spec = MeshSpec::chord(MeshTolerance::export_of(size).chord);
     let (plan, stats) = mesh(&record, &spec, size, None).map_err(at("Tessellate for export"))?;

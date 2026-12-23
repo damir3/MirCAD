@@ -1,0 +1,256 @@
+import { constructionModes } from './construction';
+import { bodyIdsBefore, isSurfaceBody } from './project';
+import type { WorkspaceBindings } from './workspaceBindings';
+
+/*
+ * When a toolbar button is enabled, in Model and in Assembly alike:
+ *
+ * 1. Nothing starts before the editor is ready or while a document opens.
+ * 2. A tool waits only while the document surely lacks what it works on. Hidden or unselected
+ *    geometry does not count: the tool opens and asks to pick.
+ * 3. A model that is still building counts as what it will be: the tools wait for it themselves.
+ * 4. The button of the open tool stays enabled, so that it can be closed.
+ * 5. A disabled button says why in its title.
+ * 6. Tools that work on material need solids: they start without surfaces and refuse them. Those that
+ *    work on surfaces alone refuse solids.
+ *
+ * The button, its shortcut and the tool itself all ask here. To add a tool, add its needs below.
+ */
+
+/** How many of each there must be; any one of them is enough. */
+type Need<Item extends string> = Partial<Record<Item, number>>;
+type Contents<Item extends string> = Readonly<Record<Item, number>>;
+
+type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints';
+type AssemblyItem = 'components' | 'solids' | 'motions' | 'selected';
+
+/** What the active part has before the timeline marker. */
+export interface ModelContents extends Contents<ModelItem> {
+	/** The last build stopped at an operation. No tool can work on its bodies; `builtBodies` still counts them. */
+	failed: boolean;
+}
+
+/** What the assembly has. Suppressed components do not count; `solids` are the components with a body. */
+export interface AssemblyContents extends Contents<AssemblyItem> {
+	exploded: boolean;
+}
+
+export type ModelTool = Exclude<WorkspaceBindings['tool'], 'select'> | 'pipe' | 'bom';
+
+/** What a tool needs to start: every entry of its list. */
+const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
+	// These can start from the origin.
+	sketch: [],
+	primitive: [],
+	construct: [],
+	// Profiles and paths come from sketches or from faces and edges.
+	extrude: [{ sketches: 1, bodies: 1 }],
+	revolve: [{ sketches: 1, bodies: 1 }],
+	sweep: [{ sketches: 1, bodies: 1 }],
+	pipe: [{ sketches: 1, bodies: 1 }],
+	// A surface needs only curves, not a closed profile.
+	surfaceExtrude: [{ sketches: 1 }],
+	surfaceRevolve: [{ sketches: 1 }],
+	patch: [{ sketches: 1, bodies: 1 }],
+	stitch: [{ surfaces: 2 }],
+	unstitch: [{ bodies: 1 }],
+	reverseNormal: [{ surfaces: 1 }],
+	thicken: [{ bodies: 1 }],
+	// Profiles next to each other cannot share a plane, so one sketch is not enough.
+	loft: [{ sketches: 2, bodies: 1 }],
+	hole: [{ solidBodies: 1 }],
+	cellGrid: [{ solidBodies: 1 }],
+	emboss: [{ solidBodies: 1 }, { sketches: 1 }],
+	thread: [{ solidBodies: 1 }],
+	circularPattern: [{ bodies: 1, construction: 1 }],
+	pattern: [{ bodies: 1, construction: 1 }],
+	pathPattern: [{ bodies: 1, construction: 1 }, { sketches: 1, bodies: 1 }],
+	mirror: [{ bodies: 1, construction: 1 }],
+	fillet: [{ solidBodies: 1 }],
+	chamfer: [{ solidBodies: 1 }],
+	pull: [{ solidBodies: 1 }],
+	draft: [{ solidBodies: 1 }],
+	shell: [{ solidBodies: 1 }],
+	combine: [{ solidBodies: 2 }],
+	splitBody: [{ solidBodies: 1 }],
+	move: [{ bodies: 1 }],
+	align: [{ bodies: 1 }],
+	scale: [{ bodies: 1 }],
+	remove: [{ bodies: 1 }],
+	section: [{ builtBodies: 1 }],
+	measure: [{ bodies: 1, constructionPoints: 1 }],
+	interference: [{ solidBodies: 2 }],
+	bom: [{ bodies: 1 }],
+};
+
+interface AssemblyRule {
+	needs: readonly Need<AssemblyItem>[];
+	/** Changes the document, so it waits while that cannot be edited. */
+	edits?: boolean;
+	/** Works on assembled positions, so it waits while the assembly is exploded. */
+	assembled?: boolean;
+}
+
+const assemblyRules = {
+	insert: { needs: [], edits: true },
+	insertFile: { needs: [], edits: true },
+	newPart: { needs: [], edits: true },
+	move: { needs: [{ components: 1 }], edits: true },
+	// One component is enough: it can go to the assembly's origin.
+	align: { needs: [{ components: 1 }], edits: true, assembled: true },
+	joint: { needs: [{ components: 2 }], edits: true, assembled: true },
+	asBuilt: { needs: [{ components: 2 }], edits: true, assembled: true },
+	// These two act on the selection at once, with nothing to pick later.
+	ground: { needs: [{ selected: 1 }], edits: true },
+	rigidGroup: { needs: [{ selected: 2 }], edits: true, assembled: true },
+	motionLink: { needs: [{ motions: 2 }], edits: true, assembled: true },
+	explode: { needs: [{ components: 1 }] },
+	autoExplode: { needs: [{ components: 2 }], edits: true },
+	section: { needs: [{ solids: 1 }] },
+	measure: { needs: [{ solids: 1 }] },
+	interference: { needs: [{ solids: 2 }], assembled: true },
+	bom: { needs: [{ components: 1 }] },
+} satisfies Record<string, AssemblyRule>;
+
+export type AssemblyTool = keyof typeof assemblyRules;
+
+/** Why joints, motion and interference wait while the assembly is exploded. */
+export const explodedReason = 'The assembly is exploded: collapse it (E) to work with joints, motion and interference.';
+const failedReason = 'An operation failed. Fix or suppress it first.';
+
+/** One of an item, and two of it. */
+const itemNames: Record<ModelItem | AssemblyItem, readonly [string, string]> = {
+	bodies: ['a body', 'two bodies'],
+	builtBodies: ['a body', 'two bodies'],
+	solidBodies: ['a solid', 'two solids'],
+	surfaces: ['a surface', 'two surfaces'],
+	sketches: ['a sketch', 'two sketches'],
+	construction: ['construction geometry', 'two construction items'],
+	constructionPoints: ['a construction point', 'two construction points'],
+	components: ['a component', 'two components'],
+	solids: ['a component with a body', 'two components with bodies'],
+	motions: ['a joint motion', 'two joint motions'],
+	selected: ['a selected component', 'two selected components'],
+};
+
+function firstUnmet<Item extends string>(needs: readonly Need<Item>[], contents: Contents<Item>): Need<Item> | undefined {
+	return needs.find(need => !(Object.entries(need) as [Item, number][]).some(([item, count]) => contents[item] >= count));
+}
+
+function needReason(need: Need<ModelItem | AssemblyItem>): string {
+	const names = (Object.entries(need) as [ModelItem | AssemblyItem, number][]).map(([item, count]) => itemNames[item][count > 1 ? 1 : 0]);
+	return `Needs ${names.join(' or ')}.`;
+}
+
+/** Whether a tool works on material, and so refuses surfaces. */
+export function takesSolidsOnly(tool: WorkspaceBindings['tool']): boolean {
+	return tool !== 'select' && modelNeeds[tool].some(need => need.solidBodies);
+}
+
+/** Whether a tool works on whole surfaces, and so refuses solids. */
+export function takesSurfacesOnly(tool: WorkspaceBindings['tool']): boolean {
+	return tool !== 'select' && modelNeeds[tool].some(need => need.surfaces);
+}
+
+/** Why a tool cannot start on what the part has, or undefined when it can. */
+export function modelToolBlock(tool: ModelTool, contents: ModelContents): string | undefined {
+	const need = firstUnmet(modelNeeds[tool], contents);
+	return need && (contents.failed && (need.bodies || need.solidBodies || need.surfaces) ? failedReason : needReason(need));
+}
+
+/** Why a tool cannot start on what the assembly has, or undefined when it can. */
+export function assemblyToolBlock(tool: AssemblyTool, contents: AssemblyContents): string | undefined {
+	const rule: AssemblyRule = assemblyRules[tool];
+	if (rule.assembled && contents.exploded) return explodedReason;
+	const need = firstUnmet(rule.needs, contents);
+	return need && needReason(need);
+}
+
+/** Whether an Assembly tool changes the document. */
+export function assemblyToolEdits(tool: AssemblyTool): boolean {
+	const rule: AssemblyRule = assemblyRules[tool];
+	return rule.edits === true;
+}
+
+export interface ToolButtonState {
+	/** Whether tools can start at all now. */
+	ready: boolean;
+	/** The tool is open. */
+	active: boolean;
+	/** Why the tool cannot start. */
+	blocked?: string;
+}
+
+/** Enable or disable a toolbar button. The reason goes on the title's second line. */
+export function setToolButton(button: Pick<HTMLButtonElement, 'disabled' | 'title'>, { ready, active, blocked }: ToolButtonState): void {
+	const reason = active ? undefined : blocked;
+	const [name] = button.title.split('\n');
+	button.disabled = !ready || reason !== undefined;
+	button.title = reason === undefined ? name : `${name}\n${reason}`;
+}
+
+/** The reason `setToolButton` disabled a button for, if there is one. */
+export function toolButtonReason(button: Pick<HTMLButtonElement, 'disabled' | 'title'>): string | undefined {
+	return button.disabled ? button.title.split('\n')[1] : undefined;
+}
+
+type Workspace = Pick<WorkspaceBindings, 'documents' | 'modelBuild' | 'show' | 'sketchSession' | 'timeline' | 'tool' | 'view'>;
+
+/** Which tools of the Model workspace can start on the active part. */
+export class ModelTools {
+	constructor(private readonly workspace: Workspace) {}
+
+	/** Whether tools can start at all now. */
+	get ready(): boolean {
+		return this.workspace.sketchSession.isReady && !this.workspace.documents.isOpening;
+	}
+
+	/** The part's bodies: those built, or while the model builds, those the timeline will give. */
+	private bodies(): { all: number; solid: number } {
+		const { documents, modelBuild, timeline } = this.workspace;
+		const current = modelBuild.solidRevision === modelBuild.revision && modelBuild.preparedSequence === modelBuild.buildSequence;
+		if (current) return { all: modelBuild.bodies.length, solid: modelBuild.bodies.filter(body => body.kind !== 'surface').length };
+		const ids = bodyIdsBefore(documents.project, timeline.timelineActiveCount(), modelBuild.splitBodiesByFeature);
+		return { all: ids.length, solid: ids.filter(id => !isSurfaceBody(documents.project, id, timeline.timelineActiveCount(), modelBuild.bodies)).length };
+	}
+
+	contents(): ModelContents {
+		const { documents, modelBuild, timeline } = this.workspace;
+		const entries = timeline.entries().slice(0, timeline.timelineSlotCount());
+		const count = (kind: 'sketch' | 'construction') => entries.filter(entry => entry.kind === kind).length;
+		const active = new Set(entries.map(entry => entry.id));
+		const { failed } = modelBuild;
+		const { all: bodies, solid: solidBodies } = failed ? { all: 0, solid: 0 } : this.bodies();
+		return {
+			failed, bodies, solidBodies, surfaces: bodies - solidBodies, builtBodies: failed ? modelBuild.bodies.length : bodies,
+			sketches: count('sketch'), construction: count('construction'),
+			constructionPoints: documents.project.construction.filter(item => active.has(item.id) && constructionModes[item.mode].kind === 'point').length,
+		};
+	}
+
+	/** Why a tool cannot start, or undefined when it can. Pass `contents` to ask about many tools. */
+	blocked(tool: ModelTool, contents = this.contents()): string | undefined {
+		// Without the 3D view there is nothing to pick from. A sketch can be drawn all the same.
+		if (!this.workspace.view && tool !== 'sketch' && tool !== 'bom') return 'Needs WebGL 2.';
+		return modelToolBlock(tool, contents);
+	}
+
+	/** Whether the open tool cannot take a body, or its faces alone, because of what it is: a surface or a solid. Says why. */
+	refuses(body: number, faces = false): boolean {
+		const { modelBuild, show, tool } = this.workspace;
+		const kind = modelBuild.bodies.find(entry => entry.id === body)?.kind;
+		if (kind === 'solid' && takesSurfacesOnly(tool)) {
+			show('This tool works on surfaces. Select a surface.', true);
+			return true;
+		}
+		const solidsOnly = takesSolidsOnly(tool);
+		if (kind !== 'surface' || (!solidsOnly && !faces)) return false;
+		show(solidsOnly ? 'This tool works on solids. Select a solid.' : 'This tool changes faces of solids. Select a face of a solid.', true);
+		return true;
+	}
+
+	/** Whether a tool can open: to edit a saved item, or to start on what the part has. */
+	canOpen(tool: ModelTool, editing = false): boolean {
+		return this.ready && (editing || this.blocked(tool) === undefined);
+	}
+}

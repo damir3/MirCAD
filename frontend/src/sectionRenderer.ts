@@ -106,6 +106,8 @@ export interface SectionRenderBody {
 	mesh: Mesh;
 	material?: BodyMaterial;
 	boundingBox?: Box3;
+	/** A surface has no inside: the cut shows as a line, not filled. */
+	surface?: boolean;
 }
 
 export function deriveSectionColors(
@@ -189,13 +191,15 @@ function clipSegmentByPlanes(
 
 /**
  * Extracts exact world-space line segments forming the perimeter of a solid mesh's cross-section
- * on `plane`, clipped against all `otherPlanes` (including interior crease chords along plane intersections).
+ * on `plane`, clipped against all `otherPlanes` (including interior crease chords along plane intersections,
+ * which a surface, having no inside, goes without).
  */
 export function extractSectionCutPerimeter(
 	geometry: BufferGeometry,
 	matrixWorld: Matrix4,
 	plane: Plane,
 	otherPlanes: readonly Plane[],
+	surface = false,
 ): number[] {
 	const posAttr = geometry.getAttribute('position');
 	if (!posAttr || posAttr.count < 3) return [];
@@ -291,6 +295,8 @@ export function extractSectionCutPerimeter(
 		);
 		if (clipped) result.push(...clipped);
 	}
+
+	if (surface) return result;
 
 	// Add interior intersection chords along each line L_k = plane ∩ otherPlanes[k]
 	for (let k = 0; k < otherPlanes.length; k++) {
@@ -577,7 +583,7 @@ export class SectionRenderer {
 			cached.lastUsedFrame = this.frameCounter;
 			return cached.geometry;
 		}
-		const positions = extractSectionCutPerimeter(geom, body.mesh.matrixWorld, plane, otherPlanes);
+		const positions = extractSectionCutPerimeter(geom, body.mesh.matrixWorld, plane, otherPlanes, body.surface);
 		let lineGeom: LineSegmentsGeometry | null = null;
 		if (positions.length >= 6) {
 			lineGeom = new LineSegmentsGeometry();
@@ -683,7 +689,7 @@ export class SectionRenderer {
 						const bbox = body.boundingBox ?? geom.boundingBox;
 						if (bbox && !boxIntersectsPlane(bbox, plane, body.mesh.matrixWorld)) continue;
 
-						if (showCap) {
+						if (showCap && !body.surface) {
 							renderer.clearStencil();
 
 							this.stencilMesh.geometry = geom;

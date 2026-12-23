@@ -95,8 +95,7 @@ export class ThreadController {
 	}
 
 	begin(feature?: ThreadFeature): void {
-		const { modelBuild, sketchSession, documents } = this.workspace;
-		if (!sketchSession.isReady || documents.isOpening || (!feature && (!modelBuild.bodies.length || modelBuild.solidRevision !== modelBuild.revision))) return;
+		if (!this.workspace.modelTools.canOpen('thread', Boolean(feature))) return;
 		if (this.workspace.tool === 'thread' && this.edit?.feature === feature) return;
 		const settings = feature?.settings;
 		const flipStart = settings?.flipStart ?? false;

@@ -9,7 +9,7 @@ import { mircadIcons } from './icons';
 import type { Coordinates } from './sketchProtocol';
 import type { ModelRequest, ModelResult, ModelStep, Operation, Point3, SketchPlane, SweepPathStep } from './modelProtocol';
 import { sketchPoint } from './modelProtocol';
-import { bodyIdsBefore } from './project';
+import { solidIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
 import { activeDimensions, bevelCone, boreTypes, diametralPitchSeries, moduleSeries, toothStandardOf, toothStandards, toothStandardValues, type ToothStandardId, isWorm, pitchTypes, wormLead, type BoreType, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
@@ -22,7 +22,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyOptions' | 'canReferenceProfileFeature' | 'checkpoint' | 'constructionEntry' | 'constructionResolver'
 	| 'currentUnion' | 'documents' | 'featureIndexById' | 'fieldNumber' | 'history' | 'holdToolPreview'
-	| 'insertFeature' | 'liveSweepPath' | 'modelBuild' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
+	| 'insertFeature' | 'liveSweepPath' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'primaryScenePick' | 'profileRequestSeq' | 'profileSteps' | 'refreshConstruction' | 'nextRequest' | 'restoreFeatureExpressions'
 	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'selectedSketch' | 'selectedSketchLine' | 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector'
@@ -80,13 +80,14 @@ export class PrimitiveController {
 		control.type = 'button';
 		control.className = 'tool-btn';
 		control.id = `${kind}-tool`;
+		control.disabled = true;
 		control.title = primitiveNames[kind];
 		control.setAttribute('aria-label', primitiveNames[kind]);
 		control.innerHTML = mircadIcons[kind];
 		const currentKind = () => kind === 'cylinder' ? this.cylinderMode : kind;
 		control.onclick = () => this.beginPrimitive(currentKind());
 		element('primitive-tools').append(control);
-		return { control, isActive: () => this.primitiveDraft?.kind === currentKind() };
+		return { control, tool: kind === 'pipe' ? 'pipe' as const : 'primitive' as const, isActive: () => this.primitiveDraft?.kind === currentKind() };
 	});
 	private readonly dimensionFields = (Object.keys(primitiveDimensions) as PrimitiveDimension[]).map(key => {
 		const [caption, unit] = primitiveDimensions[key];
@@ -231,7 +232,7 @@ export class PrimitiveController {
 	}
 
 	beginPrimitive(kind: PrimitiveTool, feature?: SolidPrimitiveFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || !this.workspace.view) return;
+		if (!this.workspace.modelTools.canOpen(kind === 'pipe' ? 'pipe' : 'primitive', Boolean(feature)) || !this.workspace.view) return;
 		const preselectedBody = this.workspace.tool === 'select' ? this.workspace.primaryScenePick()?.body : undefined;
 		const initialPath: SweepPathRef[] = [];
 		if (kind === 'pipe' && !feature && this.workspace.tool === 'select') {
@@ -400,7 +401,7 @@ export class PrimitiveController {
 
 	private setPrimitiveTargets(preferred?: number): void {
 		const index = this.workspace.featureIndexById(this.primitiveDraft?.feature?.id);
-		const ids = bodyIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild.splitBodiesByFeature);
+		const ids = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 		this.primitiveOperation.setDisabledOptions(op => op !== 'new' && !ids.length);
 		this.workspace.bodyOptions(this.primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
 	}

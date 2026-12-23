@@ -2,17 +2,18 @@ import { constructionModes } from './construction';
 import { sketchAxis } from './project';
 import { type ToolPreviewKind, type ViewportPickMode } from './viewport';
 import { countProfiles } from './profileSelection';
+import type { ModelTool } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
 	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference'
-	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
+	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sketchSession' | 'splitBodyToolController' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sheetTools' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -50,10 +51,6 @@ export class WorkspaceRefreshController {
 		const interfering = this.workspace.tool === 'interference';
 		const combining = this.workspace.tool === 'combine';
 		const splitting = this.workspace.tool === 'splitBody';
-		const drilling = this.workspace.tool === 'hole';
-		const gridding = this.workspace.tool === 'cellGrid';
-		const embossing = this.workspace.tool === 'emboss';
-		const threading = this.workspace.tool === 'thread';
 		const mirroring = this.workspace.tool === 'mirror';
 		const patterning = this.workspace.tool === 'pattern';
 		const circularPatterning = this.workspace.tool === 'circularPattern';
@@ -73,14 +70,18 @@ export class WorkspaceRefreshController {
 		if (!pickingSketchPlane) this.workspace.sketchPlaneEdit = undefined;
 
 		const sketch = this.workspace.currentSketch();
-		const available = this.workspace.sketchSession.isReady && !this.workspace.documents.isOpening;
+		const { modelTools } = this.workspace;
+		const contents = modelTools.contents();
+		const blocked = (id: ModelTool) => modelTools.blocked(id, contents);
+		const tool = (id: Exclude<Workspace['tool'], 'select'>, button: HTMLButtonElement, panel: HTMLElement) =>
+			({ button, panel, active: this.workspace.tool === id, blocked: blocked(id) });
 		const selectedConstruction = this.workspace.construction.constructionDraft;
 		const constructionKind = selectedConstruction && constructionModes[selectedConstruction.mode].kind;
 		const key = this.workspace.pickedFace();
 		const index = this.workspace.sketchFeatureIndex(this.workspace.currentId);
 		const owner = key ? this.workspace.documents.project.features.findIndex(feature => feature.id === key.feature) : -1;
 		this.workspace.inspector.render({
-			documentAvailable: available,
+			documentAvailable: modelTools.ready,
 			canReattach: !this.workspace.documents.isOpening,
 			reattachVisible: Boolean(key && sketch?.support && owner >= 0 && (index < 0 || owner < index)),
 			sketchPlaneName: this.workspace.sketchPlaneEdit?.name,
@@ -89,59 +90,43 @@ export class WorkspaceRefreshController {
 			showConstructionActions: !constructing && this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.documents.isOpening,
 			tools: [
 				{ button: this.workspace.newSketch, panel: this.workspace.newSketchSettings, active: pickingSketchPlane && !this.workspace.sketchPlaneEdit,
-					available, showPanel: pickingSketchPlane && !this.workspace.documents.isOpening },
-				{ button: this.workspace.extrusion.extrudeTool, panel: this.workspace.extrusion.extrusionSettings, active: this.workspace.tool === 'extrude', available },
-				{ button: this.workspace.revolution.revolveTool, panel: this.workspace.revolution.revolutionSettings, active: this.workspace.tool === 'revolve', available },
-				{ button: this.workspace.lofting.loftTool, panel: this.workspace.lofting.loftSettings, active: this.workspace.tool === 'loft', available },
-				{ button: this.workspace.sweeping.sweepTool, panel: this.workspace.sweeping.sweepSettings, active: this.workspace.tool === 'sweep', available },
-				{ button: this.workspace.mirrorToolController.mirrorTool, panel: this.workspace.mirrorToolController.mirrorSettings, active: mirroring,
-					available: available && (mirroring || this.workspace.documents.project.construction.length > 0 || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.patternToolController.patternTool, panel: this.workspace.patternToolController.patternSettings, active: patterning,
-					available: available && (patterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
-				{ button: this.workspace.circularPatternToolController.circularPatternTool, panel: this.workspace.circularPatternToolController.circularPatternSettings, active: circularPatterning,
-					available: available && (circularPatterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
-				{ button: this.workspace.pathPatternToolController.pathPatternTool, panel: this.workspace.pathPatternToolController.pathPatternSettings, active: pathPatterning,
-					available: available && (pathPatterning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision) || this.workspace.documents.project.construction.length > 0) },
-				{ button: this.workspace.edgeTools.filletTool, panel: this.workspace.edgeTools.filletSettings, active: this.workspace.tool === 'fillet', available },
-				{ button: this.workspace.edgeTools.chamferTool, panel: this.workspace.edgeTools.chamferSettings, active: this.workspace.tool === 'chamfer', available },
-				{ button: this.workspace.pullToolController.pullTool, panel: this.workspace.pullToolController.pullSettings, active: this.workspace.tool === 'pull', available },
-				{ button: this.workspace.shellToolController.shellTool, panel: this.workspace.shellToolController.shellSettings, active: this.workspace.tool === 'shell', available },
-				{ button: this.workspace.draftToolController.draftTool, panel: this.workspace.draftToolController.draftSettings, active: this.workspace.tool === 'draft', available },
-				{ button: this.workspace.moveToolController.moveTool, panel: this.workspace.moveToolController.moveSettings, active: moving, available },
-				{ button: this.workspace.scaleToolController.scaleTool, panel: this.workspace.scaleToolController.scaleSettings, active: scaling,
-					available: available && (scaling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.alignToolController.alignTool, panel: this.workspace.alignToolController.alignSettings, active: aligning,
-					available: available && (aligning || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.removeToolController.removeTool, panel: this.workspace.removeToolController.removeSettings, active: removing,
-					available: available && (removing || this.workspace.modelBuild.bodies.length > 0) },
-				{ button: this.workspace.combine.control, panel: this.workspace.combine.settings, active: combining,
-					available: available && (combining || (this.workspace.modelBuild.bodies.length >= 2 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.splitBodyToolController.splitBodyTool, panel: this.workspace.splitBodyToolController.splitBodySettings, active: splitting,
-					available: available && (splitting || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.holeToolController.toolButton, panel: this.workspace.holeToolController.form, active: drilling,
-					available: available && (drilling || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.cellGridToolController.toolButton, panel: this.workspace.cellGridToolController.form, active: gridding,
-					available: available && (gridding || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.embossToolController.toolButton, panel: this.workspace.embossToolController.form, active: embossing,
-					available: available && (embossing || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.threadToolController.toolButton, panel: this.workspace.threadToolController.form, active: threading,
-					available: available && (threading || (this.workspace.modelBuild.bodies.length > 0 && this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision)) },
-				{ button: this.workspace.sections.sectionTool, panel: this.workspace.sections.sectionSettings, active: sectioning,
-					showPanel: sectioning || this.workspace.sections.assemblyActive,
-					available: available && Boolean(this.workspace.view) },
-				{ button: this.workspace.measurements.toolButton, panel: this.workspace.measurements.panel, active: measuring,
-					available: available && Boolean(this.workspace.view) && this.workspace.sketchSession.phase === 'model',
-					showPanel: measuring && !this.workspace.documents.isOpening },
-				{ button: this.workspace.interference.toolButton, panel: this.workspace.interference.panel, active: interfering,
-					available: available && Boolean(this.workspace.view) && (interfering || this.workspace.interference.available),
+					blocked: blocked('sketch'), showPanel: pickingSketchPlane && !this.workspace.documents.isOpening },
+				tool('extrude', this.workspace.extrusion.extrudeTool, this.workspace.extrusion.extrusionSettings),
+				tool('revolve', this.workspace.revolution.revolveTool, this.workspace.revolution.revolutionSettings),
+				tool('loft', this.workspace.lofting.loftTool, this.workspace.lofting.loftSettings),
+				tool('sweep', this.workspace.sweeping.sweepTool, this.workspace.sweeping.sweepSettings),
+				...Object.values(this.workspace.surfaceTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
+				...Object.values(this.workspace.sheetTools.panels).map(panel => tool(panel.tool, panel.toolButton, panel.form)),
+				tool('mirror', this.workspace.mirrorToolController.mirrorTool, this.workspace.mirrorToolController.mirrorSettings),
+				tool('pattern', this.workspace.patternToolController.patternTool, this.workspace.patternToolController.patternSettings),
+				tool('circularPattern', this.workspace.circularPatternToolController.circularPatternTool, this.workspace.circularPatternToolController.circularPatternSettings),
+				tool('pathPattern', this.workspace.pathPatternToolController.pathPatternTool, this.workspace.pathPatternToolController.pathPatternSettings),
+				tool('fillet', this.workspace.edgeTools.filletTool, this.workspace.edgeTools.filletSettings),
+				tool('chamfer', this.workspace.edgeTools.chamferTool, this.workspace.edgeTools.chamferSettings),
+				tool('pull', this.workspace.pullToolController.pullTool, this.workspace.pullToolController.pullSettings),
+				tool('shell', this.workspace.shellToolController.shellTool, this.workspace.shellToolController.shellSettings),
+				tool('draft', this.workspace.draftToolController.draftTool, this.workspace.draftToolController.draftSettings),
+				tool('move', this.workspace.moveToolController.moveTool, this.workspace.moveToolController.moveSettings),
+				tool('scale', this.workspace.scaleToolController.scaleTool, this.workspace.scaleToolController.scaleSettings),
+				tool('align', this.workspace.alignToolController.alignTool, this.workspace.alignToolController.alignSettings),
+				tool('remove', this.workspace.removeToolController.removeTool, this.workspace.removeToolController.removeSettings),
+				tool('combine', this.workspace.combine.control, this.workspace.combine.settings),
+				tool('splitBody', this.workspace.splitBodyToolController.splitBodyTool, this.workspace.splitBodyToolController.splitBodySettings),
+				tool('hole', this.workspace.holeToolController.toolButton, this.workspace.holeToolController.form),
+				tool('cellGrid', this.workspace.cellGridToolController.toolButton, this.workspace.cellGridToolController.form),
+				tool('emboss', this.workspace.embossToolController.toolButton, this.workspace.embossToolController.form),
+				tool('thread', this.workspace.threadToolController.toolButton, this.workspace.threadToolController.form),
+				{ ...tool('section', this.workspace.sections.sectionTool, this.workspace.sections.sectionSettings),
+					showPanel: sectioning || this.workspace.sections.assemblyActive },
+				{ ...tool('measure', this.workspace.measurements.toolButton, this.workspace.measurements.panel),
+					active: measuring, showPanel: measuring && !this.workspace.documents.isOpening },
+				{ ...tool('interference', this.workspace.interference.toolButton, this.workspace.interference.panel),
 					showPanel: interfering && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
-				...this.workspace.primitives.primitiveTools.map(({ control, isActive }) => ({
-					button: control, active: isActive(), available: available && Boolean(this.workspace.view),
-				})),
+				...this.workspace.primitives.primitiveTools.map(({ control, tool, isActive }) => ({ button: control, active: isActive(), blocked: blocked(tool) })),
 				...this.workspace.construction.constructionToolButtons.map((button, index) => ({
-					button, active: constructing && constructionKind === this.workspace.construction.constructionTools[index], available: available && Boolean(this.workspace.view),
+					button, active: constructing && constructionKind === this.workspace.construction.constructionTools[index], blocked: blocked('construct'),
 				})),
 			],
 		});
@@ -171,7 +156,8 @@ export class WorkspaceRefreshController {
 				: this.workspace.tool === 'circularPattern' ? this.workspace.circularPatternToolController.selectedAxisEdges()
 				: this.workspace.selectedEdges,
 		);
-		const picks = this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
+		const sheetPicks = this.workspace.sheetTools.selection();
+		const picks = sheetPicks.length ? sheetPicks : this.workspace.removeToolController.removeEdit ? this.workspace.removeToolController.syncRemove(this.workspace.removeToolController.removeEdit) : combining && this.workspace.combine.selection?.target !== undefined
 			? [{ body: this.workspace.combine.selection.target }]
 			: mirroring && this.workspace.mirrorToolController.mirrorEdit?.object === 'bodies'
 				? this.workspace.mirrorToolController.mirrorEdit.bodies.map(body => ({ body }))
@@ -199,6 +185,8 @@ export class WorkspaceRefreshController {
 		this.workspace.lofting.syncLoft();
 		this.workspace.sweeping.syncSweep();
 		this.workspace.primitives.syncPrimitive();
+		this.workspace.surfaceTools.sync();
+		this.workspace.sheetTools.sync();
 		this.workspace.edgeTools.syncFillet();
 		this.workspace.edgeTools.syncChamfer();
 		this.workspace.pullToolController.syncPull();
@@ -245,6 +233,9 @@ export class WorkspaceRefreshController {
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
+			case 'surfaceExtrude':
+			case 'surfaceRevolve':
+			case 'patch': return this.workspace.surfaceTools.pickingAxis ? 'axis' : 'sweepPath';
 			case 'sweep': return this.workspace.sweeping.pickingSweepPath ? 'sweepPath' : 'sweep';
 			case 'draft': return this.workspace.draftToolController.draftEdit?.pickingPlane ? 'draftPlane' : 'draft';
 			case 'mirror': {

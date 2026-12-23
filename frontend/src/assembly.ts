@@ -1,6 +1,7 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { BodyPointReference } from './construction';
 import type { PartRecord } from './mircadDocument';
+import { isTopologySignature } from './modelProtocol';
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -737,7 +738,10 @@ function readReference(value: unknown): BodyPointReference {
 			if (Array.isArray(edge.faces) && edge.faces.length === 2) {
 				return { kind: 'edgePoint', ...base, at: data.at, edge: { faces: [readFaceKey(edge.faces[0]), readFaceKey(edge.faces[1])] } };
 			}
-			if (typeof edge.signature !== 'string' || typeof edge.index !== 'number' || !Number.isSafeInteger(edge.index) || edge.index < 0) {
+			if (edge.face !== undefined && typeof edge.border === 'string' && edge.border) {
+				return { kind: 'edgePoint', ...base, at: data.at, edge: { face: readFaceKey(edge.face), border: edge.border } };
+			}
+			if (!isTopologySignature(edge.signature) || typeof edge.index !== 'number' || !Number.isSafeInteger(edge.index) || edge.index < 0) {
 				throw new Error('Invalid joint reference.');
 			}
 			return { kind: 'edgePoint', ...base, at: data.at, edge: { feature: identifier(edge.feature), signature: edge.signature, index: edge.index } };

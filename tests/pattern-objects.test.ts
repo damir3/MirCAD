@@ -4,7 +4,7 @@ import test from 'node:test';
 import init, { rebuild_part } from '../web/pkg/mircad_kernel.js';
 import { resolveConstruction } from '../frontend/src/construction';
 import { datumFrame } from '../frontend/src/modelInputs';
-import type { ModelStep } from '../frontend/src/modelProtocol';
+import type { BodySummary, ModelStep } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { createTransformedConstructionItem, reflectionMatrix } from '../frontend/src/patternConstruction';
 import { patternableFeatureIds, resolveFeatureFaces } from '../frontend/src/patternFeatures';
@@ -123,6 +123,41 @@ test('old Mirror and rectangular steps load as bodies, invalid feature reference
 	const face = { body: 1, face: { feature: 1, role: 'end' } };
 	const faces = load({ ...mirror, object: 'faces', faces: [face] });
 	assert.ok(planDeletion(faces, { kind: 'feature', id: 1 }, new Map())!.features.has(3));
+});
+
+test('features and construction on an edge of a later body copy survive saving', async () => {
+	await init({ module_or_path: readFileSync('web/pkg/mircad_kernel_bg.wasm') });
+	const cylinder = { ...box, point: [0, 0, 0], shape: { type: 'cylinder', diameter: 6, height: 6 } };
+	const copies = { ...pattern, id: 2, object: 'bodies', bodies: [1], features: undefined, spacing1: 20 };
+	const source = readProject(JSON.stringify({ ...emptyProject(), features: [cylinder, copies] }));
+	const { steps, splitBodies } = await plan(source);
+	const [second] = splitBodies.get(2)!;
+	const part = rebuild_part(JSON.stringify(steps));
+	const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
+	part.free();
+	const edges = (id: number) => bodies.find(body => body.id === id)!.edges.filter(edge => edge && 'signature' in edge);
+	const [edge] = edges(second);
+	assert.ok(edge && 'signature' in edge);
+	assert.match(edge.signature, /^[0-9a-f]{16}:1$/);
+
+	const file = (signature: string) => ({ ...source,
+		features: [...source.features, { kind: 'fillet', id: 3, edges: [{ body: second, edge: { ...edge, signature } }], parameters: { type: 'constant', radius: 0.5 } }],
+		construction: [{ id: 4, name: 'Axis', mode: 'edgeAxis', inputs: [{ kind: 'edge', body: second, edge: { ...edge, signature } }], values: [] }] });
+	const project = readProject(JSON.stringify(file(edge.signature)));
+	const fillet = project.features[2];
+	assert.ok(fillet.kind === 'fillet');
+	assert.deepEqual(fillet.edges, [{ body: second, edge }]);
+	assert.deepEqual(project.construction[0].inputs, [{ kind: 'edge', body: second, edge }]);
+	const built = rebuild_part(JSON.stringify((await plan(project)).steps));
+	try { assert.equal(built.failure(), undefined); }
+	finally { built.free(); }
+
+	const hash = edge.signature.slice(0, 16);
+	for (const signature of ['', hash.slice(1), `${hash}0`, hash.toUpperCase(), `${hash}:`, `${hash}:0`, `${hash}:01`, `${hash}:-1`, `${hash}:x`, `${hash}:1:2`, `${hash}:1\n`]) {
+		const { features, construction } = file(signature);
+		assert.throws(() => readProject(JSON.stringify({ ...source, features })), /Invalid fillet edge/, signature);
+		assert.throws(() => readProject(JSON.stringify({ ...source, construction })), /Invalid construction axis/, signature);
+	}
 });
 
 test('selection respects rollback, suppression, editing and partial loss of a multi-feature selection', () => {

@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { bodyOwner, globalAxisDirection, readBodyId } from './modelProtocol';
+import { bodyOwner, edgeFeatures, globalAxisDirection, isTopologySignature, readBodyId } from './modelProtocol';
 import type { DatumAxis, EdgePick, FaceKey, GlobalAxis, Point3, RoundSurface, SketchPlane } from './modelProtocol';
 import { joinPath, type Path, type PathCurve } from './pathCurve';
 import type { RegionRef } from './project';
@@ -636,7 +636,10 @@ function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 		if (Array.isArray(edge.faces) && edge.faces.length === 2) {
 			return { kind: 'edge', body, edge: { faces: [readFace(edge.faces[0]), readFace(edge.faces[1])] } };
 		}
-		if (typeof edge.signature === 'string' && /^[a-f0-9]{16}$/.test(edge.signature)
+		if (edge.face !== undefined && typeof edge.border === 'string' && edge.border) {
+			return { kind: 'edge', body, edge: { face: readFace(edge.face), border: edge.border } };
+		}
+		if (isTopologySignature(edge.signature)
 			&& typeof edge.index === 'number' && Number.isInteger(edge.index) && edge.index >= 0 && edge.index <= 0xffffffff) {
 			return { kind: 'edge', body, edge: { feature: readId(edge.feature), signature: edge.signature, index: edge.index } };
 		}
@@ -754,8 +757,7 @@ export function constructionDependents(items: readonly ConstructionItem[], remov
 			case 'facePoint': return features.has(bodyOwner(input.body)) || features.has(input.face.feature);
 			case 'edge':
 			case 'edgePoint':
-				return (input.kind === 'edgePoint' && features.has(input.face.feature)) || features.has(bodyOwner(input.body)) || ('faces' in input.edge
-					? input.edge.faces.some(face => features.has(face.feature)) : features.has(input.edge.feature));
+				return (input.kind === 'edgePoint' && features.has(input.face.feature)) || features.has(bodyOwner(input.body)) || edgeFeatures(input.edge).some(id => features.has(id));
 			default: return false;
 		}
 	};

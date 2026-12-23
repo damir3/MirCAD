@@ -1,6 +1,6 @@
 import { resolveSketchPoint } from './constructionSnap';
 import { datumFrame, defaultPlane, sameFace } from './modelInputs';
-import { bodyOwner, sameEdgePick, sketchCurves } from './modelProtocol';
+import { bodyOwner, edgeFeatures, isTopologySignature, sameEdgePick, sketchCurves } from './modelProtocol';
 import type { DisplaySketch, EdgeKey, EdgePick, FaceKey, FaceProjection, ProjectionSupport, SketchPlane, SketchReferenceStep } from './modelProtocol';
 import type { Project, SketchFeature } from './project';
 import type { Coordinates, ProjectedEdge, SketchState } from './sketchProtocol';
@@ -28,7 +28,8 @@ const isFace = (value: unknown): value is FaceKey => isRecord(value) && isId(val
 function isEdge(value: unknown): value is EdgeKey {
 	if (!isRecord(value)) return false;
 	if (Array.isArray(value.faces)) return value.faces.length === 2 && value.faces.every(isFace);
-	return isId(value.feature) && typeof value.signature === 'string' && Number.isSafeInteger(value.index);
+	if (value.face !== undefined) return isFace(value.face) && typeof value.border === 'string' && value.border !== '';
+	return isId(value.feature) && isTopologySignature(value.signature) && Number.isSafeInteger(value.index);
 }
 
 function isSource(value: unknown): value is SketchReferenceSource {
@@ -62,7 +63,7 @@ export function referencedSketchIds(sketch: Pick<SketchFeature, 'snapshot'>): nu
 /** The timeline items that must come before the sketch because of its projected geometry. */
 export function referenceDependencies(sketch: Pick<SketchFeature, 'snapshot'>): number[] {
 	return [...new Set(sketchReferences(sketch).flatMap(({ source }) => 'sketch' in source ? [source.sketch] : [
-		bodyOwner(source.body), ...('faces' in source.edge ? source.edge.faces.map(face => face.feature) : [source.edge.feature]),
+		bodyOwner(source.body), ...edgeFeatures(source.edge),
 	]))];
 }
 

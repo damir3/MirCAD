@@ -23,8 +23,8 @@ use super::axes::{
 use super::combine::split_body_id;
 use super::math::{cross, dot, unit};
 use super::naming::{
-    clear_ambiguous_faces, oriented_face, reference_topology_edges, reference_topology_faces,
-    surface_plane, topology_signature,
+    carried_borders, clear_ambiguous_faces, oriented_face, reference_topology_edges,
+    reference_topology_faces, surface_plane, topology_signature,
 };
 use super::steps::{DatumPlane, FaceKey, Operation};
 use super::{BodyId, MISSING_MIRROR_PLANE, MirrorResult, ModelBody, Part};
@@ -183,7 +183,7 @@ impl Part {
                             source_id
                         } else {
                             let mut touching = Vec::new();
-                            for body in &self.bodies {
+                            for body in self.solids() {
                                 if body.id == source_id {
                                     continue;
                                 }
@@ -262,7 +262,7 @@ impl Part {
                 } else {
                     for (tool_index, (_, copy)) in copies.iter().enumerate() {
                         let mut matched = false;
-                        for body in &self.bodies {
+                        for body in self.solids() {
                             let base = &body.solid.body;
                             if !base
                                 .meets(&copy.solid.body, EXTRUDE_TOLERANCE)
@@ -491,8 +491,10 @@ impl ModelBody {
             }
         };
 
+        let border_names = carried_borders(&record, self, &history);
         Ok(ModelBody {
             id: new_id,
+            kind: self.kind,
             solid: Solid { body },
             faces,
             face_axes,
@@ -501,6 +503,7 @@ impl ModelBody {
             piece_faces,
             topology_faces,
             topology_edges,
+            border_names,
         })
     }
 
@@ -609,8 +612,10 @@ impl ModelBody {
         let topology_edges =
             reference_topology_edges(&record, &signature, feature, Some((self, &history)));
 
+        let border_names = carried_borders(&record, self, &history);
         Ok(ModelBody {
             id: self.id,
+            kind: self.kind,
             solid: Solid { body },
             faces,
             face_axes,
@@ -619,6 +624,7 @@ impl ModelBody {
             piece_faces,
             topology_faces,
             topology_edges,
+            border_names,
         })
     }
 
@@ -723,8 +729,10 @@ impl ModelBody {
         let topology_faces = reference_topology_faces(&record, &copy_sig, feature, None);
         let topology_edges = reference_topology_edges(&record, &copy_sig, feature, None);
 
+        let border_names = carried_borders(&record, self, &history);
         Ok(ModelBody {
             id: new_id,
+            kind: self.kind,
             solid: Solid { body },
             faces,
             face_axes,
@@ -733,6 +741,7 @@ impl ModelBody {
             piece_faces,
             topology_faces,
             topology_edges,
+            border_names,
         })
     }
 }

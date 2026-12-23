@@ -16,7 +16,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'currentId' | 'currentUnion' | 'documents' | 'extrudeFeatureId' | 'fieldNumber' | 'finishInlineRename'
-	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
+	| 'mirrorToolController' | 'circularPatternToolController' | 'history' | 'modelBuild' | 'modelTools' | 'newId' | 'pathPatternToolController' | 'patternToolController' | 'pickPrimitiveConstructionPoint' | 'primitiveDraft' | 'primitivePlacementPoint'
 	| 'primitives' | 'primitivePointCoordinates' | 'primitivePointOffset' | 'primitiveProfileFrame' | 'profileRequestSeq'
 	| 'liveSweepPath' | 'profileSelection' | 'requestDeletion' | 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId'
 	| 'show' | 'sketchPlaneFrame' | 'sketchProjection' | 'sketchSession' | 'startInlineRename' | 'straightBodyEdge'
@@ -352,10 +352,10 @@ export class ConstructionController {
 					axisColors: { z: VIEWPORT_STYLES.gizmos.axisOverlay.stroke },
 					arrowAnchor: 'tail',
 				});
-			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
+			} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'surfaceExtrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
 				this.workspace.view?.setTransformGizmo(undefined);
 			}
-		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
+		} else if (this.workspace.tool !== 'move' && this.workspace.tool !== 'extrude' && this.workspace.tool !== 'surfaceExtrude' && this.workspace.tool !== 'pattern' && this.workspace.tool !== 'section') {
 			this.workspace.view?.setTransformGizmo(undefined);
 		}
 	}
@@ -682,7 +682,7 @@ export class ConstructionController {
 	}
 
 	beginConstruction(kind: ConstructionKind, entry?: ConstructionItem): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return;
+		if (!this.workspace.modelTools.canOpen('construct', Boolean(entry))) return;
 		if (entry && this.workspace.timeline.isItemRolledBackByMarker(entry.id)) {
 			this.workspace.show('Roll the timeline marker past this construction item to edit it.');
 			return;

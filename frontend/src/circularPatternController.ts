@@ -19,7 +19,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyName' | 'bodyOptions' | 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion'
 	| 'documents' | 'featureName' | 'fieldNumber' | 'hasEdge' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature'
-	| 'modelBuild' | 'modelWorker' | 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq'
+	| 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'nextRequest' | 'previewHold' | 'profileRequestSeq'
 	| 'profileSelection' | 'refreshConstruction' | 'resolveFacePicks' | 'restoreFeatureExpressions'
 	| 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedConstructionId'
 	| 'selectedEdges' | 'selectedFaceRefs' | 'selectedFeatureId' | 'show' | 'sketchSession' | 'straightBodyEdge' | 'timelineActiveCount' | 'tool'
@@ -176,12 +176,9 @@ export class CircularPatternController {
 	}
 
 	beginCircularPattern(feature?: CircularPatternFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening
+		if (!this.workspace.modelTools.canOpen('circularPattern', Boolean(feature))
 			|| (this.workspace.tool === 'circularPattern' && this.circularEdit?.feature === feature)) return;
-		const hasBodies = this.workspace.modelBuild.bodies.length > 0
-			&& this.workspace.modelBuild.solidRevision === this.workspace.modelBuild.revision;
-		const hasConstruction = this.workspace.documents.project.construction.length > 0;
-		if (!feature && !hasBodies && !hasConstruction) return;
+		const hasBodies = this.workspace.modelTools.contents().bodies > 0;
 
 		const { selection, hasPreselected } = initialPatternSelection(this.workspace, hasBodies, feature);
 		this.syncKernelPreview(undefined, false);

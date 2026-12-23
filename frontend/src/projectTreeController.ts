@@ -22,7 +22,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
 	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
-	| 'selectedBody' | 'selectedSketch' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
+	| 'selectedBody' | 'selectedSketch' | 'sheetTools' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
 	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
 	| 'checkpoint' | 'history' | 'updateHistoryButtons'
@@ -159,7 +159,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'sketch' | 'section' | 'folder' | ConstructionKind,
+		icon: 'body' | 'surface' | 'sketch' | 'section' | 'folder' | ConstructionKind,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -385,6 +385,7 @@ export class ProjectTreeController {
 		return id === target || (combine?.tools.includes(id) ?? false)
 			|| (this.workspace.tool === 'scale' && Boolean(this.workspace.scaleToolController.scaleEdit?.bodies.includes(id)))
 			|| (this.workspace.tool === 'align' && Boolean(this.workspace.alignToolController.alignEdit?.bodies.includes(id)))
+			|| this.workspace.sheetTools.hasBody(id)
 			|| (this.workspace.tool === 'splitBody' && Boolean(this.workspace.splitBodyToolController.splitEdit?.bodies.includes(id)))
 			|| (this.workspace.removeToolController.removeEdit?.selection ?? this.workspace.sceneSelection).some(pick => pick.body === id);
 	}
@@ -1324,10 +1325,11 @@ export class ProjectTreeController {
 			this.sketchTreeSection.hidden = !this.workspace.documents.project.sketches.length;
 			this.setEye(this.bodyVisibility, 'bodies', this.workspace.visibility.bodies.group);
 			this.setEye(this.sketchVisibility, 'sketches', this.workspace.visibility.sketches.group);
+			const surfaces = new Set(this.workspace.modelBuild.bodies.flatMap(body => body.kind === 'surface' ? [body.id] : []));
 			const bodyRow = ({ id }: ProjectItem, level: number) => {
 				const name = this.workspace.bodyName(id);
 				const toolBody = this.workspace.combine.selection?.tools.includes(id) ?? false;
-				const { item, main } = this.treeItem(name, 'body', this.itemSelected({ kind: 'body', id }));
+				const { item, main } = this.treeItem(name, surfaces.has(id) ? 'surface' : 'body', this.itemSelected({ kind: 'body', id }));
 				if (toolBody) item.dataset.combineTool = this.workspace.combine.operation;
 				main.id = `body-item-${id}`;
 				main.dataset.body = String(id);

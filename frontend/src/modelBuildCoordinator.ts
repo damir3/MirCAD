@@ -1,5 +1,6 @@
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
+import { exportStatus } from './modelProtocol';
 import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { sketchFeatureIndex } from './modelInputs';
@@ -38,6 +39,8 @@ interface BuildDisplay {
 	releasePreview(): void;
 	clearPreview(rerender: boolean): void;
 	syncSketchVisibility(steps: readonly ModelStep[]): void;
+	/** Called instead while the model is rolled back to edit an operation. */
+	revealUnusedSurfaces(steps: readonly ModelStep[]): void;
 	refresh(): void;
 	refreshConstruction(): void;
 	downloadModel(format: ExportFormat, contents: string | ArrayBuffer): void;
@@ -49,6 +52,7 @@ export class ModelBuildCoordinator {
 	private currentRevision = 0;
 	private completeRevision: number | undefined;
 	private baseRevision: number | undefined;
+	private buildFailed = false;
 	private startedAt: number | undefined;
 	private lastRequest?: { steps: EncodedModelStep[]; options: string };
 	private sequence = 0;
@@ -77,6 +81,8 @@ export class ModelBuildCoordinator {
 
 	get revision(): number { return this.currentRevision; }
 	get solidRevision(): number | undefined { return this.completeRevision; }
+	/** Whether the last build of the whole timeline stopped at an operation. It stays so while the next one runs. */
+	get failed(): boolean { return this.buildFailed; }
 	get filletBaseRevision(): number | undefined { return this.baseRevision; }
 	get buildSequence(): number { return this.sequence; }
 	get preparedSequence(): number | undefined { return this.prepared; }
@@ -131,7 +137,7 @@ export class ModelBuildCoordinator {
 
 	workerFailed(error: Error): void {
 		const startedAt = this.startedAt;
-		this.clear();
+		this.clear(this.project().features.length > 0);
 		this.display.show(error.message, true);
 		this.showBuildTime(startedAt);
 	}
@@ -162,7 +168,7 @@ export class ModelBuildCoordinator {
 			if (data.type === 'error') this.display.show(data.message, true);
 			else {
 				this.display.downloadModel(data.format, data.contents);
-				this.display.show(`${data.format.toUpperCase()} download started.`);
+				this.display.show(exportStatus(data.format, data.surfaces));
 			}
 			return;
 		}
@@ -170,6 +176,7 @@ export class ModelBuildCoordinator {
 			this.display.releasePreview();
 			this.lastRequest = undefined;
 			this.currentBodies = [];
+			if (this.editingFeature === undefined) this.buildFailed = true;
 			this.display.clearSelection();
 			this.display.clearScene();
 			this.display.refresh();
@@ -182,10 +189,11 @@ export class ModelBuildCoordinator {
 				this.lostEdges = new Map(data.lostEdges.map(lost => [lost.id, lost]));
 			}
 			const failure = data.failure ?? (data.blockedFillets.length ? this.timeline.blockedStatus(data.blockedFillets[0]) : undefined);
+			if (!rolledBack) this.buildFailed = failure !== undefined;
 			this.completeRevision = failure || rolledBack ? undefined : data.revision;
 			this.baseRevision = failure ? undefined : data.revision;
-			this.currentBodies = data.bodies.map(({ id, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals }) => ({
-				id, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals,
+			this.currentBodies = data.bodies.map(({ id, kind, openEdges, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals }) => ({
+				id, kind, openEdges, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals,
 			}));
 			if (!rolledBack) this.display.pruneEdgeSelection();
 			this.display.clearSelection();
@@ -196,8 +204,9 @@ export class ModelBuildCoordinator {
 				else this.sketchPlacements.delete(placed.id);
 			}
 			this.display.setExportEnabled(this.canExport);
-			if (!failure && !rolledBack && !this.isOpening() && this.prepared === this.sequence) {
-				this.display.syncSketchVisibility(this.steps);
+			if (!failure && !this.isOpening() && this.prepared === this.sequence) {
+				if (rolledBack) this.display.revealUnusedSurfaces(this.steps);
+				else this.display.syncSketchVisibility(this.steps);
 			}
 			this.display.releasePreview();
 			this.display.showBodies(data.bodies);
@@ -237,7 +246,8 @@ export class ModelBuildCoordinator {
 		this.display.refresh();
 	}
 
-	clear(): void {
+	clear(failed = false): void {
+		this.buildFailed = failed;
 		this.display.releasePreview();
 		this.sequence++;
 		this.steps = [];
@@ -326,6 +336,7 @@ export class ModelBuildCoordinator {
 				return;
 			}
 			if (markerRolledBack) {
+				this.buildFailed = incomplete !== undefined;
 				this.steps = [];
 				this.baseRevision = undefined;
 				this.prepared = sequence;
@@ -345,9 +356,10 @@ export class ModelBuildCoordinator {
 				return;
 			}
 			this.display.syncSketchVisibility([]);
-			this.clear();
+			const suppressed = this.project().features.every(feature => feature.suppressed);
+			this.clear(!suppressed);
 			this.prepared = this.sequence;
-			if (this.project().features.every(feature => feature.suppressed)) this.display.show('All operations are suppressed.');
+			if (suppressed) this.display.show('All operations are suppressed.');
 			else {
 				this.display.show(incomplete ?? 'Choose a closed profile first.', true);
 				this.showBuildTime(startedAt);
@@ -370,6 +382,7 @@ export class ModelBuildCoordinator {
 		const next = { steps: steps.map(encodeModelStep), options: JSON.stringify([incomplete, drafts]) };
 		if (this.lastRequest?.options === next.options && this.lastRequest.steps.length === next.steps.length
 			&& matchesStepPrefix(this.lastRequest.steps, next.steps)) {
+			if (!rollingBack && this.baseRevision === this.currentRevision) this.buildFailed = false;
 			this.display.clearPreview(true);
 			this.display.setExportEnabled(this.canExport);
 			if (resolvingProjection || resolvingSplitBodies) {

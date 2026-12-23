@@ -1,8 +1,14 @@
-interface ToolControl {
+import { setToolButton } from './toolAvailability';
+
+interface ToolShortcut {
 	button: HTMLButtonElement;
-	panel: HTMLElement;
 	active: boolean;
-	available: boolean;
+	/** Why the tool cannot start. */
+	blocked?: string;
+}
+
+interface ToolControl extends ToolShortcut {
+	panel: HTMLElement;
 	showPanel?: boolean;
 }
 
@@ -18,7 +24,7 @@ interface InspectorControls {
 
 interface InspectorState {
 	tools: readonly ToolControl[];
-	shortcuts: readonly { button: HTMLButtonElement; active: boolean; available: boolean }[];
+	shortcuts: readonly ToolShortcut[];
 	documentAvailable: boolean;
 	canReattach: boolean;
 	reattachVisible: boolean;
@@ -32,11 +38,11 @@ export class InspectorView {
 	constructor(private readonly controls: InspectorControls) {}
 
 	render(state: InspectorState): void {
-		for (const { button, panel, active, available, showPanel } of state.tools) {
-			this.updateButton(button, active, available);
-			panel.hidden = !(showPanel ?? active);
+		for (const tool of state.tools) {
+			this.updateButton(tool, state.documentAvailable);
+			tool.panel.hidden = !(tool.showPanel ?? tool.active);
 		}
-		for (const { button, active, available } of state.shortcuts) this.updateButton(button, active, available);
+		for (const tool of state.shortcuts) this.updateButton(tool, state.documentAvailable);
 
 		const controls = this.controls;
 		for (const button of controls.documentActions) button.disabled = !state.documentAvailable;
@@ -50,8 +56,8 @@ export class InspectorView {
 		controls.constructionActions.hidden = !state.showConstructionActions;
 	}
 
-	private updateButton(button: HTMLButtonElement, active: boolean, available: boolean): void {
-		button.disabled = !available;
+	private updateButton({ button, active, blocked }: ToolShortcut, ready: boolean): void {
+		setToolButton(button, { ready, active, blocked });
 		button.classList.toggle('active', active);
 		button.setAttribute('aria-pressed', String(active));
 	}

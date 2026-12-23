@@ -1,9 +1,13 @@
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
-import type { WorkspaceMode } from './assembly';
 import { mircadIcons } from './icons';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
+
+/** An entry of the workspace selector. Model and Surface show the same part with other tools. */
+export type WorkspaceChoice = 'model' | 'surface' | 'assembly';
+
+const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', assembly: 'Assembly' };
 
 export interface PartsHeaderElements {
 	mode: HTMLButtonElement;
@@ -18,8 +22,8 @@ export interface PartsHeaderWorkspace {
 	confirmDialog: Pick<ConfirmDialog, 'ask'>;
 	/** Whether parts can change now: the editor is ready, no document is opening and the model shows. */
 	available(): boolean;
-	mode(): WorkspaceMode;
-	setMode(mode: WorkspaceMode): void;
+	mode(): WorkspaceChoice;
+	setMode(mode: WorkspaceChoice): void;
 	show(message: string, error?: boolean): void;
 }
 
@@ -49,8 +53,7 @@ export class PartsHeaderController {
 		const name = this.workspace.documents.activePartName;
 		this.elements.mode.disabled = !available;
 		this.elements.picker.disabled = !available;
-		const mode = this.workspace.mode();
-		const label = mode === 'assembly' ? 'Assembly' : 'Model';
+		const label = workspaceLabels[this.workspace.mode()];
 		this.elements.mode.querySelector('.mircad-header-select-label')!.textContent = label;
 		this.elements.mode.setAttribute('aria-label', `Workspace: ${label}`);
 		this.elements.name.textContent = name;
@@ -71,10 +74,10 @@ export class PartsHeaderController {
 			anchorEl: this.elements.mode,
 			label: 'Workspace',
 			focusFirst: true,
-			items: (['model', 'assembly'] as const).map(mode => ({
+			items: (['model', 'surface', 'assembly'] as const).map(mode => ({
 				kind: 'action' as const,
 				id: mode,
-				label: mode === 'model' ? 'Model' : 'Assembly',
+				label: workspaceLabels[mode],
 				icon: this.workspace.mode() === mode ? mircadIcons.check : '',
 				onSelect: () => { if (this.workspace.mode() !== mode) this.workspace.setMode(mode); },
 			})),

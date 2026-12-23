@@ -4,13 +4,14 @@ import { constructionDependents, constructionDraftPick, constructionModes, picks
 import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from './modelProtocol';
 import { sameEdge } from './modelProtocol';
 import type { Feature, ProjectItem, UnionFeature } from './project';
+import { isSheetTool } from './sheetToolController';
 import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelection } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference'
-	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
+	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -50,7 +51,12 @@ export class ModelSelectionController {
 		return ids;
 	}
 
+	isSurface(id: number): boolean {
+		return this.workspace.modelBuild.bodies.find(body => body.id === id)?.kind === 'surface';
+	}
+
 	selectTreeTarget(target: ProjectItem): void {
+		if (target.kind === 'body' && this.workspace.modelTools.refuses(target.id)) return;
 		if (this.tool !== 'select'
 			&& (target.kind === 'construction' || target.kind === 'sketch')
 			&& this.workspace.timeline.isItemRolledBackByMarker(target.id)) {
@@ -170,6 +176,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'combine' && target.kind === 'body') {
 			this.workspace.combine.pickBody(target.id);
+			return;
+		}
+		if (target.kind === 'body' && isSheetTool(this.tool)) {
+			this.workspace.sheetTools.pick({ body: target.id });
 			return;
 		}
 		if (this.tool === 'remove' && target.kind === 'body') {
@@ -325,6 +335,7 @@ export class ModelSelectionController {
 		mode: SelectionMode = 'replace',
 		initial: readonly BodyPick[] = this.sceneSelection,
 	): void {
+		if (target?.kind === 'face' && this.workspace.modelTools.refuses(target.pick.body)) return;
 		if (this.tool === 'combine') {
 			if (target?.kind === 'face') this.workspace.combine.pickBody(target.pick.body);
 			return;
@@ -359,6 +370,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'align') {
 			if (target?.kind === 'face') this.workspace.alignToolController.pickBody(target.pick.body);
+			return;
+		}
+		if (isSheetTool(this.tool)) {
+			if (target?.kind === 'face') this.workspace.sheetTools.pick(target.pick);
 			return;
 		}
 		if (this.tool === 'remove') {
@@ -398,9 +413,10 @@ export class ModelSelectionController {
 		return Boolean(body && faceIndices(body, ref.face).length);
 	}
 
+	/** The selected faces of solids: no tool works on some faces of a surface. */
 	selectedFaceRefs(bodyId?: number): FacePick[] {
 		return this.sceneSelection.flatMap(({ body, face }) => {
-			if (face === undefined || (bodyId !== undefined && body !== bodyId)) return [];
+			if (face === undefined || this.isSurface(body) || (bodyId !== undefined && body !== bodyId)) return [];
 			const key = this.workspace.modelBuild.bodies.find(entry => entry.id === body)?.faceKeys[face];
 			return key ? [{ body, face: key }] : [];
 		});

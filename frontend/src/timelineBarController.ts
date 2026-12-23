@@ -11,12 +11,14 @@ import {
 } from './featurePresentation';
 import { mircadIcons } from './icons';
 import { UNRESOLVED_REFERENCE } from './modelProtocol';
+import { isSheetFeature, isSurfaceFeature } from './project';
 import type { Feature, ProjectItem } from './project';
 import {
 	resolveFeatureHoverGeometry,
 	type TimelineEntry,
 } from './timelineModel';
 import { createTimelineMarker, positionTimelineMarker } from './timelineMarkerView';
+import { missingSheetFace } from './sheetToolController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -29,7 +31,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'pullToolController' | 'removeToolController' | 'requestDeletion' | 'revolution'
 	| 'scaleToolController' | 'selectTreeTarget' | 'selectedFeatureId' | 'selectedSketch'
 	| 'shellToolController' | 'show' | 'sketchSession' | 'sketchVisibilityOverrides' | 'splitBodyToolController'
-	| 'sweeping' | 'timeline' | 'toggleFeatureSuppression' | 'tool' | 'treeContextMenu' | 'updateVisibility'
+	| 'sheetTools' | 'surfaceTools' | 'sweeping' | 'timeline' | 'toggleFeatureSuppression' | 'tool' | 'treeContextMenu' | 'updateVisibility'
 	| 'view' | 'visibility'
 >;
 
@@ -354,7 +356,14 @@ export class TimelineBarController {
 			case 'circular_pattern': return this.workspace.circularPatternToolController.missingReference;
 			case 'path_pattern': return this.workspace.pathPatternToolController.missingReference;
 			case 'move': return this.workspace.moveToolController.missingMoveFace;
+			case 'surface_extrusion':
+			case 'surface_revolution':
+			case 'patch':
+			case 'stitch':
+			case 'reverse_normal':
 			case 'align': return undefined;
+			case 'unstitch':
+			case 'thicken': return missingSheetFace;
 			default: return this.workspace.edgeTools.missingFilletEdge;
 		}
 	}
@@ -371,6 +380,8 @@ export class TimelineBarController {
 		if (feature.kind === 'union') return this.workspace.currentUnion === feature;
 		if (feature.kind === 'revolution' && this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft' && this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId === feature.id;
+		if (isSurfaceFeature(feature) && this.workspace.surfaceTools.feature) return this.workspace.surfaceTools.feature.id === feature.id;
+		if (isSheetFeature(feature) && this.workspace.sheetTools.feature) return this.workspace.sheetTools.feature.id === feature.id;
 		if (feature.kind === 'sweep' && this.workspace.tool === 'sweep') return this.workspace.sweeping.sweepFeatureId === feature.id;
 		if (feature.kind === 'extrusion' && this.workspace.tool === 'extrude') return this.workspace.extrusion.extrudeFeatureId === feature.id;
 		return this.workspace.selectedFeatureId === feature.id;

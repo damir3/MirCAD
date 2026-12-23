@@ -8,7 +8,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'constructionEntry' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents'
-	| 'fieldNumber' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelWorker'
+	| 'fieldNumber' | 'hasFace' | 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker'
 	| 'newId' | 'previewHold' | 'primaryScenePick' | 'profileRequestSeq' | 'profileSelection' | 'nextRequest'
 	| 'resolveFacePicks' | 'restoreFeatureExpressions' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFaceRefs'
 	| 'selectedFeatureId' | 'show' | 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
@@ -77,7 +77,7 @@ export class DraftController {
 	}
 
 	beginDraft(feature?: DraftFeature): void {
-		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening || (this.workspace.tool === 'draft' && this.draftEdit?.feature === feature)) return;
+		if (!this.workspace.modelTools.canOpen('draft', Boolean(feature)) || (this.workspace.tool === 'draft' && this.draftEdit?.feature === feature)) return;
 		const preselected = feature ? [] : this.workspace.selectedFaceRefs(this.workspace.primaryScenePick()?.body);
 		this.draftEdit = {
 			feature,

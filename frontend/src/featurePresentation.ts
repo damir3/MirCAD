@@ -10,7 +10,7 @@ import { revolutionAngles, type Feature, type SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -157,8 +157,8 @@ export function describeFeature(
 	} else if (feature.kind === 'pull') {
 		icon = 'pull';
 		detail = `${context.number.format(feature.distance)} mm`;
-	} else if (feature.kind === 'revolution') {
-		icon = 'revolve';
+	} else if (feature.kind === 'revolution' || feature.kind === 'surface_revolution') {
+		icon = feature.kind === 'revolution' ? 'revolve' : 'surfaceRevolve';
 		const sweep = revolutionAngles(feature.extent, feature.direction, feature.angle, feature.angle2)?.sweepAngle;
 		detail = sweep === undefined ? undefined : `${context.number.format(sweep)}°`;
 	} else if (feature.kind === 'loft') {
@@ -168,6 +168,25 @@ export function describeFeature(
 		icon = feature.kind === 'pipe' ? 'pipe' : feature.shape.type;
 	} else if (feature.kind === 'sweep') {
 		icon = 'sweep';
+	} else if (feature.kind === 'surface_extrusion') {
+		icon = 'surfaceExtrude';
+		detail = `${context.number.format(feature.depth)} mm`;
+	} else if (feature.kind === 'patch') {
+		icon = 'patch';
+	} else if (feature.kind === 'stitch') {
+		icon = 'stitch';
+		detail = `${feature.bodies.length} surfaces`;
+	} else if (feature.kind === 'unstitch') {
+		icon = 'unstitch';
+		detail = context.removeSelectionLabel([
+			...feature.bodies.map(body => ({ kind: 'body' as const, body })), ...feature.faces.map(pick => ({ kind: 'face' as const, ...pick })),
+		]);
+	} else if (feature.kind === 'reverse_normal') {
+		icon = 'reverseNormal';
+		detail = feature.bodies.length === 1 ? context.bodyName(feature.bodies[0]) : `${feature.bodies.length} surfaces`;
+	} else if (feature.kind === 'thicken') {
+		icon = 'thicken';
+		detail = `${context.number.format(feature.thickness)} mm`;
 	} else {
 		icon = 'extrude';
 		detail = feature.taperAngle

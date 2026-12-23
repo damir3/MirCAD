@@ -6,6 +6,7 @@ import { mircadIcons } from './icons';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import { isPlacedBy, staticPlane } from './sketchReferences';
 import type { DisplayRegion, DisplaySketch, FaceProjection, SketchPlane } from './modelProtocol';
+import { isSheetFeature, sheetResults } from './project';
 import type { Feature, SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 import type { SketchSession } from './sketchSession';
@@ -190,6 +191,7 @@ export class WorkspaceViewport {
 							|| feature.kind === 'circular_pattern' || feature.kind === 'path_pattern'
 								? (feature.object === 'bodies' ? (feature.operation === 'new' ? [feature.id] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(face => face.body) : [feature.id])
 								: feature.kind === 'cell_grid' ? feature.targets
+								: isSheetFeature(feature) ? sheetResults(feature)
 								: feature.kind === 'remove' ? feature.selection.filter(pick => pick.kind === 'face').map(pick => pick.body)
 					: ['target' in feature ? feature.target ?? feature.id : feature.id]);
 		for (const id of this.model.splitBodiesByFeature.get(feature.id) ?? []) results.add(id);
@@ -201,6 +203,9 @@ export class WorkspaceViewport {
 					for (const id of step.tools) if (results.delete(id)) results.add(step.target);
 				}
 				if (step.kind === 'combine' && results.has(step.target)) {
+					for (const id of this.model.splitBodiesByFeature.get(step.id) ?? []) results.add(id);
+				}
+				if (step.kind === 'stitch' && step.bodies.some(id => results.has(id))) {
 					for (const id of this.model.splitBodiesByFeature.get(step.id) ?? []) results.add(id);
 				}
 				if (step.kind === 'remove') for (const pick of step.selection) if (pick.kind === 'body') results.delete(pick.body);

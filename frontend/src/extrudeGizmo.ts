@@ -20,6 +20,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export interface ExtrudeGizmoState {
 	plane: SketchPlane;
 	profiles: readonly Profile[];
+	/** Where the arrows stand when curves are extruded into a surface: no profile, preview or taper. */
+	anchor?: Coordinates;
 	direction: ExtrudeDirection;
 	signedDistance: number;
 	distance2: number;
@@ -635,8 +637,8 @@ export function createExtrudeGizmo(
 	const projectedEnd = new Vector3();
 
 	function sync(): void {
-		svg.style.display = state ? '' : 'none';
-		if (!state) {
+		svg.style.display = state && !state.anchor ? '' : 'none';
+		if (!state || state.anchor) {
 			taper1.render(undefined, -1);
 			taper2.render(undefined, 1);
 			if (!previewHeld) previewGroup.visible = false;
@@ -687,13 +689,14 @@ export function createExtrudeGizmo(
 		const profilesChanged = !state || !next
 			|| state.plane !== next.plane
 			|| state.profiles.length !== next.profiles.length
-			|| state.profiles.some((p, i) => p !== next.profiles[i]);
-		state = next && next.profiles.length ? { ...next } : undefined;
+			|| state.profiles.some((p, i) => p !== next.profiles[i])
+			|| state.anchor?.[0] !== next.anchor?.[0] || state.anchor?.[1] !== next.anchor?.[1];
+		state = next && (next.profiles.length || next.anchor) ? { ...next } : undefined;
 		if (!state || (state.direction !== 'two' && taperDrag?.side === 2)) finishTaperDrag();
 		if (state) {
 			previewHeld = false;
 			if (profilesChanged) {
-				const [cu, cv] = profilesCentroid2D(state.profiles);
+				const [cu, cv] = state.anchor ?? profilesCentroid2D(state.profiles);
 				const { origin, x_dir: x, y_dir: y } = state.plane;
 				anchor3D.set(
 					origin[0] + cu * x[0] + cv * y[0],

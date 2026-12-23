@@ -7,7 +7,7 @@ import { resolveBodyMaterials } from './materials';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	'bodyName' | 'construction' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelWorker' | 'sceneSelection' | 'selectedEdges'
+	'bodyName' | 'construction' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'sceneSelection' | 'selectedEdges'
 	| 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
@@ -71,7 +71,7 @@ export class MeasureController {
 	}
 
 	private open(): void {
-		if (this.workspace.documents.isOpening || this.workspace.sketchSession.phase !== 'model' || !this.workspace.view) return;
+		if (!this.workspace.modelTools.canOpen('measure') || this.workspace.sketchSession.phase !== 'model' || !this.workspace.view) return;
 		this.workspace.finishInlineRename(true, false);
 		this.targets = [];
 		const initial: (MeasureTarget | undefined)[] = [

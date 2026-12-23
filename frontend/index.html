@@ -55,11 +55,11 @@
             <h2 class="toolbar-title">Insert</h2>
             <div class="toolbar-grid">
               <button id="assembly-insert" class="tool-btn" type="button" data-icon="insertPart"
-                title="Insert Part" aria-label="Insert Part" aria-haspopup="menu" aria-expanded="false"></button>
+                title="Insert Part" aria-label="Insert Part" aria-haspopup="menu" aria-expanded="false" disabled></button>
               <button id="assembly-insert-file" class="tool-btn" type="button" data-icon="insertFile"
-                title="Insert from File" aria-label="Insert from File"></button>
+                title="Insert from File" aria-label="Insert from File" disabled></button>
               <button id="assembly-new-part" class="tool-btn" type="button" data-icon="newPart"
-                title="New Part" aria-label="New Part"></button>
+                title="New Part" aria-label="New Part" disabled></button>
               <input id="assembly-insert-file-input" type="file" accept=".mircad,.step,.stp" hidden>
             </div>
           </section>
@@ -121,16 +121,26 @@
             </div>
           </section>
           <div class="toolbar-divider"></div>
-          <section class="toolbar-section">
+          <section class="toolbar-section surface-only">
+            <div class="toolbar-grid">
+              <button id="surface-extrude-tool" class="tool-btn" type="button" data-icon="surfaceExtrude"
+                title="Extrude (E)" aria-label="Extrude Surface" aria-keyshortcuts="E" aria-pressed="false" disabled></button>
+              <button id="surface-revolve-tool" class="tool-btn" type="button" data-icon="surfaceRevolve"
+                title="Revolve (R)" aria-label="Revolve Surface" aria-keyshortcuts="R" aria-pressed="false" disabled></button>
+              <button id="patch-tool" class="tool-btn" type="button" data-icon="patch"
+                title="Patch" aria-label="Patch" aria-pressed="false" disabled></button>
+            </div>
+          </section>
+          <section class="toolbar-section solid-only">
             <div class="toolbar-grid">
               <button id="extrude-tool" class="tool-btn" type="button" data-icon="extrude"
-                title="Extrude (E)" aria-label="Extrude" aria-keyshortcuts="E" aria-pressed="false"></button>
+                title="Extrude (E)" aria-label="Extrude" aria-keyshortcuts="E" aria-pressed="false" disabled></button>
               <button id="revolve-tool" class="tool-btn" type="button" data-icon="revolve"
-                title="Revolve (R)" aria-label="Revolve" aria-keyshortcuts="R" aria-pressed="false"></button>
+                title="Revolve (R)" aria-label="Revolve" aria-keyshortcuts="R" aria-pressed="false" disabled></button>
               <button id="loft-tool" class="tool-btn" type="button" data-icon="loft"
-                title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false"></button>
+                title="Loft (L)" aria-label="Loft" aria-keyshortcuts="L" aria-pressed="false" disabled></button>
               <button id="sweep-tool" class="tool-btn" type="button" data-icon="sweep"
-                title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false"></button>
+                title="Sweep (S)" aria-label="Sweep" aria-keyshortcuts="S" aria-pressed="false" disabled></button>
               <button id="hole-tool" class="tool-btn" type="button" data-icon="hole"
                 title="Hole" aria-label="Hole" aria-pressed="false" disabled></button>
               <button id="cell-grid-tool" class="tool-btn" type="button" data-icon="cellGrid"
@@ -155,35 +165,43 @@
             </div>
           </section>
           <div class="toolbar-divider"></div>
-          <section class="toolbar-section">
+          <section class="toolbar-section solid-only">
             <div id="primitive-tools" class="toolbar-grid"></div>
           </section>
-          <div class="toolbar-divider"></div>
+          <div class="toolbar-divider solid-only"></div>
           <section class="toolbar-section">
             <h2 class="toolbar-title">Modify</h2>
             <div class="toolbar-grid">
-              <button id="fillet-tool" class="tool-btn" type="button" data-icon="fillet"
-                title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false"></button>
-              <button id="chamfer-tool" class="tool-btn" type="button" data-icon="chamfer"
-                title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false"></button>
-              <button id="pull-tool" class="tool-btn" type="button" data-icon="pull"
-                title="Pull (P)" aria-label="Pull" aria-keyshortcuts="P" aria-pressed="false"></button>
-              <button id="draft-tool" class="tool-btn" type="button" data-icon="draft"
-                title="Draft" aria-label="Draft" aria-pressed="false"></button>
-              <button id="shell-tool" class="tool-btn" type="button" data-icon="shell"
-                title="Shell" aria-label="Shell" aria-pressed="false"></button>
-              <button id="combine-tool" class="tool-btn" type="button" data-icon="combine"
+              <button id="fillet-tool" class="tool-btn solid-only" type="button" data-icon="fillet"
+                title="Fillet (F)" aria-label="Fillet" aria-keyshortcuts="F" aria-pressed="false" disabled></button>
+              <button id="chamfer-tool" class="tool-btn solid-only" type="button" data-icon="chamfer"
+                title="Chamfer (C)" aria-label="Chamfer" aria-keyshortcuts="C" aria-pressed="false" disabled></button>
+              <button id="pull-tool" class="tool-btn solid-only" type="button" data-icon="pull"
+                title="Pull (P)" aria-label="Pull" aria-keyshortcuts="P" aria-pressed="false" disabled></button>
+              <button id="draft-tool" class="tool-btn solid-only" type="button" data-icon="draft"
+                title="Draft" aria-label="Draft" aria-pressed="false" disabled></button>
+              <button id="shell-tool" class="tool-btn solid-only" type="button" data-icon="shell"
+                title="Shell" aria-label="Shell" aria-pressed="false" disabled></button>
+              <button id="combine-tool" class="tool-btn solid-only" type="button" data-icon="combine"
                 title="Combine" aria-label="Combine" aria-pressed="false" disabled></button>
-              <button id="split-body-tool" class="tool-btn" type="button" data-icon="splitBody"
+              <button id="split-body-tool" class="tool-btn solid-only" type="button" data-icon="splitBody"
                 title="Split" aria-label="Split" aria-pressed="false" disabled></button>
+              <button id="stitch-tool" class="tool-btn surface-only" type="button" data-icon="stitch"
+                title="Stitch" aria-label="Stitch" aria-pressed="false" disabled></button>
+              <button id="unstitch-tool" class="tool-btn surface-only" type="button" data-icon="unstitch"
+                title="Unstitch" aria-label="Unstitch" aria-pressed="false" disabled></button>
+              <button id="reverse-normal-tool" class="tool-btn surface-only" type="button" data-icon="reverseNormal"
+                title="Reverse Normal" aria-label="Reverse Normal" aria-pressed="false" disabled></button>
+              <button id="thicken-tool" class="tool-btn" type="button" data-icon="thicken"
+                title="Thicken" aria-label="Thicken" aria-pressed="false" disabled></button>
               <button id="move-tool" class="tool-btn" type="button" data-icon="move"
-                title="Move / Copy (M)" aria-label="Move / Copy" aria-keyshortcuts="M" aria-pressed="false"></button>
+                title="Move / Copy (M)" aria-label="Move / Copy" aria-keyshortcuts="M" aria-pressed="false" disabled></button>
               <button id="align-tool" class="tool-btn" type="button" data-icon="align"
                 title="Align (A)" aria-label="Align" aria-keyshortcuts="A" aria-pressed="false" disabled></button>
               <button id="scale-tool" class="tool-btn" type="button" data-icon="scale"
                 title="Scale" aria-label="Scale" aria-pressed="false" disabled></button>
               <button id="remove-tool" class="tool-btn" type="button" data-icon="removeFeature"
-                title="Remove" aria-label="Remove" aria-pressed="false"></button>
+                title="Remove" aria-label="Remove" aria-pressed="false" disabled></button>
             </div>
           </section>
           <div class="toolbar-divider"></div>
@@ -206,7 +224,7 @@
                 title="Section Analysis" aria-label="Section Analysis" aria-pressed="false" disabled></button>
               <button id="measure-tool" class="tool-btn" type="button" data-icon="measure"
                 title="Measure (I)" aria-label="Measure" aria-keyshortcuts="I" aria-pressed="false" disabled></button>
-              <button id="interference-tool" class="tool-btn" type="button" data-icon="interference"
+              <button id="interference-tool" class="tool-btn solid-only" type="button" data-icon="interference"
                 title="Interference" aria-label="Interference" aria-pressed="false" disabled></button>
               <button id="bom-tool" class="tool-btn" type="button" data-icon="bom"
                 title="Bill of Materials (B)" aria-label="Bill of Materials" aria-keyshortcuts="B" aria-pressed="false" disabled></button>
@@ -1274,6 +1292,243 @@
                 <button id="sweep" class="btn-header primary" type="submit" disabled>OK</button>
                 <button id="cancel-sweep" class="btn-header" type="button" data-tool-cancel>Cancel</button>
               </div>
+            </form>
+            <form id="surface-extrude-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="surfaceExtrude"></span>Extrude Surface</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="surface-extrude-pick-curves">Curves</label>
+                <span class="mircad-profile-picker">
+                  <button id="surface-extrude-pick-curves" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select curves" aria-pressed="false">Select</button>
+                  <button id="surface-extrude-clear-curves" class="mircad-clear-btn" type="button"
+                    title="Clear curves" aria-label="Clear curves" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="surface-extrude-chain">
+                <span class="inspector-param-label">Chain Selection</span>
+                <input id="surface-extrude-chain" type="checkbox" checked>
+              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="surface-extrude-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="extrudeOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeTwo"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeSymmetric"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <label id="surface-extrude-distance-label" class="inspector-param-label" for="surface-extrude-distance">Distance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="surface-extrude-distance" class="mircad-field" type="number" step="any" value="10" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div id="surface-extrude-distance-2-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="surface-extrude-distance-2">Distance 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="surface-extrude-distance-2" class="mircad-field" type="number" min="0" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="surface-extrude-offset">Offset</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="surface-extrude-offset" class="mircad-field" type="number" step="any" value="0" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="surface-extrude-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
+            <form id="surface-revolve-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="surfaceRevolve"></span>Revolve Surface</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="surface-revolve-pick-curves">Curves</label>
+                <span class="mircad-profile-picker">
+                  <button id="surface-revolve-pick-curves" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select curves" aria-pressed="false">Select</button>
+                  <button id="surface-revolve-clear-curves" class="mircad-clear-btn" type="button"
+                    title="Clear curves" aria-label="Clear curves" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="surface-revolve-chain">
+                <span class="inspector-param-label">Chain Selection</span>
+                <input id="surface-revolve-chain" type="checkbox" checked>
+              </label>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="surface-revolve-pick-axis">Axis</label>
+                <span class="mircad-profile-picker">
+                  <button id="surface-revolve-pick-axis" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select axis" aria-pressed="false">Select</button>
+                  <button id="surface-revolve-clear-axis" class="mircad-clear-btn" type="button"
+                    title="Clear axis" aria-label="Clear axis" hidden>&times;</button>
+                </span>
+              </div>
+              <label id="surface-revolve-axis-source-row" class="inspector-param-row" for="surface-revolve-axis-source" hidden>
+                <span class="inspector-param-label">Pick From</span>
+                <select id="surface-revolve-axis-source" class="mircad-field">
+                  <option value="auto">Sketch or Body</option>
+                  <option value="face">Body Face</option>
+                  <option value="line">Sketch Line</option>
+                </select>
+              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Extent Type</span>
+                <div id="surface-revolve-extent" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Extent Type">
+                  <button class="mircad-seg-btn active" type="button" data-value="partial" title="Partial" aria-label="Partial" aria-pressed="true"><span class="mircad-icon" data-icon="revolvePartial"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="full" title="Full" aria-label="Full" aria-pressed="false"><span class="mircad-icon" data-icon="revolveFull"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="surface-revolve-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="revolveOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="revolveTwo"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="revolveSymmetric"></span></button>
+                </div>
+              </div>
+              <div id="surface-revolve-angle-row" class="inspector-param-row">
+                <label id="surface-revolve-angle-label" class="inspector-param-label" for="surface-revolve-angle">Angle</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="surface-revolve-angle" class="mircad-field" type="number" min="-360" max="360" step="any" value="360" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <div id="surface-revolve-angle-2-row" class="inspector-param-row" hidden>
+                <label class="inspector-param-label" for="surface-revolve-angle-2">Angle 2</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="surface-revolve-angle-2" class="mircad-field" type="number" min="-360" max="360" step="any" value="0" required>
+                  <span>°</span>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="surface-revolve-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
+            <form id="patch-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="patch"></span>Patch</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="patch-pick-curves">Boundary</label>
+                <span class="mircad-profile-picker">
+                  <button id="patch-pick-curves" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Select boundary" aria-pressed="false">Select</button>
+                  <button id="patch-clear-curves" class="mircad-clear-btn" type="button"
+                    title="Clear boundary" aria-label="Clear boundary" hidden>&times;</button>
+                </span>
+              </div>
+              <label class="inspector-param-row" for="patch-chain">
+                <span class="inspector-param-label">Chain Selection</span>
+                <input id="patch-chain" type="checkbox" checked>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="patch-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
+            <form id="stitch-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="stitch"></span>Stitch</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="stitch-selection">Surfaces</label>
+                <span class="mircad-profile-picker">
+                  <button id="stitch-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected surfaces" aria-pressed="true">Select</button>
+                  <button id="stitch-clear" class="mircad-clear-btn" type="button"
+                    title="Clear surfaces" aria-label="Clear surfaces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="stitch-tolerance">Tolerance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="stitch-tolerance" class="mircad-field" type="number" min="0" max="10" step="any" value="0.01" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="stitch-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="stitch-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="unstitch-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="unstitch"></span>Unstitch</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="unstitch-selection">Faces</label>
+                <span class="mircad-profile-picker">
+                  <button id="unstitch-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected faces" aria-pressed="true">Select</button>
+                  <button id="unstitch-clear" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="unstitch-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="unstitch-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="reverse-normal-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="reverseNormal"></span>Reverse Normal</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="reverse-normal-selection">Surfaces</label>
+                <span class="mircad-profile-picker">
+                  <button id="reverse-normal-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected surfaces" aria-pressed="true">Select</button>
+                  <button id="reverse-normal-clear" class="mircad-clear-btn" type="button"
+                    title="Clear surfaces" aria-label="Clear surfaces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="reverse-normal-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="reverse-normal-status" class="mircad-hint" role="status" hidden></p>
+            </form>
+            <form id="thicken-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="thicken"></span>Thicken</h2>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="thicken-selection">Faces</label>
+                <span class="mircad-profile-picker">
+                  <button id="thicken-selection" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                    aria-label="Selected faces" aria-pressed="true">Select</button>
+                  <button id="thicken-clear" class="mircad-clear-btn" type="button"
+                    title="Clear faces" aria-label="Clear faces" hidden>&times;</button>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="thicken-thickness">Thickness</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="thicken-thickness" class="mircad-field" type="number" step="any" value="1" required>
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="thicken-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="extrudeOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeSymmetric"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Operation</span>
+                <div id="thicken-operation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Operation">
+                  <button class="mircad-seg-btn active" type="button" data-value="new" title="New Body" aria-label="New Body" aria-pressed="true"><span class="mircad-icon" data-icon="opNewBody"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="join" title="Join" aria-label="Join" aria-pressed="false"><span class="mircad-icon" data-icon="opJoin"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="cut" title="Cut" aria-label="Cut" aria-pressed="false"><span class="mircad-icon" data-icon="opCut"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
+                </div>
+              </div>
+              <label id="thicken-target-row" class="inspector-param-row" for="thicken-target" hidden>
+                <span class="inspector-param-label">Target Body</span>
+                <select id="thicken-target" class="mircad-field"></select>
+              </label>
+              <div class="mircad-inspector-actions">
+                <button id="thicken-ok" class="btn-header primary" type="submit" disabled>OK</button>
+                <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+              <p id="thicken-status" class="mircad-hint" role="status" hidden></p>
             </form>
             <form id="primitive-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span id="primitive-icon" class="mircad-icon"></span><span id="primitive-title"></span></h2>

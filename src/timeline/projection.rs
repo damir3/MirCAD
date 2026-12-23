@@ -647,13 +647,16 @@ fn projected_edge_sort_key(edge: &ProjectedEdge) -> [i64; 6] {
     [q(mx), q(my), q(min_x), q(min_y), q(max_x), q(max_y)]
 }
 
-fn projected_edge_key(edge_key: &EdgeKey) -> String {
+pub(super) fn projected_edge_key(edge_key: &EdgeKey) -> String {
     match edge_key {
         EdgeKey::Faces { faces: [a, b] } => {
             format!(
                 "edge:faces:{}:{}:{}:{}",
                 a.feature, a.role, b.feature, b.role
             )
+        }
+        EdgeKey::Border { face, border } => {
+            format!("edge:border:{}:{}:{border}", face.feature, face.role)
         }
         EdgeKey::Topology {
             feature,

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
 use solidcore::eval::CurveEval;
 use solidcore_convert::record_vec3;
 use solidcore_ops::Body;
@@ -20,6 +21,38 @@ use super::profile::Side;
 use super::steps::{EdgeKey, FaceKey};
 use super::{BodyId, ModelBody, NamedFace};
 
+/// What a body is, by its topology: a closed solid, or a surface, a connected sheet of faces
+/// that encloses no material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BodyKind {
+    Solid,
+    Surface,
+}
+
+impl BodyKind {
+    pub(crate) fn of(record: &Brep) -> Self {
+        if record.material_regions().is_empty() {
+            Self::Surface
+        } else {
+            Self::Solid
+        }
+    }
+}
+
+/// Whether only one face uses the edge, and only once: a border of a surface. A periodic
+/// seam is used twice by its one face.
+pub(super) fn is_open(edge: &Edge) -> bool {
+    edge.uses.len() == 1
+}
+
+/// The indices of the body's open edges, ascending.
+pub(crate) fn open_edges(record: &Brep) -> Vec<usize> {
+    (0..record.edges.len())
+        .filter(|&index| is_open(&record.edges[index]))
+        .collect()
+}
+
 /// The face or edge `key` names among `keys`, a body's names by face or edge index.
 pub(crate) fn key_index<K: PartialEq>(keys: &[Option<K>], key: &K) -> Option<usize> {
     keys.iter().position(|name| name.as_ref() == Some(key))
@@ -30,15 +63,19 @@ impl ModelBody {
         Self::import_as(id.into(), id, record, false)
     }
 
-    /// An imported solid as body `id` of operation `feature`, one of several when `split`.
+    /// An imported solid or surface as body `id` of operation `feature`, one of several when
+    /// `split`.
     pub(super) fn import_as(
         id: BodyId,
         feature: u32,
         record: &Brep,
         split: bool,
     ) -> Result<Self, String> {
-        let (body, _) = Body::from_record(record, true).map_err(at("Build imported solid"))?;
-        let mut result = finish_body(id, body, None, feature, &[])?;
+        let (body, _) = Body::from_record(record, true).map_err(at("Build imported body"))?;
+        let mut result = match BodyKind::of(record) {
+            BodyKind::Solid => finish_body(id, body, None, feature, &[])?,
+            BodyKind::Surface => finish_surface(id, body, None, feature, &[], &[])?,
+        };
         result.name_generated_faces(feature, split)?;
         Ok(result)
     }
@@ -53,7 +90,7 @@ impl ModelBody {
 
     /// Each face's name, and whether a sketch or a source gave it, so that it outlasts other
     /// faces coming and going, rather than its shape or the topology.
-    fn face_names(&self) -> (Vec<Option<FaceKey>>, Vec<bool>) {
+    pub(super) fn face_names(&self) -> (Vec<Option<FaceKey>>, Vec<bool>) {
         let base = self.base_face_keys();
         let mut keys = base.clone();
         let mut sourced = vec![false; keys.len()];
@@ -140,7 +177,8 @@ impl ModelBody {
     }
 
     /// The name of each edge: by the names of the two faces it runs between where a sketch or a
-    /// source names both, or else by the topology of the operation that made it.
+    /// source names both, an open edge by its face's such name and its own on that face, or
+    /// else by the topology of the operation that made it.
     pub(crate) fn edge_keys(&self, record: &Brep) -> Vec<Option<EdgeKey>> {
         let (faces, named) = self.face_names();
         let stable_face = |index: u32| {
@@ -150,7 +188,14 @@ impl ModelBody {
         let mut keys: Vec<_> = record
             .edges
             .iter()
-            .map(|edge| {
+            .enumerate()
+            .map(|(index, edge)| {
+                if is_open(edge) {
+                    return Some(EdgeKey::Border {
+                        face: stable_face(edge.uses[0].face)?.clone(),
+                        border: self.border_names[index].clone()?,
+                    });
+                }
                 let [a, b] = edge.uses.as_slice() else {
                     return None;
                 };
@@ -512,7 +557,7 @@ pub(super) fn oriented_face(
 
 /// `old` on the face `index` made from it: its frame moved onto the face's plane when the face
 /// moved or tilted, as a pull does.
-fn carried_face(
+pub(super) fn carried_face(
     body: &Body,
     order: &solidcore_ops::Order,
     index: usize,
@@ -632,6 +677,92 @@ fn name_pieces(
     Ok(())
 }
 
+/// Whether every face can be reached from every other across shared edges.
+fn is_connected(record: &Brep) -> bool {
+    let mut neighbours = vec![Vec::new(); record.faces.len()];
+    for edge in &record.edges {
+        for pair in edge.uses.windows(2) {
+            neighbours[pair[0].face as usize].push(pair[1].face as usize);
+            neighbours[pair[1].face as usize].push(pair[0].face as usize);
+        }
+    }
+    let mut reached = vec![false; record.faces.len()];
+    let mut pending = vec![0];
+    while let Some(face) = pending.pop() {
+        if !std::mem::replace(&mut reached[face], true) {
+            pending.extend(&neighbours[face]);
+        }
+    }
+    reached.into_iter().all(|reached| reached)
+}
+
+/// The names the open edges of `record` had in `previous`. An edge that is no longer open, or is
+/// one of several made from the same edge, has none.
+pub(super) fn carried_borders(
+    record: &Brep,
+    previous: &ModelBody,
+    history: &History,
+) -> Vec<Option<String>> {
+    let mut pieces = HashMap::new();
+    for origin in &history.edges {
+        if let [source] = origin.as_slice() {
+            *pieces.entry(*source).or_insert(0) += 1;
+        }
+    }
+    record
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| {
+            let [source] = history.edges.get(index)?.as_slice() else {
+                return None;
+            };
+            (is_open(edge) && pieces[source] == 1)
+                .then(|| previous.border_names[*source].clone())
+                .flatten()
+        })
+        .collect()
+}
+
+/// Names each open edge without a name that a point of `borders` lies on. A point on several
+/// open edges, as at a corner, names none of them, nor do two names for one edge.
+fn name_borders(
+    body: &Body,
+    order: &solidcore_ops::Order,
+    record: &Brep,
+    borders: &[(String, Vec3)],
+    names: &mut [Option<String>],
+) -> Result<(), String> {
+    let open: Vec<_> = open_edges(record)
+        .into_iter()
+        .filter(|&index| names[index].is_none())
+        .collect();
+    let mut given: HashMap<usize, Vec<&String>> = HashMap::new();
+    for (name, point) in borders {
+        let mut through = Vec::new();
+        for &index in &open {
+            let nearest = body
+                .edge_closest_point(order, index, [point.x, point.y, point.z])
+                .map_err(at("Name surface borders"))?;
+            let tolerance = record.edges[index].tolerance.max(1e-5);
+            if nearest.is_some_and(|nearest| nearest.distance <= tolerance) {
+                through.push(index);
+            }
+        }
+        if let [index] = through.as_slice() {
+            given.entry(*index).or_default().push(name);
+        }
+    }
+    for (index, found) in given {
+        if found.iter().all(|name| *name == found[0]) {
+            names[index] = Some(found[0].clone());
+        }
+    }
+    Ok(())
+}
+
+/// A solid an operation made, under the names its faces and edges keep. An operation that may
+/// leave a surface calls [`finish_surface`] for it instead, so no other lets one through.
 pub(super) fn finish_body(
     id: BodyId,
     body: Body,
@@ -642,6 +773,37 @@ pub(super) fn finish_body(
     if body.solid_count().map_err(at("Count solids"))? != 1 {
         return Err("Each operation must leave its target as one connected solid.".into());
     }
+    finish_named(id, body, previous, feature, candidates, &[])
+}
+
+/// A surface an operation made. `borders` names its open edges, each by a point on it away from
+/// its ends; the edges `previous` named keep those names.
+pub(super) fn finish_surface(
+    id: BodyId,
+    body: Body,
+    previous: Option<(&ModelBody, &History)>,
+    feature: u32,
+    candidates: &[(String, Plane)],
+    borders: &[(String, Vec3)],
+) -> Result<ModelBody, String> {
+    let (record, _) = body.to_record().map_err(at("Read surface"))?;
+    if BodyKind::of(&record) != BodyKind::Surface
+        || record.faces.is_empty()
+        || !is_connected(&record)
+    {
+        return Err("The operation must leave one connected surface.".into());
+    }
+    finish_named(id, body, previous, feature, candidates, borders)
+}
+
+fn finish_named(
+    id: BodyId,
+    body: Body,
+    previous: Option<(&ModelBody, &History)>,
+    feature: u32,
+    candidates: &[(String, Plane)],
+    borders: &[(String, Vec3)],
+) -> Result<ModelBody, String> {
     let (record, order) = body.to_record().map_err(at("Read operation faces"))?;
     let mut faces = Vec::with_capacity(record.faces.len());
     for (index, face) in record.faces.iter().enumerate() {
@@ -737,8 +899,14 @@ pub(super) fn finish_body(
     let signature = topology_signature(&record);
     let topology_faces = reference_topology_faces(&record, &signature, feature, previous);
     let topology_edges = reference_topology_edges(&record, &signature, feature, previous);
+    let mut border_names = match previous {
+        Some((previous, history)) => carried_borders(&record, previous, history),
+        None => vec![None; record.edges.len()],
+    };
+    name_borders(&body, &order, &record, borders, &mut border_names)?;
     Ok(ModelBody {
         id,
+        kind: BodyKind::of(&record),
         solid: Solid { body },
         faces,
         face_axes,
@@ -747,6 +915,7 @@ pub(super) fn finish_body(
         piece_faces,
         topology_faces,
         topology_edges,
+        border_names,
     })
 }
 
@@ -844,11 +1013,10 @@ pub(super) fn reference_topology_edges(
         .iter()
         .enumerate()
         .map(|(index, edge)| {
-            let [a, b] = edge.uses.as_slice() else {
-                return None;
-            };
-            if a.face == b.face {
-                return None;
+            match edge.uses.as_slice() {
+                [_] => {}
+                [a, b] if a.face != b.face => {}
+                _ => return None,
             }
             if let Some((body, history)) = previous {
                 if let Some([source]) = history.edges.get(index).map(Vec::as_slice) {
