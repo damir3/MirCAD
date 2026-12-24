@@ -18,6 +18,7 @@ import { besideOffset, insertDocument, moveComponents } from './documentInsert';
 import { exportColor, exportSpec } from './modelExport';
 import { interferenceKey, type PlacedBody } from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
+import { findCylinders } from './assemblyCylinders';
 import { cylinderPath } from './assemblyLinkage';
 import { driveAssembly, solveAssembly, solvedValues, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
@@ -1139,9 +1140,8 @@ export class AssemblyController {
 			this.lastStatus = '';
 		} else if (result.chain && assembly) {
 			const { values, heads } = result.chain;
-			const strokes = motion.drag.mode === 'slide' ? assembly.joints.flatMap(slider => {
-				const path = cylinderPath(assembly, slider);
-				if (!path || !values.has(path.pivot.id)) return [];
+			const strokes = motion.drag.mode === 'slide' && this.solution ? findCylinders(assembly, this.solution).list.flatMap(({ slider, pivot }) => {
+				if (!values.has(pivot.id)) return [];
 				const dof: Dof = `t${slider.axis}`;
 				const stroke = this.solution?.values.get(slider.id)?.[dof];
 				return stroke === undefined ? [] : [`${jointName(slider)} ${number.format(stroke)} mm`];
@@ -2599,6 +2599,8 @@ export class AssemblyController {
 		const shown = this.evaluated(draft);
 		const motions = jointDofs(draft.type, draft.axis);
 		this.jointMotion.hidden = !motions.length;
+		const assembly = this.working();
+		const moves = assembly && this.solution && findCylinders(assembly, this.solution).list.find(({ slider }) => slider.id === draft.id)?.pivot;
 		for (const dof of dofs) {
 			const slot = this.dofSlots[dof];
 			slot.root.hidden = !motions.includes(dof);
@@ -2609,7 +2611,7 @@ export class AssemblyController {
 			const { driven, locked } = draft.passive ? { driven: false, locked: !cylinder } : this.driven(draft.id, dof);
 			if (document.activeElement !== slot.value) slot.value.value = draft.expressions?.[dof] ?? String(round(value));
 			slot.value.disabled = locked;
-			slot.value.title = cylinder ? `Moves ${jointName(cylinder.pivot)}.` : draft.passive ? 'Calculated from the linkage pivots.'
+			slot.value.title = moves && !locked && !driven && !isRotation(dof) ? `Moves ${jointName(moves)}.` : draft.passive ? 'Calculated from the linkage pivots.'
 				: locked ? 'A motion link drives this.' : driven ? 'A motion link drives this: changing it moves what drives it.' : '';
 			// A driven slider stops where what drives it stops.
 			const bounds = driven ? chainLimits(this.working()?.joints ?? [], this.working()?.motionLinks ?? [], { joint: draft.id, dof }) : limit;

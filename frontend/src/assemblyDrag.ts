@@ -5,7 +5,7 @@ import {
 } from './assembly';
 import { beginArmDrag, beginCylinderDrag } from './assemblyArmDrag';
 import { freeDofs } from './assemblyMotion';
-import { cylinderPath } from './assemblyLinkage';
+import { findCylinders, type Cylinder } from './assemblyCylinders';
 import type { AssemblySolution, FrameResolver } from './assemblySolver';
 
 export type DragMode = 'rotate' | 'slide' | 'plane' | 'ball' | 'free' | 'reach';
@@ -47,12 +47,17 @@ function column(matrix: Matrix4, index: number): Vector3 {
  * degree of freedom that moves, freely or by moving what drives it through motion links.
  */
 export function dragTarget(
-	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'motionLinks'>, solution: AssemblySolution, occurrence: number,
-): { joint: Joint; forward: boolean; dofs: Dof[] } | { root: number } | undefined {
-	// Both eyes are placed from their pins, so the slide is outside the tree path to the root.
-	const slide = assembly.joints.find(j => j.passive && j.type === 'slider'
-		&& (j.child.occurrence === occurrence || j.parent.occurrence === occurrence) && cylinderPath(assembly, j));
-	if (slide) return { joint: slide, forward: true, dofs: [`t${slide.axis}`] };
+	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups' | 'motionLinks'>, solution: AssemblySolution, occurrence: number,
+	frame?: FrameResolver,
+): { joint: Joint; forward: boolean; dofs: Dof[]; cylinder?: Cylinder } | { root: number } | undefined {
+	// Both halves of a cylinder hang on their pins, so the slide can be outside the tree path to the root.
+	const { list, body } = findCylinders(assembly, solution, frame);
+	const half = body(occurrence);
+	for (const cylinder of list) {
+		const { slider, near, far } = cylinder, dof: Dof = `t${slider.axis}`;
+		if (half !== near && half !== far) continue;
+		if (slider.passive || freeDofs(slider, assembly.motionLinks).includes(dof)) return { joint: slider, forward: true, dofs: [dof], cylinder };
+	}
 	let current = occurrence;
 	for (let steps = 0; steps <= assembly.occurrences.length; steps++) {
 		const step = solution.via.get(current);
@@ -65,7 +70,7 @@ export function dragTarget(
 }
 
 export interface DragInput {
-	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'motionLinks'>;
+	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups' | 'motionLinks'>;
 	solution: AssemblySolution;
 	frame: FrameResolver;
 	occurrence: number;
@@ -78,7 +83,7 @@ export interface DragInput {
 /** Alt isolates the grabbed pivot or cylinder, or selects the alternate motion of a multi-axis joint. */
 export function beginComponentDrag(input: DragInput): ComponentDrag | undefined {
 	const { solution } = input;
-	const target = dragTarget(input.assembly, solution, input.occurrence);
+	const target = dragTarget(input.assembly, solution, input.occurrence, input.frame);
 	if (!target) return;
 	const grab = new Vector3(...input.grab);
 
@@ -98,12 +103,12 @@ export function beginComponentDrag(input: DragInput): ComponentDrag | undefined 
 		};
 	}
 
-	const { joint, forward, dofs } = target;
-	if (!input.alt && joint.passive && joint.type === 'slider') {
-		const cylinder = beginCylinderDrag(input, joint);
-		if (cylinder) return cylinder;
+	const { joint, forward, dofs, cylinder } = target;
+	if (!input.alt && cylinder) {
+		const drag = beginCylinderDrag(input, cylinder);
+		if (drag) return drag;
 	}
-	if (!input.alt && forward && joint.type === 'revolute') {
+	if (!input.alt && joint.type === 'revolute') {
 		const arm = beginArmDrag(input, joint);
 		if (arm) return arm;
 	}

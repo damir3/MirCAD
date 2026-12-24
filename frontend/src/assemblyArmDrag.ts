@@ -1,7 +1,7 @@
 import { Plane, type Ray, Vector2, Vector3 } from 'three';
-import { clampDof, frameMatrix, poseMatrix, type DofRef, type Joint } from './assembly';
+import { clampDof, frameMatrix, poseMatrix, type Dof, type DofRef, type Joint } from './assembly';
 import type { ComponentDrag, DragInput } from './assemblyDrag';
-import { cylinderPath } from './assemblyLinkage';
+import { findCylinders, type Cylinder } from './assemblyCylinders';
 
 const radians = Math.PI / 180;
 const origin = new Vector2();
@@ -90,29 +90,101 @@ function levelBucket(turn: number, [lift, crowd, curl]: Range[]) {
 	return [angle, bound(-angle - bucket, crowd), bucket];
 }
 
-/** Collect the driven hinges up to the grab, extending to the bucket for coordinated drives. */
-function armChain(input: DragInput, tip: Joint, wholeArm: boolean) {
-	const { assembly, solution } = input;
-	const upstream = (joint: Joint) => {
-		const step = solution.via.get(joint.parent.occurrence);
-		return step?.forward ? assembly.joints.find(entry => entry.id === step.joint) : undefined;
+/**
+ * How a cylinder's far pin moves as its arm turns, in the arm's plane, and whether the cylinder and
+ * its rocker can follow. Turns are in radians from the pose at mouse-down.
+ */
+function cylinderPlane({ solution, frame }: DragInput, { slider, base, rod, pivot, rocker, near }: Cylinder, body: (id: number) => number,
+	local: (v: Vector3) => Vector2, project: (v: Vector3) => Vector2) {
+	const place = (joint: Joint) => poseMatrix(solution.poses.get(joint.parent.occurrence)!).multiply(frameMatrix(frame(joint.parent).frame));
+	const pin = (joint: Joint) => local(new Vector3().setFromMatrixPosition(place(joint)));
+	const from = pin(base), eye = pin(rod), center = pin(pivot);
+	let rodAt = (turn: number) => eye.clone().rotateAround(center, turn);
+	let bends = (_turn: number) => true;
+	if (rocker) {
+		// The arm moves the lug. Intersect the rocker and tie circles on the original
+		// side of the linkage to locate the rod eye for each trial angle.
+		const hinge = pin(rocker.pin), knuckle = pin(rocker.knuckle), lug = pin(rocker.lug);
+		const lever = knuckle.clone().sub(hinge), tieSq = knuckle.distanceToSquared(lug);
+		const side = Math.sign(lug.clone().sub(hinge).cross(lever)) || 1;
+		const bend = (turn: number) => {
+			const span = lug.clone().rotateAround(center, turn).sub(hinge);
+			return { span, cosine: (span.lengthSq() + lever.lengthSq() - tieSq) / (2 * span.length() * lever.length()) };
+		};
+		bends = turn => Math.abs(bend(turn).cosine) <= 1;
+		rodAt = turn => {
+			const { span, cosine } = bend(turn);
+			const angle = Math.atan2(lever.cross(span), lever.dot(span)) + side * Math.acos(Math.max(-1, Math.min(1, cosine)));
+			return eye.clone().rotateAround(hinge, angle);
+		};
+	}
+	const dof: Dof = `t${slider.axis}`;
+	const axis = project(new Vector3().setFromMatrixColumn(place(slider), 'xyz'.indexOf(slider.axis)).normalize());
+	const planar = Math.abs(axis.length() - 1) < 1e-6;
+	const span = eye.clone().sub(from), along = span.dot(axis), asideSq = span.lengthSq() - along * along;
+	const outward = body(slider.parent.occurrence) === near ? 1 : -1;
+	const stroke = solution.values.get(slider.id)?.[dof] ?? 0;
+	const { min = -Infinity, max = Infinity } = slider.limits?.[dof] ?? {};
+	return {
+		from, eye, rodAt,
+		/** Whether the stroke stays within its limits and the rocker within its reach. */
+		follows(turn: number) {
+			if (!planar) return true;
+			if (!bends(turn)) return false;
+			const alongSq = rodAt(turn).distanceToSquared(from) - asideSq;
+			if (alongSq < 0) return false;
+			const value = stroke + outward * ((Math.sign(along) || 1) * Math.sqrt(alongSq) - along);
+			return value >= min - 1e-6 && value <= max + 1e-6;
+		},
 	};
-	const driven = new Set(assembly.joints.filter(j => j.type === 'slider').map(j => cylinderPath(assembly, j)?.pivot.id));
-	const pivots = [tip];
-	while (pivots.length < 3) {
-		const parent = upstream(pivots[0]);
-		if (!parent || !driven.has(parent.id)) break;
-		pivots.unshift(parent);
+}
+
+/** How far an arm turns from 0 towards `end` before a cylinder stops it. */
+function stopBefore(end: number, follows: (turn: number) => boolean): number {
+	const count = Math.ceil(Math.abs(end) / radians);
+	for (let i = 1, free = 0; i <= count; i++) {
+		let blocked = end * i / count;
+		if (follows(blocked)) {
+			free = blocked;
+			continue;
+		}
+		for (let k = 0; k < 40; k++) {
+			const middle = (free + blocked) / 2;
+			if (follows(middle)) free = middle;
+			else blocked = middle;
+		}
+		return free;
 	}
-	const driver = pivots.length - 1;
-	while ((wholeArm || driver === 0) && pivots.length < 3) {
+	return end;
+}
+
+/** Collect the driven hinges up to the grab, extending to the bucket for coordinated drives. */
+function armChain(input: DragInput, tip: Joint, wholeArm: boolean, half?: Cylinder) {
+	const { assembly, solution } = input;
+	const { list, body } = findCylinders(assembly, solution, input.frame);
+	const driven = new Map(list.map(({ pivot, carrier, arm }) => [pivot.id, { joint: pivot, carrier, arm }]));
+	const grabbed = driven.get(tip.id);
+	// Only a rigid attachment shares the tip's grab offset. A tie has its own motion.
+	if (!grabbed || (!half && body(input.occurrence) !== grabbed.arm)) return;
+	const hinges = [grabbed];
+	while (hinges.length < 3) {
+		const parent = [...driven.values()].find(entry => entry.arm === hinges[0].carrier);
+		if (!parent || hinges.includes(parent)) break;
+		hinges.unshift(parent);
+	}
+	const driver = hinges.length - 1;
+	while ((wholeArm || driver === 0) && hinges.length < 3) {
 		// A fork or missing drive keeps single-joint dragging.
-		const children = assembly.joints.filter(j => driven.has(j.id) && upstream(j) === pivots.at(-1));
+		const children = [...driven.values()].filter(entry => entry.carrier === hinges.at(-1)!.arm);
 		if (children.length !== 1) return;
-		pivots.push(children[0]);
+		hinges.push(children[0]);
 	}
-	if (pivots.some(j => !driven.has(j.id) || solution.joints.get(j.id) !== 'ok'
-		|| assembly.motionLinks.some(link => link.driven.joint === j.id))) return;
+	const pivots = hinges.map(entry => entry.joint);
+	const cylinders = pivots.map(joint => list.filter(entry => entry.pivot === joint));
+	const linked = (joint: Joint) => assembly.motionLinks.some(link => link.driven.joint === joint.id);
+	if (pivots.some(joint => solution.joints.get(joint.id) !== 'ok' || solution.open.has(joint.id) || linked(joint))) return;
+	// A stroke that is set elsewhere holds its arm.
+	if (cylinders.flat().some(({ slider }) => linked(slider) || (!slider.passive && slider.expressions?.[`t${slider.axis}`] !== undefined))) return;
 
 	const frames = pivots.map(j => poseMatrix(solution.poses.get(j.parent.occurrence)!).multiply(frameMatrix(input.frame(j.parent).frame)));
 	const axes = frames.map((frame, i) => new Vector3().setFromMatrixColumn(frame, 'xyz'.indexOf(pivots[i].axis)).normalize());
@@ -120,7 +192,8 @@ function armChain(input: DragInput, tip: Joint, wholeArm: boolean) {
 	if (axes.some(axis => Math.abs(axis.dot(normal)) < 1 - 1e-8)) return;
 	const heads: DofRef[] = pivots.map(j => ({ joint: j.id, dof: `r${j.axis}` }));
 	const initial = heads.map(({ joint, dof }) => solution.values.get(joint)?.[dof] ?? 0);
-	const signs = axes.map(axis => Math.sign(axis.dot(normal)));
+	// A joint picked on its arm first turns the carrier, so its angle grows the other way.
+	const signs = axes.map((axis, i) => Math.sign(axis.dot(normal)) * (body(pivots[i].parent.occurrence) === hinges[i].carrier ? 1 : -1));
 	const delta = (i: number, value: number) => (value - initial[i]) * signs[i] * radians;
 	const limits = pivots.map((joint, i) => {
 		const limit = joint.limits?.[heads[i].dof];
@@ -143,6 +216,13 @@ function armChain(input: DragInput, tip: Joint, wholeArm: boolean) {
 	const y = normal.clone().cross(x);
 	const project = (v: Vector3) => new Vector2(v.dot(x), v.dot(y));
 	const local = (v: Vector3) => project(v.clone().sub(foot));
+	const planes = new Map(cylinders.flat().map(entry => [entry.slider.id, cylinderPlane(input, entry, body, local, project)]));
+	for (const [i, range] of limits.entries()) for (const { slider } of cylinders[i]) {
+		const { follows } = planes.get(slider.id)!;
+		if (!follows(0)) continue;
+		range.min = stopBefore(range.min, follows);
+		range.max = stopBefore(range.max, follows);
+	}
 	const grab = new Vector3(...input.grab);
 	const start = local(grab);
 	// From edge-on, use the visible component of a screen-plane drag.
@@ -176,7 +256,7 @@ function armChain(input: DragInput, tip: Joint, wholeArm: boolean) {
 			return result(angles);
 		};
 	}
-	return { driver, length, wrist: wrist && local(wrist), local, project, start, track };
+	return { driver, length, wrist: wrist && local(wrist), project, start, track, plane: half && planes.get(half.slider.id), near: half && body(input.occurrence) === half.near };
 }
 
 /** Smooth only the display of the coordinated drag. The document can commit the
@@ -206,40 +286,19 @@ export function armFollower(heads: DofRef[], initial: ReadonlyMap<number, Joint[
 
 /** Track a material point on the barrel or rod. The two halves rotate together,
  * but each keeps its offset from its own eye as the cylinder changes length. */
-export function beginCylinderDrag(input: DragInput, slider: Joint): ComponentDrag | undefined {
-	const path = cylinderPath(input.assembly, slider);
-	if (!path) return;
-	const arm = armChain(input, path.pivot, true);
-	if (!arm) return;
-	const { driver, length, start, local, project, track } = arm;
-	const pin = (joint: Joint) => {
-		const parent = poseMatrix(input.solution.poses.get(joint.parent.occurrence)!);
-		return local(new Vector3(...input.frame(joint.parent).frame.origin).applyMatrix4(parent));
-	};
-	const base = pin(path.base), rod = pin(path.rod), pivot = pin(path.pivot);
-	const barrel = input.occurrence === slider.parent.occurrence;
-	const offset = start.clone().sub(barrel ? base : rod);
+export function beginCylinderDrag(input: DragInput, cylinder: Cylinder): ComponentDrag | undefined {
+	const { slider } = cylinder;
+	const arm = armChain(input, cylinder.pivot, true, cylinder);
+	if (!arm?.plane) return;
+	const { driver, length, start, project, track, near, plane: { from: base, eye: rod, rodAt } } = arm;
+	const offset = start.clone().sub(near ? base : rod);
 	const axis = rod.clone().sub(base);
 	const elbow = new Vector2(length, 0);
-	let rodAt = (turn: number) => rod.clone().rotateAround(pivot, turn);
-	if (path.rocker) {
-		// The bucket moves the lug. Intersect the rocker and tie circles on the
-		// original side of the linkage to locate the rod eye for each trial angle.
-		const hinge = pin(path.rocker.pin), knuckle = pin(path.rocker.knuckle), lug = pin(path.rocker.lug);
-		const lever = knuckle.clone().sub(hinge), tieSq = knuckle.distanceToSquared(lug);
-		const side = Math.sign(lug.clone().sub(hinge).cross(lever)) || 1;
-		rodAt = turn => {
-			const span = lug.clone().rotateAround(pivot, turn).sub(hinge);
-			const cosine = (span.lengthSq() + lever.lengthSq() - tieSq) / (2 * span.length() * lever.length());
-			const angle = Math.atan2(lever.cross(span), lever.dot(span)) + side * Math.acos(Math.max(-1, Math.min(1, cosine)));
-			return rod.clone().rotateAround(hinge, angle);
-		};
-	}
 	const pointAt = (turn: number) => {
 		const end = rodAt(turn);
 		const span = end.clone().sub(base);
 		const rotation = Math.atan2(axis.cross(span), axis.dot(span));
-		return offset.clone().rotateAround(origin, rotation).add(barrel ? base : end);
+		return offset.clone().rotateAround(origin, rotation).add(near ? base : end);
 	};
 	return {
 		mode: 'slide', joint: slider.id, dofs: [`t${slider.axis}`],
@@ -271,13 +330,6 @@ export function beginCylinderDrag(input: DragInput, slider: Joint): ComponentDra
 
 /** Follow the cylinder-driven hinges of a boom, stick or bucket. */
 export function beginArmDrag(input: DragInput, tip: Joint): ComponentDrag | undefined {
-	// Only a rigid attachment shares the tip's grab offset. A passive tie has its own motion.
-	let id = input.occurrence;
-	while (id !== tip.child.occurrence) {
-		const step = input.solution.via.get(id);
-		if (!step || (step.joint !== undefined && input.assembly.joints.find(j => j.id === step.joint)?.type !== 'rigid')) return;
-		id = step.from;
-	}
 	const arm = armChain(input, tip, false);
 	if (!arm) return;
 	const { length, wrist, driver, start, track } = arm;
