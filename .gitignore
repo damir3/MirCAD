@@ -6,3 +6,5 @@
 /dist/
 /temp/
 /node_modules/
+/mcp/node_modules/
+/mcp/dist/

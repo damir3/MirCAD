@@ -1,0 +1,180 @@
+import { constructionModes, pathExtent, type ConstructionInput, type ConstructionMode } from '../construction';
+import { axisForms, planeForms, pointForms, type Places } from './places';
+import type { PartOperation } from './protocol';
+import { isFields, onlyFields, type Fields, type References } from './references';
+
+type Definition = { inputs: ConstructionInput[]; values: number[] };
+
+/** A plane, an axis or a point as an agent makes it. */
+interface ConstructionMaker {
+	summary: string;
+	fields: Record<string, string>;
+	needed: string[];
+	/** What to give, on the box of {@link constructionExample}. */
+	example: Fields;
+	read(input: Fields, refs: References): Promise<Definition>;
+}
+
+const points = `each point is ${pointForms}`;
+
+function number(input: Fields, key: string, fallback = 0): number {
+	const value = input[key] ?? fallback;
+	if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${key} is a number: construction items do not follow parameters.`);
+	return value;
+}
+
+async function several<T>(input: Fields, key: string, count: number, read: (value: unknown, what: string) => Promise<T>): Promise<T[]> {
+	const list = input[key];
+	if (!Array.isArray(list) || list.length !== count) throw new Error(`${key} is a list of ${count}.`);
+	const result: T[] = [];
+	for (const [index, value] of list.entries()) result.push(await read(value, `${key}[${index}]`));
+	return result;
+}
+
+const optional = async <T>(value: unknown, read: (value: unknown) => Promise<T>): Promise<T[]> => value === undefined ? [] : [await read(value)];
+
+/** A plane, or a round face for its axis. */
+async function planeOrRound(places: Places, refs: References, value: unknown, what: string): Promise<ConstructionInput> {
+	const input = await places.plane(value, what);
+	if (input.kind !== 'face') return input;
+	const { body, face } = await refs.face(places.inner('face', value as Fields), what);
+	const { faceKeys, roundSurfaces } = await refs.shape(body);
+	return roundSurfaces?.[faceKeys.findIndex(key => key?.feature === face.feature && key.role === face.role)] ? { kind: 'faceAxis', face } : input;
+}
+
+async function roundFace(refs: References, input: Fields): Promise<ConstructionInput> {
+	return { kind: 'faceAxis', face: (await refs.face(input.face, 'face')).face };
+}
+
+const roundField = 'A cylindrical or conical face: a ref or a filter, such as { "body": 1, "type": "cylinder" }.';
+
+export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
+	offsetPlane: {
+		summary: 'A plane beside another.', fields: { plane: planeForms, offset: 'Along the normal.' }, needed: ['plane'], example: { plane: 'XY', offset: 25 },
+		read: async (input, { places }) => ({ inputs: [await places.plane(input.plane, 'plane')], values: [number(input, 'offset')] }),
+	},
+	angledPlane: {
+		summary: 'A plane through an axis, turned around it.', fields: { axis: axisForms, angle: 'Degrees.', offset: 'Along the normal.' }, needed: ['axis'], example: { axis: 'X', angle: 30 },
+		read: async (input, { places }) => ({ inputs: [await places.axis(input.axis, 'axis')], values: [number(input, 'angle'), number(input, 'offset')] }),
+	},
+	midplane: {
+		summary: 'Midway between two planes.', fields: { planes: `Two; each is ${planeForms}` }, needed: ['planes'],
+		example: { planes: [{ face: { body: '$block', normal: 'X' } }, { face: { body: '$block', normal: '-X' } }] },
+		read: async (input, { places }) => ({ inputs: await several(input, 'planes', 2, (value, what) => places.plane(value, what)), values: [] }),
+	},
+	planeThroughEdges: {
+		summary: 'Through two straight edges that lie in one plane.', fields: { edges: 'Two edges, each by a ref or a filter.' }, needed: ['edges'],
+		example: { edges: [{ near: [0, -20, 0] }, { near: [0, 20, 10] }] },
+		read: async (input, refs) => ({ inputs: await several(input, 'edges', 2, async (value, what) => ({ kind: 'edge' as const, ...await refs.edge(value, what) })), values: [] }),
+	},
+	planeThroughPoints: {
+		summary: 'Through three points.', fields: { points: `Three; ${points}, but no construction` }, needed: ['points'],
+		example: { points: [[0, 0, 0], { snap: [30, 20, 10] }, { snap: [-30, 20, 10] }] },
+		read: async (input, { places }) => ({ inputs: await several(input, 'points', 3, (value, what) => places.point(value, what)), values: [] }),
+	},
+	tangentPlane: {
+		summary: 'Touches a cylinder or a cone.', fields: { face: roundField, plane: `To measure the angle from: ${planeForms}`, angle: 'Around the axis, in degrees.', offset: 'Off the face.' }, needed: ['face'],
+		example: { face: { type: 'cylinder' }, plane: 'XZ', angle: 90 },
+		read: async (input, refs) => ({
+			inputs: [await roundFace(refs, input), ...await optional(input.plane, value => refs.places.plane(value, 'plane'))], values: [number(input, 'angle'), number(input, 'offset')],
+		}),
+	},
+	perpendicularPlane: {
+		summary: 'Stands on a plane, or on a round face.', fields: {
+			plane: `${planeForms}, or a round face.`, plane2: 'Another plane to be along, instead of at.', at: `Where it stands: ${pointForms}`, direction: 'U (default): along the X of the plane or the axis of the face; V: across.', distance: 'Shifts it.',
+		}, needed: ['plane'], example: { plane: { face: { near: [20, 10, 10] } }, at: [10, 0, 10], direction: 'V' },
+		read: async (input, refs) => {
+			const { places } = refs;
+			const { direction = 'U' } = input;
+			if (direction !== 'U' && direction !== 'V') throw new Error('direction is U or V.');
+			if (input.plane2 !== undefined && input.at !== undefined) throw new Error('Give plane2 or at.');
+			return {
+				inputs: [await planeOrRound(places, refs, input.plane, 'plane'), ...await optional(input.plane2, value => places.plane(value, 'plane2')), ...await optional(input.at, value => places.point(value, 'at'))],
+				values: [direction === 'U' ? 0 : 1, number(input, 'distance')],
+			};
+		},
+	},
+	planeAlongPath: {
+		summary: 'Square to a path, at a place along it.', fields: {
+			path: 'Curves that follow one another: { "sketch": id, "curves": [names] }, or edges by a ref or a filter; or an axis: X, Y, Z or { "construction": id }.',
+			fraction: 'Where: from 0 at its start to 1 at its end.', distance: 'Or how far from its start.', to: `Or level with a point: ${pointForms}`, offset: 'Moves it on along the path, with to.',
+		}, needed: ['path'], example: { path: { near: [0, -20, 10] }, fraction: 0.25 },
+		read: async (input, refs) => {
+			const { places } = refs;
+			const { path, to } = input;
+			const single = typeof path === 'string' || (isFields(path) && path.construction !== undefined);
+			const curves = single ? [await places.axis(path, 'path')]
+				: (await refs.path(path)).map((ref): ConstructionInput => ref.kind === 'sketch' ? { kind: 'sketchLine', id: ref.sketch, line: ref.curve } : ref);
+			const given = ['fraction', 'distance', 'to'].filter(key => input[key] !== undefined);
+			if (given.length > 1) throw new Error(`Give one of ${given.join(' and ')}.`);
+			const extent = to !== undefined ? pathExtent.toObject : input.distance !== undefined ? pathExtent.absolute : pathExtent.proportional;
+			return { inputs: [...curves, ...await optional(to, value => places.point(value, 'to'))], values: [extent, number(input, 'fraction', 0.5), number(input, 'distance'), number(input, 'offset')] };
+		},
+	},
+	surfaceAxis: {
+		summary: 'The axis of a round face.', fields: { face: roundField }, needed: ['face'], example: { face: { type: 'cylinder' } },
+		read: async (input, refs) => ({ inputs: [await roundFace(refs, input)], values: [] }),
+	},
+	perpendicularFace: {
+		summary: 'Square to a planar face.', fields: { face: 'A planar face: a ref or a filter.', at: `Where; the middle of the face by default: ${pointForms}` }, needed: ['face'],
+		example: { face: { near: [20, 10, 10] }, at: [10, 5, 10] },
+		read: async (input, refs) => {
+			const { face } = await refs.face(input.face, 'face');
+			return { inputs: [{ kind: 'face', face }, ...await optional(input.at, value => refs.places.point(value, 'at'))], values: [] };
+		},
+	},
+	twoPlanes: {
+		summary: 'Where two planes meet.', fields: { planes: `Two; each is ${planeForms}` }, needed: ['planes'], example: { planes: ['XZ', { face: { near: [20, 10, 10] } }] },
+		read: async (input, { places }) => ({ inputs: await several(input, 'planes', 2, (value, what) => places.plane(value, what)), values: [] }),
+	},
+	twoPoints: {
+		summary: 'Through two points.', fields: { points: `Two; ${points}` }, needed: ['points'], example: { points: [[0, 0, 0], { snap: [30, 20, 10] }] },
+		read: async (input, { places }) => ({ inputs: await several(input, 'points', 2, (value, what) => places.point(value, what)), values: [] }),
+	},
+	edgeAxis: {
+		summary: 'Along a straight edge.', fields: { edge: 'A ref or a filter.' }, needed: ['edge'], example: { edge: { near: [30, 20, 5] } },
+		read: async (input, refs) => ({ inputs: [{ kind: 'edge', ...await refs.edge(input.edge, 'edge') }], values: [] }),
+	},
+	spacePoint: {
+		summary: 'A point, moved along the axes of the part.', fields: { point: pointForms, offset: '[x, y, z]' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: [0, 0, 15] },
+		read: async (input, { places }) => {
+			const { offset = [0, 0, 0] } = input;
+			if (!Array.isArray(offset) || offset.length !== 3 || !offset.every(Number.isFinite)) throw new Error('offset is three numbers: construction items do not follow parameters.');
+			return { inputs: [await places.point(input.point, 'point')], values: offset as number[] };
+		},
+	},
+	vertexPoint: {
+		summary: 'A point on the model, moved off its face.', fields: { point: pointForms, offset: 'Along the normal of the face.' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: 5 },
+		read: async (input, { places }) => ({ inputs: [await places.point(input.point, 'point')], values: [number(input, 'offset')] }),
+	},
+};
+
+export const constructionModeNames = Object.keys(constructionInputs) as ConstructionMode[];
+
+/** The definition that an agent gives, as the part keeps it. */
+export async function readConstructionInput({ mode, ...input }: Fields, refs: References): Promise<Definition & { mode: ConstructionMode }> {
+	if (typeof mode !== 'string' || !Object.hasOwn(constructionInputs, mode)) throw new Error(`mode is one of: ${constructionModeNames.join(', ')}.`);
+	const { fields, needed, read } = constructionInputs[mode as ConstructionMode];
+	onlyFields(input, Object.keys(fields), mode);
+	const missing = needed.filter(key => input[key] === undefined);
+	if (missing.length) throw new Error(`${mode} needs ${missing.join(' and ')}.`);
+	return { mode: mode as ConstructionMode, ...await read(input, refs) };
+}
+
+const block: PartOperation[] = [
+	{ op: 'add_feature', as: 'block', kind: 'primitive', shape: { type: 'box', length: 60, width: 40, height: 10 } },
+	{ op: 'add_feature', kind: 'primitive', shape: { type: 'cylinder', diameter: 16, height: 20 }, at: [0, 0, 10], operation: 'join' },
+];
+
+/** One of every mode, on a box with a cylinder on it. */
+export const constructionExample = (): PartOperation[] => [...block, ...constructionModeNames.map((mode): PartOperation => ({ op: 'add_construction', mode, ...constructionInputs[mode].example }))];
+
+export const constructionGuide = {
+	summary: 'Planes, axes and points that other operations refer to: { "op": "add_construction", "as", "name", "mode", and the fields of the mode }. edit_construction with id, a mode and its fields gives an item another definition.',
+	use: 'Refer to one as { "construction": "$name" } where a plane, an axis or a point is asked for: the plane of add_sketch, a mirror, a tool of split_body, an end of align, a joint. A sketch keeps the plane as it was when it was drawn.',
+	numbers: 'Offsets and angles are plain numbers, without expressions.',
+	modes: Object.fromEntries(constructionModeNames.map(mode => {
+		const { summary, fields, needed } = constructionInputs[mode];
+		return [mode, { makes: constructionModes[mode].kind, summary, needs: needed, fields }];
+	})),
+};

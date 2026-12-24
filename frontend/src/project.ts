@@ -553,6 +553,11 @@ export interface ProjectFile extends Project {
 
 export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [], sections: [] });
 
+/** An ID that no item of the part has. */
+export function nextItemId({ sketches, features, construction, sections = [] }: Pick<Project, 'sketches' | 'features' | 'construction' | 'sections'>): number {
+	return Math.max(0, ...[...sketches, ...features, ...construction, ...sections].map(({ id }) => id)) + 1;
+}
+
 export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction' | 'section'; id: number };
 
 export interface DeletionPlan {

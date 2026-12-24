@@ -84,12 +84,62 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 
 When **Available offline** appears, the browser has cached the app, the sketch editor, and both WebAssembly modules. You can reopen MirCAD at the same address while offline.
 
+## Connect an AI agent
+
+An MCP client on the same computer, such as Claude Code, can work with the document open in MirCAD. It can read the document, build and change its parts, and put them together in an assembly:
+
+- `get_status` reports the open document and the state of the last build.
+- `get_document` describes the parameters, the timeline and bodies of a part, and the assembly.
+- `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
+- `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
+- `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
+- `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
+- `describe_operations` explains to the agent how to draw sketches, which operations it can add, and how joints work, with examples.
+- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry. It also changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part.
+- `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
+- `edit_assembly` places parts as components and joins them, sets limits and values of joints, and adds motion links and rigid groups.
+- `undo_redo` takes the agent's own changes back, or makes them again.
+- `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, or inserts a file into the assembly.
+- `save_copy` writes the document to a `.mircad` file.
+- `export_model` writes a part or the assembly to STEP, STL, or 3MF.
+
+MirCAD first builds a copy of the part with all the changes of an edit. If one cannot be made, or an operation that worked would fail, nothing changes. An edit of the assembly is refused if a joint does not close. Otherwise the edit is one step of Undo. The agent cannot change anything while you have a sketch, a tool, or a dialog open.
+
+You need Node.js 20 or later.
+
+```sh
+cd mcp
+npm ci
+npm run build
+```
+
+Claude Code reads [`.mcp.json`](./.mcp.json) when you start it in the repository, and asks before it uses the server. In another client, add a server that runs `node` with the full path of `mcp/dist/mircad-mcp.mjs`.
+
+Start MirCAD with `npm run dev` and ask the agent for the MirCAD status. It gives you a link to open, or a code for **File > Connect Agent…** in a tab that is already open. MirCAD asks before it connects. **Agent** in the header shows the connection. Its menu lists the agent's latest changes and ends the connection. Add `--app <url>` to the server's arguments if MirCAD runs at another address.
+
+The server accepts connections only from this computer, only from MirCAD's own addresses, and only with the token in the link. It keeps the port and the token in `~/.mircad/mcp.json`.
+
+The agent opens and writes files only in the folder the server was started in. With `.mcp.json` that is the repository. To allow other folders instead, add `--root <folder>` to the server's arguments, once for each. A server started in your home folder or above it may use no files until you add one. The agent replaces a file only if it asks for that explicitly. If your document has unsaved changes, MirCAD asks you before the agent opens another one.
+
+### Work without a browser
+
+With `--headless`, the server keeps the document itself, and no MirCAD tab is needed. Name a `.mircad` or STEP file to start with, or none for an empty document:
+
+```sh
+node mcp/dist/mircad-mcp.mjs --headless part.mircad --root models
+```
+
+The agent has the same tools, except `screenshot`. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder. In a sketch, texts can use only the fonts that come with MirCAD: Arial, Times New Roman, and Courier New.
+
+This mode uses the WebAssembly modules of MirCAD, so run `npm run build` in the repository before you build the server.
+
 ## Development
 
 The TypeScript frontend uses Three.js for the 3D viewport. The SolidCore geometry kernel runs in a Web Worker as Rust/WebAssembly and handles solid modeling, measurement, interference checks, STEP exchange, and tessellation for STL and 3MF export. The 2D workspace embeds [SVG Sketcher](https://github.com/damir3/SVGSketcher) from the pinned Git submodule.
 
 - `npm run typecheck` checks the frontend TypeScript.
 - `npm test` runs the frontend and WebAssembly integration tests. Run `npm run build` first to generate the WebAssembly files used by the tests.
+- `npm test` in `mcp/` builds and tests the MCP server.
 - `cargo test --locked` runs the Rust modeling tests.
 - `npm run build:kernel` builds the 3D kernel and standalone probe. Serve `web/` to run the probe in a browser.
 

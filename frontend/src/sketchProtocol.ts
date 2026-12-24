@@ -129,6 +129,60 @@ export interface ProjectionResolution {
 	reattachment?: { links: PointLink[]; missingReferences: string[] };
 }
 
+/** A number, or an expression of parameters as text. */
+export type SketchValue = number | string;
+/** Where a point is, or the name or ID of one that is there already, such as `base.start`. */
+export type SketchPlace = [SketchValue, SketchValue] | string;
+
+/** Curves to draw. `as` names them for the constraints and the report. */
+export type SketchCurveCommand = { as?: string; construction?: boolean } & (
+	| { point: SketchPlace }
+	| { line: { from: SketchPlace; to: SketchPlace } }
+	| { polyline: { points: SketchPlace[]; closed?: boolean } }
+	| { rect: { from: SketchPlace; to: SketchPlace } | { center: SketchPlace; width: SketchValue; height: SketchValue } }
+	| { circle: { center: SketchPlace } & ({ radius: SketchValue } | { diameter: SketchValue }) }
+	| { arc: { center: SketchPlace; from: SketchPlace; to: SketchPlace; clockwise?: boolean } | { from: SketchPlace; through: [SketchValue, SketchValue]; to: SketchPlace } }
+	| { slot: { from: SketchPlace; to: SketchPlace; width: SketchValue } }
+	| { polygon: { center: SketchPlace; radius: SketchValue; sides: number; angle?: number; to?: 'vertex' | 'side' } }
+	| { ellipse: { center: SketchPlace; radii: [SketchValue, SketchValue]; angle?: number } }
+	| { spline: { points: SketchPlace[]; closed?: boolean } }
+);
+
+/** One relation by its name, with what it holds between: `{ distance: ['a.start', 'b'], expression: 'width' }`. */
+export type SketchConstraintCommand = { as?: string; expression?: SketchValue } & Record<string, unknown>;
+
+/** What to do with a sketch, in this order. */
+export interface SketchCommands {
+	/** IDs of curves, points and constraints. */
+	remove?: string[];
+	/** New values of dimensions. */
+	set?: { id: string; expression: SketchValue }[];
+	geometry?: SketchCurveCommand[];
+	constraints?: SketchConstraintCommand[];
+}
+
+export interface SketchBuildInput {
+	/** The sketch to go on from; an empty one when left out. */
+	snapshot?: unknown;
+	links: PointLink[];
+	/** What the model projects into the sketch. */
+	edges: ProjectedEdge[];
+	constructionEdges: string[];
+	commands: SketchCommands;
+	/** Names given to its curves, points and constraints before, with their IDs. */
+	names?: Readonly<Record<string, string>>;
+	parameters: Map<string, number>;
+}
+
+export interface SketchBuildReport {
+	/** IDs of the curves, points and constraints that got a name. */
+	names: Record<string, string>;
+	degreesOfFreedom: number;
+	/** The curves and points that can still move, by name where they have one. */
+	free: string[];
+	notes: string[];
+}
+
 export interface ViewRect {
 	x: number;
 	y: number;
@@ -153,6 +207,7 @@ export type EditorRequest =
 	| { type: 'mircad:parameters'; session: number; snapshot: unknown; parameters: Map<string, number> }
 	| { type: 'mircad:resolve'; request: number; sketches: { id: number; snapshot: unknown }[]; parameters: Map<string, number> }
 	| { type: 'mircad:resolve-projection'; request: number; snapshot: unknown; links: PointLink[]; edges: ProjectedEdge[]; constructionEdges: string[]; parameters: Map<string, number>; reattach?: true }
+	| ({ type: 'mircad:build-sketch'; request: number } & SketchBuildInput)
 	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string; copy?: true; references?: SketchReferenceKey[]; keepView?: true }
 	| { type: 'mircad:reference-hover'; points: Coordinates[] }
 	| { type: 'mircad:add-reference'; session: number; source: unknown; construction: boolean; edge: ProjectedEdge }
@@ -167,6 +222,8 @@ export type EditorRequest =
 export type EditorEvent =
 	| ({ type: 'sketcher:projection-solved'; request: number } & ProjectionResolution)
 	| { type: 'sketcher:projection-error'; request: number; message: string }
+	| { type: 'sketcher:sketch-built'; request: number; state: SketchState; report: SketchBuildReport }
+	| { type: 'sketcher:build-error'; request: number; message: string }
 	| { type: 'sketcher:ready'; curves?: boolean }
 	| { type: 'sketcher:show-model' }
 	| { type: 'sketcher:show-parameters'; session: number }

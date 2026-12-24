@@ -1,0 +1,7 @@
+{
+  "extends": "../../frontend/tsconfig.json",
+  "compilerOptions": {
+    "types": ["../../node_modules/vite/client", "node"]
+  },
+  "include": [".", "../test/headless.test.ts"]
+}

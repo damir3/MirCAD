@@ -1,47 +1,81 @@
 import { contentKey } from './contentKey';
 import type { ConstructionItem } from './construction';
-import type { DisplayBody, ModelStep, SketchPlane } from './modelProtocol';
-import { datumFrame } from './modelInputs';
-import { prepareModelSteps } from './modelStepPlanner';
+import type { DisplayBody, FaceProjection, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane } from './modelProtocol';
+import { datumFrame, sketchProjectionSteps } from './modelInputs';
+import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph, usedParameters } from './parameters';
 import { withoutCoveredSurfaces, type Project } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
-import { countActiveFeatures, resolveTimelineEntries } from './timelineModel';
+import { needsProjection, projectionSupport, sketchResolver, staticPlane } from './sketchReferences';
+import { countActiveFeatures, resolveTimelineEntries, timelineSlot } from './timelineModel';
 
 export interface PartBuild {
 	bodies: DisplayBody[];
 	/** Each body's native record by body id, for interference checks. */
 	records?: ReadonlyMap<number, Uint8Array>;
 	failure?: string;
+	/** What is wrong with operations and sketches, by id. */
+	problems?: ReadonlyMap<number, string>;
+	/** The bodies that Split Body operations made, by operation. */
+	splitBodies?: ReadonlyMap<number, number[]>;
 	/** Construction items before the timeline marker, for joints to attach to. */
 	construction?: ConstructionItem[];
 	/** Planes of sketches drawn on origin planes, which construction items may use. */
 	sketchPlanes?: Record<number, SketchPlane>;
 }
 
+/** A sketch as it stands in the model. */
+export interface PlacedSketch {
+	state: SketchState;
+	plane: SketchPlane;
+	/** What the model projects into it. */
+	projection?: FaceProjection;
+}
+
+/** What the kernel is to build, once the sketches are solved. */
+interface PreparedPart {
+	steps: ModelStep[];
+	states: Map<number, SketchState>;
+	placements: Map<number, Placement>;
+	splitBodies: Map<number, number[]>;
+	failure?: string;
+	problems: Map<number, string>;
+}
+
 export interface PartBuildContext {
 	resolveSketches(sketches: Project['sketches'], parameters: Map<string, number>): Promise<ResolvedSketch[]>;
-	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[]): Promise<SketchState>;
-	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds'>;
+	/** With the parameters of the project being built, which need not be those of the open document. */
+	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[], parameters: Map<string, number>): Promise<SketchState>;
+	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'stepSeams'>;
 }
 
 /** A timeline marker as the scene stores it: undefined is the end, null is before the first item. */
 export type TimelineMarker = number | null | undefined;
 
+/** What the kernel says of operations it left out, or built only in part. */
+export function kernelProblems(blocked: readonly number[], lost: Iterable<LostEdges>): [number, string][] {
+	return [
+		...[...lost].map(({ id, missing, total }): [number, string] => [id, `${missing} of ${total} edges were not found and left out.`]),
+		...blocked.map((id): [number, string] => [id, 'The kernel could not build it.']),
+	];
+}
+
+export function sketchProblems(states: Iterable<readonly [number, SketchState]>): [number, string][] {
+	return [...states].flatMap(([id, { parameterSolveError, projectionError }]): [number, string][] => {
+		const problem = parameterSolveError ?? projectionError;
+		return problem ? [[id, problem]] : [];
+	});
+}
+
 const cacheLimit = 24;
+const answerLimit = 200;
 
 /** How many features are active before the timeline marker, as the Model workspace counts them. */
 export function activeFeatureCount(project: Project, marker: TimelineMarker): number {
 	const entries = resolveTimelineEntries(project);
-	return countActiveFeatures(entries, markerSlot(entries, marker));
-}
-
-function markerSlot(entries: readonly { id: number }[], marker: TimelineMarker): number {
-	if (marker === null) return 0;
-	const index = marker === undefined ? -1 : entries.findIndex(entry => entry.id === marker);
-	return index >= 0 && index < entries.length - 1 ? index + 1 : entries.length;
+	return countActiveFeatures(entries, timelineSlot(entries, marker));
 }
 
 /** The part as a build reads it: without names and appearance, and with only the parameters it uses. */
@@ -53,7 +87,7 @@ function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMateria
 /** What joints can attach to besides the bodies: construction items before the marker and the planes they may stand on. */
 function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes'> {
 	const entries = resolveTimelineEntries(project);
-	const active = new Set(entries.slice(0, markerSlot(entries, marker)).flatMap(entry => entry.kind === 'construction' ? [entry.id] : []));
+	const active = new Set(entries.slice(0, timelineSlot(entries, marker)).flatMap(entry => entry.kind === 'construction' ? [entry.id] : []));
 	const construction = project.construction.filter(item => active.has(item.id));
 	if (!construction.length) return {};
 	const sketchPlanes: Record<number, SketchPlane> = {};
@@ -71,9 +105,27 @@ function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuil
  */
 export class PartBuildService {
 	private readonly cache = new Map<string, Promise<PartBuild>>();
+	/** What the kernel answered about models on the way, by the operations before and the question. */
+	private readonly answers = new Map<string, Promise<unknown>>();
 	private queue: Promise<unknown> = Promise.resolve();
 
 	constructor(private readonly context: PartBuildContext) {}
+
+	/** Sketches on faces ask the same of the same operations in every build of a part. */
+	private ask<T>(question: unknown, steps: readonly ModelStep[], run: () => Promise<T>): Promise<T> {
+		const key = contentKey([question, steps]);
+		const known = this.answers.get(key) as Promise<T> | undefined;
+		if (known) return known.then(answer => structuredClone(answer));
+		const answer = run();
+		this.answers.set(key, answer);
+		answer.catch(() => this.answers.delete(key));
+		while (this.answers.size > answerLimit) this.answers.delete(this.answers.keys().next().value!);
+		return answer.then(value => structuredClone(value));
+	}
+
+	private projection(support: ProjectionSupport, steps: ModelStep[]): Promise<FaceProjection> {
+		return this.ask(support, steps, () => this.context.worker.projectFace(support, steps));
+	}
 
 	/**
 	 * What a build depends on: names and appearance do not change the solids, and of the document's
@@ -108,6 +160,7 @@ export class PartBuildService {
 
 	clear(): void {
 		this.cache.clear();
+		this.answers.clear();
 	}
 
 	private async run(project: Project, marker: TimelineMarker): Promise<PartBuild> {
@@ -116,30 +169,96 @@ export class PartBuildService {
 		return { ...built, ...references };
 	}
 
-	private async runBodies(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+	/** A sketch at the timeline marker, placed on its face and solved against what is projected into it. */
+	sketch(project: Project, marker: TimelineMarker, id: number): Promise<PlacedSketch> {
+		return this.enqueue(project, async copy => {
+			const own = copy.sketches.find(entry => entry.id === id);
+			if (!own) throw new Error(`There is no sketch ${id}.`);
+			if (!needsProjection(own)) {
+				const [{ state }] = await this.context.resolveSketches([own], parameterGraph(copy.parameters).values);
+				return { state, plane: staticPlane(own) };
+			}
+			const { steps, states, placements } = await this.prepare(copy, marker);
+			// Building an operation that uses the sketch has placed it already.
+			const placed = placements.get(id)?.projection;
+			if (placed) return { state: states.get(id)!, plane: placed.frame, projection: placed };
+			// The build leaves each sketch as it solved it.
+			const sketch = copy.sketches.find(entry => entry.id === id)!;
+			const support = projectionSupport(sketch, sketchResolver(copy.sketches, states, other => placements.get(other.id)?.projection));
+			const projection = await this.projection(support!, sketchProjectionSteps(copy, id, steps));
+			return {
+				state: await this.context.solveProjection(sketch.snapshot, sketch.links, projection.edges, sketch.constructionEdges, parameterGraph(copy.parameters).values),
+				plane: projection.frame, projection,
+			};
+		});
+	}
+
+	/** What a new sketch at the timeline marker would take from a face. */
+	projectFace(project: Project, marker: TimelineMarker, support: ProjectionSupport): Promise<FaceProjection> {
+		return this.enqueue(project, async copy => this.projection(support, (await this.prepare(copy, marker)).steps));
+	}
+
+	/** What the Trim or Boundary Fill `id` can take away or fill. It has nothing chosen yet, so it is not built. */
+	pieces(project: Project, marker: TimelineMarker, id: number): Promise<SheetPiece[]> {
+		return this.enqueue(project, async copy => {
+			let found: { step: SheetPieceStep; before: ModelStep[] } | undefined;
+			const find = (steps: readonly ModelStep[]) => {
+				const step = steps.at(-1);
+				if (step?.id === id && (step.kind === 'trim' || step.kind === 'boundary_fill')) found = { step, before: steps.slice(0, -1) };
+				return Boolean(found);
+			};
+			const { steps, failure, problems } = await this.prepare(copy, marker, find);
+			if (!found && !find(steps)) throw new Error(problems.get(id) ?? failure ?? 'It cannot be built.');
+			const { step, before } = found!;
+			return this.ask(step, before, () => this.context.worker.sheetPieces(step, before));
+		});
+	}
+
+	/** How the faces of these bodies meet along their edges. */
+	seams(project: Project, marker: TimelineMarker, bodies: number[]): Promise<SeamReport> {
+		return this.enqueue(project, async copy => this.context.worker.stepSeams(bodies, (await this.prepare(copy, marker)).steps));
+	}
+
+	/** Runs after the builds asked for before, on a copy. */
+	private enqueue<T>(project: Project, run: (copy: Project) => Promise<T>): Promise<T> {
+		const copy = structuredClone({ ...project, ...buildInputs(project) });
+		const result = this.queue.then(() => run(copy));
+		this.queue = result.catch(() => {});
+		return result;
+	}
+
+	/** `stop` looks at the steps before their bodies are asked for: when it says so, the last one is not built. */
+	private async prepare(project: Project, marker: TimelineMarker, stop?: (steps: readonly ModelStep[]) => boolean): Promise<PreparedPart> {
 		const count = activeFeatureCount(project, marker);
-		if (!count) return { bodies: [] };
 		const parameters = parameterGraph(project.parameters).values;
 		const resolved = await this.context.resolveSketches(project.sketches, parameters);
 		const states = new Map(resolved.map(({ id, state }) => [id, state]));
 		const steps: ModelStep[] = [];
+		const placements = new Map<number, Placement>();
+		const splitBodies = new Map<number, number[]>();
 		const { worker } = this.context;
 		const plan = await prepareModelSteps({
-			project, targetFeatures: project.features.slice(0, count), steps, splitBodies: new Map(), applied: new Map(), reusableSteps: [],
+			project, targetFeatures: project.features.slice(0, count), steps, splitBodies, applied: placements, reusableSteps: [],
 		}, {
 			parameters: () => parameters,
 			sketchStates: states,
 			setSketchState: (id, state) => { states.set(id, state); },
-			solveProjection: (...args) => this.context.solveProjection(...args),
-			pointSource: (source, built) => worker.pointSource(source, built),
-			projectFace: (support, built) => worker.projectFace(support, built),
-			bodyIds: (built, validate) => worker.bodyIds(built, validate),
+			solveProjection: (...args) => this.context.solveProjection(...args, parameters),
+			pointSource: (source, built) => this.ask(source, built, () => worker.pointSource(source, built)),
+			projectFace: (support, built) => this.projection(support, built),
+			bodyIds: async (built, validate) => stop?.(built) ? [] : this.ask(['bodies', validate], built, () => worker.bodyIds(built, validate)),
 			isCurrent: () => true,
 			preparing: () => {},
 		});
 		const blocked = plan?.blocked.size ? `Operation ${plan.blocked.keys().next().value} is blocked: ${plan.blocked.values().next().value}` : undefined;
-		const incomplete = plan?.incomplete ?? blocked;
-		if (!steps.length) return { bodies: [], failure: incomplete };
+		return { steps, states, placements, splitBodies, failure: plan?.incomplete ?? blocked, problems: new Map([...sketchProblems(states), ...plan?.blocked ?? []]) };
+	}
+
+	private async runBodies(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+		if (!activeFeatureCount(project, marker) && !project.sketches.length) return { bodies: [] };
+		const { steps, splitBodies, failure: incomplete, problems } = await this.prepare(project, marker);
+		const { worker } = this.context;
+		if (!steps.length) return { bodies: [], failure: incomplete, problems, splitBodies };
 		const built = await worker.buildPart(steps);
 		const records = new Map<number, Uint8Array>();
 		built.bodies.forEach((body, index) => {
@@ -148,6 +267,10 @@ export class PartBuildService {
 		});
 		// After a failure the solid that would cover a surface may be missing.
 		const bodies = built.failure ? built.bodies : withoutCoveredSurfaces(built.bodies, steps);
-		return { bodies, records, failure: built.failure ?? incomplete };
+		for (const [id, problem] of kernelProblems(built.blockedFillets ?? [], built.lostEdges ?? [])) problems.set(id, problem);
+		// The operation a build stopped at.
+		const stopped = /^Operation (\d+): (.*)/s.exec(built.failure ?? '');
+		if (stopped) problems.set(Number(stopped[1]), stopped[2]);
+		return { bodies, records, failure: built.failure ?? incomplete, problems, splitBodies };
 	}
 }

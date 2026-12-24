@@ -15,6 +15,8 @@ export interface HistoryEntry {
 	project: Project;
 	version: number;
 	sketch: number | undefined;
+	/** What the change between this state and the next does; only an agent's changes have it. */
+	label?: string;
 	/**
 	 * The stored parts, shared with the document: records are never changed in place. The
 	 * active part's record is out of date; `project` holds its state.
@@ -38,6 +40,11 @@ export class ProjectHistory {
 		return this.version;
 	}
 
+	/** The labelled changes that led to the document as it is, the latest first. */
+	get labels(): string[] {
+		return this.entries.undo.flatMap(({ label }) => label === undefined ? [] : [label]).reverse();
+	}
+
 	checkpoint(project: Project, sketch: number | undefined, parts?: DocumentParts, assembly?: Assembly): HistoryEntry {
 		return {
 			project: structuredClone(project), version: this.version, sketch,
@@ -59,7 +66,8 @@ export class ProjectHistory {
 	restore(direction: HistoryDirection, current: HistoryEntry): void {
 		const entry = this.entries[direction].pop();
 		if (!entry) return;
-		this.entries[direction === 'undo' ? 'redo' : 'undo'].push(current);
+		const { label } = entry;
+		this.entries[direction === 'undo' ? 'redo' : 'undo'].push({ ...current, ...(label === undefined ? {} : { label }) });
 		this.version = entry.version;
 	}
 

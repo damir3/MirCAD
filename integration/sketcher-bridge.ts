@@ -1,5 +1,6 @@
 import './mircad-header.css';
 import { copyProjection, projectionGeometry, reattachSketchReferences, solveLinkedSketch } from './mircad-projection';
+import { buildSketch } from './mircad-automation';
 import type { SketcherApp } from './app';
 import type { ProjectionHost } from './canvas/tools/types';
 import { getTheme, onThemeChange, setTheme } from './theme/themeController';
@@ -453,7 +454,7 @@ function sketchDrawing(sketch: SketchDocument, curves: GeoCurve[]): SketchDrawin
 	return { paths, points: freePoints.map(coordinates), pointIds: freePoints.map(point => point.id) };
 }
 
-function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {
+export function withParameters(snapshot: SketchSnapshot, values: Map<string, number>): SketchSnapshot {
 	return { ...snapshot, parameters: [...values].map(([name, value]) => ({
 		id: name, name, value, expression: String(value),
 	})) };
@@ -831,6 +832,20 @@ export function connectMirCAD({
 					send({ type: 'sketcher:resolved', request: request.request, sketches });
 				} catch (error) {
 					send({ type: 'sketcher:resolve-error', request: request.request, message: String(error) });
+				}
+			});
+			return;
+		}
+		if (request?.type === 'mircad:build-sketch') {
+			withFonts(request.snapshot ? [request.snapshot] : [], () => {
+				try {
+					const { sketch: built, projected, report } = buildSketch(request);
+					const state = sketchState(built, projected);
+					const problem = state.projectionError ?? state.parameterSolveError;
+					if (problem) throw new Error(problem);
+					send({ type: 'sketcher:sketch-built', request: request.request, state, report });
+				} catch (error) {
+					send({ type: 'sketcher:build-error', request: request.request, message: error instanceof Error ? error.message : String(error) });
 				}
 			});
 			return;

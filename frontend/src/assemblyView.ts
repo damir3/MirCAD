@@ -529,6 +529,24 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		return { sections: [section], bodies };
 	}
 
+	/** Runs `take` with only some components showing, or a cut through them, and puts the view back. */
+	function arranged<T>({ only, hide = [], section: cut }: { only?: readonly number[]; hide?: readonly number[]; section?: ResolvedSection }, take: () => T): T {
+		if (!only && !hide.length && !cut) return take();
+		const before = { state, section };
+		update({
+			...state,
+			...(only ? { isolated: undefined, trails: undefined } : {}),
+			occurrences: state.occurrences.map(entry => ({ ...entry, hidden: (only ? !only.includes(entry.id) : entry.hidden) || hide.includes(entry.id) })),
+		});
+		if (cut) setSection(cut, pickSection);
+		try {
+			return take();
+		} finally {
+			if (cut) setSection(before.section, pickSection);
+			update(before.state);
+		}
+	}
+
 	function pickAt(x: number, y: number): number | undefined {
 		return hitAt(x, y)?.object.userData.occurrence as number | undefined;
 	}
@@ -964,6 +982,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		occurrenceMatrix,
 		/** Cut the view by a section plane; undefined shows it whole. */
 		setSection,
+		arranged,
 		bounds,
 		boundsAt,
 		/** Whether the view handles pointer input: only while the assembly shows. */

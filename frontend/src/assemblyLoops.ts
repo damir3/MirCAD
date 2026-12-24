@@ -288,17 +288,21 @@ export function closeLoops(input: LoopInput): LoopResult {
 		let { x, r } = close(start, base);
 
 		if (!fits(r) && guess && unknowns.length) {
-			// A held joint may have moved far since the guess: follow it there in steps.
-			const moved = onLoop.flatMap(joint => {
-				const then = guess.get(joint.id), now = base.get(joint.id);
-				if (!held.has(joint.id) || !then || !now) return [];
-				return jointDofs(joint.type, joint.axis).map(dof => ({ id: joint.id, dof, from: then[dof] ?? 0, by: (now[dof] ?? 0) - (then[dof] ?? 0) }));
-			});
-			const count = Math.min(72, Math.ceil(largest(moved.map(entry => entry.by)) / stepSize));
+			// What is given on the loop, or drives it through motion links, may have moved far since the guess: follow it there in steps.
+			const free = new Set(unknowns.map(({ joint, dof }) => `${joint}:${dof}`));
+			const moved = new Map<string, { id: number; dof: Dof; from: number; by: number; most: number }>();
+			for (const joint of onLoop) for (const own of jointDofs(joint.type, joint.axis)) {
+				const { ref: { joint: id, dof }, scale } = linkChain(motionLinks, { joint: joint.id, dof: own }).at(-1)!;
+				const then = guess.get(id), now = base.get(id), key = `${id}:${dof}`;
+				if (free.has(key) || !then || !now) continue;
+				const by = (now[dof] ?? 0) - (then[dof] ?? 0);
+				moved.set(key, { id, dof, from: then[dof] ?? 0, by, most: Math.max(moved.get(key)?.most ?? 0, Math.abs(by * scale)) });
+			}
+			const count = Math.min(72, Math.ceil(largest([...moved.values()].map(entry => entry.most)) / stepSize));
 			let at = start;
 			for (let step = 1; count > 1 && step <= count; step++) {
 				const between = new Map(base);
-				for (const { id, dof, from, by } of moved) between.set(id, { ...between.get(id), [dof]: from + by * step / count });
+				for (const { id, dof, from, by } of moved.values()) between.set(id, { ...between.get(id), [dof]: from + by * step / count });
 				const next = close(at, between);
 				if (!fits(next.r)) break;
 				at = next.x;

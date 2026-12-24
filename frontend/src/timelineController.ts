@@ -2,8 +2,10 @@ import type { ConstructionItem } from './construction';
 import type { Feature, SketchFeature } from './project';
 import {
 	countActiveFeatures,
-	insertTimelineOrderId,
+	insertTimelineItem,
 	resolveTimelineEntries,
+	normalizedMarker, timelineSlot,
+	type NewTimelineItem,
 	type TimelineEntry,
 } from './timelineModel';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -45,26 +47,12 @@ export class TimelineController {
 	}
 
 	normalizeTimelineMarker(): void {
-		if (this.timelineMarkerAfterId === undefined) return;
-		const list = this.entries();
-		if (!list.length) {
-			this.timelineMarkerAfterId = undefined;
-			return;
-		}
-		if (this.timelineMarkerAfterId === null) return;
-		const index = list.findIndex(entry => entry.id === this.timelineMarkerAfterId);
-		if (index < 0 || index >= list.length - 1) {
-			this.timelineMarkerAfterId = undefined;
-		}
+		this.timelineMarkerAfterId = normalizedMarker(this.entries(), this.timelineMarkerAfterId);
 	}
 
 	/** Number of active timeline entries (sketches + construction + features) before the rollback marker. */
 	timelineSlotCount(): number {
-		const list = this.entries();
-		if (this.timelineMarkerAfterId === undefined) return list.length;
-		if (this.timelineMarkerAfterId === null) return 0;
-		const index = list.findIndex(entry => entry.id === this.timelineMarkerAfterId);
-		return index >= 0 ? index + 1 : list.length;
+		return timelineSlot(this.entries(), this.timelineMarkerAfterId);
 	}
 
 	/** Number of active 3D modeling features before the rollback marker (used by model build & body queries). */
@@ -89,60 +77,21 @@ export class TimelineController {
 	}
 
 	insertFeature(feature: Feature): void {
-		this.stopPlayback();
-		this.normalizeTimelineMarker();
-		const project = this.workspace.documents.project;
-		const list = this.entries();
-		const activeSlot = this.timelineSlotCount();
-		const activeFeatures = countActiveFeatures(list, activeSlot);
-		if (activeSlot < list.length) {
-			project.features.splice(activeFeatures, 0, feature);
-			insertTimelineOrderId(project, feature.id, activeSlot);
-			this.timelineMarkerAfterId = feature.id;
-		} else {
-			project.features.push(feature);
-			insertTimelineOrderId(project, feature.id, list.length);
-		}
+		this.insert({ kind: 'feature', item: feature });
 	}
 
 	insertSketch(sketch: SketchFeature): void {
-		this.stopPlayback();
-		this.normalizeTimelineMarker();
-		const project = this.workspace.documents.project;
-		const list = this.entries();
-		const activeSlot = this.timelineSlotCount();
-		if (activeSlot < list.length) {
-			let sketchIndex = 0;
-			for (let i = 0; i < activeSlot; i++) {
-				if (list[i].kind === 'sketch') sketchIndex++;
-			}
-			project.sketches.splice(sketchIndex, 0, sketch);
-			insertTimelineOrderId(project, sketch.id, activeSlot);
-			this.timelineMarkerAfterId = sketch.id;
-		} else {
-			project.sketches.push(sketch);
-			insertTimelineOrderId(project, sketch.id, list.length);
-		}
+		this.insert({ kind: 'sketch', item: sketch });
 	}
 
 	insertConstruction(item: ConstructionItem): void {
+		this.insert({ kind: 'construction', item });
+	}
+
+	private insert(entry: NewTimelineItem): void {
 		this.stopPlayback();
 		this.normalizeTimelineMarker();
-		const project = this.workspace.documents.project;
-		const list = this.entries();
-		const activeSlot = this.timelineSlotCount();
-		if (activeSlot < list.length) {
-			let constructionIndex = 0;
-			for (let i = 0; i < activeSlot; i++) {
-				if (list[i].kind === 'construction') constructionIndex++;
-			}
-			project.construction.splice(constructionIndex, 0, item);
-			insertTimelineOrderId(project, item.id, activeSlot);
-			this.timelineMarkerAfterId = item.id;
-		} else {
-			project.construction.push(item);
-			insertTimelineOrderId(project, item.id, list.length);
-		}
+		if (insertTimelineItem(this.workspace.documents.project, entry, this.timelineSlotCount())) this.timelineMarkerAfterId = entry.item.id;
 	}
 
 	entryLabel(entry: TimelineEntry): string {

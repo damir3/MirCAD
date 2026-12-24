@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Vector3 } from 'three';
 import { addOccurrence, emptyAssembly, poseAngles, poseMatrix, type Assembly, type Joint, type JointType, type Vec3 } from '../frontend/src/assembly';
 import { settleAssembly, solveAssembly, solvedValues, type AssemblySolution } from '../frontend/src/assemblySolver';
+import { evaluatedJoint, savedValues } from '../frontend/src/jointEvaluation';
 
 /** A frame at `origin` in a part, its axes the part's own. */
 const point = (origin: Vec3) => ({ origin, x: [1, 0, 0] as Vec3, z: [0, 0, 1] as Vec3 });
@@ -100,6 +101,32 @@ test('a big jump of a held joint keeps the mechanism on its branch', () => {
 	const jumped = solveAssembly(bar.assembly, { values: new Map([[bar.drive.id, { rz: start + 180 }]]), guess: shown.values });
 	assertClosed(bar, jumped, 'jumped');
 	assert.ok(Math.abs(turn(jumped, bar.rocker.id) - turn(stepped, bar.rocker.id)) < 1e-2, `Jumped as if stepped: ${turn(jumped, bar.rocker.id)} vs ${turn(stepped, bar.rocker.id)}`);
+});
+
+test('a parameter that turns a loop far is followed from the saved values', () => {
+	const evaluated = (assembly: Assembly, turn: number) => ({ ...assembly, joints: assembly.joints.map(joint => evaluatedJoint(joint, new Map([['turn', turn]]))) });
+	const bar = fourBar({ crank: 20, coupler: 60, rocker: 40, ground: 50 });
+	settleAssembly(bar.assembly, solveAssembly(bar.assembly));
+	const saved = savedValues(bar.assembly.joints);
+	const start = saved.get(bar.drive.id)!.rz!;
+	const held = (by: number) => solveAssembly(bar.assembly, { values: new Map([[bar.drive.id, { rz: start + by }]]), guess: saved });
+	bar.drive.expressions = { rz: 'turn' };
+	for (const by of [90, 179.9, 180, -180, 270]) {
+		const solution = solveAssembly(evaluated(bar.assembly, start + by), { guess: saved });
+		assertClosed(bar, solution, `turned by ${by}`);
+		assert.ok(Math.abs(turn(solution, bar.rocker.id) - turn(held(by), bar.rocker.id)) < 1e-3, `As when dragged by ${by}`);
+	}
+
+	// The same through a gear outside the loop, which turns half as far.
+	delete bar.drive.expressions;
+	const half = turn(held(180), bar.rocker.id);
+	const gear = addOccurrence(bar.assembly, 5);
+	const shaft = link(bar.assembly, 'revolute', bar.base.id, [0, 0, 50], gear.id, [0, 0, 0], { values: { rz: start / 2 }, expressions: { rz: 'turn' } });
+	bar.assembly.motionLinks.push({ id: bar.assembly.nextId++, index: 1, driver: { joint: shaft.id, dof: 'rz' }, driven: { joint: bar.drive.id, dof: 'rz' }, ratio: 2, offset: 0 });
+	const geared = solveAssembly(evaluated(bar.assembly, start / 2 + 90), { guess: savedValues(bar.assembly.joints) });
+	assertClosed(bar, geared, 'geared');
+	assert.ok(Math.abs(geared.values.get(bar.drive.id)!.rz! - start - 180) < 1e-9);
+	assert.ok(Math.abs(turn(geared, bar.rocker.id) - half) < 1e-3);
 });
 
 test('a loop held past where it can close stays open and marks the joint closing it', () => {

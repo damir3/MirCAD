@@ -1,7 +1,7 @@
 import type { SceneVisibility } from './visibility';
-import type { BodyPick, ModelStep } from './modelProtocol';
+import { splitBodyOwner, type BodyPick, type ModelStep } from './modelProtocol';
 import { coveredBodies, featureSketchIds, isSurfaceBody } from './project';
-import type { ProjectScene } from './project';
+import type { Project, ProjectScene } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -115,6 +115,17 @@ export class SceneVisibilityController {
 			if (usedSketches.has(id)) hidden.add(id);
 			else hidden.delete(id);
 		}
+	}
+
+	/** Items the project no longer has are not hidden any more: a new one may get the same id. */
+	forgetMissing({ features, sketches, construction, sections = [] }: Project): void {
+		const items: Record<keyof SceneVisibility, readonly { id: number }[]> = { bodies: features, sketches, construction, sections };
+		for (const kind of ['bodies', 'sketches', 'construction', 'sections'] as const) {
+			const present = new Set(items[kind].map(({ id }) => id));
+			const { hidden } = this.visibility[kind];
+			for (const id of hidden) if (!present.has(kind === 'bodies' ? splitBodyOwner(id) ?? id : id)) hidden.delete(id);
+		}
+		this.syncViewportVisibility();
 	}
 
 	resetVisibility(scene?: ProjectScene): void {

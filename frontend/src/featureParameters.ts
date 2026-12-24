@@ -7,7 +7,7 @@ import { activeHoleFields, holeError, holeNumericFields } from './holeParameters
 import { threadError } from './threadParameters';
 import { revolutionAngles, sheetSources, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
-interface NumericInput {
+export interface NumericInput {
 	id: string;
 	assign: (value: number) => void;
 	min?: number;
@@ -18,7 +18,7 @@ function scalar<T extends object>(id: string, target: T, key: keyof T, min?: num
 	return { id, assign: value => Object.assign(target, { [key]: value }), min, max };
 }
 
-function featureInputs(feature: Feature): NumericInput[] {
+export function featureInputs(feature: Feature): NumericInput[] {
 	switch (feature.kind) {
 		case 'hole': return [
 			...activeHoleFields(feature.settings).map(key => scalar(holeNumericFields[key], feature.settings, key)),

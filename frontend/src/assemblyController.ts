@@ -1,5 +1,5 @@
 import { handleToolKey } from './workspaceKeyboard';
-import { Box3, Color, Quaternion, type Ray, Vector3 } from 'three';
+import { Box3, Quaternion, type Ray, Vector3 } from 'three';
 import {
 	addOccurrence, addRigidGroup, anglesRotation, chainLimits, dropExplodeMoves, canLink, clampDof, dofLabel, drivable, dofs, dofUnit, dragExplodeStep, explodedPoses, explodeKeyframe, explodeStepName, explodeTrails, stepEndFactor, setStepAngles, setStepOffset, stepOffset, identityPose,
 	isRotation, jointDofs, jointName, jointSuppressed, linkChain, nextExplodeIndex,
@@ -14,18 +14,18 @@ import { beginComponentDrag, type ComponentDrag, type DragResult, type DragView 
 import { armFollower } from './assemblyArmDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
-import { insertDocument, moveComponents } from './documentInsert';
+import { besideOffset, insertDocument, moveComponents } from './documentInsert';
+import { exportColor, exportSpec } from './modelExport';
 import { interferenceKey, type PlacedBody } from './assemblyInterference';
 import { animationRange, animationSpeed, animationValue, freeDofs, gearRatio, partGear, type AnimateMode } from './assemblyMotion';
 import { cylinderPath } from './assemblyLinkage';
-import { driveAssembly, settleAssembly, solveAssembly, solvedValues, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
+import { driveAssembly, solveAssembly, solvedValues, type AssemblySolution, type FrameResolution, type JointStatus } from './assemblySolver';
 import type { AssemblyPartView, AssemblyPickMode, AssemblyView, FrameMarker, SnapPick } from './assemblyView';
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
 import { button, element, input, segmented } from './dom';
 import { controlExpression } from './featureParameters';
-import { numericValue } from './parameters';
 import type { HistoryDirection } from './projectHistory';
 import { exportStatus, type AssemblyExportFormat, type AssemblyExportSpec, type BodySize, type ExportedModel, type InterferencePair, type InterferenceResult } from './modelProtocol';
 import { AssemblyMeasure } from './assemblyMeasure';
@@ -35,6 +35,7 @@ import { bomArea, bomMass, bomVolume, type BomColumn, type BomDialog } from './b
 import { BrowserTreeView, markTreeItem } from './browserTreeView';
 import { mircadIcons } from './icons';
 import { InterferenceTool, type InterferenceBodies } from './interferenceTool';
+import { changeAssembly, evaluatedJoint, savedValues, settledAssembly, type SettledAssembly } from './jointEvaluation';
 import { partSnaps, resolveSnap } from './jointSnaps';
 import { type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
 import { resolveBodyMaterials, type DocumentMaterial } from './materials';
@@ -200,7 +201,6 @@ function setJointValue(assembly: Assembly, ref: DofRef, value: number): void {
 		if (!Object.keys(joint.expressions).length) delete joint.expressions;
 	}
 }
-const offsetKeys = ['ox', 'oy', 'oz'] as const;
 
 const statusText: Partial<Record<JointStatus, string>> = {
 	lost: 'A picked point is gone from its part. The joint uses where it was. Pick the points again.',
@@ -247,6 +247,8 @@ export class AssemblyController {
 	private treeFocus: string | undefined;
 	private lastStatus = '';
 	private fitPending = false;
+	/** Who waits for the parts to be built. */
+	private readonly settled: (() => void)[] = [];
 	private solution: AssemblySolution | undefined;
 	private tool: JointTool | undefined;
 	/** A selected rigid group; its members show as selected. */
@@ -565,6 +567,28 @@ export class AssemblyController {
 		return this.fitPending;
 	}
 
+	/** How the builds of the placed parts go. */
+	get buildState(): 'empty' | 'building' | 'ready' | 'failed' {
+		if (this.pending()) return 'building';
+		if (!this.partStates.size) return 'empty';
+		return [...this.partStates.values()].some(({ build }) => build?.failure) ? 'failed' : 'ready';
+	}
+
+	/** Another message took the place of the status, which the next refresh shows again. */
+	forgetStatus(): void {
+		this.lastStatus = '';
+	}
+
+	/** Resolves once every placed part is built. */
+	async whenBuilt(): Promise<void> {
+		while (this.pending()) await new Promise<void>(resolve => this.settled.push(resolve));
+	}
+
+	/** Whether a tool that changes the assembly is open, or a component is being dragged. */
+	get editing(): boolean {
+		return this.active && Boolean(this.tool || this.linkTool || this.drag || this.explodeDraft);
+	}
+
 	/** Start showing the assembly. The view should already be in the viewport. */
 	enter(fit: boolean): void {
 		this.active = true;
@@ -694,10 +718,10 @@ export class AssemblyController {
 			const next: PartState = { key: source.key, build: state?.build };
 			this.partStates.set(part, next);
 			void this.workspace.builds.build(source.project, source.marker, source.key).then(build => {
-				if (this.partStates.get(part) !== next) return;
-				next.build = build;
-				next.done = true;
-				if (!this.active) return;
+				const settled = this.settled.splice(0);
+				if (this.partStates.get(part) === next) Object.assign(next, { build, done: true });
+				for (const resolve of settled) resolve();
+				if (this.partStates.get(part) !== next || !this.active) return;
 				this.updateView();
 				this.updateStatus();
 				this.updateTree();
@@ -725,19 +749,7 @@ export class AssemblyController {
 	private edit(change: (assembly: Assembly) => void): boolean {
 		const guess = this.active ? this.solution?.values : undefined;
 		return this.workspace.documents.editAssembly(assembly => {
-			const before = new Map(assembly.joints.map(joint => [joint.id, JSON.stringify(joint.values)]));
-			change(assembly);
-			assembly.joints = assembly.joints.map(joint => this.evaluated(joint));
-			// Loops close around the joints this changed, from where they show.
-			const pinned = assembly.joints.filter(joint => before.get(joint.id) !== JSON.stringify(joint.values)).map(joint => joint.id);
-			const solution = solveAssembly(assembly, { frame: origin => this.frameOf(origin, assembly), pinned, guess });
-			settleAssembly(assembly, solution);
-			for (const joint of assembly.joints) {
-				for (const origin of [joint.child, joint.parent]) {
-					const resolved = this.frameOf(origin, assembly);
-					if (!resolved.lost) origin.frame = resolved.frame;
-				}
-			}
+			changeAssembly(assembly, change, { parameters: this.workspace.documents.parameterValues, frame: (origin, assembly) => this.frameOf(origin, assembly), guess });
 		});
 	}
 
@@ -750,28 +762,8 @@ export class AssemblyController {
 		return frame ? { frame } : { frame: origin.frame, lost: Boolean(state.done) && !state.build.failure };
 	}
 
-	/**
-	 * A joint with the values its expressions give with the document's parameters, kept within its
-	 * limits. Expressions that do not evaluate keep the saved values.
-	 */
 	private evaluated(joint: Joint): Joint {
-		const expressions = joint.expressions;
-		if (!expressions) return joint;
-		const parameters = this.workspace.documents.parameterValues;
-		const next: Joint = { ...joint, values: { ...joint.values }, offset: [...joint.offset] };
-		for (const [key, text] of Object.entries(expressions) as [JointExpressionKey, string][]) {
-			let value: number;
-			try {
-				value = numericValue(text, parameters);
-			} catch {
-				continue;
-			}
-			const offset = offsetKeys.indexOf(key as typeof offsetKeys[number]);
-			if (offset >= 0) next.offset[offset] = value;
-			else if (key === 'angle') next.angle = value;
-			else next.values[key as Dof] = clampDof(joint, key as Dof, value);
-		}
-		return next;
+		return evaluatedJoint(joint, this.workspace.documents.parameterValues);
 	}
 
 	/** The assembly as it shows: joints evaluated, with the joint or motion link being made or changed in place of the saved one. */
@@ -787,7 +779,7 @@ export class AssemblyController {
 		return { ...assembly, joints, motionLinks };
 	}
 
-	/** Place the components as they show. In motion, loops close from `shown`, the solution shown last. */
+	/** Place the components as they show. Loops close from the saved values, and in motion from `shown`, the solution shown last. */
 	private solve(shown = this.motion || this.armPreview || this.animation || this.tool ? this.solution : undefined): AssemblySolution | undefined {
 		if (this.armPreview && this.armPreview.assembly !== this.assembly) this.stopArmPreview();
 		const assembly = this.working();
@@ -797,7 +789,7 @@ export class AssemblyController {
 			frame: origin => this.frameOf(origin), poses,
 			values: this.armPreview?.values ?? this.motion?.values ?? this.animationValues(assembly) ?? this.drivingValues(assembly),
 			pinned: this.tool?.draft && [this.tool.draft.id],
-			guess: shown?.values,
+			guess: shown?.values ?? (this.assembly && savedValues(this.assembly.joints)),
 		});
 		return this.solution;
 	}
@@ -813,6 +805,19 @@ export class AssemblyController {
 	/** Where a component shows now. */
 	private shownPose(id: number): Pose | undefined {
 		return this.solution?.poses.get(id) ?? this.occurrence(id)?.pose;
+	}
+
+	/**
+	 * Where the joints place the components in the newest builds of the parts, whether or not the
+	 * Assembly workspace shows them. The saved poses are of the last time it did.
+	 */
+	async settledAssembly(): Promise<SettledAssembly> {
+		const { assembly } = this;
+		if (!assembly) return { poses: new Map(), values: new Map() };
+		return settledAssembly(assembly, this.workspace.documents.parameterValues, async part => {
+			const source = this.partSource(part);
+			return source && this.workspace.builds.build(source.project, source.marker, source.key);
+		});
 	}
 
 	private pending(): number {
@@ -1887,25 +1892,8 @@ export class AssemblyController {
 			const view = this.workspace.view();
 			if (this.occurrences.length && view && !view.bounds().isEmpty()) {
 				this.workspace.show(`Building ${insertion.newParts.length === 1 ? 'the part' : `${insertion.newParts.length} parts`}…`);
-				const bounds = new Box3();
-				const builds = new Map<number, Box3>();
-				for (const id of insertion.newParts) {
-					const part = insertion.parts.find(entry => entry.id === id)!;
-					const project = { ...part.project, parameters: insertion.parameters };
-					const marker = part.scene?.timelineMarkerAfterId;
-					builds.set(id, boundsOf(await this.workspace.builds.build(project, marker, this.workspace.builds.key(project, marker))));
-				}
+				delta = await besideOffset(insertion, () => view.bounds(), async (project, marker) => boundsOf(await this.workspace.builds.build(project, marker)));
 				if (!this.available) return;
-				for (const id of insertion.components) {
-					const occurrence = insertion.assembly.occurrences.find(entry => entry.id === id)!;
-					const part = builds.get(occurrence.part);
-					if (part && !part.isEmpty()) bounds.union(part.clone().applyMatrix4(poseMatrix(occurrence.pose)));
-				}
-				const now = view.bounds();
-				if (!bounds.isEmpty() && !now.isEmpty()) {
-					const gap = Math.max(5, now.getSize(new Vector3()).length() * 0.05);
-					delta = [now.max.x + gap - bounds.min.x, 0, 0];
-				}
 			}
 			// The document may have changed while the parts were built: insert into it as it is now.
 			insertion = insertDocument(target(), read.document, options);
@@ -2871,35 +2859,19 @@ export class AssemblyController {
 		const parts = this.usedParts();
 		const solution = this.solution;
 		if (!parts || !solution) return;
-		const records: Uint8Array[] = [];
-		const recordIndex = new Map<Uint8Array, number>();
-		const partIndex = new Map<number, number>();
-		const specParts: AssemblyExportSpec['parts'] = [];
-		const materials = (id: number) => this.partMaterials(id);
-		for (const part of parts) {
-			const bodies = part.bodies.flatMap(body => {
-				const record = part.build.records?.get(body);
-				if (!record) return [];
-				if (!recordIndex.has(record)) {
-					recordIndex.set(record, records.length);
-					records.push(record);
-				}
-				const material = materials(part.id)?.[body];
-				const color = material ? new Color(material.color) : undefined;
-				return [{ record: recordIndex.get(record)!, name: this.bodyName(part.id, body), ...color ? { color: [color.r, color.g, color.b, material!.opacity] as [number, number, number, number] } : {} }];
-			});
-			if (!bodies.length) continue;
-			partIndex.set(part.id, specParts.length);
-			specParts.push({ name: part.name, bodies });
-		}
 		const names = this.workspace.documents.parts;
-		const components = this.occurrences.flatMap(occurrence => {
-			const part = partIndex.get(occurrence.part);
-			if (part === undefined || occurrence.hidden || occurrence.suppressed) return [];
-			const pose = solution.poses.get(occurrence.id) ?? occurrence.pose;
-			return [{ part, name: occurrenceName(occurrence, names), pose: poseMatrix(pose).elements.slice() }];
-		});
-		return components.length ? { name: this.workspace.documentName(), records, parts: specParts, components } : undefined;
+		return exportSpec(this.workspace.documentName(), parts.map(({ id, name, build, bodies }) => {
+			const materials = this.partMaterials(id);
+			return {
+				id, name,
+				bodies: bodies.flatMap(body => {
+					const record = build.records?.get(body);
+					return record ? [{ record, name: this.bodyName(id, body), ...exportColor(materials?.[body]) }] : [];
+				}),
+			};
+		}), this.occurrences.filter(occurrence => !occurrence.hidden && !occurrence.suppressed).map(occurrence => ({
+			part: occurrence.part, name: occurrenceName(occurrence, names), pose: poseMatrix(solution.poses.get(occurrence.id) ?? occurrence.pose).elements.slice(),
+		})));
 	}
 
 	private async exportAs(format: AssemblyExportFormat): Promise<void> {
@@ -3607,7 +3579,7 @@ export class AssemblyController {
 		const assembly = this.assembly;
 		if (!draft || !assembly) return;
 		const others = { ...assembly, motionLinks: assembly.motionLinks.filter(link => link.id !== draft.id) };
-		const values = solveAssembly({ ...others, joints: others.joints.map(joint => this.evaluated(joint)) }, { frame: origin => this.frameOf(origin) }).values;
+		const values = solveAssembly({ ...others, joints: others.joints.map(joint => this.evaluated(joint)) }, { frame: origin => this.frameOf(origin), guess: savedValues(others.joints) }).values;
 		const value = (ref: DofRef) => values.get(ref.joint)?.[ref.dof] ?? 0;
 		draft.offset = value(draft.driven) - draft.ratio * value(draft.driver);
 	}

@@ -93,6 +93,20 @@ export interface ViewportOverlay {
 	sections?(): { sections: readonly ResolvedSection[]; bodies: SectionRenderBody[] } | undefined;
 }
 
+export interface CaptureOptions {
+	direction?: Point3;
+	fit?: boolean;
+	/** The longer side, in pixels. */
+	maxSize: number;
+	only?: readonly number[];
+	hide?: readonly number[];
+	/** Bodies of the model, or a box. */
+	frame?: readonly number[] | Box3;
+	/** False leaves the sketches out. */
+	sketches?: boolean;
+	section?: ResolvedSection;
+}
+
 export type ViewportPickMode = 'none' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 
 /** The modes whose arrows and rings are those of the transform gizmo. */
@@ -455,6 +469,8 @@ export function createViewport(
 	let camera: ViewportCamera = orthographicCamera;
 	let framingPlaneZ = 0;
 	let cameraFrame: number | undefined;
+	/** Draws the last frame of the camera animation on its way. */
+	let endCameraAnimation: (() => void) | undefined;
 	let rotatingFromCube = false;
 	let renderWidth = 0;
 	let renderHeight = 0;
@@ -3919,6 +3935,7 @@ export function createViewport(
 		if (cameraFrame === undefined) return;
 		cancelAnimationFrame(cameraFrame);
 		cameraFrame = undefined;
+		endCameraAnimation = undefined;
 	}
 
 	function enterSketchTransition(target: SketchTransitionTarget): Promise<boolean> {
@@ -4020,11 +4037,20 @@ export function createViewport(
 	function animateCamera(updateFrame: (t: number) => void): void {
 		cancelCameraAnimation();
 		const startedAt = performance.now();
+		endCameraAnimation = () => {
+			cancelCameraAnimation();
+			updateFrame(1);
+			ensureCameraClipRange();
+			render();
+		};
 		const step = (now: number) => {
 			const progress = Math.min(1, Math.max(0, (now - startedAt) / CAMERA_ANIMATION_DURATION));
 			updateFrame(easeInOut(progress, 3));
 			cameraFrame = progress < 1 ? requestAnimationFrame(step) : undefined;
-			if (cameraFrame === undefined) ensureCameraClipRange();
+			if (cameraFrame === undefined) {
+				endCameraAnimation = undefined;
+				ensureCameraClipRange();
+			}
 			render();
 			if (cameraFrame === undefined) scheduleHover();
 		};
@@ -4124,6 +4150,67 @@ export function createViewport(
 			}
 		}
 		if (!framePositions(positions, direction) && !fitScene(direction) && direction) orientCamera(direction);
+	}
+
+	/**
+	 * What the 3D view shows, over its background: without the grid and labels, which are not part
+	 * of its canvas. `direction` looks at it from another side, `fit` frames everything and `frame`
+	 * some of it. `only`, `hide` and `section` are for the bodies of the model; the overlay arranges
+	 * its own. All goes there and back within one task, so the view on screen does not change.
+	 */
+	function captureImage({ direction, fit: framed, maxSize, only, hide = [], frame, section, sketches = true }: CaptureOptions): HTMLCanvasElement | undefined {
+		const { clientWidth, clientHeight } = host;
+		if (sketchView || sketchTransition || !clientWidth || !clientHeight) return undefined;
+		// An animation runs on frames, which a hidden tab does not get: go to where it leads.
+		endCameraAnimation?.();
+		const before = direction || framed || frame ? captureCamera() : undefined;
+		const shown = !overlay && (only || hide.length || section || !sketches)
+			? { bodies: bodiesVisible, sketches: sketchesVisible, hidden: hiddenBodies, sections: activeSections } : undefined;
+		try {
+			if (shown) {
+				hiddenBodies = new Set([...only ? [...models.keys()].filter(id => !only.includes(id)) : hiddenBodies, ...hide]);
+				if (only) bodiesVisible = true;
+				if (only || !sketches) sketchesVisible = false;
+				syncVisibility();
+				if (section) {
+					activeSections = [section];
+					syncSectionClipping();
+				}
+			}
+			if (before) {
+				const looking = direction && new Vector3(...direction).normalize();
+				const positions = frame instanceof Box3 ? boxPositions(frame)
+					: frame?.flatMap(id => models.get(id)?.surface.geometry.getAttribute('position') ?? []);
+				if (!(positions?.length && framePositions(positions, looking)) && !fitScene(looking) && looking) orientCamera(looking);
+				endCameraAnimation?.();
+			} else {
+				render();
+			}
+			const { width, height } = renderer.domElement;
+			const scale = Math.min(1, maxSize / Math.max(width, height));
+			const image = document.createElement('canvas');
+			image.width = Math.max(1, Math.round(width * scale));
+			image.height = Math.max(1, Math.round(height * scale));
+			const context = image.getContext('2d');
+			if (!context) return undefined;
+			context.fillStyle = theme.canvas.background;
+			context.fillRect(0, 0, image.width, image.height);
+			context.imageSmoothingQuality = 'high';
+			// The canvas keeps its picture only until the end of this task.
+			context.drawImage(renderer.domElement, 0, 0, image.width, image.height);
+			return image;
+		} finally {
+			if (shown) {
+				bodiesVisible = shown.bodies;
+				sketchesVisible = shown.sketches;
+				hiddenBodies = shown.hidden;
+				activeSections = shown.sections;
+				syncVisibility();
+				syncSectionClipping();
+			}
+			if (before) restoreCamera(before);
+			else if (shown) render();
+		}
 	}
 
 	function setProjection(next: CameraProjection): void {
@@ -5908,5 +5995,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

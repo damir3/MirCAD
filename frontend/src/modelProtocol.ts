@@ -439,6 +439,14 @@ export interface FillCell {
 	chosen: number | null;
 }
 
+export type SheetPieceStep = TrimStep | BoundaryFillStep;
+
+/** A piece that a Trim could take away, or a cell that a Boundary Fill could fill. */
+export interface SheetPiece {
+	pick: RegionPick | CellPick;
+	mesh: ModelMesh;
+}
+
 export interface SplitBodyPreviewBody {
 	id: number;
 	sourceBody: number;
@@ -1860,7 +1868,7 @@ export type AssemblyExportFormat = 'step' | 'stl' | '3mf' | '3mf-print';
 
 /**
  * An assembly to export: each body record once, the parts that use them, and the components
- * that place the parts, each by a column-major 4×4 matrix.
+ * that place the parts, each by a column-major 4×4 matrix. One part without components is exported as itself.
  */
 export interface AssemblyExportSpec {
 	name: string;
@@ -1902,6 +1910,10 @@ export type ModelRequest =
 	| { type: 'body-sizes'; request: number; records: Uint8Array[] }
 	| { type: 'assembly-export'; request: number; format: AssemblyExportFormat; spec: AssemblyExportSpec }
 	| { type: 'point-source'; request: number; source: PointSource; steps: ModelStep[] }
+	/** The step has nothing chosen yet. */
+	| { type: 'sheet-pieces'; request: number; step: SheetPieceStep; steps: ModelStep[] }
+	/** As `seams`, of the model that the steps make. */
+	| { type: 'step-seams'; request: number; bodies: number[]; steps: ModelStep[] }
 	| { type: 'projection'; request: number; support: ProjectionSupport; steps: ModelStep[] }
 	| { type: 'body-ids'; request: number; steps: ModelStep[]; validate?: number }
 	| { type: 'extrusion-targets'; request: number; steps: ModelStep[]; step: ExtrusionStep }
@@ -1956,7 +1968,7 @@ export type ModelResult =
 	| { type: 'analysis-error'; request: number; message: string }
 	| { type: 'body-records'; request: number; records: Uint8Array[] }
 	| { type: 'body-records-error'; request: number; message: string }
-	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; failure?: string }
+	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
 	| { type: 'interference-error'; request: number; message: string }
@@ -1965,6 +1977,8 @@ export type ModelResult =
 	| { type: 'build-part-error'; request: number; message: string }
 	| { type: 'point-source'; request: number; result: PointSourceResult }
 	| { type: 'point-source-error'; request: number; message: string }
+	| { type: 'sheet-pieces'; request: number; pieces: SheetPiece[] }
+	| { type: 'sheet-pieces-error'; request: number; message: string }
 	| { type: 'projection'; request: number; projection: FaceProjection }
 	| { type: 'projection-error'; request: number; message: string }
 	| { type: 'body-ids'; request: number; bodies: number[] }

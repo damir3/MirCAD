@@ -3,10 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePath } from 'vite';
+import { integration, integrationImport, sketcher } from './integration.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const sketcher = resolve(root, 'vendor/svg-sketcher');
-const integration = resolve(root, 'integration');
 const modelKernel = resolve(root, 'web/pkg');
 const sketcherKernel = resolve(root, 'build/dev/sketcher-kernel');
 const sketcherHtml = resolve(sketcher, 'index.html');
@@ -44,11 +43,6 @@ function watchKernel(server, files, build) {
 }
 
 export function mircadDev() {
-	const integrationImports = new Map([
-		['./mircad-embed', resolve(integration, 'sketcher-bridge.ts')],
-		['./mircad-projection', resolve(integration, 'sketcher-projection.ts')],
-		['./mircad-protocol', resolve(root, 'frontend/src/sketchProtocol.ts')],
-	]);
 	return {
 		name: 'mircad-dev',
 		apply: (_config, env) => env.command === 'serve' && !env.isPreview,
@@ -56,7 +50,7 @@ export function mircadDev() {
 		config: () => ({ optimizeDeps: { include: ['opentype.js', 'three/addons/libs/fflate.module.js'] } }),
 		resolveId(source, importer, options) {
 			if (!importer?.startsWith(integration + sep) || !source.startsWith('./') || source.endsWith('.css')) return;
-			const file = integrationImports.get(source) ?? resolve(sketcher, 'src', source);
+			const file = integrationImport(source);
 			return this.resolve(file, importer, { ...options, skipSelf: true });
 		},
 		async configureServer(server) {

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mircad": {
+      "command": "node",
+      "args": ["mcp/dist/mircad-mcp.mjs"]
+    }
+  }
+}

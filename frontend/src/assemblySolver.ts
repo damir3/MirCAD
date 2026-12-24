@@ -41,7 +41,7 @@ export interface SolveOptions {
 	values?: ReadonlyMap<number, Joint['values']>;
 	/** Other joints whose values loops leave as they are, such as the one being edited. */
 	pinned?: Iterable<number>;
-	/** The values shown last, which loops close from, so a mechanism in motion does not flip over. */
+	/** The values shown or saved last, which loops close from, so a mechanism in motion does not flip over, and one that moves far is followed there. */
 	guess?: ReadonlyMap<number, Joint['values']>;
 }
 

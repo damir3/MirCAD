@@ -1,6 +1,5 @@
 import type { DeletionPlan, ProjectItem } from './project';
-import { removeTimelineOrderIds } from './timelineModel';
-import { withoutItems } from './itemGroups';
+import { markerAfterDeletion, removeFromProject } from './projectDeletion';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -83,32 +82,12 @@ export class ProjectCommands {
 	deleteProjectItems(deletion: DeletionPlan, name: string): void {
 		this.workspace.timeline.stopPlayback();
 		const before = this.workspace.checkpoint();
-		const removedTimelineIds = new Set<number>([
-			...deletion.features,
-			...deletion.sketches,
-			...deletion.construction,
-		]);
-		if (typeof this.workspace.timeline.timelineMarkerAfterId === 'number' && removedTimelineIds.has(this.workspace.timeline.timelineMarkerAfterId)) {
-			const entries = this.workspace.timeline.entries();
-			const markerIndex = entries.findIndex(entry => entry.id === this.workspace.timeline.timelineMarkerAfterId);
-			let previousId: number | null = null;
-			for (let i = markerIndex - 1; i >= 0; i--) {
-				if (!removedTimelineIds.has(entries[i].id)) {
-					previousId = entries[i].id;
-					break;
-				}
-			}
-			this.workspace.timeline.timelineMarkerAfterId = previousId;
-		}
-		this.workspace.documents.project.sketches = this.workspace.documents.project.sketches.filter(sketch => !deletion.sketches.has(sketch.id));
-		this.workspace.documents.project.features = this.workspace.documents.project.features.filter(feature => !deletion.features.has(feature.id));
-		this.workspace.documents.project.construction = this.workspace.documents.project.construction.filter(entry => !deletion.construction.has(entry.id));
-		removeTimelineOrderIds(this.workspace.documents.project, removedTimelineIds);
-		this.workspace.timeline.normalizeTimelineMarker();
+		const { project } = this.workspace.documents;
+		const { timeline } = this.workspace;
+		timeline.timelineMarkerAfterId = markerAfterDeletion(timeline.entries(), timeline.timelineMarkerAfterId, deletion);
+		removeFromProject(project, deletion);
+		timeline.normalizeTimelineMarker();
 		for (const id of deletion.construction) this.workspace.visibility.construction.hidden.delete(id);
-		if (this.workspace.documents.project.sections) {
-			this.workspace.documents.project.sections = this.workspace.documents.project.sections.filter(entry => !deletion.sections.has(entry.id));
-		}
 		for (const id of deletion.sections) {
 			this.workspace.visibility.sections.hidden.delete(id);
 			if (this.workspace.sections.selectedSectionId === id) this.workspace.sections.selectedSectionId = undefined;
@@ -123,19 +102,7 @@ export class ProjectCommands {
 		for (const id of deletion.features) {
 			this.workspace.modelBuild.clearDiagnostic(id);
 		}
-		for (const id of deletion.bodies) {
-			this.workspace.visibility.bodies.hidden.delete(id);
-			if (this.workspace.documents.project.bodyNames) delete this.workspace.documents.project.bodyNames[id];
-			if (this.workspace.documents.project.bodyMaterials) delete this.workspace.documents.project.bodyMaterials[id];
-		}
-		if (this.workspace.documents.project.groups) {
-			const groups = withoutItems(withoutItems(withoutItems(withoutItems(this.workspace.documents.project.groups,
-				'body', deletion.bodies), 'sketch', deletion.sketches), 'construction', deletion.construction), 'section', deletion.sections);
-			if (groups.length) this.workspace.documents.project.groups = groups;
-			else delete this.workspace.documents.project.groups;
-		}
-		if (this.workspace.documents.project.bodyNames && !Object.keys(this.workspace.documents.project.bodyNames).length) delete this.workspace.documents.project.bodyNames;
-		if (this.workspace.documents.project.bodyMaterials && !Object.keys(this.workspace.documents.project.bodyMaterials).length) delete this.workspace.documents.project.bodyMaterials;
+		for (const id of deletion.bodies) this.workspace.visibility.bodies.hidden.delete(id);
 		this.workspace.bodyMaterials.syncViewportBodyMaterials();
 		this.workspace.modelBuild.removeBodies(deletion.bodies);
 		this.workspace.history.record(before);

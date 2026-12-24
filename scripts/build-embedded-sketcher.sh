@@ -23,6 +23,8 @@ tar -C "$sketcher_source" \
     -cf - . | tar -C "$staged" -xf -
 cp integration/sketcher-entry.ts "$staged/src/main.ts"
 cp integration/sketcher-bridge.ts "$staged/src/mircad-embed.ts"
+cp integration/sketcher-automation.ts "$staged/src/mircad-automation.ts"
+cp integration/sketcher-headless.ts "$staged/src/mircad-headless.ts"
 cp integration/mircad-header.css "$staged/src/mircad-header.css"
 cp integration/sketcher-projection.ts "$staged/src/mircad-projection.ts"
 cp frontend/public/favicon.svg "$staged/public/mircad.svg"

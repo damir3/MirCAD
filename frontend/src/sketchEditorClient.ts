@@ -1,11 +1,17 @@
-import type { EditorEvent, EditorRequest, ProjectionResolution, SketchViewport } from './sketchProtocol';
+import type { EditorEvent, EditorRequest, ProjectionResolution, SketchBuildInput, SketchBuildReport, SketchState, SketchViewport } from './sketchProtocol';
 
-type ProjectionReply = Extract<EditorEvent, { type: 'sketcher:projection-solved' | 'sketcher:projection-error' }>;
-export type SketchEditorEvent = Exclude<EditorEvent, ProjectionReply>;
+type Reply = Extract<EditorEvent, { type: 'sketcher:projection-solved' | 'sketcher:projection-error' | 'sketcher:sketch-built' | 'sketcher:build-error' }>;
+export type SketchEditorEvent = Exclude<EditorEvent, Reply>;
+/** A sketch drawn from commands, with what became of them. */
+export interface BuiltSketch {
+	state: SketchState;
+	report: SketchBuildReport;
+}
 export type ProjectionInput = Omit<Extract<EditorRequest, { type: 'mircad:resolve-projection' }>, 'type' | 'request'>;
 
 export class SketchEditorClient {
 	private readonly projections = new Map<number, { resolve(value: ProjectionResolution): void; reject(error: Error): void }>();
+	private readonly builds = new Map<number, { resolve(value: BuiltSketch): void; reject(error: Error): void }>();
 
 	constructor(
 		private readonly frame: HTMLIFrameElement,
@@ -24,11 +30,18 @@ export class SketchEditorClient {
 				else pending?.reject(new Error(data.message));
 				return;
 			}
+			if (data.type === 'sketcher:sketch-built' || data.type === 'sketcher:build-error') {
+				const pending = this.builds.get(data.request);
+				this.builds.delete(data.request);
+				if (data.type === 'sketcher:sketch-built') pending?.resolve(data);
+				else pending?.reject(new Error(data.message));
+				return;
+			}
 			onEvent(data);
 		});
 	}
 
-	send(message: Exclude<EditorRequest, { type: 'mircad:resolve-projection' }>): void {
+	send(message: Exclude<EditorRequest, { type: 'mircad:resolve-projection' | 'mircad:build-sketch' }>): void {
 		this.frame.contentWindow?.postMessage(message, this.host.location.origin);
 	}
 
@@ -38,6 +51,15 @@ export class SketchEditorClient {
 			const message = { type: 'mircad:resolve-projection', request, ...input } satisfies EditorRequest;
 			this.frame.contentWindow?.postMessage(message, this.host.location.origin);
 			this.projections.set(request, { resolve, reject });
+		});
+	}
+
+	/** Draws a sketch apart from the one on screen. */
+	buildSketch(input: SketchBuildInput): Promise<BuiltSketch> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.builds.set(request, { resolve, reject });
+			this.frame.contentWindow?.postMessage({ type: 'mircad:build-sketch', request, ...input } satisfies EditorRequest, this.host.location.origin);
 		});
 	}
 

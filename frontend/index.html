@@ -41,6 +41,7 @@
         </div>
         <div id="document-name" class="sketch-name" title="Untitled">Untitled</div>
         <div class="header-actions">
+          <button id="agent-status" class="btn-header mircad-agent" type="button" aria-haspopup="menu" aria-expanded="false" hidden>Agent</button>
           <button id="project-parameters" class="btn-header btn-icon" type="button" title="Parameters (Ctrl/Cmd+P)" aria-label="Parameters" disabled></button>
           <div class="header-divider"></div>
           <a class="btn-header btn-icon" data-icon="github" href="https://github.com/damir3/MirCAD"
@@ -3594,6 +3595,7 @@
       </section>
     </div>
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
+    <div id="agent-sketch-status" class="mircad-agent" hidden>Agent connected</div>
   </div>
   <dialog id="bom-dialog" class="mircad-dialog bom-dialog" aria-labelledby="bom-title" aria-describedby="bom-status">
     <form id="bom-panel" class="mircad-dialog-content" method="dialog">
@@ -3610,6 +3612,19 @@
       <div class="mircad-dialog-actions">
         <button id="bom-close" class="btn-header" type="button">Close</button>
         <button id="bom-csv" class="btn-header primary" type="submit">Download CSV</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="agent-dialog" class="mircad-dialog" aria-labelledby="agent-title" aria-describedby="agent-message">
+    <form id="agent-panel" class="mircad-dialog-content" method="dialog" novalidate>
+      <h2 id="agent-title" class="mircad-dialog-title">Connect an Agent</h2>
+      <p id="agent-message" class="mircad-dialog-message">An AI agent on this computer will be able to work with the document open in this tab, until you disconnect it or close the tab. Connect only an agent you started yourself.</p>
+      <label class="agent-code-label" for="agent-code">Connection code</label>
+      <input id="agent-code" class="mircad-field agent-code" type="text" spellcheck="false" autocomplete="off" aria-describedby="agent-error">
+      <p id="agent-error" class="agent-error" role="alert" hidden></p>
+      <div class="mircad-dialog-actions">
+        <button id="agent-cancel" class="btn-header" type="button">Cancel</button>
+        <button id="agent-connect" class="btn-header primary" type="submit">Connect</button>
       </div>
     </form>
   </dialog>

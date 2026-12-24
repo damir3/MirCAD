@@ -9,21 +9,33 @@ import {
 	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
 	type MircadDocument, type MircadDocumentFile, type PartRecord, type Toolset,
 } from './mircadDocument';
+import type { TimelineMarker } from './partBuildService';
 import { emptyProject, type Project, type ProjectScene } from './project';
 import { projectFileType, readDocumentFile, writeDocumentFile } from './projectFile';
 import { ProjectHistory, type DocumentParts, type HistoryDirection, type HistoryEntry } from './projectHistory';
 import type { EditorRequest, SketchState } from './sketchProtocol';
 
+/** A replacement for the active part's project. */
+export interface ProjectChange {
+	project: Project;
+	marker: TimelineMarker;
+	/** Parameters to rename in the rest of the document. */
+	renames: ReadonlyMap<string, string>;
+	label: string;
+}
+
 type OpenSource =
-	| { fileName: string; scene?: ProjectScene; assemblyCamera?: ProjectScene['camera']; imported?: true; restore?: never; partChanged?: never }
+	| { fileName: string; scene?: ProjectScene; assemblyCamera?: ProjectScene['camera']; imported?: true; restore?: never; partChanged?: never; applied?: never }
 	| {
-		fileName?: never; imported?: never;
+		fileName?: never; imported?: never; applied?: never;
 		restore: { direction: HistoryDirection; entry: HistoryEntry; current: HistoryEntry };
 		/** Set when the restored state has another active part; `scene` is that part's. */
 		partChanged?: true; scene?: ProjectScene;
 	}
+	/** The active part's project was replaced from outside its tools. The view stays; the timeline marker is given. */
+	| { fileName?: never; scene?: never; imported?: never; restore?: never; partChanged?: never; applied: { marker: TimelineMarker } }
 	/** Another part of the same document became active. */
-	| { fileName?: never; scene?: ProjectScene; imported?: never; restore?: never; partChanged: true };
+	| { fileName?: never; scene?: ProjectScene; imported?: never; restore?: never; partChanged: true; applied?: never };
 
 interface PendingOpen {
 	source: OpenSource;
@@ -68,6 +80,11 @@ function fileBaseName(fileName: string, extension: RegExp): string {
 	return fileName.replace(extension, '') || fileName;
 }
 
+/** The parts of a document, with the active one as it stands, and where they are placed. */
+export interface DocumentState extends DocumentParts {
+	assembly: Assembly | undefined;
+}
+
 export class DocumentController {
 	readonly history = new ProjectHistory();
 	private current = emptyProject();
@@ -81,6 +98,7 @@ export class DocumentController {
 	toolset: Toolset = 'solid';
 	private name = untitledName;
 	private pending: PendingOpen | undefined;
+	private readonly settled: (() => void)[] = [];
 	private saving = false;
 	private saveHandle?: FileSystemFileHandle;
 	private readingStep = false;
@@ -144,7 +162,8 @@ export class DocumentController {
 		const request = this.nextRequest();
 		this.pending = { source, request, project, parts, assembly, saved, record };
 		this.workspace.changed();
-		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…') : 'Opening part…');
+		this.workspace.show(source.restore ? (source.restore.direction === 'undo' ? 'Undoing change…' : 'Redoing change…')
+			: source.applied ? 'Changing part…' : 'Opening part…');
 		this.resolveSketches({ type: 'mircad:resolve', request, sketches: project.sketches, parameters: parameterGraph(project.parameters).values });
 	}
 
@@ -172,6 +191,7 @@ export class DocumentController {
 			this.history.record(pending.record);
 		}
 		this.workspace.opened(source, sketches);
+		this.settle();
 	}
 
 	failOpen(request: number, message: string): void {
@@ -179,23 +199,63 @@ export class DocumentController {
 		this.pending = undefined;
 		this.workspace.changed();
 		this.workspace.show(message, true);
+		this.settle();
 	}
 
+	private settle(): void {
+		for (const resolve of this.settled.splice(0)) resolve();
+	}
+
+	/** Resolves once no part is being opened. */
+	async whenOpened(): Promise<void> {
+		while (this.pending) await new Promise<void>(resolve => this.settled.push(resolve));
+	}
+
+	/**
+	 * Replace the active part's project as one undoable step with a label, renaming parameters in the rest of
+	 * the document. Returns whether it began; it completes like opening a file.
+	 */
+	applyProject({ project, marker, renames, label }: ProjectChange): boolean {
+		if (!this.canEditParts()) return false;
+		const others = renameDocumentParameters(this.storedParts, this.assemblyState, renames);
+		this.beginOpen(project, { applied: { marker } }, { parts: others.parts, activePart: this.activeId }, others.assembly,
+			{ ...this.checkpoint(this.workspace.selectedSketch()), label });
+		return true;
+	}
+
+	/** Open a file in place of the document. Shows why it could not. */
 	async open(file: File): Promise<void> {
-		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
-		const current = this.current;
 		try {
-			const { document, name, imported } = await this.readFile(file);
-			if (this.current !== current || this.isOpening || this.saving || !(await this.confirmUnsavedChanges('opening another document'))) return;
-			if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return;
-			// A file with a single part names that part after itself.
-			const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
-			const part = activePartRecord({ ...document, parts });
-			this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
-				{ parts, activePart: document.activePart }, document.assembly, undefined, document);
+			await this.openFile(file);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
+	}
+
+	/**
+	 * Open a file in place of the document. Returns whether it began; it completes later. Fails when the
+	 * file cannot be read. `asking` is called before the user is asked about unsaved changes, and `action`
+	 * says to them what comes after. Nothing is opened once `signal` aborts.
+	 */
+	async openFile(file: File, { asking, action = 'opening another document', signal }: { asking?(): void; action?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+		if (!this.workspace.editorReady() || this.isOpening || this.saving) return false;
+		const current = this.current;
+		const { document, name, imported } = await this.readFile(file);
+		if (signal?.aborted || this.current !== current || this.isOpening || this.saving) return false;
+		if (this.history.dirty) asking?.();
+		if (!(await this.confirmUnsavedChanges(action))) return false;
+		if (this.current !== current || !this.workspace.editorReady() || this.isOpening || this.saving) return false;
+		// A file with a single part names that part after itself.
+		const parts = name ? document.parts.map(part => ({ ...part, name })) : document.parts;
+		const part = activePartRecord({ ...document, parts });
+		this.beginOpen(partProject(part, document.parameters, document.materials), { fileName: file.name, scene: part.scene, assemblyCamera: document.assemblyCamera, imported: imported || undefined },
+			{ parts, activePart: document.activePart }, document.assembly, undefined, document);
+		return true;
+	}
+
+	/** The document as a file, as it is now. It does not count as saved. */
+	copy(): Promise<ArrayBuffer> {
+		return writeDocumentFile(this.snapshot(this.workspace.captureScene()));
 	}
 
 	/**
@@ -280,6 +340,31 @@ export class DocumentController {
 		const source: OpenSource = parts.activePart === this.activeId ? { restore }
 			: { restore, partChanged: true, scene: parts.parts.find(part => part.id === parts.activePart)?.scene };
 		this.beginOpen(structuredClone(entry.project), source, parts, assembly);
+	}
+
+	/**
+	 * Change the parts, which of them is active and the assembly as one undoable step with a label. Making another
+	 * part active is no step by itself, and completes like opening a file. Returns whether it began. What
+	 * `change` throws leaves the document as it was.
+	 */
+	changeDocument(change: (state: DocumentState) => DocumentState, label: string): boolean {
+		if (!this.canEditParts()) return false;
+		const parts = this.storeActivePart(this.workspace.captureScene());
+		const next = change({ parts, activePart: this.activeId, assembly: this.assemblyState && structuredClone(this.assemblyState) });
+		const changed = next.parts !== parts || contentKey(next.assembly) !== contentKey(this.assemblyState);
+		const before = { ...this.checkpoint(this.workspace.selectedSketch()), label };
+		if (next.activePart !== this.activeId) {
+			const target = next.parts.find(part => part.id === next.activePart)!;
+			this.beginOpen(partProject(target, this.current.parameters, this.current.materials), { partChanged: true, scene: target.scene },
+				{ parts: next.parts, activePart: target.id }, next.assembly, changed ? before : undefined);
+			return true;
+		}
+		if (!changed) return true;
+		this.storedParts = next.parts;
+		this.assemblyState = next.assembly;
+		this.history.record(before);
+		this.workspace.changed();
+		return true;
 	}
 
 	/** Whether parts and the assembly can change now. */
@@ -367,11 +452,12 @@ export class DocumentController {
 
 	/**
 	 * Take in what inserting a file made: the document's parameters and materials with the file's
-	 * added, the parts with the file's after them, and the assembly with its components. One undoable step.
+	 * added, the parts with the file's after them, and the assembly with its components. One undoable step,
+	 * with a label when an agent makes it.
 	 */
-	insertDocument(parameters: ProjectParameter[], materials: DocumentMaterial[], parts: readonly PartRecord[], assembly: Assembly): boolean {
+	insertDocument(parameters: ProjectParameter[], materials: DocumentMaterial[], parts: readonly PartRecord[], assembly: Assembly, label?: string): boolean {
 		if (!this.canEditParts()) return false;
-		const before = this.checkpoint(this.workspace.selectedSketch());
+		const before = { ...this.checkpoint(this.workspace.selectedSketch()), ...(label === undefined ? {} : { label }) };
 		if (JSON.stringify(parameters) !== JSON.stringify(this.current.parameters)) {
 			this.current.parameters = parameters;
 			this.parameterValues = parameterGraph(parameters).values;

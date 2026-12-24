@@ -40,9 +40,11 @@ pub struct ComponentSpec {
     pub pose: Vec<f64>,
 }
 
-/// STEP text (AP242) for an assembly of parts placed by its components.
+/// STEP text (AP242) for an assembly of parts placed by its components. One part without
+/// components is written as itself, not as an assembly.
 pub fn assembly_step(spec: &AssemblySpec, bodies: &[Body]) -> Result<String, String> {
-    if spec.components.is_empty() {
+    let alone = spec.components.is_empty() && spec.parts.len() == 1;
+    if spec.components.is_empty() && !alone {
         return Err("The assembly has no components to export.".into());
     }
     let records = spec
@@ -95,11 +97,13 @@ pub fn assembly_step(spec: &AssemblySpec, bodies: &[Body]) -> Result<String, Str
             Ok((component.part, pose, component.name.clone()))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    list.push(ExportProduct {
-        name: spec.name.clone(),
-        bodies: Vec::new(),
-        children,
-    });
+    if !alone {
+        list.push(ExportProduct {
+            name: spec.name.clone(),
+            bodies: Vec::new(),
+            children,
+        });
+    }
     let header = Header {
         file_name: format!("{}.step", spec.name),
         originating_system: "MirCAD".into(),
@@ -189,6 +193,30 @@ mod tests {
         origins.sort_by(|a, b| a[0].total_cmp(&b[0]));
         assert_eq!(origins, [[0.0, 0.0], [20.0, 0.0], [30.0, 5.0]]);
         assert!(text.contains("Pin:2"));
+    }
+
+    #[test]
+    fn a_part_without_components_is_written_as_a_part() {
+        crate::model::enable_kernel_fixes();
+        let bodies = vec![make_box([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap()];
+        let spec = AssemblySpec {
+            name: "File".into(),
+            parts: vec![PartSpec {
+                name: "Bracket".into(),
+                bodies: vec![BodySpec {
+                    body: 0,
+                    name: "Plate".into(),
+                    color: None,
+                }],
+            }],
+            components: Vec::new(),
+        };
+        let text = assembly_step(&spec, &bodies).unwrap();
+        let structure = product::read(&p21::parse(&text).unwrap()).unwrap();
+        assert_eq!(structure.products.len(), 1);
+        assert_eq!(structure.products[0].name, "Bracket");
+        assert!(structure.occurrences.is_empty());
+        assert!(text.contains("Plate"));
     }
 
     #[test]

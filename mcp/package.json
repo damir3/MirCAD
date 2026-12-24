@@ -1,0 +1,29 @@
+{
+  "name": "mircad-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mircad-mcp": "dist/mircad-mcp.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm run typecheck && node build.mjs",
+    "test": "node build.mjs --test",
+    "typecheck": "tsc && tsc -p headless"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/node": "^20.0.0",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

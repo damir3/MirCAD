@@ -3219,6 +3219,52 @@
   width: 900px;
 }
 
+.agent-code-label {
+  margin-bottom: -8px;
+}
+
+.agent-code {
+  width: 100%;
+}
+
+.agent-error {
+  margin: 0;
+  color: var(--canvas-conflict);
+}
+
+.mircad-agent {
+  gap: 7px;
+}
+
+.mircad-agent::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--canvas-fixed);
+  content: '';
+}
+
+/* The sketch editor covers the header with the indicator. */
+#agent-sketch-status {
+  position: fixed;
+  bottom: 44px;
+  left: 100px;
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+#model-shell:not([hidden]) ~ #agent-sketch-status,
+#agent-sketch-status[hidden] {
+  display: none;
+}
+
+.mircad-agent[data-state='connected']::before {
+  background: var(--canvas-constrained);
+}
+
 .bom-scroll {
   max-height: min(480px, calc(100dvh - 200px));
   overflow: auto;

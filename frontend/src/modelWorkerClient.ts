@@ -1,13 +1,15 @@
-import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport } from './modelProtocol';
+import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, LostEdges } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'sheet-pieces' | 'sheet-pieces-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
 	/** Each body's native record, for checks that need its exact shape; null where it could not be read. */
 	records: (Uint8Array | null)[];
 	failure?: string;
+	blockedFillets?: readonly number[];
+	lostEdges?: readonly LostEdges[];
 }
 
 interface InterferenceQuery {
@@ -20,6 +22,7 @@ export type ModelWorkerEvent = Exclude<ModelResult, QueryResult>;
 export class ModelWorkerClient {
 	private readonly projections = new Map<number, { resolve(value: FaceProjection): void; reject(error: Error): void }>();
 	private readonly pointQueries = new Map<number, { resolve(value: PointSourceResult): void; reject(error: Error): void }>();
+	private readonly pieceQueries = new Map<number, { resolve(value: SheetPiece[]): void; reject(error: Error): void }>();
 	private readonly bodyQueries = new Map<number, { resolve(value: number[]): void; reject(error: Error): void }>();
 	private readonly measurements = new Map<number, { resolve(value: MeasureReport): void; reject(error: Error): void }>();
 	private readonly curvedMeshes = new Map<number, { resolve(value: CurvedMesh): void; reject(error: Error): void }>();
@@ -59,7 +62,7 @@ export class ModelWorkerClient {
 				case 'build-part-error': {
 					const pending = this.partBuilds.get(data.request);
 					this.partBuilds.delete(data.request);
-					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, records: data.records, failure: data.failure });
+					if (data.type === 'part-built') pending?.resolve({ bodies: data.bodies, records: data.records, failure: data.failure, blockedFillets: data.blockedFillets, lostEdges: data.lostEdges });
 					else pending?.reject(new Error(data.message));
 					break;
 				}
@@ -124,6 +127,14 @@ export class ModelWorkerClient {
 					else pending?.reject(new Error(data.message));
 					break;
 				}
+				case 'sheet-pieces':
+				case 'sheet-pieces-error': {
+					const pending = this.pieceQueries.get(data.request);
+					this.pieceQueries.delete(data.request);
+					if (data.type === 'sheet-pieces') pending?.resolve(data.pieces);
+					else pending?.reject(new Error(data.message));
+					break;
+				}
 				case 'body-ids':
 				case 'body-ids-error': {
 					const pending = this.bodyQueries.get(data.request);
@@ -144,6 +155,8 @@ export class ModelWorkerClient {
 			this.bodyQueries.clear();
 			for (const pending of this.pointQueries.values()) pending.reject(error);
 			this.pointQueries.clear();
+			for (const pending of this.pieceQueries.values()) pending.reject(error);
+			this.pieceQueries.clear();
 			for (const pending of this.measurements.values()) pending.reject(error);
 			this.measurements.clear();
 			for (const pending of this.curvedMeshes.values()) pending.reject(error);
@@ -166,7 +179,7 @@ export class ModelWorkerClient {
 		};
 	}
 
-	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'measure' | 'curved-mesh' | 'seams' | 'import-step' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
+	send(message: Exclude<ModelRequest, { type: 'projection' | 'body-ids' | 'point-source' | 'sheet-pieces' | 'measure' | 'curved-mesh' | 'seams' | 'step-seams' | 'import-step' | 'body-records' | 'build-part' | 'interference' | 'cancel-interference' }>): void {
 		this.worker.postMessage(message);
 	}
 
@@ -277,6 +290,15 @@ export class ModelWorkerClient {
 		});
 	}
 
+	/** As `seams`, of the model that these steps make. */
+	stepSeams(bodies: number[], steps: ModelStep[]): Promise<SeamReport> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.seamQueries.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'step-seams', request, bodies, steps } satisfies ModelRequest);
+		});
+	}
+
 	measureAssembly(records: Uint8Array[], placements: MeasurePlacement[], picks: PlacedMeasurePick[]): Promise<MeasureReport> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
@@ -298,6 +320,15 @@ export class ModelWorkerClient {
 			const request = this.nextRequest();
 			this.pointQueries.set(request, { resolve, reject });
 			this.worker.postMessage({ type: 'point-source', request, source, steps } satisfies ModelRequest);
+		});
+	}
+
+	/** The pieces that a Trim after these steps cuts its surface into, or the cells that a Boundary Fill finds. */
+	sheetPieces(step: SheetPieceStep, steps: ModelStep[]): Promise<SheetPiece[]> {
+		return new Promise((resolve, reject) => {
+			const request = this.nextRequest();
+			this.pieceQueries.set(request, { resolve, reject });
+			this.worker.postMessage({ type: 'sheet-pieces', request, step, steps } satisfies ModelRequest);
 		});
 	}
 

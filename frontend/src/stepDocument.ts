@@ -21,6 +21,17 @@ export function stepImportFeature(id: number, bodies: readonly ImportedStepBody[
 	};
 }
 
+/** Names and groups, in a part, the bodies that a file brings, and returns the operation that makes them, for the timeline. */
+export function importIntoProject(project: Project, id: number, bodies: readonly ImportedStepBody[], fileName: string): StepImportFeature {
+	const { feature, bodyNames } = stepImportFeature(id, bodies);
+	const name = fileName.replace(/\.(step|stp)$/i, '').trim().slice(0, bodyNameLimit);
+	if (name) feature.name = name;
+	const group = importGroup(id, bodies.length, project.groups, name);
+	if (group) project.groups = [...project.groups ?? [], group];
+	if (Object.keys(bodyNames).length) project.bodyNames = { ...project.bodyNames, ...bodyNames };
+	return feature;
+}
+
 /** A part that starts from imported bodies, in one STEP Import feature, grouped as `name` when several. */
 function importedProject(bodies: readonly ImportedStepBody[], name: string): Project {
 	const project = emptyProject();

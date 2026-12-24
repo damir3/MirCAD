@@ -57,13 +57,14 @@ const elements = (pose: Pose) => Array.from(poseMatrix(pose, new Matrix4()).elem
 
 /** The worker request for candidate pairs: each record once, each pair placed by its components' poses. */
 export function interferenceRequest(bodies: readonly PlacedBody[], pairs: readonly [number, number][]): { records: Uint8Array[]; pairs: InterferencePair[] } {
-	const indices = new Map<number, number>();
+	const indices = new Map<Uint8Array, number>();
 	const records: Uint8Array[] = [];
 	const index = (body: number) => {
-		let known = indices.get(body);
+		const { record } = bodies[body];
+		let known = indices.get(record);
 		if (known === undefined) {
-			known = records.push(bodies[body].record) - 1;
-			indices.set(body, known);
+			known = records.push(record) - 1;
+			indices.set(record, known);
 		}
 		return known;
 	};

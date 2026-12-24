@@ -1,7 +1,7 @@
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import { exportStatus } from './modelProtocol';
-import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
+import type { BodySummary, DisplayBody, ExportFormat, LostEdges, ModelMesh, ModelResult, ModelStep, ProjectionSupport, SketchSupport } from './modelProtocol';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { sketchFeatureIndex } from './modelInputs';
 import { isPlacedBy, needsProjection, projectionSupport, sketchResolver } from './sketchReferences';
@@ -57,6 +57,11 @@ export class ModelBuildCoordinator {
 	private lastRequest?: { steps: EncodedModelStep[]; options: string };
 	private sequence = 0;
 	private prepared: number | undefined;
+	/** How many rebuilds are preparing their steps, and the revision the worker is building. */
+	private preparing = 0;
+	private pendingRevision: number | undefined;
+	private readonly settled: (() => void)[] = [];
+	private readonly meshes = new Map<number, ModelMesh>();
 	private exportingSequence: number | undefined;
 	private steps: ModelStep[] = [];
 	private splitBodies = new Map<number, number[]>();
@@ -83,6 +88,21 @@ export class ModelBuildCoordinator {
 	get solidRevision(): number | undefined { return this.completeRevision; }
 	/** Whether the last build of the whole timeline stopped at an operation. It stays so while the next one runs. */
 	get failed(): boolean { return this.buildFailed; }
+	/** Whether a build is on its way: its steps are being prepared, or the worker builds them. */
+	get building(): boolean {
+		return this.preparing > 0 || this.pendingRevision !== undefined;
+	}
+	/** Resolves once no build is on its way. */
+	async whenBuilt(): Promise<void> {
+		while (this.building) await new Promise<void>(resolve => this.settled.push(resolve));
+	}
+	private settle(): void {
+		if (!this.building) for (const resolve of this.settled.splice(0)) resolve();
+	}
+	/** The bodies as they show, with their meshes. */
+	get displayBodies(): DisplayBody[] {
+		return this.currentBodies.map(body => ({ ...body, mesh: this.meshes.get(body.id) }));
+	}
 	get filletBaseRevision(): number | undefined { return this.baseRevision; }
 	get buildSequence(): number { return this.sequence; }
 	get preparedSequence(): number | undefined { return this.prepared; }
@@ -172,7 +192,10 @@ export class ModelBuildCoordinator {
 			}
 			return;
 		}
+		this.pendingRevision = undefined;
+		this.settle();
 		if (data.type === 'error') {
+			this.meshes.clear();
 			this.display.releasePreview();
 			this.lastRequest = undefined;
 			this.currentBodies = [];
@@ -183,6 +206,7 @@ export class ModelBuildCoordinator {
 			this.showBuildTime();
 			this.display.show(data.message, true);
 		} else if (data.type === 'mesh') {
+			this.keepMeshes(data.bodies);
 			const rolledBack = this.editingFeature !== undefined;
 			if (!rolledBack) {
 				this.blockedFillets = data.blockedFillets;
@@ -192,8 +216,8 @@ export class ModelBuildCoordinator {
 			if (!rolledBack) this.buildFailed = failure !== undefined;
 			this.completeRevision = failure || rolledBack ? undefined : data.revision;
 			this.baseRevision = failure ? undefined : data.revision;
-			this.currentBodies = data.bodies.map(({ id, kind, openEdges, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals }) => ({
-				id, kind, openEdges, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundSurfaces, arcNormals,
+			this.currentBodies = data.bodies.map(({ id, kind, openEdges, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals }) => ({
+				id, kind, openEdges, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals,
 			}));
 			if (!rolledBack) this.display.pruneEdgeSelection();
 			this.display.clearSelection();
@@ -224,6 +248,13 @@ export class ModelBuildCoordinator {
 		}
 	}
 
+	/** A body without a mesh is as it was. */
+	private keepMeshes(bodies: readonly DisplayBody[]): void {
+		const kept = new Map(this.meshes);
+		this.meshes.clear();
+		for (const { id, mesh = kept.get(id) } of bodies) if (mesh) this.meshes.set(id, mesh);
+	}
+
 	private showBuildTime(startedAt = this.startedAt): void {
 		if (startedAt === undefined) return;
 		this.startedAt = undefined;
@@ -237,6 +268,8 @@ export class ModelBuildCoordinator {
 	private invalidate(): void {
 		this.currentRevision++;
 		this.completeRevision = undefined;
+		this.pendingRevision = undefined;
+		this.settle();
 		this.exportingSequence = undefined;
 		this.baseRevision = undefined;
 		this.display.setExportEnabled(false);
@@ -258,6 +291,7 @@ export class ModelBuildCoordinator {
 		this.lostFaces.clear();
 		this.sketchPlacements.clear();
 		this.currentBodies = [];
+		this.meshes.clear();
 		this.editingFeature = undefined;
 		this.invalidate();
 		this.display.clearScene();
@@ -266,6 +300,16 @@ export class ModelBuildCoordinator {
 	}
 
 	async rebuild(appended?: Feature): Promise<void> {
+		this.preparing++;
+		try {
+			await this.prepareBuild(appended);
+		} finally {
+			this.preparing--;
+			this.settle();
+		}
+	}
+
+	private async prepareBuild(appended?: Feature): Promise<void> {
 		const startedAt = performance.now();
 		const editId = this.timeline.editingFeatureId();
 		const editIndex = this.featureIndexById(editId);
@@ -399,6 +443,7 @@ export class ModelBuildCoordinator {
 		const baseRevision = this.completeRevision;
 		this.invalidate();
 		this.startedAt = startedAt;
+		this.pendingRevision = this.currentRevision;
 		this.lastRequest = next;
 		if (!rollingBack) this.display.show('Rebuilding part…');
 		this.worker.send({ type: 'rebuild', revision: this.currentRevision, baseRevision, steps, drafts, incomplete });

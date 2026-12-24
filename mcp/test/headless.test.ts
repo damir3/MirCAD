@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { readDocumentFile, writeDocumentFile } from '../../frontend/src/projectFile';
+import { launch, program } from './helpers';
+
+const built = existsSync(join(dirname(program), 'headless/host.mjs'));
+const options = { skip: built ? false : 'MirCAD is not built.' };
+
+type Value = Record<string, any>;
+const near = (actual: unknown, expected: number, tolerance = 1e-3) => assert.ok(Math.abs(Number(actual) - expected) < tolerance, `${String(actual)} ≠ ${expected}`);
+
+function folderOf(context: TestContext): string {
+	const folder = realpathSync(mkdtempSync(join(tmpdir(), 'mircad-headless-')));
+	context.after(() => rmSync(folder, { recursive: true, force: true }));
+	return folder;
+}
+
+async function start(context: TestContext, folder: string, file?: string) {
+	const { client, call } = await launch(context, ['--headless', ...(file ? [file] : []), '--root', folder]);
+	/** The answer of a call that has to work. */
+	const ok = async (name: string, input?: Value): Promise<Value> => {
+		const { isError, value } = await call(name, input);
+		assert.ok(!isError, JSON.stringify(value));
+		return value;
+	};
+	const version = async () => (await ok('get_status')).document.version as string;
+	const edit = async (operations: Value[], tool = 'edit_part', extra: Value = {}) => ok(tool, { expectedVersion: await version(), label: 'Edit', operations, ...extra });
+	return { client, call, ok, edit, version };
+}
+
+const plate = [
+	{ op: 'set_parameter', name: 'width', expression: 60 },
+	{
+		op: 'add_sketch', as: 'base', geometry: [{ rect: { from: [0, 0], to: ['width', 40] }, as: 'r' }, { circle: { center: [20, 20], diameter: '12' }, as: 'hole' }],
+	},
+	{ op: 'add_feature', as: 'plate', kind: 'extrusion', profile: { sketch: '$base', at: [1, 1] }, depth: 5 },
+];
+const plateVolume = (width: number) => (width * 40 - Math.PI * 36) * 5;
+
+test('without a browser, a part is built, changed, undone, saved and opened again', options, async context => {
+	const folder = folderOf(context);
+	const { client, call, ok, edit } = await start(context, folder);
+	const { tools } = await client.listTools();
+	assert.ok(!tools.some(({ name }) => name === 'screenshot'));
+	assert.doesNotMatch(client.getInstructions() ?? '', /screenshot|tab/);
+	const empty = await ok('get_status');
+	assert.deepEqual([empty.headless, empty.build.state, empty.document.unsavedChanges, empty.folders], [true, 'empty', false, [folder]]);
+	assert.ok((await ok('describe_operations', { kinds: ['hole'] })).kinds.hole);
+
+	near((await edit(plate)).bodies.added[0].volume, plateVolume(60));
+	near((await edit([{ op: 'set_parameter', name: 'width', expression: 80 }])).bodies.changed[0].volume, plateVolume(80));
+	const { faces: [hole] } = await ok('find_geometry', { kind: 'face', side: 'inside' });
+	const { items: [wall] } = await ok('measure', { targets: [hole.ref] });
+	assert.deepEqual([wall.diameter, wall.center], [12, [20, 20, 2.5]]);
+
+	assert.deepEqual((await call('open_file', { path: 'plate.mircad' })).value.error, 'not_found');
+	await ok('save_copy', { path: 'plate.mircad' });
+	assert.equal((await ok('get_status')).document.unsavedChanges, false);
+	near((await ok('undo_redo', { direction: 'undo' })).bodies.changed[0].volume, plateVolume(60));
+	const refused = await call('open_file', { path: 'plate.mircad' });
+	assert.equal(refused.value.error, 'not_allowed');
+	assert.match(String(refused.value.message), /save_copy first/);
+	await ok('undo_redo', { direction: 'redo' });
+	await ok('export_model', { path: 'plate.step' });
+	await ok('export_model', { path: 'plate.3mf' });
+
+	const again = await start(context, folder, join(folder, 'plate.mircad'));
+	const { document, part } = await again.ok('get_document').then(value => ({ document: value, part: value.part }));
+	assert.equal(document.name, 'plate');
+	assert.equal(part.bodies.length, 1);
+	near((await again.ok('measure', { targets: [{ body: part.bodies[0].id }] })).items[0].volume, plateVolume(80));
+	const step = await again.ok('open_file', { path: 'plate.step' });
+	assert.equal(step.opened, 'plate.step');
+	near((await again.ok('measure', { targets: [{ body: 1 }] })).items[0].volume, plateVolume(80), 0.01);
+	// A STEP file that was only opened has nothing to lose, and one that was changed has.
+	assert.equal((await again.ok('open_file', { path: 'plate.mircad' })).document.name, 'plate');
+	await again.ok('open_file', { path: 'plate.step' });
+	await again.edit([{ op: 'set_parameter', name: 'extra', expression: 1 }]);
+	assert.equal((await again.call('open_file', { path: 'plate.mircad' })).value.error, 'not_allowed');
+});
+
+test('without a browser, a hinge is moved, checked and follows its parts', options, async context => {
+	const folder = folderOf(context);
+	const { ok, edit } = await start(context, folder);
+	const block = (height: string | number) => ({ op: 'add_feature', kind: 'primitive', shape: { type: 'box', length: 80, width: 50, height } });
+	await edit([{ op: 'set_parameter', name: 'tall', expression: 25 }, block('tall')]);
+	await edit([{ op: 'add_part', as: 'cover', name: 'Cover' }, { op: 'activate_part', id: '$cover' }], 'edit_document');
+	await edit([block(3)]);
+	const edge = (component: string, z: number) => ({ component, place: { edge: { type: 'line', parallelTo: 'Y', near: [40, 0, z] } } });
+	const made = await edit([
+		{ op: 'add_component', as: 'box', part: 1 }, { op: 'add_component', as: 'cover', part: 2 },
+		{ op: 'add_joint', as: 'hinge', type: 'revolute', axis: 'y', child: edge('$cover', 0), parent: edge('$box', 25), limits: { ry: { min: 0, max: 110 } }, values: { ry: 45 } },
+	], 'edit_assembly');
+	const hinge = made.created.at(-1);
+	assert.deepEqual(hinge.axis, [0, 1, 0]);
+	assert.equal((await ok('check', { kind: 'interference', assembly: true })).clear, true);
+
+	// The box grows, and the cover goes up with its edge.
+	const height = async () => (await ok('get_document', { include: ['assembly'] })).assembly.components[1].position[2] as number;
+	const before = await height();
+	await edit([{ op: 'activate_part', id: 1 }], 'edit_document');
+	await edit([{ op: 'set_parameter', name: 'tall', expression: 35 }]);
+	near(await height(), before + 10);
+	const { items } = await ok('measure', { targets: [{ component: 1, body: 1 }, { component: 2, body: 1 }] });
+	near(items[1].bounds.min[2], 35, 0.01);
+});
+
+/** Writes `name` with a text on the only line of `line.mircad`. */
+async function withText(folder: string, name: string, font: { fontFamily: string; bold: boolean }): Promise<string> {
+	const document = await readDocumentFile(new Uint8Array(readFileSync(join(folder, 'line.mircad'))).buffer);
+	const snapshot = document.parts[0].project.sketches[0].snapshot as { lines: { id: string }[]; texts?: object[] };
+	snapshot.texts = [{
+		type: 'text', id: 'text_900', mode: 'text_on_path', text: 'H', ...font, italic: false, height: 10, characterSpacing: 0, placement: 'above',
+		fitToPath: false, flipHorizontal: false, flipVertical: false, alignment: 'left', targetPrimitiveId: snapshot.lines[0].id, targetPrimitiveType: 'line',
+	}];
+	const file = join(folder, name);
+	writeFileSync(file, new Uint8Array(await writeDocumentFile(document)));
+	return file;
+}
+
+test('without a browser, a text in a sketch has its own font, and a missing font is told', options, async context => {
+	const folder = folderOf(context);
+	const { ok, edit } = await start(context, folder);
+	await edit([{ op: 'add_sketch', geometry: [{ line: { from: [0, 0], to: [60, 0] } }] }]);
+	await ok('save_copy', { path: 'line.mircad' });
+
+	/** What comes of extruding the letter by 2. */
+	const letter = async (name: string, font: { fontFamily: string; bold: boolean }) => {
+		const { call, version } = await start(context, folder, await withText(folder, name, font));
+		return (await call('edit_part', {
+			expectedVersion: await version(), label: 'Letter', operations: [{ op: 'add_feature', kind: 'extrusion', profile: { sketch: 1 }, depth: 2 }],
+		})).value as Value;
+	};
+	const [regular, bold, missing] = await Promise.all([
+		letter('regular.mircad', { fontFamily: 'Arial', bold: false }), letter('bold.mircad', { fontFamily: 'Arial', bold: true }),
+		letter('missing.mircad', { fontFamily: 'No Such Font', bold: false }),
+	]);
+	const volume = ({ bodies }: Value) => bodies.added[0].volume as number;
+	assert.ok(volume(bold) > volume(regular) * 1.2, `${volume(bold)} and ${volume(regular)}`);
+	assert.match(missing.message, /font is not available: No Such Font/);
+});
+
+test('a file that cannot be opened is told', options, async context => {
+	const folder = folderOf(context);
+	const wrong = spawnSync(process.execPath, [program, '--headless', join(folder, 'none.mircad'), '--root', folder], { encoding: 'utf8', input: '' });
+	assert.equal(wrong.status, 1);
+	assert.match(wrong.stderr, /none\.mircad/);
+});

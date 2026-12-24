@@ -1,26 +1,26 @@
-import { edgePathCurve } from './pathCurve';
 import { surfaceUsesBodies } from './surfaceCurves';
-import { planeFromNormal } from './construction';
-import { resolveBodyPoint } from './constructionSnap';
-import { snapFrame } from './snapFrames';
-import { isSheetKind, NO_SOLIDS_TO_EXPORT, sameEdge, UNRESOLVED_REFERENCE } from './modelProtocol';
-import { faceIndices } from './modelInputs';
-import { export3mf, export3mfParts, exportStl, placedBodies, printLayout, solidsOf, type PrintablePart } from './printExport';
+import { bodySeams, pointSource, sheetPieces } from './modelQueries';
+import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelProtocol';
+import { exportBodies } from './modelExport';
+import { export3mf, exportStl } from './printExport';
 import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { AssemblyBodies, import_step_document, import_step_native, rebuild_part } from '../../web/pkg/mircad_kernel.js';
+import initKernel, { AssemblyBodies, import_step_document, import_step_native } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
-import type { DisplayMesh, Model } from '../../web/pkg/mircad_kernel.js';
+import type { Model } from '../../web/pkg/mircad_kernel.js';
+import { appendStep, ModelReplay, rebuildPart, replaySteps, type BuiltTimeline } from './modelReplay';
+import { readDisplayMesh, readMesh } from './readMesh';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, SeamReport, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelMesh, ModelRequest, ModelResult, PullFrame, PullPreviewBody, PointSource, PointSourceResult, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof init> | undefined;
 let generation = 0;
-type BuiltTimeline = { part: Model; steps: EncodedModelStep[] };
 let current: (BuiltTimeline & { revision: number; bodies: BodySummary[] }) | undefined;
 let projectionBase: BuiltTimeline | undefined;
+/** The last part built apart from `current`. An agent's edit builds it again after each of its operations. */
+const partReplay = new ModelReplay();
 /** Interference checks asked to stop; each check looks between pairs. */
 const cancelledChecks = new Set<number>();
 
@@ -45,6 +45,7 @@ function clearProjectionBase(): void {
 function clear(): void {
 	current?.part.free();
 	current = undefined;
+	partReplay.clear();
 	clearProjectionBase();
 }
 
@@ -56,59 +57,15 @@ function projectFace(part: Model, support: ProjectionSupport): FaceProjection {
 	return JSON.parse(part.projection(JSON.stringify(support))) as FaceProjection;
 }
 
-function appendStep(part: Model, step: EncodedModelStep): string | undefined {
-	return typeof step === 'string' ? part.append_step(step) : part.append_native_step(step.id, step.records);
-}
-
-function rebuildPart(steps: readonly EncodedModelStep[]): Model {
-	const records: Uint8Array[] = [];
-	const operations = steps.map(step => {
-		if (typeof step === 'string') return step;
-		records.push(...step.records);
-		return JSON.stringify({ kind: 'native_import', id: step.id, count: step.records.length });
-	});
-	return rebuild_part(`[${operations.join(',')}]`, records.length ? records : undefined);
-}
-
 function replayFromProjection(steps: EncodedModelStep[]): { part: Model; failure?: string } {
 	const base = projectionBase;
-	if (base && matchesStepPrefix(base.steps, steps)) {
-		projectionBase = undefined;
-		try {
-			for (let i = base.steps.length; i < steps.length; i++) {
-				const failure = appendStep(base.part, steps[i]);
-				if (failure !== undefined) return { part: base.part, failure };
-			}
-			return { part: base.part };
-		} catch (error) {
-			base.part.free();
-			throw error;
-		}
-	}
-	clearProjectionBase();
-	const part = rebuildPart(steps);
-	return { part, failure: part.failure() };
+	projectionBase = undefined;
+	return replaySteps(base, steps);
 }
 
-function readMesh(part: Model, body: number, transfer: Transferable[]): ModelMesh {
-	return readDisplayMesh(part.mesh(BigInt(body)), transfer);
-}
-
-function readDisplayMesh(result: DisplayMesh, transfer: Transferable[]): ModelMesh {
-	try {
-		const mesh = {
-			positions: result.positions(),
-			normals: result.normals(),
-			indices: result.indices(),
-			faces: result.triangle_faces(),
-			edgeOffsets: result.edge_offsets(),
-			edgePoints: result.edge_points(),
-		};
-		transfer.push(...Object.values(mesh).map(array => array.buffer as ArrayBuffer));
-		return mesh;
-	} finally {
-		result.free();
-	}
+function readLostEdges(part: Model): LostEdges[] {
+	const lost = Array.from(part.lost_edges());
+	return Array.from({ length: Math.floor(lost.length / 3) }, (_, index) => ({ id: lost[index * 3], missing: lost[index * 3 + 1], total: lost[index * 3 + 2] }));
 }
 
 /** A body as a fillet or a chamfer leaves it, with the edges that the operation has made. */
@@ -116,56 +73,6 @@ function readEdgeToolBody(preview: Model, id: number, featureId: number, transfe
 	const [summary] = JSON.parse(preview.bodies(BigInt(id))) as BodySummary[];
 	const featureEdges = summary?.edges.flatMap((edge, index) => edge && 'feature' in edge && edge.feature === featureId ? [index] : []) ?? [];
 	return { id, mesh: readMesh(preview, id, transfer), featureEdges, ...(summary?.kind === 'surface' ? { openEdges: summary.openEdges } : {}) };
-}
-
-function pointSource(part: Model, source: PointSource): PointSourceResult {
-	if (source.kind === 'edge') {
-		const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
-		const matches = body?.edges.flatMap((key, i) => key && sameEdge(key, source.edge) ? [i] : []);
-		if (matches?.length !== 1) return {};
-		const axis = body.straightEdges[matches[0]];
-		return axis ? { axis } : { curve: edgePathCurve(readMesh(part, source.body, []), matches[0], body) };
-	}
-	if (source.kind === 'faceAxis') {
-		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => {
-			const axis = body.faceAxes[index];
-			return axis ? [{ axis, round: body.roundSurfaces?.[index] ?? undefined }] : [];
-		}));
-		if (matches.length !== 1) return {};
-		const [{ axis, round }] = matches;
-		if (source.boundary) {
-			const edge = axis.boundary.find(edge => edge.key === source.boundary);
-			return { axis: edge && [edge.a, edge.b] };
-		}
-		const [x, y, z] = axis.origin;
-		const [a, b, c] = axis.direction;
-		return { axis: [axis.origin, [x + a, y + b, z + c]], round };
-	}
-	if (source.kind === 'face') {
-		const bodies = JSON.parse(part.bodies(undefined)) as BodySummary[];
-		const matches = bodies.flatMap(body => faceIndices(body, source.face).flatMap(index => {
-			const axis = body.faceAxes[index];
-			return axis?.planar ? [{ body, index, axis }] : [];
-		}));
-		if (matches.length !== 1) return {};
-		const [{ body, index, axis }] = matches;
-		const frame = planeFromNormal(axis.origin, axis.direction);
-		if (!source.includeCenter) return { frame };
-		const mesh = readMesh(part, body.id, []);
-		const triangles = Array.from(mesh.faces).flatMap((face, i) => face === index ? [i * 3] : []);
-		const sample = resolveBodyPoint({ kind: 'faceCenter', body: body.id, face: source.face }, mesh, triangles, { ...body, axis });
-		return { frame, sample };
-	}
-	const [body] = JSON.parse(part.bodies(BigInt(source.body))) as BodySummary[];
-	if (!body) return {};
-	const faces = faceIndices(body, source.face);
-	if (faces.length !== 1) return {};
-	const mesh = readMesh(part, source.body, []);
-	const triangles = Array.from(mesh.faces).flatMap((index, triangle) => index === faces[0] ? [triangle * 3] : []);
-	const sample = resolveBodyPoint(source, mesh, triangles, { ...body, axis: body.faceAxes[faces[0]], center: body.roundCenters?.[faces[0]] });
-	if (!source.snapFrame || !sample) return { sample };
-	return { sample, snap: snapFrame({ ...body, mesh }, faces[0], triangles, source, sample.point, sample.normal) };
 }
 
 scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
@@ -219,7 +126,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			if (current?.revision !== data.revision) throw new Error('The model changed. Try again once it is rebuilt.');
 			if (data.type === 'seams') {
-				const report = JSON.parse(current.part.seams(BigUint64Array.from(data.bodies, BigInt))) as SeamReport;
+				const report = bodySeams(current.part, data.bodies);
 				send({ type: 'seams', request: data.request, report });
 			} else {
 				const curved = current.part.curved_mesh(BigInt(data.body));
@@ -242,9 +149,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			const part = rebuildPart(data.steps.map(encodeModelStep));
-			try {
-				const failure = part.failure() ?? undefined;
+			partReplay.run(data.steps.map(encodeModelStep), (part, failure) => {
 				const transfer: Transferable[] = [];
 				const bodies = part.has_part()
 					? (JSON.parse(part.bodies(undefined)) as BodySummary[]).map((body): DisplayBody => ({ ...body, mesh: readMesh(part, body.id, transfer) }))
@@ -258,10 +163,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 						return null;
 					}
 				});
-				send({ type: 'part-built', request, bodies, records, ...(failure ? { failure } : {}) }, transfer);
-			} finally {
-				part.free();
-			}
+				send({ type: 'part-built', request, bodies, records, blockedFillets: Array.from(part.blocked_fillets()), lostEdges: readLostEdges(part), ...(failure ? { failure } : {}) }, transfer);
+			});
 		} catch (error) {
 			send({ type: 'build-part-error', request, message: error instanceof Error ? error.message : String(error) });
 		}
@@ -353,34 +256,8 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		try {
 			await (initialization ??= init());
 			bodies = new AssemblyBodies();
-			const indices = spec.records.map(record => bodies!.add(record));
-			if (format === 'step') {
-				const parts = spec.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ body: indices[body.record], name: body.name, color: body.color })) }));
-				send({ type: 'assembly-exported', request, exported: { contents: bodies.step(JSON.stringify({ name: spec.name, parts, components: spec.components })) } });
-				return;
-			}
-			const meshes = new Map<number, { positions: Float64Array; indices: Uint32Array }>();
-			const mesh = (record: number) => {
-				let found = meshes.get(record);
-				if (!found) {
-					const printed = bodies!.print_mesh(indices[record]);
-					try {
-						found = { positions: printed.positions(), indices: printed.indices() };
-					} finally {
-						printed.free();
-					}
-					meshes.set(record, found);
-				}
-				return found;
-			};
-			const solids = solidsOf(spec, spec.records.map((_, record) => bodies!.is_surface(indices[record])));
-			if (!solids.components.length) throw new Error(NO_SOLIDS_TO_EXPORT);
-			const parts: PrintablePart[] = solids.parts.map(part => ({ name: part.name, bodies: part.bodies.map(body => ({ name: body.name, ...mesh(body.record) })) }));
-			const items = format === '3mf-print'
-				? printLayout(parts, parts.map((_, index) => solids.components.filter(component => component.part === index).length))
-				: solids.components.map(component => ({ part: component.part, transform: component.pose }));
-			const contents = format === 'stl' ? exportStl(placedBodies(parts, items)) : export3mfParts(parts, items);
-			send({ type: 'assembly-exported', request, exported: { contents, surfaces: solids.surfaces } }, [contents]);
+			const exported = exportBodies(bodies, format, spec);
+			send({ type: 'assembly-exported', request, exported }, typeof exported.contents === 'string' ? [] : [exported.contents]);
 		} catch (error) {
 			send({ type: 'assembly-exported', request, failure: error instanceof Error ? error.message : String(error) });
 		} finally {
@@ -411,7 +288,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			if (!part && data.picks.some(pick => pick.kind !== 'point')) {
 				throw new Error('The current model is unavailable for measurement.');
 			}
-			const model = part ?? (empty = rebuild_part('[]'));
+			const model = part ?? (empty = rebuildPart([]));
 			const report = JSON.parse(model.measure(JSON.stringify(data.picks))) as MeasureReport;
 			send({ type: 'measure', request: data.request, report });
 		} catch (error) {
@@ -421,37 +298,57 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source') {
+	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source' || data.type === 'sheet-pieces' || data.type === 'step-seams') {
 		const requested = generation;
 		try {
 			await (initialization ??= init());
 			const steps = data.steps.map(encodeModelStep);
-			const cached = current && current.steps.length === steps.length && matchesStepPrefix(current.steps, steps)
-				? current.part : undefined;
-			const { part, failure } = cached ? { part: cached, failure: undefined } : replayFromProjection(steps);
-			try {
+			const answer = (part: Model, failure?: string) => {
 				const needsBody = data.type !== 'projection' || !('plane' in data.support);
 				if (!part.has_part() && needsBody) throw new Error(failure ?? 'No supporting solid.');
 				if (data.type === 'body-ids' && data.validate !== undefined && Array.from(part.blocked_fillets()).includes(data.validate)) {
 					throw new Error(UNRESOLVED_REFERENCE);
 				}
-				// Consecutive face projections often need successively longer prefixes of the timeline.
-				if (!cached && !failure && part.has_part() && requested === generation) projectionBase = { part, steps };
 				if (data.type === 'projection') {
 					send({ type: 'projection', request: data.request, projection: projectFace(part, data.support) });
 				} else if (data.type === 'point-source') {
 					if (failure) throw new Error(failure);
 					send({ type: 'point-source', request: data.request, result: pointSource(part, data.source) });
+				} else if (data.type === 'step-seams') {
+					if (failure) throw new Error(failure);
+					send({ type: 'seams', request: data.request, report: bodySeams(part, data.bodies) });
+				} else if (data.type === 'sheet-pieces') {
+					if (failure) throw new Error(failure);
+					const transfer: Transferable[] = [];
+					send({ type: 'sheet-pieces', request: data.request, pieces: sheetPieces(part, data.step, transfer) }, transfer);
 				} else {
 					if (failure) throw new Error(failure);
 					send({ type: 'body-ids', request: data.request, bodies: Array.from(part.body_ids(), Number) });
 				}
+			};
+			if (current && current.steps.length === steps.length && matchesStepPrefix(current.steps, steps)) {
+				answer(current.part);
+				return;
+			}
+			// A part built apart asks about itself on the way.
+			const projected = projectionBase && matchesStepPrefix(projectionBase.steps, steps) ? projectionBase.steps.length : -1;
+			if ((partReplay.reach(steps) ?? -1) > projected) {
+				partReplay.run(steps, answer);
+				return;
+			}
+			const { part, failure } = replayFromProjection(steps);
+			try {
+				// Consecutive face projections often need successively longer prefixes of the timeline.
+				if (!failure && part.has_part() && requested === generation) projectionBase = { part, steps };
+				answer(part, failure);
 			} finally {
-				if (!cached && projectionBase?.part !== part) part.free();
+				if (projectionBase?.part !== part) part.free();
 			}
 		} catch (error) {
 			const type = data.type === 'projection' ? 'projection-error'
-				: data.type === 'point-source' ? 'point-source-error' : 'body-ids-error';
+				: data.type === 'point-source' ? 'point-source-error'
+					: data.type === 'sheet-pieces' ? 'sheet-pieces-error'
+						: data.type === 'step-seams' ? 'analysis-error' : 'body-ids-error';
 			send({ type, request: data.request,
 				message: error instanceof Error ? error.message : String(error) });
 		}
@@ -921,9 +818,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
 			const operationFailure = appended ? appendStep(part, steps[steps.length - 1]) : replayFailure;
 			const blockedFillets = Array.from(part.blocked_fillets());
-			const lost = Array.from(part.lost_edges());
-			const lostEdges: LostEdges[] = [];
-			for (let i = 0; i + 2 < lost.length; i += 3) lostEdges.push({ id: lost[i], missing: lost[i + 1], total: lost[i + 2] });
+			const lostEdges = readLostEdges(part);
 			const failure = operationFailure ?? data.incomplete;
 			if (!part.has_part()) throw new Error(failure ?? 'No solid was built');
 

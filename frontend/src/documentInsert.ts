@@ -1,7 +1,9 @@
-import { emptyAssembly, nextJointIndex, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import { Box3, Vector3 } from 'three';
+import { emptyAssembly, nextJointIndex, poseMatrix, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
 import { nextMaterialId, sameMaterial, uniqueMaterialName, type DocumentMaterial } from './materials';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
 import { mapSketchExpressions, renameExpression, usedParameters, type Expressions, type ProjectParameter } from './parameters';
+import type { TimelineMarker } from './partBuildService';
 import type { Project } from './project';
 
 /** The document a file is inserted into: its parameters, materials, parts and assembly. */
@@ -54,7 +56,7 @@ export function renameDocumentParameters(parts: readonly PartRecord[], assembly:
 }
 
 /** A part's project with its expressions using the parameters' names here. */
-function renamedProject(project: Project, renames: ReadonlyMap<string, string>): Project {
+export function renamedProject(project: Project, renames: ReadonlyMap<string, string>): Project {
 	const copy = structuredClone(project);
 	if (!renames.size) return copy;
 	for (const feature of copy.features) {
@@ -211,6 +213,28 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 		renamed: [...renames],
 		added: added.map(parameter => parameter.name),
 	};
+}
+
+/**
+ * How far to move the components of an insertion to set them down to the right of what is there.
+ * `bounds` builds a new part and gives its box. Undefined when either side has no extent.
+ */
+export async function besideOffset({ parts, parameters, newParts, components, assembly }: Insertion, taken: () => Box3,
+	bounds: (project: Project, marker: TimelineMarker) => Promise<Box3>): Promise<Vec3 | undefined> {
+	const boxes = new Map<number, Box3>();
+	for (const id of newParts) {
+		const part = parts.find(entry => entry.id === id)!;
+		boxes.set(id, await bounds({ ...part.project, parameters }, part.scene?.timelineMarkerAfterId));
+	}
+	const added = new Box3();
+	for (const { id, part, pose } of assembly.occurrences) {
+		const box = boxes.get(part);
+		if (components.includes(id) && box && !box.isEmpty()) added.union(box.clone().applyMatrix4(poseMatrix(pose)));
+	}
+	const now = taken();
+	if (added.isEmpty() || now.isEmpty()) return undefined;
+	const gap = Math.max(5, now.getSize(new Vector3()).length() * 0.05);
+	return [now.max.x + gap - added.min.x, 0, 0];
 }
 
 /** Move components by `delta`, as when what was inserted is set down beside the rest. */

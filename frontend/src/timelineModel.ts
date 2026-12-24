@@ -172,6 +172,8 @@ export function deriveTimelineOrder(project: Pick<Project, 'sketches' | 'constru
 	return ordered;
 }
 
+export type NewTimelineItem = { kind: 'feature'; item: Feature } | { kind: 'sketch'; item: SketchFeature } | { kind: 'construction'; item: ConstructionItem };
+
 export function resolveTimelineEntries(project: Pick<Project, 'sketches' | 'construction' | 'features' | 'timelineOrder'>): TimelineEntry[] {
 	const entryMap = collectTimelineEntryMap(project);
 	if (!entryMap.size) return [];
@@ -208,6 +210,32 @@ export function insertTimelineOrderId(project: Project, id: number, slotIndex: n
 	const clamped = Math.max(0, Math.min(order.length, slotIndex));
 	order.splice(clamped, 0, id);
 	project.timelineOrder = order;
+}
+
+/** How many entries are before a marker as the timeline keeps it: undefined is the end, null is before the first entry. */
+export function timelineSlot(entries: readonly Pick<TimelineEntry, 'id'>[], marker: number | null | undefined): number {
+	if (marker === null) return 0;
+	const index = marker === undefined ? -1 : entries.findIndex(entry => entry.id === marker);
+	return index >= 0 ? index + 1 : entries.length;
+}
+
+/** A marker for the entries there are: the end when its entry is gone or is the last one. */
+export function normalizedMarker(entries: readonly Pick<TimelineEntry, 'id'>[], marker: number | null | undefined): number | null | undefined {
+	if (!entries.length || marker === undefined) return undefined;
+	if (marker === null) return null;
+	const index = entries.findIndex(entry => entry.id === marker);
+	return index < 0 || index >= entries.length - 1 ? undefined : marker;
+}
+
+/** Puts a new item into the project after `slot` entries of its timeline, or at the end. Returns whether any come after it. */
+export function insertTimelineItem(project: Project, entry: NewTimelineItem, slot: number): boolean {
+	const entries = resolveTimelineEntries(project);
+	const list: { id: number }[] = { feature: project.features, sketch: project.sketches, construction: project.construction }[entry.kind];
+	const before = entries.slice(0, slot).filter(({ kind }) => kind === entry.kind).length;
+	const inside = slot < entries.length;
+	list.splice(inside ? before : list.length, 0, entry.item);
+	insertTimelineOrderId(project, entry.item.id, slot);
+	return inside;
 }
 
 export function removeTimelineOrderIds(project: Project, removed: ReadonlySet<number>): void {

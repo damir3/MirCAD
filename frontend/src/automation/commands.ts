@@ -1,0 +1,591 @@
+import { Box3, Vector3, type Matrix4 } from 'three';
+import { poseMatrix } from '../assembly';
+import { resolveBodyMaterials } from '../materials';
+import { fromBase64 } from './base64';
+import { editAssembly, tryPositions } from './assemblyEdit';
+import { checkInterference, checkSeams, type CheckHost, type CheckSource } from './check';
+import { editDocument } from './documentEdit';
+import { documentReport, type DocumentSource, type PartSource } from './documentReport';
+import { exportModel, openFile, saveCopy, type FileHost } from './fileCommands';
+import { findGeometry, referenceBounds } from './geometryQuery';
+import { bodyChanges, editPart, sizedBodies } from './partEdit';
+import { describeOperations } from './operationGuide';
+import { measureTargets, type MeasureSource } from './measureReport';
+import {
+	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUses, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces,
+	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef,
+	type PartEdit, type PartOperation,
+	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type ShownWorkspace, type Triple, type ZoomPlace,
+} from './protocol';
+
+/** What the commands need of the application. It keeps them free of the page, so that tests can run them. */
+export interface AutomationHost extends FileHost, CheckHost {
+	/** Opens a workspace, and waits until what it shows is built. Throws if it cannot. */
+	showWorkspace(workspace: ShownWorkspace): Promise<void>;
+	/** Undefined when there is no 3D view to draw. `place` is the box to frame when the options have a zoom. */
+	screenshot(options: ScreenshotOptions, place?: Box3): Screenshot | undefined;
+	/** Why the document cannot be read now. */
+	unreadable(): string | undefined;
+	/** The next step to undo or redo, with its label if an agent made it. */
+	historyStep(direction: HistoryRequest['direction']): { label?: string } | undefined;
+	/** Undoes or redoes a step, and waits for the build. False if it could not begin. */
+	restore(direction: HistoryRequest['direction']): Promise<boolean>;
+}
+
+type Handlers = { [Name in AgentCommandName]: (params: unknown, signal?: AbortSignal) => AgentCommands[Name]['result'] | Promise<AgentCommands[Name]['result']> };
+
+/** Longer than most builds take, and shorter than the server waits for an answer. */
+const buildTimeout = 25_000;
+/** An edit is built twice, and the server waits longer for it. */
+const editTimeout = 120_000;
+/** What a zoom to a point shows, in mm. */
+const pointSurroundings = 20;
+/** How much of what is around it a zoom to a face or an edge shows, of its own size on each side. */
+const placeMargin = 0.25;
+const maxOperations = 200;
+const labelLimit = 100;
+/** A reference to what an operation before made in the same edit. */
+const itemName = /^\$[A-Za-z_]\w*$/;
+
+const invalid = (message: string) => new AgentError('invalid_request', message);
+const fields = <T>(params: unknown) => (params && typeof params === 'object' ? params : {}) as Partial<T>;
+
+function ids(value: unknown, name: string): number[] | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value) || !value.every(Number.isInteger)) throw invalid(`${name} is a list of ids.`);
+	return value as number[];
+}
+
+function id(value: unknown, name: string): number | undefined {
+	if (value !== undefined && !Number.isInteger(value)) throw invalid(`${name} is an id.`);
+	return value as number | undefined;
+}
+
+function triple(value: unknown, name: string): Triple | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) throw invalid(`${name} is three numbers.`);
+	return value as Triple;
+}
+
+function sectionCut(value: unknown): SectionCut | undefined {
+	if (value === undefined) return undefined;
+	const { plane, offset = 0, flip = false } = fields<SectionCut>(value);
+	if (!plane || !sectionPlanes.includes(plane)) throw invalid('The section plane is XY, XZ or YZ.');
+	if (!Number.isFinite(offset) || typeof flip !== 'boolean') throw invalid('The section offset is a number, and flip is true or false.');
+	return { plane, offset, flip };
+}
+
+function zoomPlace(value: unknown): ZoomPlace | undefined {
+	if (value === undefined) return undefined;
+	const { at, size } = fields<ZoomPlace>(value);
+	if (size !== undefined && !(Number.isFinite(size) && size > 0)) throw invalid('The size of a zoom is a number of mm over 0.');
+	return { at: Array.isArray(at) ? triple(at, 'at')! : geometryRef(at, 'at'), ...(size === undefined ? {} : { size }) };
+}
+
+function screenshotOptions(params: unknown): ScreenshotOptions {
+	const { workspace, view = 'current', fit = false, maxSize = 1024, only, hide, frame, zoom, section, sketches } = fields<ScreenshotOptions>(params);
+	if (workspace !== undefined && !shownWorkspaces.includes(workspace)) throw invalid('workspace is model or assembly.');
+	if (!screenshotViews.includes(view)) throw invalid(`There is no view "${String(view)}".`);
+	if (typeof fit !== 'boolean') throw invalid('fit is true or false.');
+	if (sketches !== undefined && typeof sketches !== 'boolean') throw invalid('sketches is true or false.');
+	if (!Number.isInteger(maxSize) || maxSize < 64 || maxSize > 2048) throw invalid('maxSize is a whole number from 64 to 2048.');
+	const lists = { only: ids(only, 'only'), hide: ids(hide, 'hide'), frame: ids(frame, 'frame') };
+	const cut = sectionCut(section);
+	const place = zoomPlace(zoom);
+	if (place && (frame || fit)) throw invalid('Give one of zoom, frame and fit.');
+	return {
+		...(workspace ? { workspace } : {}), view, fit, maxSize,
+		...Object.fromEntries(Object.entries(lists).filter(([, list]) => list)),
+		...(place ? { zoom: place } : {}), ...(cut ? { section: cut } : {}), ...(sketches === undefined ? {} : { sketches }),
+	};
+}
+
+function documentQuery(params: unknown): DocumentQuery {
+	const { part, include, items } = fields<DocumentQuery>(params);
+	if (include !== undefined && !(Array.isArray(include) && include.every(name => documentSections.includes(name)))) {
+		throw invalid(`include lists some of: ${documentSections.join(', ')}.`);
+	}
+	return { part: id(part, 'part'), include, items: ids(items, 'items') };
+}
+
+function geometryRef(value: unknown, name: string): GeometryRef {
+	const ref = fields<GeometryRef>(value);
+	id(ref.part, 'part');
+	id(ref.component, 'component');
+	id(ref.index, 'index');
+	if (!Number.isInteger(ref.body)) throw invalid(`${name} needs a body.`);
+	if (ref.part !== undefined && ref.component !== undefined) throw invalid(`${name} is in a part or on a component, not both.`);
+	if (ref.face !== undefined && ref.edge !== undefined) throw invalid(`${name} is a face or an edge, not both.`);
+	const face = (key: unknown) => {
+		const { feature, role } = fields<{ feature: number; role: string }>(key);
+		return Number.isInteger(feature) && typeof role === 'string';
+	};
+	if (ref.face && !face(ref.face)) throw invalid(`${name} has a face that find_geometry did not give.`);
+	if (ref.edge) {
+		const { faces, face: owner, border, feature, signature, index } = fields<{ faces: unknown[]; face: unknown; border: string; feature: number; signature: string; index: number }>(ref.edge);
+		const known = Array.isArray(faces) ? faces.length === 2 && faces.every(face)
+			: owner !== undefined ? face(owner) && typeof border === 'string'
+				: Number.isInteger(feature) && typeof signature === 'string' && Number.isInteger(index);
+		if (!known) throw invalid(`${name} has an edge that find_geometry did not give.`);
+	}
+	return ref as GeometryRef;
+}
+
+function geometryQuery(params: unknown): GeometryQuery {
+	const query = fields<GeometryQuery>(params);
+	const { kind, type, radius, side, limit = 20 } = query;
+	if (kind !== 'face' && kind !== 'edge') throw invalid('kind is face or edge.');
+	const types: readonly string[] = kind === 'face' ? faceTypes : edgeTypes;
+	if (type !== undefined && !types.includes(type)) throw invalid(`The type of ${kind === 'face' ? 'a face' : 'an edge'} is one of: ${types.join(', ')}.`);
+	if (side !== undefined && side !== 'inside' && side !== 'outside') throw invalid('side is inside or outside.');
+	if (radius !== undefined && !(Number.isFinite(radius?.min) && Number.isFinite(radius?.max) && radius.min <= radius.max)) throw invalid('radius has a min and a max.');
+	if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid('limit is a whole number from 1 to 200.');
+	if (kind === 'edge' && (query.normal || side)) throw invalid('normal and side are for faces. For edges, use parallelTo.');
+	if (kind === 'face' && query.face) throw invalid('face is for edges.');
+	if (query.part !== undefined && query.component !== undefined) throw invalid('Give a part or a component, not both.');
+	return {
+		kind, type, radius, side, limit,
+		part: id(query.part, 'part'), component: id(query.component, 'component'), body: id(query.body, 'body'), feature: id(query.feature, 'feature'),
+		normal: triple(query.normal, 'normal'), parallelTo: triple(query.parallelTo, 'parallelTo'), near: triple(query.near, 'near'),
+		...(query.face ? { face: geometryRef(query.face, 'face') } : {}),
+	};
+}
+
+function measureParams(params: unknown): MeasureTargetRef[] {
+	const { targets } = fields<{ targets: unknown[] }>(params);
+	if (!Array.isArray(targets) || targets.length < 1 || targets.length > 2) throw invalid('Measure takes one or two targets.');
+	const read = targets.map((value, index): MeasureTargetRef => {
+		const target = fields<{ point: unknown; end: unknown }>(value);
+		if (target.point !== undefined) return { point: triple(target.point, 'point')! };
+		const ref = geometryRef(value, `Target ${index + 1}`);
+		if (target.end === undefined) return ref;
+		if (target.end !== 'start' && target.end !== 'end') throw invalid('end is start or end.');
+		if (ref.edge === undefined) throw invalid('Only an edge has a start and an end.');
+		return { ...ref, end: target.end };
+	});
+	const placed = new Set(read.flatMap(target => 'point' in target ? [] : [target.component !== undefined]));
+	if (placed.size > 1) throw invalid('Measure two targets on components, or two in parts: a part has its own coordinates.');
+	const parts = new Set(read.flatMap(target => 'point' in target || target.component !== undefined ? [] : [target.part]));
+	if (parts.size > 1) throw invalid('These are in different parts, and each part has its own coordinates. Measure them one at a time, or as components of the assembly.');
+	return read;
+}
+
+function operation(value: unknown, index: number): PartOperation {
+	const source = fields<Record<string, unknown>>(value);
+	const wrong = (message: string) => invalid(`Operation ${index + 1}: ${message}`);
+	const text = (key: string) => {
+		if (typeof source[key] !== 'string') throw wrong(`${key} is text.`);
+	};
+	const optional = (key: string, kind: string) => {
+		if (source[key] !== undefined && typeof source[key] !== kind) throw wrong(`${key} is a ${kind}.`);
+	};
+	const isItem = (value: unknown) => Number.isInteger(value) || (typeof value === 'string' && itemName.test(value));
+	const itemId = () => {
+		if (!isItem(source.id)) throw wrong('id is an id, or $name of what an operation before made with as.');
+	};
+	const item = () => {
+		if (!itemKinds.includes(source.kind as never)) throw wrong(`kind is one of: ${itemKinds.join(', ')}.`);
+		itemId();
+	};
+	const list = (key: string) => {
+		if (source[key] !== undefined && !Array.isArray(source[key])) throw wrong(`${key} is a list.`);
+	};
+	const named = () => {
+		optional('name', 'string');
+		if (source.as !== undefined && !(typeof source.as === 'string' && itemName.test(`$${source.as}`))) throw wrong('as is a name of letters, digits and _.');
+	};
+	const only = (...known: string[]) => {
+		const other = Object.keys(source).find(key => key !== 'op' && !known.includes(key));
+		if (other !== undefined) throw wrong(`${String(source.op)} has no "${other}". It has: ${known.join(', ')}.`);
+	};
+	switch (source.op) {
+		case 'set_parameter':
+			text('name');
+			if (source.expression !== undefined && typeof source.expression !== 'string' && !Number.isFinite(source.expression)) throw wrong('expression is text or a number.');
+			optional('comment', 'string');
+			break;
+		case 'rename_parameter': text('name'); text('to'); break;
+		case 'delete_parameter': text('name'); break;
+		case 'edit_feature':
+			itemId();
+			if (source.set !== undefined && (!source.set || typeof source.set !== 'object' || Array.isArray(source.set))) throw wrong('set has fields and their values.');
+			if (source.unset !== undefined && !(Array.isArray(source.unset) && source.unset.every(key => typeof key === 'string'))) throw wrong('unset lists fields.');
+			break;
+		case 'add_feature':
+			named();
+			text('kind');
+			break;
+		case 'add_construction':
+			named();
+			text('mode');
+			break;
+		case 'edit_construction':
+			itemId();
+			text('mode');
+			break;
+		case 'set_material': {
+			const { bodies, material } = source;
+			if (!Array.isArray(bodies) || !bodies.length || !bodies.every(isItem)) throw wrong('bodies lists bodies.');
+			if (material === undefined || Array.isArray(material) || typeof material === 'boolean') throw wrong('material is the id or the name of one, { "name", "color", "density" }, or null.');
+			break;
+		}
+		case 'set_marker':
+			if (source.after !== null && source.after !== 'end' && !isItem(source.after)) throw wrong('after is the id of a timeline item, null or "end".');
+			break;
+		case 'add_sketch':
+			only('as', 'name', 'plane', 'geometry', 'constraints');
+			named();
+			['geometry', 'constraints'].forEach(list);
+			break;
+		case 'edit_sketch':
+			only('id', 'remove', 'dimensions', 'geometry', 'constraints');
+			itemId();
+			['remove', 'dimensions', 'geometry', 'constraints'].forEach(list);
+			if ((source.dimensions as unknown[] | undefined)?.some(entry => typeof fields<{ id: string }>(entry).id !== 'string')) throw wrong('dimensions are { "id", "expression" }.');
+			break;
+		case 'suppress':
+			if (!Array.isArray(source.ids) || !source.ids.length || !source.ids.every(isItem)) throw wrong('ids lists operations.');
+			optional('suppressed', 'boolean');
+			break;
+		case 'rename': item(); text('name'); break;
+		case 'delete': item(); optional('cascade', 'boolean'); break;
+		default: throw wrong(`there is no operation "${String(source.op)}".`);
+	}
+	return source as PartOperation;
+}
+
+function partEdit(params: unknown): PartEdit {
+	const { expectedVersion, label, operations, dryRun = false, allowBroken = false } = fields<PartEdit>(params);
+	if (typeof expectedVersion !== 'string') throw invalid('expectedVersion is the version from get_document, get_status or the last edit.');
+	if (typeof label !== 'string' || !label.trim()) throw invalid('label says what the edit is, for the user.');
+	if (!Array.isArray(operations) || !operations.length || operations.length > maxOperations) throw invalid(`operations has 1 to ${maxOperations} of them.`);
+	if (typeof dryRun !== 'boolean' || typeof allowBroken !== 'boolean') throw invalid('dryRun and allowBroken are true or false.');
+	return { expectedVersion, label: label.trim().slice(0, labelLimit), operations: operations.map(operation), dryRun, allowBroken };
+}
+
+/** What the edits of the document and of the assembly share. */
+function editRequest<Edit extends { expectedVersion: string; label: string; operations: { op: string }[] }>(params: unknown, kinds: Record<Edit['operations'][number]['op'], readonly string[]>): Edit {
+	const { expectedVersion, label, operations } = fields<Edit>(params);
+	if (typeof expectedVersion !== 'string') throw invalid('expectedVersion is the version from get_document, get_status or the last edit.');
+	if (typeof label !== 'string' || !label.trim()) throw invalid('label says what the edit is, for the user.');
+	if (!Array.isArray(operations) || !operations.length || operations.length > maxOperations) throw invalid(`operations has 1 to ${maxOperations} of them.`);
+	const isItem = (value: unknown) => Number.isInteger(value) || (typeof value === 'string' && itemName.test(value));
+	operations.forEach((value, index) => {
+		const operation = fields<Record<string, unknown> & { op: string }>(value);
+		const wrong = (message: string) => invalid(`Operation ${index + 1}: ${message}`);
+		const { op } = operation;
+		if (typeof op !== 'string' || !Object.hasOwn(kinds, op)) throw wrong(`there is no operation "${String(op)}". These are: ${Object.keys(kinds).join(', ')}.`);
+		const known = kinds[op as Edit['operations'][number]['op']];
+		for (const [key, entry] of Object.entries(operation)) {
+			if (key === 'op' || entry === undefined) continue;
+			if (!known.includes(key)) throw wrong(`${op} has no "${key}". It has: ${known.join(', ')}.`);
+			const check = editFields[key];
+			if (check && !check.fits(entry)) throw wrong(`${key} is ${check.what}.`);
+		}
+		if (known.includes('id') && !isItem(operation.id)) throw wrong('id is an id, or $name of what an operation before made with as.');
+	});
+	return { ...params as Edit, label: label.trim().slice(0, labelLimit) };
+}
+
+const text = { fits: (value: unknown) => typeof value === 'string', what: 'text' };
+const flag = { fits: (value: unknown) => typeof value === 'boolean', what: 'true or false' };
+const number = { fits: Number.isFinite, what: 'a number' };
+const numbers = { fits: (value: unknown) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite), what: 'three numbers' };
+const numberOrText = (value: unknown) => Number.isFinite(value) || typeof value === 'string';
+const entries = (value: unknown, fits: (key: string, value: unknown) => boolean) => Object.entries(fields<Record<string, unknown>>(value)).every(([key, entry]) => fits(key, entry));
+const reference = (value: unknown) => Number.isInteger(value) || (typeof value === 'string' && itemName.test(value));
+const place = { fits: (value: unknown) => reference(fields<{ component: unknown }>(value).component) && entries(value, key => key === 'component' || key === 'place'), what: '{ "component": id, "place": … }' };
+const linkEnd = { fits: (value: unknown) => reference(fields<{ joint: unknown }>(value).joint) && entries(value, (key, entry) => key === 'joint' || (key === 'dof' && dofNames.includes(entry as never))), what: `{ "joint": id, "dof": one of ${dofNames.join(', ')} }` };
+
+/** What the fields of `editDocument` and `editAssembly` hold. */
+const editFields: Record<string, { fits(value: unknown): boolean; what: string }> = {
+	as: { fits: value => typeof value === 'string' && itemName.test(`$${value}`), what: 'a name of letters, digits and _' },
+	name: text, cascade: flag, grounded: flag, hidden: flag, suppressed: flag, flip: flag, asBuilt: flag, position: numbers, rotation: numbers, ratio: number,
+	part: { fits: Number.isInteger, what: 'the id of a part' },
+	components: { fits: value => Array.isArray(value) && value.every(reference), what: 'a list of components' },
+	type: { fits: value => jointTypeNames.includes(value as never), what: `one of ${jointTypeNames.join(', ')}` },
+	axis: { fits: value => jointAxisNames.includes(value as never), what: 'x, y or z' },
+	child: place, parent: place, driver: linkEnd, driven: linkEnd,
+	angle: { fits: numberOrText, what: 'a number or an expression' },
+	values: { fits: value => entries(value, (key, entry) => dofNames.includes(key as never) && numberOrText(entry)), what: 'such as { "rz": 30 }' },
+	limits: { fits: value => entries(value, (key, entry) => dofNames.includes(key as never) && (entry === null || entries(entry, (bound, limit) => ['min', 'max', 'rest'].includes(bound) && Number.isFinite(limit)))), what: 'such as { "rz": { "min": 0, "max": 90 } }' },
+};
+
+const documentOperations: Record<DocumentEdit['operations'][number]['op'], readonly string[]> = {
+	add_part: ['as', 'name'], rename_part: ['id', 'name'], duplicate_part: ['id', 'as', 'name'], activate_part: ['id'], delete_part: ['id', 'cascade'],
+};
+const jointFields = ['type', 'child', 'parent', 'asBuilt', 'axis', 'offset', 'angle', 'flip', 'values', 'limits', 'name', 'suppressed'];
+const linkFields = ['driver', 'driven', 'ratio', 'offset', 'name'];
+const assemblyOperations: Record<AssemblyEdit['operations'][number]['op'], readonly string[]> = {
+	add_component: ['as', 'part', 'position', 'rotation', 'grounded', 'name'],
+	edit_component: ['id', 'part', 'position', 'rotation', 'grounded', 'hidden', 'suppressed', 'name'],
+	add_joint: ['as', ...jointFields], edit_joint: ['id', ...jointFields], add_motion_link: ['as', ...linkFields], edit_motion_link: ['id', ...linkFields],
+	add_rigid_group: ['as', 'components', 'name'], delete: ['id', 'cascade'],
+};
+
+function documentEdit(params: unknown): DocumentEdit {
+	const edit = editRequest<DocumentEdit>(params, documentOperations);
+	edit.operations.forEach((operation, index) => {
+		if (operation.op === 'rename_part' && !operation.name) throw invalid(`Operation ${index + 1}: rename_part needs a name.`);
+	});
+	return edit;
+}
+
+function assemblyEdit(params: unknown): AssemblyEdit {
+	const edit = editRequest<AssemblyEdit>(params, assemblyOperations);
+	const { dryRun = false, allowBroken = false } = edit;
+	if (typeof dryRun !== 'boolean' || typeof allowBroken !== 'boolean') throw invalid('dryRun and allowBroken are true or false.');
+	edit.operations.forEach((operation, index) => {
+		const wrong = (message: string) => invalid(`Operation ${index + 1}: ${message}`);
+		if (operation.op === 'add_component' && operation.part === undefined) throw wrong('add_component needs a part.');
+		if (operation.op === 'add_rigid_group' && !operation.components) throw wrong('add_rigid_group needs components.');
+		const { offset } = operation as { offset?: unknown };
+		const link = operation.op === 'add_motion_link' || operation.op === 'edit_motion_link';
+		if (offset !== undefined && !(link ? Number.isFinite(offset) : Array.isArray(offset) && offset.length === 3 && offset.every(numberOrText))) throw wrong(`offset is ${link ? 'a number' : '[x, y, z]'}.`);
+	});
+	return { ...edit, dryRun, allowBroken };
+}
+
+const maxPositions = 20;
+
+function jointPositions(value: unknown): JointPosition[] | undefined {
+	if (value === undefined) return undefined;
+	const joints = (position: unknown) => Array.isArray(position) && position.length > 0 && position.every(entry => {
+		const { joint, values } = fields<JointPosition[number]>(entry);
+		return Number.isInteger(joint) && values && typeof values === 'object' && Object.keys(values).length > 0
+			&& Object.entries(values).every(([dof, number]) => dofNames.includes(dof as never) && Number.isFinite(number));
+	});
+	if (!Array.isArray(value) || !value.length || !value.every(joints)) throw invalid('positions is a list of positions, each a list of joints with numbers: [[{ "joint": 4, "values": { "rz": 60 } }]].');
+	if (value.length > maxPositions) throw invalid(`A check takes up to ${maxPositions} positions.`);
+	return value as JointPosition[];
+}
+
+function checkRequest(params: unknown): ({ kind: 'interference' } & InterferenceCheck) | ({ kind: 'seams' } & SeamCheck) {
+	const { kind, ...request } = fields<CheckRequest>(params);
+	const known: Record<string, readonly string[]> = { interference: ['part', 'bodies', 'assembly', 'components', 'positions'], seams: ['part', 'bodies', 'tolerances', 'limit'] };
+	if (kind !== 'interference' && kind !== 'seams') throw invalid('kind is interference or seams.');
+	const other = Object.entries(request).find(([key, value]) => value !== undefined && !known[kind].includes(key));
+	if (other) throw invalid(`A check of ${kind} has no "${other[0]}". It has: ${known[kind].join(', ')}.`);
+	const scope = { part: id(request.part, 'part'), bodies: ids(request.bodies, 'bodies') };
+	if (kind === 'interference') {
+		const { components, positions, assembly = components !== undefined || positions !== undefined } = request as Partial<InterferenceCheck>;
+		if (typeof assembly !== 'boolean') throw invalid('assembly is true or false.');
+		if (assembly ? scope.part !== undefined || scope.bodies : components || positions) throw invalid('Give a part with its bodies, or the assembly with its components, not both.');
+		return { kind, ...scope, assembly, components: ids(components, 'components'), positions: jointPositions(positions) };
+	}
+	const { tolerances = {}, limit = 20 } = request as Partial<SeamCheck>;
+	const { gap = 0.01, angle = 0.1, curvature = 0.001 } = fields<SeamCheck['tolerances']>(tolerances);
+	if (![gap, angle, curvature].every(value => Number.isFinite(value) && value >= 0)) throw invalid('Tolerances are numbers from 0: gap, angle and curvature.');
+	if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid('limit is a whole number from 1 to 200.');
+	return { kind, ...scope, tolerances: { gap, angle, curvature }, limit };
+}
+
+function historyRequest(params: unknown): HistoryRequest {
+	const { direction, steps = 1, includeUser = false } = fields<HistoryRequest>(params);
+	if (direction !== 'undo' && direction !== 'redo') throw invalid('direction is undo or redo.');
+	if (!Number.isInteger(steps) || steps < 1 || steps > 100) throw invalid('steps is a whole number from 1 to 100.');
+	if (typeof includeUser !== 'boolean') throw invalid('includeUser is true or false.');
+	return { direction, steps, includeUser };
+}
+
+function fileToOpen(params: unknown): { file: File; use: FileToOpen['use'] } {
+	const { name, data, use = 'document' } = fields<FileToOpen>(params);
+	if (typeof name !== 'string' || !/\.(mircad|step|stp)$/i.test(name)) throw invalid('name is that of a .mircad, .step or .stp file.');
+	if (!fileUses.includes(use)) throw invalid(`use is one of: ${fileUses.join(', ')}.`);
+	if (typeof data !== 'string') throw invalid('data is the file in base64.');
+	let bytes: Uint8Array<ArrayBuffer>;
+	try {
+		bytes = fromBase64(data);
+	} catch {
+		throw invalid('data is the file in base64.');
+	}
+	return { file: new File([bytes], name), use };
+}
+
+function exportRequest(params: unknown): ExportRequest {
+	const { format, part, assembly = false, bodies, plate = false } = fields<ExportRequest>(params);
+	if (!format || !exportFormats.includes(format)) throw invalid(`format is one of: ${exportFormats.join(', ')}.`);
+	if (typeof assembly !== 'boolean' || typeof plate !== 'boolean') throw invalid('assembly and plate are true or false.');
+	if (assembly && (part !== undefined || bodies !== undefined)) throw invalid('part and bodies are for the export of a part, not of the assembly.');
+	if (plate && format !== '3mf') throw invalid('plate is for 3MF files.');
+	return { format, assembly, plate, part: id(part, 'part'), bodies: ids(bodies, 'bodies') };
+}
+
+/** Runs the commands of an agent. The list is closed: nothing else can be asked of the application. */
+export function createCommands(host: AutomationHost, timeout = buildTimeout): (command: string, params: unknown, signal?: AbortSignal) => Promise<unknown> {
+	/** Edits run one after another. */
+	let edits: Promise<unknown> = Promise.resolve();
+	function inTurn<T>(run: () => Promise<T>): Promise<T> {
+		const result = edits.then(run);
+		edits = result.catch(() => {});
+		return result;
+	}
+
+	function readable(): DocumentSource {
+		const reason = host.unreadable();
+		if (reason) throw new AgentError('busy', reason);
+		return host.document();
+	}
+
+	function partSource(part: number): PartSource {
+		const source = host.part(part);
+		if (source) return source;
+		throw new AgentError('not_found', `There is no part ${part}. Parts: ${host.document().parts.map(({ id, name }) => `${id} (${name})`).join(', ')}.`);
+	}
+
+	async function within<T>(work: Promise<T>, limit: number, message: string): Promise<T> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => reject(new AgentError('busy', message)), limit);
+		});
+		try {
+			return await Promise.race([work, late]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	const trial = <T>(work: Promise<T>) => within(work, editTimeout, 'The part takes too long to build. Nothing was changed.');
+	const built = (part: PartSource) => within(host.geometry(part), timeout, `${part.name} is still building. Try again later.`);
+
+	const settled = () => within(host.settled(), timeout, 'The parts of the assembly are still building. Try again later.');
+
+	/** Goes through the agent's own changes, and stops at one that the user made. */
+	async function restore({ direction, steps, includeUser }: HistoryRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
+		const before = readable().activePart;
+		const start = partSource(before);
+		const old = await sizedBodies(host, start, await built(start));
+		const done: string[] = [];
+		let stopped: string | undefined;
+		while (done.length < steps && !stopped && !signal?.aborted) {
+			const reason = host.blocked();
+			const step = host.historyStep(direction);
+			if (reason) stopped = reason;
+			else if (!step) stopped = `There is nothing more to ${direction}.`;
+			else if (step.label === undefined && !includeUser) stopped = `The next change to ${direction} is the user’s, not yours. Ask the user before you ${direction} it with includeUser: true.`;
+			else if (!await host.restore(direction)) stopped = 'MirCAD could not do it now.';
+			else done.push(step.label ?? 'A change of the user');
+		}
+		if (!done.length) throw new AgentError(host.blocked() ? 'busy' : signal?.aborted ? 'failed' : 'invalid_operation', stopped ?? 'Cancelled. Nothing was changed.');
+		const document = host.document();
+		const part = partSource(document.activePart);
+		return {
+			[direction === 'undo' ? 'undone' : 'redone']: done, version: document.version,
+			...(document.activePart === before ? { bodies: bodyChanges(old, await sizedBodies(host, part, await built(part)), part.project) } : { activePart: document.activePart }),
+			...(stopped ? { stopped } : {}),
+		};
+	}
+
+	/** The part a reference is in, and where its component stands. */
+	async function locate({ part, component }: Pick<GeometryRef, 'part' | 'component'>): Promise<{ part: PartSource; matrix?: Matrix4; owner: Pick<GeometryRef, 'part' | 'component'> }> {
+		const document = readable();
+		if (component === undefined) {
+			const source = partSource(part ?? document.activePart);
+			return { part: source, owner: { part: source.id } };
+		}
+		const occurrence = document.assembly?.occurrences.find(entry => entry.id === component);
+		if (!occurrence) throw new AgentError('not_found', `The assembly has no component ${component}. get_document lists them.`);
+		return { part: partSource(occurrence.part), matrix: poseMatrix((await settled()).poses.get(component)!), owner: { component } };
+	}
+
+	async function measureSource(ref: GeometryRef): Promise<MeasureSource> {
+		const { part, matrix } = await locate(ref);
+		const { bodies, records } = await built(part);
+		const materials = resolveBodyMaterials(part.project.bodyMaterials, part.project.materials);
+		return { bodies, records, matrix, density: body => materials?.[body]?.density };
+	}
+
+	/** The box around a place to zoom to, with some of what is around it. */
+	async function zoomBox({ at, size }: ZoomPlace): Promise<Box3> {
+		const box = new Box3();
+		if (Array.isArray(at)) {
+			box.expandByPoint(new Vector3(...at));
+		} else {
+			const inAssembly = (await host.status()).workspace === 'assembly';
+			const { activePart } = readable();
+			if (inAssembly !== (at.component !== undefined)) {
+				throw invalid(inAssembly ? 'The picture is of the assembly, and this place is in a part. Take one on a component: find_geometry with component. Or ask for workspace "model".'
+					: 'This place is on a component, and the picture is of a part. Ask for workspace "assembly", or take a place in the part.');
+			}
+			if (!inAssembly && at.part !== undefined && at.part !== activePart) throw invalid(`The picture is of part ${activePart}, the active one, and this place is in part ${at.part}.`);
+			const { part, matrix } = await locate(at);
+			const { bodies } = await built(part);
+			const body = bodies.find(({ id }) => id === at.body);
+			if (!body) throw new AgentError('not_found', `There is no body ${at.body}. Bodies: ${bodies.map(({ id }) => id).join(', ') || 'none'}.`);
+			box.copy(referenceBounds(body, at, matrix));
+			if (box.isEmpty()) throw new AgentError('unavailable', `Body ${body.id} has nothing to show there.`);
+		}
+		const extent = box.getSize(new Vector3());
+		const largest = Math.max(extent.x, extent.y, extent.z);
+		if (size !== undefined || largest < 1e-6) return box.setFromCenterAndSize(box.getCenter(new Vector3()), new Vector3().setScalar(size ?? pointSurroundings));
+		return box.expandByScalar(largest * placeMargin);
+	}
+
+	const handlers: Handlers = {
+		status: () => host.status(),
+		screenshot: async params => {
+			const options = screenshotOptions(params);
+			if (options.workspace) await within(host.showWorkspace(options.workspace), timeout, 'The workspace is still building. Try again later.');
+			const place = options.zoom && await zoomBox(options.zoom);
+			const image = host.screenshot(options, place);
+			if (!image) throw new AgentError('unavailable', 'The 3D view is not on screen: a sketch is open, or the browser has no WebGL 2.');
+			return image;
+		},
+		document: async params => {
+			const { part, include = documentSections, items = [] } = documentQuery(params);
+			const document = readable();
+			const source = partSource(part ?? document.activePart);
+			const wanted = new Set(include);
+			const placed = wanted.has('assembly') && document.assembly ? await settled() : undefined;
+			return documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed);
+		},
+		findGeometry: async params => {
+			const query = geometryQuery(params);
+			const { part, matrix, owner } = await locate(query);
+			const { bodies, failure } = await built(part);
+			return { ...findGeometry({ bodies, matrix, owner }, query), ...(failure ? { buildFailure: failure } : {}) };
+		},
+		measure: params => measureTargets(measureParams(params), measureSource, host.measure),
+		check: (params, signal) => {
+			const request = checkRequest(params);
+			const late = 'The check takes too long. Check fewer bodies or components at a time.';
+			const source: CheckSource = { document: readable(), part: partSource, geometry: built, poses: async () => (await settled()).poses, tryPositions: positions => tryPositions(host, positions, trial) };
+			return within(request.kind === 'interference' ? checkInterference(host, source, request, signal) : checkSeams(host, source, request), editTimeout, late);
+		},
+		describeOperations: params => {
+			const { kinds } = fields<{ kinds: string[] }>(params);
+			if (kinds !== undefined && !(Array.isArray(kinds) && kinds.every(kind => typeof kind === 'string'))) throw invalid('kinds lists kinds of operations.');
+			return describeOperations(kinds);
+		},
+		editPart: (params, signal) => {
+			const edit = partEdit(params);
+			return inTurn(() => editPart(host, edit, trial, signal));
+		},
+		editDocument: (params, signal) => {
+			const edit = documentEdit(params);
+			return inTurn(() => editDocument(host, edit, signal));
+		},
+		editAssembly: (params, signal) => {
+			const edit = assemblyEdit(params);
+			return inTurn(() => editAssembly(host, edit, trial, signal));
+		},
+		history: (params, signal) => {
+			const request = historyRequest(params);
+			return inTurn(() => restore(request, signal));
+		},
+		openFile: (params, signal) => {
+			const { file, use } = fileToOpen(params);
+			return inTurn(() => openFile(host, file, use, part => trial(host.geometry(part)), trial, signal));
+		},
+		saveCopy: () => inTurn(() => saveCopy(host)),
+		exportModel: params => {
+			const request = exportRequest(params);
+			readable();
+			return inTurn(() => exportModel(host, request, partSource, part => within(host.geometry(part), editTimeout, `${part.name} takes too long to build. Nothing was written.`)));
+		},
+	};
+	return async (command, params, signal) => {
+		if (!Object.hasOwn(handlers, command)) throw invalid(`This MirCAD has no command "${command}".`);
+		return handlers[command as AgentCommandName](params, signal);
+	};
+}

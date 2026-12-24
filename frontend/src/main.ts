@@ -1,6 +1,7 @@
+import type { Box3 } from 'three';
 import './style.css';
 import { createInspectorPopup } from './inspectorPopup';
-import { roundCoord } from './modelInputs';
+import { datumFrame, roundCoord } from './modelInputs';
 import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
 import { WorkspaceViewport } from './workspaceViewport';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -15,8 +16,7 @@ import { ProjectTreeController } from './projectTreeController';
 import { TimelineBarController } from './timelineBarController';
 import { TimelineController } from './timelineController';
 import { ModelTools } from './toolAvailability';
-import { stepImportFeature } from './stepDocument';
-import { importGroup } from './itemGroups';
+import { importIntoProject } from './stepDocument';
 import { ProjectParametersController } from './projectParametersController';
 import { ProfileSelectionController } from './profileSelectionController';
 import { ExtrusionController } from './extrusionController';
@@ -67,6 +67,7 @@ import { download, pickProjectFile } from './browserFiles';
 import { constructionModes } from './construction';
 import { getTheme, initTheme, setTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import { findTheme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { defaultFeatureName } from './featureName';
 import { controlExpression, featureInputIds, projectBodyName, projectDefaultBodyName } from './featureParameters';
 import { lostEdgesMessage } from './featurePresentation';
 import { type Expressions } from './parameters';
@@ -74,23 +75,28 @@ import { createFeatureValueControls } from './featureValueControls';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import { UNRESOLVED_REFERENCE, type ImportedStepBody, type ModelStep, type Point3 } from './modelProtocol';
-import { withoutCoveredSurfaces, type Feature } from './project';
-import { primitiveNames } from './primitives';
+import { nextItemId, withoutCoveredSurfaces, type Feature, type Project } from './project';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu, type ContextMenuEntry } from './contextMenu';
-import type { Toolset } from './mircadDocument';
+import { partProject, type Toolset } from './mircadDocument';
+import { resolveSectionPlane, type ResolvedSection } from './section';
 import { PartsHeaderController, type WorkspaceChoice } from './partsHeaderController';
 import { BodyPartCommands } from './bodyPartCommands';
 import { addOccurrence, type WorkspaceMode } from './assembly';
 import { AssemblyController } from './assemblyController';
 import { createAssemblyView, type AssemblyView } from './assemblyView';
 import type { ModelCameraState } from './camera';
-import { PartBuildService } from './partBuildService';
+import { PartBuildService, kernelProblems, sketchProblems, type TimelineMarker } from './partBuildService';
 import { SketchResolver } from './sketchResolver';
 import { fontBrowser, SystemFontAccess } from './systemFonts';
 import { applyUiCssStyles } from './styles';
 import { createViewport } from './viewport';
+import { AgentConnection } from './automation/agentConnection';
+import { AgentPanel } from './automation/agentPanel';
+import { createCommands } from './automation/commands';
+import type { DocumentSource, PartGeometry, PartSource } from './automation/documentReport';
+import { AgentError, type AgentStatus, type Screenshot, type ScreenshotOptions, type ScreenshotView, type SectionCut } from './automation/protocol';
 
 const parametersButton = button('project-parameters');
 parametersButton.innerHTML = ICONS.parameters;
@@ -195,15 +201,17 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		assembly?.scheduleRefresh();
 	},
 	opened: (source, sketches) => {
-		const { restore, scene, imported, partChanged, fileName } = source;
-		// A file or another part brings its own scene. Undo within the same part keeps the current one.
-		const newScene = !restore || partChanged === true;
+		const { restore, scene, imported, partChanged, fileName, applied } = source;
+		// A file or another part brings its own scene. Undo and an edit within the same part keep the current one.
+		const newScene = !(restore || applied) || partChanged === true;
 		fitImportedBodies = imported === true && documents.mode === 'model';
 		sketchSession.discardEdit();
 		modelBuild.clearDiagnostics();
 		if (newScene) timeline.timelineMarkerAfterId = scene?.timelineMarkerAfterId;
+		else if (applied) timeline.timelineMarkerAfterId = applied.marker;
 		timeline.normalizeTimelineMarker();
 		if (newScene) sceneVisibility.resetVisibility(scene);
+		else if (applied) sceneVisibility.forgetMissing(documents.project);
 		if (fileName !== undefined) fontAccess.forget();
 		if (newScene) projectTree.showPartFolders(documents.activePartId, partChanged !== true);
 		bodyMaterials.syncViewportBodyMaterials();
@@ -226,6 +234,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 			if (shownMode === 'model') show('Part opened.');
 			void sketchCommands.updateDraftProjection();
 		}
+		assembly?.forgetStatus();
 		assembly?.scheduleRefresh();
 		void fontAccess.request(sketches.flatMap(({ state }) => state.missingFonts ?? []));
 	},
@@ -268,7 +277,8 @@ const partBuilds = new PartBuildService({
 		void fontAccess.request(resolved.flatMap(({ state }) => state.missingFonts ?? []));
 		return resolved;
 	},
-	solveProjection: (...args) => sketchSession.solveProjectedState(...args),
+	solveProjection: async (snapshot, links, edges, constructionEdges, parameters) =>
+		(await sketchEditor.resolveProjection({ snapshot, links, edges, constructionEdges, parameters })).state,
 	worker: modelWorker,
 });
 const fontAccess = new SystemFontAccess(fontBrowser(), confirmDialog, () => {
@@ -445,61 +455,13 @@ function restoreFeatureExpressions(feature: Feature | undefined): void {
 const sketchFeatureIndex = (id: number | undefined) => findSketchFeatureIndex(documents.project, id);
 const featureIndexById = (id: number | undefined) => id === undefined ? -1 : documents.project.features.findIndex(feature => feature.id === id);
 
-const newId = () => Math.max(0, ...documents.project.sketches.map(sketch => sketch.id), ...documents.project.features.map(feature => feature.id), ...documents.project.construction.map(item => item.id), ...(documents.project.sections ?? []).map(item => item.id)) + 1;
+const newId = () => nextItemId(documents.project);
 const bodyNameContext = () => ({
 	activeFeatureIds: new Set(modelBuild.builtSteps.map(step => step.id)),
 	bodies: modelBuild.bodies,
 });
 const defaultBodyNameFor = (id: number) => projectDefaultBodyName(documents.project, id, documents.parameterValues, new Set(), bodyNameContext());
 const bodyName = (id: number) => projectBodyName(documents.project, id, documents.parameterValues, bodyNameContext());
-
-function defaultFeatureName(feature: Feature, index: number): string {
-	if (feature.kind === 'step_import') return `STEP Import ${index + 1}`;
-	if (feature.kind === 'union') return `Union ${index + 1}`;
-	if (feature.kind === 'combine') return `Combine ${index + 1}`;
-	if (feature.kind === 'split_body') return `Split ${index + 1}`;
-	if (feature.kind === 'fillet') return `Fillet ${index + 1}`;
-	if (feature.kind === 'chamfer') return `Chamfer ${index + 1}`;
-	if (feature.kind === 'pull') return `Pull ${index + 1}`;
-	if (feature.kind === 'shell') return `Shell ${index + 1}`;
-	if (feature.kind === 'hole') return `Hole ${index + 1}`;
-	if (feature.kind === 'cell_grid') return `Cell Grid ${index + 1}`;
-	if (feature.kind === 'emboss') return `Emboss ${index + 1}`;
-	if (feature.kind === 'thread') return `Thread ${index + 1}`;
-	if (feature.kind === 'draft') return `Draft ${index + 1}`;
-	if (feature.kind === 'mirror') return `Mirror ${index + 1}`;
-	if (feature.kind === 'rectangular_pattern') return `Rectangular Pattern ${index + 1}`;
-	if (feature.kind === 'circular_pattern') return `Circular Pattern ${index + 1}`;
-	if (feature.kind === 'path_pattern') return `Pattern on Path ${index + 1}`;
-	if (feature.kind === 'move') return `${feature.createCopy ? 'Copy' : 'Move'} ${index + 1}`;
-	if (feature.kind === 'scale') return `Scale ${index + 1}`;
-	if (feature.kind === 'align') return `Align ${index + 1}`;
-	if (feature.kind === 'remove') return `Remove ${index + 1}`;
-	if (feature.kind === 'revolution') return `Revolve ${index + 1}`;
-	if (feature.kind === 'loft') return `Loft ${index + 1}`;
-	if (feature.kind === 'surface_extrusion') return `Extrude Surface ${index + 1}`;
-	if (feature.kind === 'surface_revolution') return `Revolve Surface ${index + 1}`;
-	if (feature.kind === 'patch') return `Patch ${index + 1}`;
-	if (feature.kind === 'ruled') return `Ruled ${index + 1}`;
-	if (feature.kind === 'surface_loft') return `Loft Surface ${index + 1}`;
-	if (feature.kind === 'surface_sweep') return `Sweep Surface ${index + 1}`;
-	if (feature.kind === 'stitch') return `Stitch ${index + 1}`;
-	if (feature.kind === 'unstitch') return `Unstitch ${index + 1}`;
-	if (feature.kind === 'reverse_normal') return `Reverse Normal ${index + 1}`;
-	if (feature.kind === 'thicken') return `Thicken ${index + 1}`;
-	if (feature.kind === 'boundary_fill') return `Boundary Fill ${index + 1}`;
-	if (feature.kind === 'trim') return `Trim ${index + 1}`;
-	if (feature.kind === 'extend') return `Extend ${index + 1}`;
-	if (feature.kind === 'untrim') return `Untrim ${index + 1}`;
-	if (feature.kind === 'offset_surface') return `Offset Surface ${index + 1}`;
-	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
-	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[primitives.primitiveKind(feature)]} ${index + 1}`;
-	const opLabel = feature.operation === 'join' ? 'Join'
-		: feature.operation === 'cut' ? 'Cut'
-		: feature.operation === 'intersect' ? 'Intersect'
-		: 'Extrude';
-	return `${opLabel} ${index + 1}`;
-}
 
 function featureName(feature: Feature, index = documents.project.features.indexOf(feature)): string {
 	return feature.name ?? defaultFeatureName(feature, index);
@@ -1319,7 +1281,7 @@ function resetSelection(): void {
 	selection.chooseSketch(selection.currentId);
 }
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
-	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || treeContextMenu.isOpen;
+	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || agentPanel.isOpen || treeContextMenu.isOpen;
 
 const documentCommands = {
 	new: () => void documents.create(),
@@ -1410,13 +1372,8 @@ async function importFile(file: File): Promise<void> {
 		return;
 	}
 	const before = checkpoint();
-	const { feature, bodyNames } = stepImportFeature(newId(), bodies);
-	const name = file.name.replace(/\.(step|stp)$/i, '').trim().slice(0, 120);
-	if (name) feature.name = name;
-	const group = importGroup(feature.id, bodies.length, project.groups, name);
-	if (group) project.groups = [...project.groups ?? [], group];
+	const feature = importIntoProject(project, newId(), bodies, file.name);
 	timeline.insertFeature(feature);
-	if (Object.keys(bodyNames).length) project.bodyNames = { ...project.bodyNames, ...bodyNames };
 	history.record(before);
 	selection.selectedFeatureId = feature.id;
 	workspaceRefresh.updateInspector();
@@ -1445,6 +1402,8 @@ fileMenu.onclick = () => {
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'export', label: shownMode === 'assembly' ? 'Export Assembly…' : 'Export Model…',
 			icon: mircadIcons.export, shortcut: shortcut('E'), disabled: !canExport(), onSelect: documentCommands.export },
+		{ kind: 'separator' },
+		agentPanel.menuItem(),
 	]);
 };
 
@@ -1497,6 +1456,223 @@ function showExportFormats(): void {
 		}));
 	showHeaderMenu(fileMenu, 'Export format', items);
 }
+
+/** Sets the versions of this page apart from those of other tabs, and from those before a reload. */
+const sessionId = Math.random().toString(36).slice(2, 8);
+const agentVersion = () => `${sessionId}-${history.currentVersion}`;
+
+/** Why an agent cannot change the document now, or undefined when it can. */
+function agentBlock(): string | undefined {
+	if (!sketchSession.isReady) return 'MirCAD is still loading.';
+	if (documents.isOpening) return 'A document is opening.';
+	if (documents.isSaving) return 'The document is being saved.';
+	if (sketchSession.phase !== 'model') return 'The user is editing a sketch.';
+	if (confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || agentPanel.isOpen) return 'A dialog is open.';
+	if (shownMode === 'model' && (selection.tool !== 'select' || featureEditingController.editingFeatureId() !== undefined)) {
+		return `The user has a tool open: ${selection.tool}.`;
+	}
+	if (assembly?.editing) return 'The user has an assembly tool open.';
+}
+
+function agentStatus(): AgentStatus {
+	const { project, activePartId, assembly: placed } = documents;
+	const { building, failed } = modelBuild;
+	const busy = agentBlock();
+	return {
+		document: { name: documentNameLabel.textContent ?? '', version: agentVersion(), unsavedChanges: history.dirty },
+		workspace: shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : 'model',
+		...(busy ? { busy } : {}),
+		parts: documents.parts.map(({ id, name }) => ({ id, name, ...(id === activePartId ? { active: true as const } : {}) })),
+		activePart: { sketches: project.sketches.length, features: project.features.length, bodies: modelBuild.bodies.length },
+		build: {
+			state: shownMode === 'assembly' ? assembly?.buildState ?? 'empty'
+				: building ? 'building' : !project.features.length ? 'empty' : failed ? 'failed' : 'ready',
+			message: status.textContent ?? '',
+		},
+		...(placed ? { assembly: { components: placed.occurrences.length, joints: placed.joints.length } } : {}),
+		tabVisible: document.visibilityState === 'visible',
+	};
+}
+
+const agentViews: Record<Exclude<ScreenshotView, 'current'>, Point3> = {
+	home: [1, -1, 1], front: [0, -1, 0], back: [0, 1, 0], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 0, 1], bottom: [0, 0, -1],
+};
+
+/** The cut an agent asked for, seen from `viewer`. Its normal points to the side that stays. */
+function agentSection({ plane, offset, flip }: SectionCut, viewer: Point3): ResolvedSection {
+	const cut = resolveSectionPlane({
+		id: 0, name: 'Agent section', plane: { kind: 'datum', axis: plane }, distance: 0, angle1: 0, angle2: 0, flip: false, showHatch: true, showPlane: false,
+	}, datumFrame({ axis: plane, offset }), undefined);
+	const across = { YZ: 0, XZ: 1, XY: 2 }[plane];
+	// Seen edge-on, the positive side goes.
+	const kept = (viewer[across] < -1e-6) === flip ? -1 : 1;
+	return { ...cut, cutNormal: [across === 0 ? kept : 0, across === 1 ? kept : 0, across === 2 ? kept : 0], flip };
+}
+
+function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section, sketches }: ScreenshotOptions, place?: Box3): Screenshot | undefined {
+	const inAssembly = shownMode === 'assembly';
+	const present = new Set(inAssembly ? documents.assembly?.occurrences.map(({ id }) => id) : modelBuild.bodies.map(({ id }) => id));
+	const unknown = [...only ?? [], ...hide ?? [], ...frame ?? []].find(id => !present.has(id));
+	if (unknown !== undefined) {
+		throw new AgentError('not_found', `There is no ${inAssembly ? 'component' : 'body'} ${unknown} in the ${inAssembly ? 'Assembly' : 'Model'} workspace, which is on screen.`);
+	}
+	const options = { direction: side === 'current' ? undefined : agentViews[side], fit, maxSize };
+	const camera = view?.captureCamera();
+	const [x, y, z] = [0, 1, 2].map(axis => camera ? camera.position[axis] - camera.target[axis] : 0);
+	const viewer = options.direction ?? [x, y, z];
+	const arranged = { only, hide, section: section && agentSection(section, viewer) };
+	const image = inAssembly
+		? assemblyView?.arranged(arranged, () => view?.captureImage({ ...options, ...(place ? { frame: place } : frame ? { frame: assemblyView!.bounds(frame) } : {}) }))
+		: view?.captureImage({ ...options, ...arranged, frame: place ?? frame, sketches });
+	return image && { data: image.toDataURL('image/png').replace(/^data:[^,]*,/, ''), width: image.width, height: image.height };
+}
+
+async function agentShow(mode: WorkspaceMode): Promise<void> {
+	if (mode !== shownMode) {
+		const reason = agentBlock();
+		if (reason) throw new AgentError('busy', `${reason} The workspace stays as it is.`);
+		// Opened by hand, the first assembly starts with a part. An agent places the parts itself.
+		if (mode === 'assembly' && !documents.assembly) throw new AgentError('not_found', 'The document has no assembly yet. Place parts with edit_assembly.');
+		await setWorkspaceMode(mode);
+		if (mode !== shownMode) throw new AgentError('unavailable', `The ${mode === 'assembly' ? 'Assembly' : 'Model'} workspace cannot be opened now.`);
+	}
+	await (mode === 'assembly' ? assembly?.whenBuilt() : modelBuild.whenBuilt());
+}
+
+function agentDocument(): DocumentSource {
+	const { assembly: placed, parts, activePartId } = documents;
+	return {
+		name: documentNameLabel.textContent ?? '', version: agentVersion(), activePart: activePartId, parts, assembly: placed,
+		featureName,
+	};
+}
+
+function agentPart(id: number): PartSource | undefined {
+	const record = documents.parts.find(part => part.id === id);
+	if (!record) return;
+	const { project } = documents;
+	if (id !== documents.activePartId) {
+		return { id, name: record.name, project: partProject(record, project.parameters, project.materials), marker: record.scene?.timelineMarkerAfterId };
+	}
+	return {
+		id, name: record.name, project, marker: timeline.timelineMarkerAfterId, hiddenBodies: sceneVisibility.visibility.bodies.hidden,
+		problems: agentProblems(), splitBodies: modelBuild.splitBodiesByFeature,
+	};
+}
+
+/** What is wrong in the active part, as a build apart would report it. */
+function agentProblems(): Map<number, string> {
+	return new Map([
+		...sketchProblems(sketchSession.states), ...modelBuild.blockedFeatures,
+		...kernelProblems([...modelBuild.kernelBlockedFillets], modelBuild.kernelLostEdges.values()),
+	]);
+}
+
+/** The active part's bodies come from the model on screen, unless it is rolled back or failed; the others are built apart. */
+async function agentGeometry({ id, project, marker }: PartSource): Promise<PartGeometry> {
+	if (id === documents.activePartId) {
+		await modelBuild.whenBuilt();
+		const revision = modelBuild.solidRevision;
+		if (revision !== undefined && documents.project === project) {
+			return { bodies: modelBuild.displayBodies, records: ids => modelWorker.bodyRecords(revision, [...ids]), problems: agentProblems() };
+		}
+	}
+	return agentBuild(project, marker);
+}
+
+async function agentBuild(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
+	const { bodies, records, failure, problems } = await partBuilds.build(project, marker);
+	return { bodies, records: async ids => ids.map(body => records?.get(body)), failure, problems };
+}
+
+/** Waits for a change of the document that began, and for its build. False if the document stayed as it was. */
+async function agentChange(begin: () => boolean | Promise<boolean>): Promise<boolean> {
+	const before = history.currentVersion;
+	if (!await begin()) return false;
+	await documents.whenOpened();
+	if (history.currentVersion === before) return false;
+	await modelBuild.whenBuilt();
+	return true;
+}
+
+/** Reads a file for an agent. The user sees why it could not be read, too. */
+async function agentRead<T>(file: File, work: Promise<T>): Promise<T> {
+	try {
+		return await work;
+	} catch (error) {
+		show(`The agent could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}`, true);
+		throw error;
+	}
+}
+
+function agentCopy(): Promise<ArrayBuffer> {
+	if (sketchSession.phase !== 'model') throw new AgentError('busy', 'The user is editing a sketch, which is not in the document until they finish it. Nothing was written.');
+	if (!canSave()) throw new AgentError('busy', 'The document cannot be saved now. Nothing was written. Try again.');
+	return documents.copy();
+}
+
+const agentConnection = new AgentConnection({
+	execute: createCommands({
+		status: agentStatus,
+		showWorkspace: agentShow,
+		screenshot: agentScreenshot,
+		unreadable: () => !sketchSession.isReady ? 'MirCAD is still loading.' : documents.isOpening ? 'A document is opening.' : undefined,
+		document: agentDocument,
+		part: agentPart,
+		geometry: agentGeometry,
+		measure: (...args) => modelWorker.measureAssembly(...args),
+		blocked: agentBlock,
+		tryBuild: agentBuild,
+		placeSketch: (...args) => partBuilds.sketch(...args),
+		projectFace: (...args) => partBuilds.projectFace(...args),
+		pieces: (...args) => partBuilds.pieces(...args),
+		buildSketch: input => sketchEditor.buildSketch(input),
+		sizes: records => modelWorker.bodySizes(records),
+		apply: change => agentChange(() => documents.applyProject(change)),
+		changeDocument: async (change, label) => {
+			const [version, active] = [history.currentVersion, documents.activePartId];
+			let kept = true;
+			const began = documents.changeDocument(state => {
+				const next = change(state);
+				kept = next.activePart === active;
+				return next;
+			}, label);
+			if (!began) return false;
+			await documents.whenOpened();
+			await modelBuild.whenBuilt();
+			return kept || history.currentVersion !== version || documents.activePartId !== active;
+		},
+		partBuild: ({ project, marker }) => partBuilds.build(project, marker),
+		interference: (records, pairs, signal) => modelWorker.interference(records, pairs, { signal }),
+		seams: (...args) => partBuilds.seams(...args),
+		historyStep: direction => history.peek(direction),
+		openFile: (file, { asking, signal }) => agentRead(file, agentChange(() => documents.openFile(file, { asking, signal, action: `the agent opens ${file.name}` }))),
+		readBodies: file => agentRead(file, documents.readStepBodies(file)),
+		readDocument: file => agentRead(file, documents.readFile(file)),
+		insertTarget: () => ({ parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly }),
+		insert: ({ parameters, materials, parts, assembly: placed, components }, label) => {
+			if (!documents.insertDocument(parameters, materials, parts, placed, label)) return false;
+			show(`The agent inserted ${components.length === 1 ? 'a component' : `${components.length} components`}.`);
+			return true;
+		},
+		settled: async () => await assembly?.settledAssembly() ?? { poses: new Map(documents.assembly?.occurrences.map(({ id, pose }) => [id, pose])), values: new Map() },
+		saveCopy: async () => agentCopy(),
+		exportBodies: (format, spec) => modelWorker.exportAssembly(format, spec),
+		restore: direction => agentChange(() => {
+			if (!canRestore(direction)) return false;
+			restoreHistory(direction);
+			return true;
+		}),
+	}),
+	changed: () => agentPanel.refresh(),
+	refused: message => show(message, true),
+	storage: sessionStorage,
+});
+const agentPanel = new AgentPanel(agentConnection, showHeaderMenu, () => history.labels);
+agentConnection.resume();
+agentPanel.readLink();
+window.addEventListener('hashchange', () => agentPanel.readLink());
+window.addEventListener('focus', () => agentConnection.focus());
 
 sketchEditor.load();
 
