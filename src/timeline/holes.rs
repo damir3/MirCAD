@@ -46,7 +46,7 @@ impl Part {
         #[derive(Default)]
         struct ThreadTools {
             sizing: Vec<(Body, BooleanOp)>,
-            grooves: Vec<Body>,
+            threads: Vec<(Body, BooleanOp)>,
         }
 
         let feature = steps
@@ -75,19 +75,19 @@ impl Part {
                 .extend(thread::sizing_tools(&guide, step.profile, &stock)?);
             if step.modeled {
                 group
-                    .grooves
-                    .push(thread::bounded_groove(&guide, step.profile)?);
+                    .threads
+                    .extend(thread::thread_tools(&guide, step.profile)?);
             }
         }
         let mut updated = Vec::with_capacity(groups.len());
-        for (id, ThreadTools { sizing, grooves }) in groups {
-            if sizing.is_empty() && grooves.is_empty() {
+        for (id, ThreadTools { sizing, threads }) in groups {
+            if sizing.is_empty() && threads.is_empty() {
                 continue;
             }
             let source = self.body(id)?;
             let base = &source.solid.body;
             let (_, order) = base.to_record().map_err(at("Read the thread target"))?;
-            // Finish preparing every wall's diameter before cutting any helical grooves.
+            // Finish preparing every wall's diameter before making any threads.
             let (additions, reductions): (Vec<_>, Vec<_>) = sizing
                 .into_iter()
                 .partition(|(_, operation)| matches!(operation, BooleanOp::Union));
@@ -96,8 +96,8 @@ impl Part {
                 for (tool, operation) in additions.into_iter().chain(reductions) {
                     target = boolean(target, tool, operation)?.ok_or(Error::Empty)?;
                 }
-                for groove in grooves {
-                    target = boolean(target, groove, BooleanOp::Subtract)?.ok_or(Error::Empty)?;
+                for (tool, operation) in threads {
+                    target = boolean(target, tool, operation)?.ok_or(Error::Empty)?;
                 }
                 Ok(target)
             })

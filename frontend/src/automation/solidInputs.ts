@@ -141,13 +141,14 @@ export const solidInputs: Record<string, OperationInput> = {
 		summary: 'A standard thread on a cylinder or a cone: a bolt, or a hole that is there.',
 		fields: {
 			faces: 'Cylindrical or conical faces: refs, or a filter such as { "body": 1, "type": "cylinder", "side": "inside" }.',
-			size: 'M10, M10x1.25, "1/4-20 UNC", "G 1/2", "1/2-14 NPT", "Tr 20x4", "1/2-10 ACME".', series: `To choose among: ${Object.keys(threadSeries).join(', ')}.`,
+			size: 'M10, M10x1.25, "1/4-20 UNC", "G 1/2", "1/2-14 NPT", "Tr 20x4", "1/2-10 ACME", "Tr 8x8 P2" (a lead screw of four starts), "SFU 1605" (a ball screw), "S 20x4", "Rd 20x1/8", or for bottles and their caps "PCO 1881", "28-400", "GL 45".', series: `To choose among: ${Object.keys(threadSeries).join(', ')}.`,
 			fit: 'basic (default); 6g or 6h outside and 6H or 6G inside for metric threads; 2A, 3A, 2B, 3B for unified ones; custom with diameterOffset, a gap for 3D printing.',
-			diameterOffset: 'With fit custom.', modeled: 'true (default) cuts the real shape; false only marks the thread.', left: 'true for a left-hand thread.',
+			diameterOffset: 'With fit custom.', modeled: 'true (default) makes the real shape; false only marks the thread.', left: 'true for a left-hand thread.',
 			start: 'A point near the end to start from: [x, y, z].', offset: 'From the start, zero or more.', length: 'All of the face when left out.',
 		},
 		needed: [['faces'], ['size', 'settings']],
 		notes: 'The wall should have the diameter of the thread: its nominal size outside, and in a hole its tap drill. To drill and tap in one go, use hole with tapType tapped. '
+			+ 'A bottle thread is a ridge on the neck or in the cap, and takes only a part of the wall: give offset and length, such as 1.7 and 6.5 for PCO 1881, 1.2 and 6.6 for 28-400, 1 and 8.7 for GL 45. '
 			+ 'A thread begins where its cylinder does, so one cut after a chamfer leaves a thin lip there. Leave the chamfer out, thread the full cylinder, and cut the bevel last: a revolution with operation cut of a triangle over the edge. chamfer cannot take a threaded edge.',
 		example: [
 			{ op: 'add_feature', as: 'bolt', kind: 'primitive', shape: { type: 'cylinder', diameter: 10, height: 20 } },

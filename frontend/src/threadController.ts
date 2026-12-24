@@ -2,7 +2,7 @@ import { Vector3 } from 'three';
 import { button, element, input, segmented, select } from './dom';
 import { sameEdge, sameFacePick, type BodyPick, type FacePick, type LocatedThreadGuide, type ModelRequest, type ModelResult, type Point3, type ThreadFaceInfo, type ThreadReference, type ThreadStep } from './modelProtocol';
 import type { Feature } from './project';
-import { nearestThreadEntry, threadCatalogVersion, threadEntries, threadEntry, threadEntryForWall, threadFitForWall, threadFits, threadMajorDiameter, threadSeries, type ThreadEntry, type ThreadFit, type ThreadSeries } from './threadCatalog';
+import { nearestThreadEntry, threadCatalogVersion, threadEntries, threadEntry, threadEntryForWall, threadFitForWall, threadFits, threadMajorDiameter, threadSeries, threadSeriesGroups, type ThreadEntry, type ThreadFit, type ThreadSeries } from './threadCatalog';
 import { threadError, threadStep, type ThreadSettings } from './threadParameters';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -14,6 +14,8 @@ interface Draft {
 	feature?: ThreadFeature;
 	faces: DraftFace[];
 	size?: ThreadEntry;
+	/** The size that the offset and length were last set for. */
+	extentSize?: ThreadEntry;
 }
 
 interface DraftFace {
@@ -63,7 +65,12 @@ export class ThreadController {
 	private timer?: number;
 
 	constructor(private readonly workspace: WorkspaceBindings) {
-		this.series.replaceChildren(...Object.entries(threadSeries).map(([id, label]) => new Option(label, id)));
+		this.series.replaceChildren(...threadSeriesGroups.map(([label, series]) => {
+			const group = document.createElement('optgroup');
+			group.label = label;
+			group.append(...series.map(id => new Option(threadSeries[id], id)));
+			return group;
+		}));
 		try {
 			const saved = JSON.parse(localStorage.getItem(threadSizeStorageKey) ?? '{}');
 			this.rememberSize.checked = saved?.remember === true;
@@ -81,15 +88,20 @@ export class ThreadController {
 		this.form.onchange = refreshSettings;
 		this.direction.onchange = refreshSettings;
 		this.extent.onchange = refreshSettings;
-		this.series.onchange = () => this.updateDesignations(this.edit?.size ?? this.selectedSize());
+		this.series.onchange = () => {
+			this.updateDesignations(this.edit?.size ?? this.selectedSize());
+			this.suggestExtent();
+		};
 		this.designation.onchange = () => {
 			const size = this.selectedSize();
 			if (size) this.setSize(size);
+			this.suggestExtent();
 		};
 		this.rememberSize.onchange = () => {
 			if (this.rememberSize.checked && !this.edit?.size && this.lastSize) {
 				this.series.value = this.lastSize.series;
 				this.updateDesignations(this.lastSize);
+				this.suggestExtent();
 			}
 			this.saveSizePreference();
 		};
@@ -106,7 +118,7 @@ export class ThreadController {
 			: this.workspace.selectedFaceRefs().map(pick => ({ pick, defaultReverse: false }));
 		const definition = feature && threadEntryForWall(feature.settings.designation, feature.faces[0].internal);
 		const size = feature ? definition : this.rememberSize.checked ? this.lastSize : undefined;
-		this.edit = { feature, faces, size };
+		this.edit = { feature, faces, size, extentSize: feature && definition };
 		this.selectionError = undefined;
 		this.series.value = size?.series ?? 'iso_coarse';
 		this.extent.value = settings?.length != null ? 'length' : 'full';
@@ -180,6 +192,31 @@ export class ThreadController {
 		if (size === this.lastSize) return;
 		this.lastSize = size;
 		this.saveSizePreference();
+	}
+
+	private wallLength(): number {
+		return Math.min(...(this.edit?.faces ?? []).flatMap(({ support }) =>
+			support ? [new Vector3(...support.ends[0]).distanceTo(new Vector3(...support.ends[1]))] : []));
+	}
+
+	/** A bottle's thread takes a part of its neck: fills in which one when such a size is chosen. */
+	private suggestExtent(): void {
+		const draft = this.edit;
+		const available = this.wallLength();
+		if (!draft?.size || draft.size === draft.extentSize || !Number.isFinite(available)) return;
+		const previous = draft.extentSize?.extent;
+		const { extent } = draft.size;
+		draft.extentSize = draft.size;
+		if (extent) {
+			const length = Math.min(extent.length, available);
+			this.extent.value = 'length';
+			this.length.value = String(Number(length.toFixed(5)));
+			this.offset.value = String(Number(Math.min(extent.offset, available - length).toFixed(5)));
+		} else if (previous) {
+			this.extent.value = 'full';
+			this.offset.value = '0';
+			this.length.value = String(Number(available.toFixed(5)));
+		}
 	}
 
 	private saveSizePreference(): void {
@@ -262,7 +299,7 @@ export class ThreadController {
 		const slope = (support.radii[1 - first] - support.radii[first]) / available;
 		return { body: target.target, guide: { start: ends[first].addScaledVector(axis, step.offset).toArray(), axis: axis.toArray(), radial: support.radial,
 			length, crestRadius: support.radii[first] + slope * step.offset, slope, internal: support.internal, left: step.left,
-			pitch: target.profile.pitch, gauge: target.profile.taper ? target.profile.gaugeOffset : null } };
+			pitch: target.profile.pitch, starts: target.profile.starts ?? 1, gauge: target.profile.taper ? target.profile.gaugeOffset : null } };
 	}
 
 	private dispatch(): void {
@@ -310,6 +347,12 @@ export class ThreadController {
 		}
 	}
 
+	/** Whether the thread differs when it starts from the other end. */
+	private hasDirection(internal: boolean): boolean {
+		const profile = threadEntryForWall(this.designation.value, internal)?.profile;
+		return Boolean(profile && (profile.taper || profile.flanks[0] !== profile.flanks[1]));
+	}
+
 	sync(): void {
 		const draft = this.edit;
 		const view = this.workspace.view;
@@ -339,7 +382,7 @@ export class ThreadController {
 		this.offset.disabled = this.length.disabled = !partial;
 		element('thread-offset-row').hidden = element('thread-length-row').hidden = !partial;
 		element('thread-start-row').hidden = !partial && !draft.faces.some(face => face.support
-			&& threadEntryForWall(this.designation.value, face.support.internal)?.profile.taper);
+			&& this.hasDirection(face.support.internal));
 		this.flip.disabled = !ready || draft.faces.some(face => !face.support);
 		view?.setFaceToolSelection('thread', picks);
 		const feature = ready && picks.length === count ? this.feature() : undefined;
@@ -382,9 +425,9 @@ export class ThreadController {
 				this.measureStart(face, data.face, draft.feature?.settings.flipStart ?? false);
 				this.updateDesignations(keepSize ? draft.size : undefined);
 				if (this.extent.value === 'full') {
-					const lengths = draft.faces.flatMap(item => item.support ? [new Vector3(...item.support.ends[0]).distanceTo(new Vector3(...item.support.ends[1]))] : []);
-					this.length.value = String(Number(Math.min(...lengths).toFixed(5)));
+					this.length.value = String(Number(this.wallLength().toFixed(5)));
 				}
+				this.suggestExtent();
 			}
 		} else {
 			const preview = this.preview;

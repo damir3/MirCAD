@@ -36,7 +36,8 @@ export function threadError(settings: ThreadSettings, faces: readonly ThreadRefe
 		const definition = threadEntryForWall(designation, face.internal);
 		if (!definition) return 'Choose a designation that fits the selected thread walls.';
 		if (!threadFits(definition.series, face.internal, mixed).includes(fit)) return 'Choose a class for all selected thread walls.';
-		if (fit === 'custom' && !face.internal && diameterOffset >= definition.profile.crestDiameter - 2 * definition.profile.depth) {
+		const { crestDiameter, depth, raised } = definition.profile;
+		if (fit === 'custom' && !face.internal && diameterOffset >= crestDiameter - (raised ? 0 : 2 * depth)) {
 			return 'The diameter offset is too large for this external thread.';
 		}
 	}

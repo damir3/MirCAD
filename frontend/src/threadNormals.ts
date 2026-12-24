@@ -106,7 +106,7 @@ nonPerturbedNormal = normalize(nonPerturbedNormal - threadGradient);
 			...guide.start, guide.length,
 			...guide.axis, guide.crestRadius,
 			...guide.radial, guide.pitch,
-			guide.slope, guide.left ? -1 : 1, guide.internal ? -1 : 1, 0,
+			guide.slope, (guide.left ? -1 : 1) * guide.starts, guide.internal ? -1 : 1, 0,
 		], index * 16));
 		texture?.dispose();
 		texture = new DataTexture(data, perRow * 4, height, RGBAFormat, FloatType);

@@ -419,6 +419,7 @@ export interface ThreadGuide {
 	internal: boolean;
 	left: boolean;
 	pitch: number;
+	starts: number;
 	gauge: number | null;
 }
 

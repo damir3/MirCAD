@@ -1,3 +1,5 @@
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
 use serde::{Deserialize, Serialize};
 use solidcore_ops::boolean::boolean;
 use solidcore_ops::sweep::{Curve, ScrewSweepOptions, ScrewWalls, screw_sweep_with};
@@ -8,24 +10,47 @@ use solidcore_record::{Plane, Seg2, Vec2, Vec3};
 use crate::model::at;
 use crate::timeline::{BodyId, EdgeKey, FaceKey, cross, dot, unit};
 
+const MAX_STARTS: u32 = 16;
+
 pub(crate) const MISSING_THREAD_REFERENCE: &str =
     "The thread face or starting rim is missing or ambiguous. Select it again.";
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadProfile {
+    /// From one ridge to the next along the axis. The lead is this times `starts`.
     pub pitch: f64,
+    #[serde(default = "one_start")]
+    pub starts: u32,
     pub depth: f64,
-    pub angle: f64,
+    /// The slopes of a ridge's sides from the radial direction, in degrees: the side that faces
+    /// the start of the thread, then the one that faces away from it.
+    pub flanks: [f64; 2],
+    #[serde(default)]
     pub root_flat: f64,
     #[serde(default)]
     pub root_round: f64,
+    /// Makes the groove of a ball screw: two arcs of `root_round` that meet at the root, their
+    /// centers this far beyond the middle of the groove.
+    #[serde(default)]
+    pub arch_offset: Option<f64>,
+    /// The width of a raised ridge's crest, measured between its unrounded corners.
+    #[serde(default)]
+    pub crest_flat: f64,
     #[serde(default)]
     pub crest_round: f64,
+    /// Adds a ridge to the wall, as on the neck of a bottle, where other threads cut a groove.
+    #[serde(default)]
+    pub raised: bool,
+    /// The diameter of the wall: that of the crests, or of the roots of a raised thread.
     pub crest_diameter: f64,
     pub blank_diameter: f64,
     pub taper: f64,
     pub gauge_offset: f64,
+}
+
+fn one_start() -> u32 {
+    1
 }
 
 #[derive(Clone, Deserialize)]
@@ -129,6 +154,7 @@ pub(crate) struct ThreadSpan {
     pub internal: bool,
     pub left: bool,
     pub pitch: f64,
+    pub starts: u32,
     pub gauge: Option<f64>,
 }
 
@@ -241,14 +267,18 @@ impl ThreadFace {
         }
         let ThreadProfile {
             pitch,
+            starts,
             crest_diameter,
             blank_diameter,
             taper,
             gauge_offset,
+            raised,
             ..
         } = step.profile;
         if !pitch.is_finite()
             || pitch <= 0.0
+            || !(1..=MAX_STARTS).contains(&starts)
+            || (raised && taper != 0.0)
             || !crest_diameter.is_finite()
             || crest_diameter <= 0.0
             || !blank_diameter.is_finite()
@@ -260,7 +290,11 @@ impl ThreadFace {
         {
             return Err("Invalid thread profile dimensions.".into());
         }
-        section(step.profile)?;
+        if raised {
+            Ridge::new(step.profile)?;
+        } else {
+            section(step.profile)?;
+        }
         let mut reverse = step.reverse;
         if let Some(edge) = &step.start_edge {
             reverse = match (
@@ -303,6 +337,7 @@ impl ThreadFace {
             internal: self.internal,
             left: step.left,
             pitch,
+            starts,
             gauge: (taper > 0.0).then_some(gauge_offset),
         };
         Ok((span, stock))
@@ -359,8 +394,27 @@ fn axial_tool(span: &ThreadSpan, z: f64, length: f64, r0: f64, r1: f64) -> Resul
     Ok(tool)
 }
 
-pub(crate) fn bounded_groove(span: &ThreadSpan, profile: ThreadProfile) -> Result<Body, String> {
-    let groove = groove(span, profile)?;
+/// What makes the thread on a wall that has its diameter: a groove per start to cut, or a ridge
+/// per start to add.
+pub(crate) fn thread_tools(
+    span: &ThreadSpan,
+    profile: ThreadProfile,
+) -> Result<Vec<(Body, BooleanOp)>, String> {
+    (0..profile.starts)
+        .map(|start| {
+            // Each start of a thread is the first one moved along by a pitch.
+            let shift = f64::from(start) * profile.pitch;
+            if profile.raised {
+                Ok((ridge(span, profile, start)?, BooleanOp::Union))
+            } else {
+                Ok((bounded_groove(span, profile, shift)?, BooleanOp::Subtract))
+            }
+        })
+        .collect()
+}
+
+fn bounded_groove(span: &ThreadSpan, profile: ThreadProfile, shift: f64) -> Result<Body, String> {
+    let groove = groove(span, profile, shift)?;
     let radius = span
         .crest_radius
         .max(span.crest_radius + span.slope * span.length)
@@ -438,51 +492,233 @@ pub(crate) fn check_span(span: &ThreadSpan, stock: [f64; 2]) -> Result<(), Strin
     Ok(())
 }
 
-pub(crate) fn groove(span: &ThreadSpan, profile: ThreadProfile) -> Result<Body, String> {
+fn groove(span: &ThreadSpan, profile: ThreadProfile, shift: f64) -> Result<Body, String> {
     let ThreadProfile { pitch, depth, .. } = profile;
-    let start = span.start - span.axis * pitch;
-    let turns = span.length / pitch + 2.0;
-    let radius = span.crest_radius - span.slope * pitch;
+    let lead = pitch * f64::from(profile.starts);
+    let start = shift - lead;
+    let turns = span.length / lead + 2.0;
+    let radius = span.crest_radius + span.slope * start;
     let side = if span.internal { -1.0 } else { 1.0 };
     let root = radius - side * depth;
     let skirt = radius + side * (depth / 2.0);
     if root <= 0.0 || skirt <= 0.0 {
         return Err("The thread profile reaches the axis.".into());
     }
+    let law = [(0.0, 0.0), (turns, turns * lead * span.slope)];
+    sweep(
+        span,
+        &section(profile)?,
+        [start, root],
+        0.0,
+        turns,
+        (span.slope != 0.0).then_some(&law),
+        profile,
+    )
+}
+
+/// Sweeps an outline along the thread's helix. The outline's x runs along the axis and its y away
+/// from the material of a groove's wall, from `origin`: a height over the start and a radius.
+fn sweep(
+    span: &ThreadSpan,
+    outline: &[Seg2],
+    [height, radius]: [f64; 2],
+    angle: f64,
+    turns: f64,
+    law: Option<&[(f64, f64)]>,
+    profile: ThreadProfile,
+) -> Result<Body, String> {
+    let side = if span.internal { -1.0 } else { 1.0 };
+    let radial = span.radial * angle.cos() + cross(span.axis, span.radial) * angle.sin();
+    let start = span.start + span.axis * height;
     let plane = Plane {
-        origin: start + span.radial * root,
+        origin: start + radial * radius,
         x: span.axis,
-        y: span.radial * side,
+        y: radial * side,
     };
-    let curves = section(profile)?
+    let curves = outline
         .iter()
         .map(|segment| Curve::from_seg2(segment, &plane))
         .collect::<Option<Vec<_>>>()
         .ok_or("Invalid thread profile curves.")?;
     let winding = if span.left { -1.0 } else { 1.0 };
-    let radial_law = [(0.0, 0.0), (turns, turns * pitch * span.slope)];
     screw_sweep_with(
         &curves,
         start.into(),
         (span.axis * winding).into(),
-        pitch * winding,
+        profile.pitch * f64::from(profile.starts) * winding,
         turns,
         &ScrewSweepOptions {
-            law: (span.slope != 0.0).then_some(&radial_law),
-            tolerance: (pitch * 1e-4).clamp(1e-6, 1e-4),
+            law,
+            tolerance: (profile.pitch * 1e-4).clamp(1e-6, 1e-4),
             // Shorter faces keep tessellation from bridging adjacent turns across the shaft.
             walls: ScrewWalls::Pieces,
         },
     )
-    .map_err(at("Build the thread groove"))
+    .map_err(at("Build the thread"))
 }
 
+const fn line(ax: f64, ay: f64, bx: f64, by: f64) -> Seg2 {
+    Seg2::Line {
+        a: Vec2::new(ax, ay),
+        b: Vec2::new(bx, by),
+    }
+}
+
+/// The section of a raised thread over its wall, from its front, which faces the start.
+struct Ridge {
+    /// How far the foot of the ridge reaches on either side of the middle of its crest.
+    foot: [f64; 2],
+    /// Half of the crest up to its unrounded corners.
+    crest: f64,
+    /// The part of the crest that each rounded corner takes.
+    setback: [f64; 2],
+    slopes: [f64; 2],
+}
+
+impl Ridge {
+    fn new(profile: ThreadProfile) -> Result<Self, String> {
+        let ThreadProfile {
+            pitch,
+            depth,
+            flanks,
+            crest_flat,
+            crest_round,
+            ..
+        } = profile;
+        if !depth.is_finite()
+            || depth <= 0.0
+            || flanks.iter().any(|flank| !(0.0..75.0).contains(flank))
+            || !crest_flat.is_finite()
+            || crest_flat <= 0.0
+            || !crest_round.is_finite()
+            || crest_round < 0.0
+        {
+            return Err("Invalid thread profile dimensions.".into());
+        }
+        let slopes = flanks.map(f64::to_radians);
+        let crest = crest_flat / 2.0;
+        let foot = slopes.map(|slope| crest + depth * slope.tan());
+        if foot[0] + foot[1] >= pitch {
+            return Err("The thread ridge must fit inside one pitch.".into());
+        }
+        let setback = slopes.map(|slope| crest_round * ((FRAC_PI_2 - slope) / 2.0).tan());
+        if setback[0] + setback[1] > crest_flat + 1e-9
+            || slopes
+                .iter()
+                .any(|slope| crest_round * (1.0 - slope.sin()) >= depth)
+        {
+            return Err("Invalid rounded thread crest.".into());
+        }
+        Ok(Self {
+            foot,
+            crest,
+            setback,
+            slopes,
+        })
+    }
+
+    /// The outline with the wall at y = 0, going on below it by `skirt`.
+    fn outline(&self, depth: f64, round: f64, skirt: f64) -> Vec<Seg2> {
+        let [front, back] = self.foot;
+        let [front_slope, back_slope] = self.slopes;
+        // Where each flank ends: at the corner of the crest, or where its rounding begins.
+        let ends = [0, 1].map(|side| {
+            let slope = self.slopes[side];
+            (
+                self.crest - self.setback[side] + round * slope.cos(),
+                depth - round + round * slope.sin(),
+            )
+        });
+        let top = [0, 1].map(|side| self.crest - self.setback[side]);
+        let mut outline = vec![
+            line(-front, -skirt, -front, 0.0),
+            line(-front, 0.0, -ends[0].0, ends[0].1),
+        ];
+        if round > 0.0 {
+            outline.push(Seg2::Arc {
+                center: Vec2::new(-top[0], depth - round),
+                radius: round,
+                start: PI - front_slope,
+                sweep: front_slope - FRAC_PI_2,
+            });
+        }
+        if top[0] + top[1] > 1e-6 {
+            outline.push(line(-top[0], depth, top[1], depth));
+        }
+        if round > 0.0 {
+            outline.push(Seg2::Arc {
+                center: Vec2::new(top[1], depth - round),
+                radius: round,
+                start: FRAC_PI_2,
+                sweep: back_slope - FRAC_PI_2,
+            });
+        }
+        outline.extend([
+            line(ends[1].0, ends[1].1, back, 0.0),
+            line(back, 0.0, back, -skirt),
+            line(back, -skirt, -front, -skirt),
+        ]);
+        outline
+    }
+}
+
+/// One start of a raised thread. Its ends sink into the wall, as those of a molded thread do.
+fn ridge(span: &ThreadSpan, profile: ThreadProfile, start: u32) -> Result<Body, String> {
+    let shape = Ridge::new(profile)?;
+    let ThreadProfile {
+        pitch,
+        starts,
+        depth,
+        ..
+    } = profile;
+    let lead = pitch * f64::from(starts);
+    let turns = (span.length - shape.foot[0] - shape.foot[1]) / lead;
+    if turns < 0.1 {
+        return Err("The thread is too short for its ridge. Increase the length.".into());
+    }
+    // The ridge reaches into the wall just enough to join it, so that it stays out of the bore
+    // of a thin neck.
+    let overlap = depth * 0.05;
+    let side = if span.internal { -1.0 } else { 1.0 };
+    let wall = span.crest_radius;
+    let sunk = -(depth + 2.0 * overlap);
+    if wall + side * depth <= 0.0 || wall + side * (sunk - 2.0 * overlap) <= 0.0 {
+        return Err("The thread profile reaches the axis.".into());
+    }
+    let fade = (turns / 3.0).min(1.0 / 12.0);
+    let law = [
+        (0.0, side * sunk),
+        (fade, 0.0),
+        (turns - fade, 0.0),
+        (turns, side * sunk),
+    ];
+    let ridge = sweep(
+        span,
+        &shape.outline(depth, profile.crest_round, 2.0 * overlap),
+        [shape.foot[0], wall],
+        TAU * f64::from(start) / f64::from(starts),
+        turns,
+        Some(&law),
+        profile,
+    )?;
+    let limit = wall - side * overlap;
+    let limit = axial_tool(span, -pitch, span.length + 2.0 * pitch, limit, limit)?;
+    let operation = if span.internal {
+        BooleanOp::Intersect
+    } else {
+        BooleanOp::Subtract
+    };
+    boolean(ridge, limit, operation)
+        .map_err(at("Trim the thread to its wall"))?
+        .ok_or_else(|| "The thread is outside its wall.".into())
+}
+
+/// The outline of a groove, with its root at y = 0 and the wall at y = `depth`.
 fn section(profile: ThreadProfile) -> Result<Vec<Seg2>, String> {
-    use std::f64::consts::PI;
     let ThreadProfile {
         pitch,
         depth,
-        angle,
+        flanks,
         root_flat,
         root_round,
         crest_round,
@@ -492,8 +728,7 @@ fn section(profile: ThreadProfile) -> Result<Vec<Seg2>, String> {
         || pitch <= 0.0
         || !depth.is_finite()
         || depth <= 0.0
-        || !angle.is_finite()
-        || !(0.0..90.0).contains(&angle)
+        || flanks.iter().any(|flank| !(0.0..75.0).contains(flank))
         || !root_flat.is_finite()
         || root_flat < 0.0
         || !root_round.is_finite()
@@ -504,72 +739,120 @@ fn section(profile: ThreadProfile) -> Result<Vec<Seg2>, String> {
     {
         return Err("Invalid thread profile dimensions.".into());
     }
-    let beta = angle.to_radians() / 2.0;
-    let root_height = root_round * (1.0 - beta.sin());
-    let root_half = if root_round > 0.0 {
-        root_round * beta.cos()
-    } else {
-        root_flat / 2.0
-    };
-    let crest_height = depth - crest_round * (1.0 - beta.sin());
-    let crest_half = root_half + (crest_height - root_height) * beta.tan();
-    if crest_height <= root_height || crest_half >= pitch / 2.0 {
+    if let Some(offset) = profile.arch_offset {
+        return arch(pitch, depth, root_round, offset);
+    }
+    // The side of the groove toward the start is the back of the ridge before it.
+    let slopes = [flanks[1], flanks[0]].map(f64::to_radians);
+    let root = slopes.map(|slope| {
+        if root_round > 0.0 {
+            (root_round * slope.cos(), root_round * (1.0 - slope.sin()))
+        } else {
+            (root_flat / 2.0, 0.0)
+        }
+    });
+    let crest = [0, 1].map(|side| {
+        let slope = slopes[side];
+        let height = depth - crest_round * (1.0 - slope.sin());
+        let (half, start) = root[side];
+        (half + (height - start) * slope.tan(), height)
+    });
+    if crest
+        .iter()
+        .zip(&root)
+        .any(|(crest, root)| crest.1 <= root.1)
+        || crest[0].0 + crest[1].0 >= pitch
+    {
         return Err("The thread groove must fit inside one pitch.".into());
     }
-    let line = |ax, ay, bx, by| Seg2::Line {
-        a: Vec2::new(ax, ay),
-        b: Vec2::new(bx, by),
-    };
-    let mut outline = vec![line(-root_half, root_height, -crest_half, crest_height)];
-    let (edge_half, edge_height) = if crest_round > 0.0 {
-        // Leave a gap between successive cutters at the crown to keep the sweep manifold.
-        let gap = pitch * 0.006;
-        let arc_end = (gap / crest_round).acos();
-        if !arc_end.is_finite() || arc_end <= beta {
+    let center = [0, 1].map(|side| crest[side].0 + crest_round * slopes[side].cos());
+    // Leave a gap between successive cutters at the crown to keep the sweep manifold.
+    let gap = pitch * 0.006;
+    let arc_end = (gap / crest_round).acos();
+    let edge = if crest_round > 0.0 {
+        if !arc_end.is_finite() || slopes.iter().any(|slope| arc_end <= *slope) {
             return Err("Invalid rounded thread crest.".into());
         }
-        let center = crest_half + crest_round * beta.cos();
-        if center >= pitch / 2.0 + pitch * 1e-6 {
+        if center[0] + center[1] >= pitch * (1.0 + 2e-6) {
             return Err("The rounded thread crest overlaps the next turn.".into());
         }
-        outline.push(Seg2::Arc {
-            center: Vec2::new(-center, depth - crest_round),
-            radius: crest_round,
-            start: beta,
-            sweep: arc_end - beta,
-        });
-        (
-            center - gap,
-            depth - crest_round + crest_round * arc_end.sin(),
-        )
+        center.map(|center| {
+            (
+                center - gap,
+                depth - crest_round + crest_round * arc_end.sin(),
+            )
+        })
     } else {
-        (crest_half, crest_height)
+        crest
     };
-    outline.extend([
-        line(-edge_half, edge_height, -edge_half, depth * 1.5),
-        line(-edge_half, depth * 1.5, edge_half, depth * 1.5),
-        line(edge_half, depth * 1.5, edge_half, edge_height),
-    ]);
+    let mut outline = vec![line(-root[0].0, root[0].1, -crest[0].0, crest[0].1)];
     if crest_round > 0.0 {
-        let arc_end = (pitch * 0.006 / crest_round).acos();
         outline.push(Seg2::Arc {
-            center: Vec2::new(crest_half + crest_round * beta.cos(), depth - crest_round),
+            center: Vec2::new(-center[0], depth - crest_round),
             radius: crest_round,
-            start: PI - arc_end,
-            sweep: arc_end - beta,
+            start: slopes[0],
+            sweep: arc_end - slopes[0],
         });
     }
-    outline.push(line(crest_half, crest_height, root_half, root_height));
+    outline.extend(mouth(edge, depth));
+    if crest_round > 0.0 {
+        outline.push(Seg2::Arc {
+            center: Vec2::new(center[1], depth - crest_round),
+            radius: crest_round,
+            start: PI - arc_end,
+            sweep: arc_end - slopes[1],
+        });
+    }
+    outline.push(line(crest[1].0, crest[1].1, root[1].0, root[1].1));
     outline.push(if root_round > 0.0 {
         Seg2::Arc {
             center: Vec2::new(0.0, root_round),
             radius: root_round,
-            start: -beta,
-            sweep: 2.0 * beta - PI,
+            start: -slopes[1],
+            sweep: slopes[0] + slopes[1] - PI,
         }
     } else {
-        line(root_half, 0.0, -root_half, 0.0)
+        line(root_flat / 2.0, 0.0, -root_flat / 2.0, 0.0)
     });
+    Ok(outline)
+}
+
+/// Goes from one edge of a groove to the other through the open space over the wall.
+fn mouth([left, right]: [(f64, f64); 2], depth: f64) -> [Seg2; 3] {
+    let top = depth * 1.5;
+    [
+        line(-left.0, left.1, -left.0, top),
+        line(-left.0, top, right.0, top),
+        line(right.0, top, right.0, right.1),
+    ]
+}
+
+/// The groove of a ball screw. The arcs are flatter than the ball, which rests on both of them.
+fn arch(pitch: f64, depth: f64, radius: f64, offset: f64) -> Result<Vec<Seg2>, String> {
+    if !(0.0..radius).contains(&offset) {
+        return Err("Invalid thread profile dimensions.".into());
+    }
+    let center = (radius * radius - offset * offset).sqrt();
+    if depth > center {
+        return Err("The groove of a ball screw must open outward.".into());
+    }
+    let below = center - depth;
+    let half = (radius * radius - below * below).sqrt() - offset;
+    if half <= 0.0 || 2.0 * half >= pitch {
+        return Err("The thread groove must fit inside one pitch.".into());
+    }
+    let arc = |x: f64, from: (f64, f64), to: (f64, f64)| {
+        let start = (from.1 - center).atan2(from.0 - x);
+        Seg2::Arc {
+            center: Vec2::new(x, center),
+            radius,
+            start,
+            sweep: (to.1 - center).atan2(to.0 - x) - start,
+        }
+    };
+    let mut outline = vec![arc(offset, (0.0, 0.0), (-half, depth))];
+    outline.extend(mouth([(half, depth); 2], depth));
+    outline.push(arc(-offset, (half, depth), (0.0, 0.0)));
     Ok(outline)
 }
 
@@ -593,7 +876,11 @@ mod tests {
         let profile = ThreadProfile {
             pitch: 1.25,
             depth: 0.68,
-            angle: 60.0,
+            starts: 1,
+            flanks: [30.0; 2],
+            arch_offset: None,
+            crest_flat: 0.0,
+            raised: false,
             root_flat: 0.17,
             crest_diameter: 8.0,
             blank_diameter: 8.0,
@@ -623,10 +910,11 @@ mod tests {
                     internal,
                     left: false,
                     pitch: 1.25,
+                    starts: 1,
                     gauge: None,
                 };
                 let before = stock.volume(1e-7).unwrap();
-                let tool = groove(&span, profile).unwrap();
+                let tool = groove(&span, profile, 0.0).unwrap();
                 let body = boolean(stock, tool, BooleanOp::Subtract)
                     .unwrap_or_else(|err| panic!("slope {slope}, internal {internal}: {err}"))
                     .unwrap();
@@ -665,7 +953,11 @@ mod tests {
         let profile = ThreadProfile {
             pitch: 1.25,
             depth: 0.68,
-            angle: 60.0,
+            starts: 1,
+            flanks: [30.0; 2],
+            arch_offset: None,
+            crest_flat: 0.0,
+            raised: false,
             root_flat: 0.17,
             crest_diameter: 8.0,
             blank_diameter: 8.0,
@@ -773,7 +1065,11 @@ mod tests {
                 profile: ThreadProfile {
                     pitch,
                     depth,
-                    angle: 60.0,
+                    starts: 1,
+                    flanks: [30.0; 2],
+                    arch_offset: None,
+                    crest_flat: 0.0,
+                    raised: false,
                     root_flat: pitch / 8.0,
                     crest_diameter: major - 2.0 * depth,
                     blank_diameter: major - pitch,
@@ -860,7 +1156,11 @@ mod tests {
                 profile: ThreadProfile {
                     pitch,
                     depth,
-                    angle: 60.0,
+                    starts: 1,
+                    flanks: [30.0; 2],
+                    arch_offset: None,
+                    crest_flat: 0.0,
+                    raised: false,
                     root_flat: pitch / 8.0,
                     crest_diameter: 5.2 - 2.0 * depth,
                     blank_diameter: 4.2,
@@ -897,5 +1197,332 @@ mod tests {
                 PointClass::Inside,
             ]
         );
+    }
+
+    const PLAIN: ThreadProfile = ThreadProfile {
+        pitch: 0.0,
+        starts: 1,
+        depth: 0.0,
+        flanks: [15.0; 2],
+        root_flat: 0.0,
+        root_round: 0.0,
+        arch_offset: None,
+        crest_flat: 0.0,
+        crest_round: 0.0,
+        raised: false,
+        crest_diameter: 0.0,
+        blank_diameter: 0.0,
+        taper: 0.0,
+        gauge_offset: 0.0,
+    };
+
+    /// Threads a shaft, or a bore through a wider one, whose wall already has the diameter.
+    fn threaded(profile: ThreadProfile, length: f64, internal: bool, left: bool) -> (Body, f64) {
+        crate::model::enable_kernel_fixes();
+        let radius = profile.crest_diameter / 2.0;
+        let mut body = if internal {
+            let outer = make_cylinder([0.0; 3], radius + 3.0 * profile.depth, length).unwrap();
+            let bore = make_cylinder([0.0, 0.0, -1.0], radius, length + 2.0).unwrap();
+            boolean(outer, bore, BooleanOp::Subtract).unwrap().unwrap()
+        } else {
+            make_cylinder([0.0; 3], radius, length).unwrap()
+        };
+        let before = body.volume(1e-7).unwrap();
+        let span = ThreadSpan {
+            start: Vec3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            radial: Vec3::X,
+            length,
+            crest_radius: radius,
+            slope: 0.0,
+            internal,
+            left,
+            pitch: profile.pitch,
+            starts: profile.starts,
+            gauge: None,
+        };
+        for (tool, operation) in thread_tools(&span, profile).unwrap() {
+            body = boolean(body, tool, operation).unwrap().unwrap();
+        }
+        crate::model::mesh_body(&body).unwrap();
+        let step = crate::model::write_step(&[("Thread", &body)], "Thread").unwrap();
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
+        let change = body.volume(1e-7).unwrap() - before;
+        (body, change)
+    }
+
+    /// The lengths of material and of air that follow one another along the axis.
+    fn runs(body: &Body, radius: f64, angle: f64, from: f64, to: f64) -> Vec<(bool, f64)> {
+        use solidcore_ops::PointClass;
+
+        let step = 0.02;
+        let count = ((to - from) / step) as usize;
+        let points: Vec<_> = (0..count)
+            .map(|index| {
+                let z = from + (index as f64 + 0.5) * step;
+                [radius * angle.cos(), radius * angle.sin(), z]
+            })
+            .collect();
+        let mut runs: Vec<(bool, f64)> = Vec::new();
+        for class in body.classify_points(&points).unwrap() {
+            let inside = class.unwrap() == PointClass::Inside;
+            match runs.last_mut() {
+                Some((last, length)) if *last == inside => *length += step,
+                _ => runs.push((inside, step)),
+            }
+        }
+        runs
+    }
+
+    // Tr 8x8 P2, whose ridges and grooves are both half a pitch wide at mid depth.
+    fn check_lead_screw(internal: bool, left: bool) {
+        let profile = ThreadProfile {
+            pitch: 2.0,
+            starts: 4,
+            depth: 1.0,
+            root_flat: 1.0 - 15.0_f64.to_radians().tan(),
+            crest_diameter: if internal { 6.0 } else { 8.0 },
+            ..PLAIN
+        };
+        let (body, change) = threaded(profile, 12.0, internal, left);
+        assert!(change < 0.0);
+        let first = runs(&body, 3.5, 0.0, 3.0, 9.0);
+        assert!(first.len() >= 6);
+        for (_, length) in &first[1..first.len() - 1] {
+            assert!((length - 1.0).abs() < 0.05, "{first:?}");
+        }
+        // An eighth of a turn climbs half of a pitch when the lead is four of them.
+        let turned = runs(&body, 3.5, PI / 4.0, 3.0, 9.0);
+        assert_ne!(first[0].0, turned[0].0);
+    }
+
+    #[test]
+    fn a_lead_screw_has_a_groove_for_each_start() {
+        check_lead_screw(false, false);
+        check_lead_screw(false, true);
+    }
+
+    #[test]
+    fn a_lead_screw_nut_has_a_groove_for_each_start() {
+        check_lead_screw(true, false);
+        check_lead_screw(true, true);
+    }
+
+    #[test]
+    fn a_ball_screw_groove_holds_its_ball_on_two_arcs() {
+        // Shaft 16, lead 5, ball 3.175 on a circle of 16.75.
+        let (ball, circle) = (3.175_f64, 16.75);
+        let round = 0.54 * ball;
+        let offset = (round - ball / 2.0) / 2.0_f64.sqrt();
+        let root = (round * round - offset * offset).sqrt() - offset;
+        for internal in [false, true] {
+            let wall = if internal { 17.5 } else { 16.0 };
+            let profile = ThreadProfile {
+                pitch: 5.0,
+                depth: root - 0.375,
+                root_round: round,
+                arch_offset: Some(offset),
+                crest_diameter: wall,
+                ..PLAIN
+            };
+            let (body, change) = threaded(profile, 20.0, internal, false);
+            assert!(change < 0.0);
+            let side = if internal { 1.0 } else { -1.0 };
+            // The middle of a groove passes the first radius at the start of the thread.
+            let at_height = |depth: f64, z: f64| [circle / 2.0 + side * depth, 0.0, z];
+            let contact = ball / 2.0 / 2.0_f64.sqrt();
+            let classes: Vec<_> = body
+                .classify_points(&[
+                    at_height(root - 0.01, 10.0),
+                    at_height(root + 0.01, 10.0),
+                    at_height(contact - 0.01, 10.0 + contact - 0.01),
+                    at_height(contact + 0.01, 10.0 + contact + 0.01),
+                    at_height(contact + 0.01, 10.0 - contact - 0.01),
+                ])
+                .unwrap()
+                .into_iter()
+                .map(|class| class.unwrap() == solidcore_ops::PointClass::Inside)
+                .collect();
+            assert_eq!(classes, [false, true, false, true, true], "{internal}");
+        }
+    }
+
+    #[test]
+    fn a_buttress_thread_turns_its_steep_side_away_from_the_start() {
+        // S 20x4.
+        let pitch = 4.0;
+        for internal in [false, true] {
+            let depth = pitch * if internal { 0.75 } else { 0.86777 };
+            let profile = ThreadProfile {
+                pitch,
+                depth,
+                flanks: [30.0, 3.0],
+                root_flat: if internal { 0.26384 * pitch } else { 0.0 },
+                root_round: if internal { 0.0 } else { 0.12427 * pitch },
+                crest_diameter: if internal { 14.0 } else { 20.0 },
+                ..PLAIN
+            };
+            let (body, change) = threaded(profile, 16.0, internal, false);
+            assert!(change < 0.0);
+            // Of the space between two ridges, the side toward the start is the steep one.
+            let radii = if internal { [14.4, 19.6] } else { [19.6, 14.4] };
+            let edges = radii.map(|diameter| {
+                let runs = runs(&body, diameter / 2.0, 0.0, 6.5, 12.0);
+                assert!(runs[0].0 && !runs[1].0, "{runs:?}");
+                [runs[0].1, runs[0].1 + runs[1].1]
+            });
+            let steep = edges[1][0] - edges[0][0];
+            let shallow = edges[0][1] - edges[1][1];
+            assert!((steep - 2.6 * 3.0_f64.to_radians().tan()).abs() < 0.03);
+            assert!((shallow - 2.6 * 30.0_f64.to_radians().tan()).abs() < 0.03);
+        }
+    }
+
+    /// Threads a wall with a raised ridge and checks how much it adds, and where.
+    fn check_ridge(profile: ThreadProfile, length: f64, internal: bool, left: bool) {
+        let context = format!("{profile:?} {internal}");
+        let (body, change) = threaded(profile, length, internal, left);
+        let ridge = Ridge::new(profile).unwrap();
+        let foot = ridge.foot[0] + ridge.foot[1];
+        let lead = profile.pitch * f64::from(profile.starts);
+        let turns = (length - foot) / lead * f64::from(profile.starts);
+        // Between a ridge with sharp ends that is a sixth of a turn shorter, and a full one.
+        let side = if internal { -1.0 } else { 1.0 };
+        let around = PI * (profile.crest_diameter + side * profile.depth);
+        let section = (foot + profile.crest_flat) / 2.0 * profile.depth;
+        let most = section * around * turns;
+        assert!(
+            change < most * 1.02 && change > most * 0.6,
+            "{change} {most} {context}"
+        );
+        // Nothing of the ridge comes out on the other side of a thin wall.
+        let beyond = profile.crest_diameter / 2.0 - side * profile.depth * 0.2;
+        let points: Vec<_> = (0..240)
+            .map(|step| {
+                let angle = f64::from(step) * TAU / 24.0;
+                let z = 0.1 + (length - 0.2) * f64::from(step) / 239.0;
+                [beyond * angle.cos(), beyond * angle.sin(), z]
+            })
+            .collect();
+        for class in body.classify_points(&points).unwrap() {
+            assert_eq!(
+                class.unwrap(),
+                solidcore_ops::PointClass::Inside,
+                "{context}"
+            );
+        }
+        let crest = profile.crest_diameter / 2.0 + side * (profile.depth - 0.02);
+        let seen = runs(&body, crest, PI, 0.0, length);
+        assert!(seen.iter().any(|(inside, _)| *inside), "{seen:?} {context}");
+    }
+
+    const PCO_1881: ThreadProfile = ThreadProfile {
+        pitch: 2.7,
+        depth: 1.6,
+        flanks: [20.0, 10.0],
+        crest_flat: 0.8,
+        crest_round: 0.4,
+        crest_diameter: 24.2,
+        raised: true,
+        ..PLAIN
+    };
+
+    const SPI_28: ThreadProfile = ThreadProfile {
+        pitch: 25.4 / 6.0,
+        depth: 1.195,
+        flanks: [30.0; 2],
+        crest_flat: 1.01,
+        crest_diameter: 24.99,
+        raised: true,
+        ..PLAIN
+    };
+
+    /// The neck of a GL 45 bottle, whose sides meet in the rounding of the crest, or its cap.
+    fn gl_45(flank: f64, wall: f64) -> ThreadProfile {
+        ThreadProfile {
+            pitch: 4.0,
+            depth: 1.35,
+            flanks: [flank; 2],
+            crest_flat: 2.0 * 0.99 * ((90.0 - flank) / 2.0).to_radians().tan(),
+            crest_round: 0.99,
+            crest_diameter: wall,
+            raised: true,
+            ..PLAIN
+        }
+    }
+
+    #[test]
+    fn a_pet_bottle_neck_and_cap_get_a_ridge() {
+        check_ridge(PCO_1881, 7.0, false, false);
+        let cap = ThreadProfile {
+            crest_diameter: 27.66,
+            depth: 1.08,
+            crest_flat: 1.08,
+            ..PCO_1881
+        };
+        check_ridge(cap, 7.0, true, false);
+    }
+
+    #[test]
+    fn a_plastic_jar_neck_and_cap_get_a_ridge() {
+        check_ridge(SPI_28, 6.6, false, true);
+        let cap = ThreadProfile {
+            crest_diameter: 27.38,
+            ..SPI_28
+        };
+        check_ridge(cap, 9.0, true, false);
+    }
+
+    #[test]
+    fn a_glass_bottle_neck_and_cap_get_a_round_ridge() {
+        check_ridge(gl_45(30.0, 42.3), 9.0, false, false);
+        check_ridge(gl_45(15.0, 45.15), 9.0, true, false);
+    }
+
+    #[test]
+    fn a_raised_thread_can_have_several_starts() {
+        let profile = ThreadProfile {
+            starts: 3,
+            ..SPI_28
+        };
+        check_ridge(profile, 9.0, false, false);
+    }
+
+    #[test]
+    fn profiles_that_do_not_fit_are_refused() {
+        let ridge = ThreadProfile {
+            pitch: 4.0,
+            depth: 1.0,
+            crest_flat: 1.0,
+            raised: true,
+            ..PLAIN
+        };
+        assert!(Ridge::new(ridge).is_ok());
+        for wrong in [
+            ThreadProfile {
+                crest_flat: 3.6,
+                ..ridge
+            },
+            ThreadProfile {
+                crest_round: 0.9,
+                ..ridge
+            },
+            ThreadProfile {
+                flanks: [30.0, f64::NAN],
+                ..ridge
+            },
+        ] {
+            assert!(Ridge::new(wrong).is_err());
+        }
+        let ball = ThreadProfile {
+            pitch: 5.0,
+            depth: 1.2,
+            root_round: 1.7,
+            arch_offset: Some(0.09),
+            ..PLAIN
+        };
+        assert!(section(ball).is_ok());
+        assert!(section(ThreadProfile { depth: 1.8, ..ball }).is_err());
+        assert!(section(ThreadProfile { pitch: 3.0, ..ball }).is_err());
     }
 }
