@@ -300,10 +300,12 @@ export class DocumentController {
 		}
 	}
 
-	async create(): Promise<void> {
-		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
-		if (!(await this.confirmUnsavedChanges('creating a new document'))) return;
-		if (!this.workspace.editorReady() || this.isOpening || this.saving) return;
+	/** Put an empty document in place of this one. Returns whether it did. The options are those of `openFile`. */
+	async create({ asking, action = 'creating a new document', signal }: { asking?(): void; action?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+		if (!this.workspace.editorReady() || this.isOpening || this.saving) return false;
+		if (this.history.dirty) asking?.();
+		if (!(await this.confirmUnsavedChanges(action))) return false;
+		if (signal?.aborted || !this.workspace.editorReady() || this.isOpening || this.saving) return false;
 		this.workspace.closeInteractions();
 		const document = emptyDocument();
 		this.current = partProject(activePartRecord(document), document.parameters, document.materials);
@@ -317,6 +319,7 @@ export class DocumentController {
 		this.parameterValues = parameterGraph(this.current.parameters).values;
 		this.history.reset();
 		this.workspace.created();
+		return true;
 	}
 
 	restore(direction: HistoryDirection, selectedSketch: number | undefined): void {

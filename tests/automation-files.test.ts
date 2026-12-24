@@ -220,3 +220,32 @@ test('a part that does not build is not exported, and a rolled back one is with 
 	await bench.edit([{ op: 'edit_feature', id: second, set: { radius: 500 } }], { allowBroken: true });
 	await refused(bench, () => exported(bench, { format: 'stl' }), 'build_failed', /Part 1 does not build.*too large/);
 });
+
+test('a new document takes the place of the open one, and unsaved changes are the user’s to drop', async () => {
+	const bench = setup();
+	await bench.edit([{ op: 'set_parameter', name: 'width', expression: 60 }, box(60)]);
+	const { version } = bench;
+	const old = version();
+	const questions: string[] = [];
+	let answer: (choice: 'cancel' | 'discard') => void = () => {};
+	bench.state.answer = question => {
+		questions.push(question);
+		return new Promise(resolve => { answer = resolve; });
+	};
+	const create = (signal?: AbortSignal) => bench.run('newDocument', undefined, signal) as Promise<Record<string, never>>;
+	await refused(bench, () => create(), 'needs_user', /before a new one is made/);
+	assert.deepEqual(questions, ['the agent makes a new document']);
+	answer('discard');
+	await new Promise(resolve => setTimeout(resolve, 20));
+	const { documents } = bench;
+	assert.deepEqual([documents.project.features.length, documents.project.parameters.length, documents.history.dirty, documents.history.labels], [0, 0, false, []]);
+	assert.notEqual(version(), old);
+
+	const made = await create();
+	assert.deepEqual([made.created, (made.parts as unknown[]).length, made.document], [true, 1, { name: 'Untitled', version: version(), unsavedChanges: false }]);
+	assert.equal(questions.length, 1);
+	bench.state.busy = 'The user is editing a sketch.';
+	await refused(bench, () => create(), 'busy');
+	bench.state.busy = undefined;
+	near(((await bench.edit([box(60)])) as never as { bodies: { added: { volume: number }[] } }).bodies.added[0].volume, 12_000);
+});

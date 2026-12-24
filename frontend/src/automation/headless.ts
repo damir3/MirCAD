@@ -60,7 +60,10 @@ export class HeadlessDocument {
 		this.builds = new PartBuildService({ resolveSketches: sketcher.resolve, solveProjection: sketcher.solveProjection, worker: kernel });
 		this.documents = new DocumentController({ pickProjectFile: async () => null, download: nothing }, {
 			editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
-			closeInteractions: nothing, beginSave: () => nothing, selectedSketch: () => undefined, changed: nothing, created: nothing,
+			closeInteractions: nothing, beginSave: () => nothing, selectedSketch: () => undefined, changed: nothing,
+			created: () => {
+				[this.message, this.scene, this.marker] = ['', emptyScene(), undefined];
+			},
 			setName: name => { this.name = name; },
 			// With nobody to ask, openFile refuses to lose changes before it comes to this.
 			confirmReplace: async action => confirmReplace ? await confirmReplace(action) : 'discard',
@@ -120,6 +123,14 @@ export class HeadlessDocument {
 		if (this.documents.history.currentVersion === before) return false;
 		await this.settle();
 		return true;
+	}
+
+	/** There is nobody to ask about changes. A file that was only read is not worth keeping. */
+	private keepChanges(what: string): void {
+		const { history } = this.documents;
+		if (!this.options.confirmReplace && history.dirty && history.peek('undo')) {
+			throw new AgentError('not_allowed', `The document has changes that are in no file, and ${what} would lose them. Write them with save_copy first, or take them back with undo_redo.`);
+		}
 	}
 
 	private async status(): Promise<AgentStatus> {
@@ -203,11 +214,12 @@ export class HeadlessDocument {
 				return true;
 			}),
 			openFile: (file, { asking, signal }) => {
-				// There is nobody to ask. A file that was only read is not worth keeping.
-				if (!this.options.confirmReplace && history.dirty && history.peek('undo')) {
-					throw new AgentError('not_allowed', `The document has changes that are in no file, and opening ${file.name} would lose them. Write them with save_copy first, or take them back with undo_redo.`);
-				}
+				this.keepChanges(`opening ${file.name}`);
 				return this.change(() => documents.openFile(file, { ...(this.options.confirmReplace ? { asking } : {}), signal, action: `the agent opens ${file.name}` }));
+			},
+			newDocument: async ({ asking, signal }) => {
+				this.keepChanges('a new one');
+				return this.change(() => documents.create({ ...(this.options.confirmReplace ? { asking } : {}), signal, action: 'the agent makes a new document' }));
 			},
 			readBodies: file => documents.readStepBodies(file),
 			readDocument: file => documents.readFile(file),

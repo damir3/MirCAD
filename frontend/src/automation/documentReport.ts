@@ -1,4 +1,4 @@
-import { jointDofs, jointName, linkedValues, linkName, occurrenceName, poseAngles, rigidGroupName, type Assembly } from '../assembly';
+import { explodeStepName, jointDofs, jointName, linkedValues, linkName, occurrenceName, poseAngles, rigidGroupName, type Assembly, type Explode } from '../assembly';
 import { projectBodyName } from '../featureParameters';
 import { resolveBodyMaterials } from '../materials';
 import type { PartRecord } from '../mircadDocument';
@@ -118,6 +118,23 @@ function bodies(part: PartSource, { bodies: shown, failure }: PartGeometry) {
 	};
 }
 
+/** The exploded view, with the components that a step moves alike told together. */
+function explodeReport({ active, factor, steps }: Explode) {
+	return {
+		shown: active, factor: round(factor),
+		steps: steps.map(step => {
+			const moves = new Map<string, { components: number[]; translation: number[] }>();
+			for (const { occurrence, translation } of step.moves) {
+				const to = translation.map(round);
+				const alike = moves.get(to.join());
+				if (alike) alike.components.push(occurrence);
+				else moves.set(to.join(), { components: [occurrence], translation: to });
+			}
+			return { id: step.id, name: explodeStepName(step), moves: [...moves.values()], ...(step.rotation ? { turn: brief(step.rotation) } : {}) };
+		}),
+	};
+}
+
 function assemblyReport({ assembly, parts }: DocumentSource, { poses, values: solved }: SettledAssembly) {
 	if (!assembly) return undefined;
 	const { occurrences, joints, motionLinks, rigidGroups } = assembly;
@@ -144,6 +161,7 @@ function assemblyReport({ assembly, parts }: DocumentSource, { poses, values: so
 		})),
 		...(motionLinks.length ? { motionLinks: motionLinks.map(link => ({ id: link.id, name: linkName(link), driver: link.driver, driven: link.driven, ratio: link.ratio, offset: link.offset })) } : {}),
 		...(rigidGroups.length ? { rigidGroups: rigidGroups.map(group => ({ id: group.id, name: rigidGroupName(group), components: group.members.map(({ occurrence }) => occurrence) })) } : {}),
+		...(assembly.explode?.steps.length ? { explode: explodeReport(assembly.explode) } : {}),
 	};
 }
 

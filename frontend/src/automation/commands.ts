@@ -3,17 +3,19 @@ import { poseMatrix } from '../assembly';
 import { resolveBodyMaterials } from '../materials';
 import { fromBase64 } from './base64';
 import { editAssembly, tryPositions } from './assemblyEdit';
+import { bomReport } from './bomReport';
 import { checkInterference, checkSeams, type CheckHost, type CheckSource } from './check';
-import { editDocument } from './documentEdit';
+import { checkVersion, editDocument } from './documentEdit';
 import { documentReport, type DocumentSource, type PartSource } from './documentReport';
-import { exportModel, openFile, saveCopy, type FileHost } from './fileCommands';
+import { exportModel, newDocument, openFile, saveCopy, type FileHost } from './fileCommands';
 import { findGeometry, referenceBounds } from './geometryQuery';
 import { bodyChanges, editPart, sizedBodies } from './partEdit';
 import { describeOperations } from './operationGuide';
 import { measureTargets, type MeasureSource } from './measureReport';
+import { tryMotion } from './motion';
 import {
-	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUses, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces,
-	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef,
+	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUses, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections,
+	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef, type MotionRequest, type MotionWatch,
 	type PartEdit, type PartOperation,
 	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type ShownWorkspace, type Triple, type ZoomPlace,
 } from './protocol';
@@ -255,12 +257,12 @@ function operation(value: unknown, index: number): PartOperation {
 }
 
 function partEdit(params: unknown): PartEdit {
-	const { expectedVersion, label, operations, dryRun = false, allowBroken = false } = fields<PartEdit>(params);
+	const { expectedVersion, label, operations, part, dryRun = false, allowBroken = false } = fields<PartEdit>(params);
 	if (typeof expectedVersion !== 'string') throw invalid('expectedVersion is the version from get_document, get_status or the last edit.');
 	if (typeof label !== 'string' || !label.trim()) throw invalid('label says what the edit is, for the user.');
 	if (!Array.isArray(operations) || !operations.length || operations.length > maxOperations) throw invalid(`operations has 1 to ${maxOperations} of them.`);
 	if (typeof dryRun !== 'boolean' || typeof allowBroken !== 'boolean') throw invalid('dryRun and allowBroken are true or false.');
-	return { expectedVersion, label: label.trim().slice(0, labelLimit), operations: operations.map(operation), dryRun, allowBroken };
+	return { expectedVersion, label: label.trim().slice(0, labelLimit), operations: operations.map(operation), part: id(part, 'part'), dryRun, allowBroken };
 }
 
 /** What the edits of the document and of the assembly share. */
@@ -297,6 +299,19 @@ const reference = (value: unknown) => Number.isInteger(value) || (typeof value =
 const place = { fits: (value: unknown) => reference(fields<{ component: unknown }>(value).component) && entries(value, key => key === 'component' || key === 'place'), what: '{ "component": id, "place": … }' };
 const linkEnd = { fits: (value: unknown) => reference(fields<{ joint: unknown }>(value).joint) && entries(value, (key, entry) => key === 'joint' || (key === 'dof' && dofNames.includes(entry as never))), what: `{ "joint": id, "dof": one of ${dofNames.join(', ')} }` };
 
+const moves = {
+	fits: (value: unknown) => Array.isArray(value) && value.length > 0 && value.every(entry => {
+		const { components, translation } = fields<{ components: unknown; translation: unknown }>(entry);
+		return Array.isArray(components) && components.length > 0 && components.every(reference) && numbers.fits(translation) && entries(entry, key => key === 'components' || key === 'translation');
+	}), what: '[{ "components": [id], "translation": [x, y, z] }]',
+};
+const turn = {
+	fits: (value: unknown) => {
+		const { pivot, angles } = fields<{ pivot: unknown; angles: unknown }>(value);
+		return value === null || (numbers.fits(pivot) && numbers.fits(angles) && entries(value, key => key === 'pivot' || key === 'angles'));
+	}, what: '{ "pivot": [x, y, z], "angles": [x, y, z] }, or null',
+};
+
 /** What the fields of `editDocument` and `editAssembly` hold. */
 const editFields: Record<string, { fits(value: unknown): boolean; what: string }> = {
 	as: { fits: value => typeof value === 'string' && itemName.test(`$${value}`), what: 'a name of letters, digits and _' },
@@ -305,6 +320,8 @@ const editFields: Record<string, { fits(value: unknown): boolean; what: string }
 	components: { fits: value => Array.isArray(value) && value.every(reference), what: 'a list of components' },
 	type: { fits: value => jointTypeNames.includes(value as never), what: `one of ${jointTypeNames.join(', ')}` },
 	axis: { fits: value => jointAxisNames.includes(value as never), what: 'x, y or z' },
+	moves, turn, shown: flag, after: { fits: value => value === null || reference(value), what: 'the id of an explode step, or null for the first place' },
+	factor: { fits: value => Number.isFinite(value) && Number(value) >= 0 && Number(value) <= 1, what: 'a number from 0 to 1' },
 	child: place, parent: place, driver: linkEnd, driven: linkEnd,
 	angle: { fits: numberOrText, what: 'a number or an expression' },
 	values: { fits: value => entries(value, (key, entry) => dofNames.includes(key as never) && numberOrText(entry)), what: 'such as { "rz": 30 }' },
@@ -320,7 +337,7 @@ const assemblyOperations: Record<AssemblyEdit['operations'][number]['op'], reado
 	add_component: ['as', 'part', 'position', 'rotation', 'grounded', 'name'],
 	edit_component: ['id', 'part', 'position', 'rotation', 'grounded', 'hidden', 'suppressed', 'name'],
 	add_joint: ['as', ...jointFields], edit_joint: ['id', ...jointFields], add_motion_link: ['as', ...linkFields], edit_motion_link: ['id', ...linkFields],
-	add_rigid_group: ['as', 'components', 'name'], delete: ['id', 'cascade'],
+	add_rigid_group: ['as', 'components', 'name'], add_explode_step: ['as', 'moves', 'turn', 'after'], edit_explode_step: ['id', 'moves', 'turn', 'after'], set_explode: ['shown', 'factor'], delete: ['id', 'cascade'],
 };
 
 function documentEdit(params: unknown): DocumentEdit {
@@ -339,6 +356,8 @@ function assemblyEdit(params: unknown): AssemblyEdit {
 		const wrong = (message: string) => invalid(`Operation ${index + 1}: ${message}`);
 		if (operation.op === 'add_component' && operation.part === undefined) throw wrong('add_component needs a part.');
 		if (operation.op === 'add_rigid_group' && !operation.components) throw wrong('add_rigid_group needs components.');
+		if (operation.op === 'add_explode_step' && !operation.moves) throw wrong('add_explode_step needs moves.');
+		if (operation.op === 'set_explode' && operation.shown === undefined && operation.factor === undefined) throw wrong('set_explode needs shown or factor.');
 		const { offset } = operation as { offset?: unknown };
 		const link = operation.op === 'add_motion_link' || operation.op === 'edit_motion_link';
 		if (offset !== undefined && !(link ? Number.isFinite(offset) : Array.isArray(offset) && offset.length === 3 && offset.every(numberOrText))) throw wrong(`offset is ${link ? 'a number' : '[x, y, z]'}.`);
@@ -358,6 +377,29 @@ function jointPositions(value: unknown): JointPosition[] | undefined {
 	if (!Array.isArray(value) || !value.length || !value.every(joints)) throw invalid('positions is a list of positions, each a list of joints with numbers: [[{ "joint": 4, "values": { "rz": 60 } }]].');
 	if (value.length > maxPositions) throw invalid(`A check takes up to ${maxPositions} positions.`);
 	return value as JointPosition[];
+}
+
+const maxSteps = 720;
+const maxRows = 200;
+const maxWatched = 50;
+
+function motionRequest(params: unknown): MotionRequest {
+	const { drive, steps = 20, watch = [], expect = [], rows = 11 } = fields<MotionRequest>(params);
+	const known = (value: unknown, keys: readonly string[]) => entries(value, key => keys.includes(key));
+	const dof = (value: unknown) => value === undefined || dofNames.includes(value as never);
+	const optional = (value: unknown) => value === undefined || Number.isFinite(value);
+	const drives = Array.isArray(drive) && drive.length > 0 && drive.length <= 20 && drive.every(entry => Number.isInteger(entry?.joint) && Number.isFinite(entry.to) && optional(entry.from)
+		&& dof(entry.dof) && (entry.as === undefined || typeof entry.as === 'string') && known(entry, ['joint', 'dof', 'from', 'to', 'as']));
+	if (!drives) throw invalid('drive has 1 to 20 joints with the range of each: [{ "joint": 4, "from": 0, "to": 90 }].');
+	if (new Set(drive.map(({ joint, dof: way }) => `${joint} ${way ?? ''}`)).size < drive.length) throw invalid('drive has a joint twice.');
+	if (!Number.isInteger(steps) || steps < 1 || steps > maxSteps) throw invalid(`steps is a whole number from 1 to ${maxSteps}.`);
+	if (!Number.isInteger(rows) || rows < 0 || rows > maxRows) throw invalid(`rows is a whole number from 0 to ${maxRows}.`);
+	const seen = (entry: MotionWatch) => typeof entry?.as === 'string' && ('joint' in entry ? Number.isInteger(entry.joint) && dof(entry.dof) && known(entry, ['as', 'joint', 'dof'])
+		: Number.isInteger(entry.component) && (entry.at === undefined || numbers.fits(entry.at)) && known(entry, ['as', 'component', 'at']));
+	if (!Array.isArray(watch) || watch.length > maxWatched || !watch.every(seen)) throw invalid(`watch has up to ${maxWatched} of { "as": name, "joint": id, "dof" } and { "as": name, "component": id, "at": [x, y, z] }.`);
+	const expected = (entry: Partial<MotionRequest['expect'][number]>) => typeof entry?.value === 'string' && typeof entry.equals === 'string' && optional(entry.tolerance) && (entry.tolerance ?? 0) >= 0 && known(entry, ['value', 'equals', 'tolerance']);
+	if (!Array.isArray(expect) || expect.length > maxWatched || !expect.every(expected)) throw invalid(`expect has up to ${maxWatched} of { "value": expression, "equals": expression, "tolerance": number }.`);
+	return { drive, steps, watch, rows, expect: expect.map(({ value, equals, tolerance = 1e-3 }) => ({ value, equals, tolerance })) };
 }
 
 function checkRequest(params: unknown): ({ kind: 'interference' } & InterferenceCheck) | ({ kind: 'seams' } & SeamCheck) {
@@ -532,12 +574,13 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			return image;
 		},
 		document: async params => {
-			const { part, include = documentSections, items = [] } = documentQuery(params);
+			const { part, include = usualSections, items = [] } = documentQuery(params);
 			const document = readable();
 			const source = partSource(part ?? document.activePart);
 			const wanted = new Set(include);
 			const placed = wanted.has('assembly') && document.assembly ? await settled() : undefined;
-			return documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed);
+			const report = documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed);
+			return wanted.has('bom') ? { ...report, bom: await bomReport(host, document, partSource, built) } : report;
 		},
 		findGeometry: async params => {
 			const query = geometryQuery(params);
@@ -552,6 +595,11 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const source: CheckSource = { document: readable(), part: partSource, geometry: built, poses: async () => (await settled()).poses, tryPositions: positions => tryPositions(host, positions, trial) };
 			return within(request.kind === 'interference' ? checkInterference(host, source, request, signal) : checkSeams(host, source, request), editTimeout, late);
 		},
+		tryMotion: (params, signal) => {
+			const request = motionRequest(params);
+			readable();
+			return within(tryMotion(host, request, trial, signal), editTimeout, 'The motion takes too long. Take fewer steps.');
+		},
 		describeOperations: params => {
 			const { kinds } = fields<{ kinds: string[] }>(params);
 			if (kinds !== undefined && !(Array.isArray(kinds) && kinds.every(kind => typeof kind === 'string'))) throw invalid('kinds lists kinds of operations.');
@@ -559,7 +607,16 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 		},
 		editPart: (params, signal) => {
 			const edit = partEdit(params);
-			return inTurn(() => editPart(host, edit, trial, signal));
+			return inTurn(async () => {
+				const { part, ...rest } = edit;
+				if (part !== undefined && part !== readable().activePart) {
+					const { name } = partSource(part);
+					checkVersion(host, edit.expectedVersion, signal);
+					// Opening a part is no step of Undo, and leaves the version as it is.
+					if (!await host.changeDocument(state => ({ ...state, activePart: part }), edit.label)) throw new AgentError('busy', `${name} could not be opened now. Nothing was changed. Try again.`);
+				}
+				return editPart(host, rest, trial, signal);
+			});
 		},
 		editDocument: (params, signal) => {
 			const edit = documentEdit(params);
@@ -573,6 +630,7 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const request = historyRequest(params);
 			return inTurn(() => restore(request, signal));
 		},
+		newDocument: (_params, signal) => inTurn(() => newDocument(host, signal)),
 		openFile: (params, signal) => {
 			const { file, use } = fileToOpen(params);
 			return inTurn(() => openFile(host, file, use, part => trial(host.geometry(part)), trial, signal));

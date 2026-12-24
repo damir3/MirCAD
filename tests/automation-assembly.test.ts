@@ -376,3 +376,153 @@ test('a linkage that a parameter drives is told as it stands, however far the pa
 		assert.equal((await check(bench, { kind: 'interference', assembly: true })).clear, true);
 	}
 });
+
+type Step = { id: number; name: string; moves: { components: number[]; translation: number[] }[]; turn?: object };
+const exploded = async ({ run }: Setup) => ((await run('document', { include: ['assembly'] }) as { assembly: { explode?: { shown: boolean; factor: number; steps: Step[] } } }).assembly.explode);
+
+test('an exploded view is made, reordered, shown and undone', async () => {
+	const bench = setup();
+	const { documents } = bench;
+	await bench.edit([box(10, 10, 10)]);
+	const made = await assemble(bench, [
+		{ op: 'add_component', as: 'a', part: 1 }, { op: 'add_component', as: 'b', part: 1, position: [0, 0, 10] }, { op: 'add_component', as: 'c', part: 1, position: [0, 0, 20] },
+		{ op: 'add_explode_step', as: 'up', moves: [{ components: ['$b', '$c'], translation: [0, 0, 30] }] },
+		{ op: 'add_explode_step', as: 'off', moves: [{ components: ['$c'], translation: [50, 0, 0] }], turn: { pivot: [0, 0, 50], angles: [0, 90, 0] } },
+	]);
+	const [a, b, c] = documents.assembly!.occurrences.map(({ id }) => id);
+	const [up, off] = (made.created as { id: number; kind: string; leaves: { id: number; position: number[]; angles?: number[] }[] }[]).slice(3);
+	assert.deepEqual([up.kind, up.leaves.map(({ id, position }) => [id, position])], ['explode_step', [[b, [0, 0, 40]], [c, [0, 0, 50]]]]);
+	assert.deepEqual([off.leaves[0].position, off.leaves[0].angles], [[50, 0, 50], [0, 90, 0]], 'on top of the step before');
+	assert.deepEqual(made.explode, { shown: false, factor: 1, steps: 2 });
+	assert.deepEqual(positions(bench), [[0, 0, 0], [0, 0, 10], [0, 0, 20]], 'the assembly stays together');
+
+	await assemble(bench, [{ op: 'set_explode', shown: true, factor: 0.5 }, { op: 'edit_explode_step', id: off.id, turn: null, after: null }, { op: 'add_explode_step', moves: [{ components: [a], translation: [0, 0, -5] }], after: off.id }]);
+	const view = (await exploded(bench))!;
+	assert.deepEqual([view.shown, view.factor], [true, 0.5]);
+	assert.deepEqual(view.steps.map(({ moves }) => moves), [
+		[{ components: [c], translation: [50, 0, 0] }], [{ components: [a], translation: [0, 0, -5] }], [{ components: [b, c], translation: [0, 0, 30] }],
+	]);
+	assert.equal(view.steps[0].turn, undefined);
+	assert.equal(new Set(view.steps.map(({ name }) => name)).size, 3);
+	const gone = await assemble(bench, [{ op: 'delete', id: up.id }, { op: 'delete', id: c }]);
+	assert.equal((gone.deleted as unknown[]).length, 2);
+	assert.deepEqual((await exploded(bench))!.steps.map(({ moves }) => moves[0].components), [[a]], 'a step without components goes');
+	await bench.run('history', { direction: 'undo', steps: 2 });
+	assert.deepEqual((await exploded(bench))!.steps.map(({ id }) => id), [up.id, off.id]);
+
+	const wrong = (operation: object, message: RegExp, code = 'invalid_operation') => refused(bench, () => assemble(bench, [operation as AssemblyOperation]), code, message);
+	await wrong({ op: 'add_explode_step', moves: [{ components: [b], translation: [0, 0, 1] }, { components: [b], translation: [0, 0, 2] }] }, /twice/);
+	await wrong({ op: 'add_explode_step', moves: [{ components: [99], translation: [0, 0, 1] }] }, /no component 99/);
+	await wrong({ op: 'edit_explode_step', id: b, after: null }, /no explode step/);
+	await wrong({ op: 'edit_explode_step', id: up.id, after: up.id }, /after itself/);
+	await wrong({ op: 'add_explode_step' }, /needs moves/, 'invalid_request');
+	await wrong({ op: 'add_explode_step', moves: [{ components: [b], by: [0, 0, 1] }] }, /moves is/, 'invalid_request');
+	await wrong({ op: 'set_explode', factor: 2 }, /from 0 to 1/, 'invalid_request');
+	await wrong({ op: 'set_explode' }, /shown or factor/, 'invalid_request');
+	await refused(setup(), () => assemble(setup(), [{ op: 'set_explode', shown: true }]), 'invalid_operation', /no exploded view/);
+});
+
+test('a rotation turns about X first and Z last, as the guide says', async () => {
+	const bench = setup();
+	await bench.edit([box(10, 10, 10)]);
+	await assemble(bench, [{ op: 'add_component', part: 1, rotation: [90, 0, 90] }]);
+	const looking = async (query: object) => {
+		const { faces: [{ ref }] } = await bench.run('findGeometry', { kind: 'face', ...query }) as { faces: { ref: { face: object } }[] };
+		return ref.face;
+	};
+	// Up turns about X to -Y, and that about Z to X. The other way round, up would end at -Y.
+	assert.deepEqual(await looking({ component: 1, normal: [1, 0, 0] }), await looking({ part: 1, normal: [0, 0, 1] }));
+	assert.match(assemblyGuide.components, /about X first, then Y, then Z/);
+});
+
+test('a mechanism is moved through its range and compared with formulas', async () => {
+	const bench = setup();
+	await bench.run('openFile', { name: 'four-bar.mircad', data: readFileSync('tests/assets/four-bar.mircad').toString('base64'), use: 'document' });
+	const { documents } = bench;
+	const joint = (name: string) => documents.assembly!.joints.find(entry => entry.name === name)!.id;
+	const [drive, rocker] = [joint('Drive'), joint('Rocker pivot')];
+	const motion = (request: object) => bench.run('tryMotion', request) as Promise<Answer>;
+	const before = JSON.stringify([documents.assembly, bench.version(), documents.history.labels]);
+	// The coupler, 120 long, spans from the crank's tip to the rocker's.
+	const coupler = 'sqrt((100 + 80 * cos(rocker) - 40 * cos(crank))^2 + (80 * sin(rocker) - 40 * sin(crank))^2)';
+	const turned = await motion({
+		drive: [{ joint: drive, from: 0, to: 360, as: 'crank' }], steps: 72, rows: 5, watch: [{ as: 'rocker', joint: rocker }, { as: 'arm', component: documents.assembly!.occurrences[1].id, at: [10, 0, 0] }],
+		expect: [{ value: coupler, equals: '120' }, { value: 'rocker', equals: '0' }],
+	});
+	assert.deepEqual([turned.positions, turned.reached, turned.ok, turned.notReached], [73, 73, false, undefined]);
+	const [length, still] = turned.expect as { ok: boolean; largestError: number; failedPositions?: number; worst: object }[];
+	assert.ok(length.ok && length.largestError < 1e-3, JSON.stringify(length));
+	assert.ok(!still.ok && still.failedPositions! > 60);
+	const rows = turned.rows as { step: number; crank: number; rocker: number; arm: { at: number[] } }[];
+	assert.deepEqual(rows.map(({ step, crank }) => [step, crank]), [[0, 0], [18, 90], [36, 180], [54, 270], [72, 360]]);
+	near(rows[4].rocker, rows[0].rocker);
+	const { rocker: range } = turned.ranges as { rocker: { min: number; max: number } };
+	assert.ok(range.max - range.min > 30 && range.max - range.min < 180, JSON.stringify(range));
+	assert.ok((turned.joints as { id: number }[]).some(({ id }) => id === rocker));
+
+	const far = await motion({ drive: [{ joint: rocker, to: 180 }], steps: 40, rows: 0 });
+	const { first, count } = far.notReached as { first: { step: number; problems: { name: string }[] }; count: number };
+	assert.ok(far.ok === false && first.step > 0 && count > 1 && first.problems.length > 0, JSON.stringify(far.notReached));
+	assert.equal(far.rows, undefined);
+	assert.equal(JSON.stringify([documents.assembly, bench.version(), documents.history.labels]), before);
+
+	const wrong = (request: object, message: RegExp, code = 'invalid_request') => refused(bench, () => motion(request), code, message);
+	const ok = [{ joint: drive, to: 90 }];
+	await wrong({ drive: [] }, /drive has/);
+	await wrong({ drive: [{ joint: 99, to: 1 }] }, /no joint 99/);
+	await wrong({ drive: [{ joint: drive, dof: 'tx', to: 1 }] }, /moves in rz/);
+	await wrong({ drive: [...ok, ...ok] }, /twice/);
+	await wrong({ drive: ok, steps: 1000 }, /steps is/);
+	await wrong({ drive: ok, watch: [{ as: 'x', component: 99 }] }, /no component 99/, 'not_found');
+	await wrong({ drive: ok, watch: [{ as: 'sin', joint: rocker }] }, /cannot be a name/);
+	await wrong({ drive: ok, expect: [{ value: 'nothing', equals: '1' }] }, /at step 0/);
+	await refused(setup(), () => setup().run('tryMotion', { drive: ok }), 'not_found', /no joints/);
+	const stopped = new AbortController();
+	stopped.abort();
+	await assert.rejects(bench.run('tryMotion', { drive: ok }, stopped.signal), /Cancelled/);
+});
+
+test('a motion stops at the limits of the joints that follow', async () => {
+	const bench = setup();
+	await bench.run('openFile', { name: 'strut-lid.mircad', data: readFileSync('tests/assets/strut-lid.mircad').toString('base64'), use: 'document' });
+	const joint = (name: string) => bench.documents.assembly!.joints.find(entry => entry.name === name)!.id;
+	const stroke = { tz: { min: 0, max: 120 } };
+	await assemble(bench, [{ op: 'edit_joint', id: joint('Left stroke'), limits: stroke }, { op: 'edit_joint', id: joint('Right stroke'), limits: stroke }, { op: 'edit_joint', id: joint('Lid hinge'), limits: { rx: { min: -100, max: 0 } } }]);
+	const answer = await bench.run('tryMotion', {
+		drive: [{ joint: joint('Lid hinge'), from: 0, to: -80, as: 'lid' }], steps: 160, watch: [{ as: 'left', joint: joint('Left stroke') }],
+		expect: [{ value: 'left', equals: 'sqrt((60 - 180 * cos(lid))^2 + (140 - 180 * sin(lid))^2) - sqrt(120^2 + 140^2)' }],
+	}) as Answer;
+	assert.equal((answer.expect as { ok: boolean }[])[0].ok, true, JSON.stringify(answer.expect));
+	near((answer.notReached as { first: { drive: { lid: number } } }).first.drive.lid, -66, 1);
+	assert.equal((answer.cylinders as unknown[]).length, 2);
+	await refused(bench, () => bench.run('tryMotion', { drive: [{ joint: joint('Lid hinge'), to: -120 }], steps: 2 }), 'invalid_request', /limits are -100 to 0/);
+});
+
+test('the BOM is told when it is asked for', async () => {
+	const bench = await plateAndPin();
+	await bench.edit([{ op: 'set_material', bodies: [1], material: { name: 'Steel', color: '#888888', density: 8 } }]);
+	await assemble(bench, [{ op: 'add_component', part: 1 }, { op: 'add_component', part: 2 }, { op: 'add_component', part: 2 }, { op: 'add_component', as: 'spare', part: 2 }, { op: 'edit_component', id: '$spare', suppressed: true }]);
+	const { bom } = await bench.run('document', { include: ['bom'] }) as { bom: { rows: { name: string; quantity: number; mass?: number; volume: number }[]; components: number; totalMass?: number } };
+	assert.deepEqual([bom.components, bom.rows.map(({ name, quantity }) => [name, quantity])], [3, [['Part 1', 1], ['Pin', 2]]]);
+	near(bom.rows[1].mass, Math.PI * 25 * 30 * 8 / 1000);
+	assert.equal(bom.totalMass, undefined, 'the plate has no material');
+	await bench.edit([{ op: 'set_material', bodies: [1], material: 'Steel' }], { part: 1 });
+	const again = await bench.run('document', { include: ['bom'] }) as { bom: { totalMass: number } };
+	near(again.bom.totalMass, ((1600 - Math.PI * 25) * 10 + 2 * Math.PI * 25 * 30) * 8 / 1000);
+	assert.equal('bom' in (await bench.run('document', {}) as object), false);
+});
+
+test('an edit opens the part it is for', async () => {
+	const bench = setup();
+	await parts(bench, [{ op: 'add_part', name: 'Second' }]);
+	const before = bench.version();
+	const made = await bench.edit([box(10, 10, 10)], { part: 2 });
+	assert.deepEqual([made.part, bench.documents.activePartId], [{ id: 2, name: 'Second' }, 2]);
+	assert.deepEqual(bench.documents.history.labels, ['Edit', 'Parts']);
+	await bench.run('history', { direction: 'undo' });
+	assert.equal(bench.version(), before);
+	await refused(bench, () => bench.edit([box(1, 1, 1)], { part: 7 }), 'not_found', /no part 7/);
+	const active = bench.documents.activePartId;
+	await refused(bench, () => bench.edit([box(1, 1, 1)], { part: 1, expectedVersion: 'old' }), 'version_conflict');
+	assert.equal(bench.documents.activePartId, active);
+});

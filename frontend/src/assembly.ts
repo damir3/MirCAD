@@ -447,16 +447,23 @@ export function dragExplodeStep(
 			return step;
 		}
 	}
-	// A step put between others takes the number after the one before it; those after move up one.
-	const position = Math.min(Math.max(0, frame), explode.steps.length);
-	const index = position < explode.steps.length ? (explode.steps[position - 1]?.index ?? 0) + 1 : nextExplodeIndex(assembly);
-	for (const later of explode.steps) if (later.index >= index) later.index++;
-	const added: ExplodeStep = {
-		id: assembly.nextId++, index,
-		moves: ids.map(occurrence => ({ occurrence, translation: [...translation] })),
+	return insertExplodeStep(assembly, frame, {
+		id: assembly.nextId++, moves: ids.map(occurrence => ({ occurrence, translation: [...translation] })),
 		...turning ? { rotation: { pivot: [...pivot], angles: [...angles] } } : {},
-	};
-	explode.steps.splice(position, 0, added);
+	});
+}
+
+/**
+ * Put a step into the play order, after `position` others. Between others it takes the number after the
+ * one before it, and those after move up one.
+ */
+export function insertExplodeStep(assembly: Assembly, position: number, step: Omit<ExplodeStep, 'index'>): ExplodeStep {
+	const { steps } = assembly.explode ??= { steps: [], active: true, factor: 1 };
+	const at = Math.min(Math.max(0, position), steps.length);
+	const index = at < steps.length ? (steps[at - 1]?.index ?? 0) + 1 : nextExplodeIndex(assembly);
+	for (const later of steps) if (later.index >= index) later.index++;
+	const added: ExplodeStep = { ...step, index };
+	steps.splice(at, 0, added);
 	return added;
 }
 
@@ -602,7 +609,7 @@ export function transformFrame(frame: Frame, matrix: Matrix4): Frame {
 	return { origin: clean(origin.toArray()), x: clean(x.toArray()), z: clean(z.toArray()) };
 }
 
-/** Rotation in degrees about X, Y and Z, applied Z first, as the Move tool shows it. */
+/** Rotation in degrees about the fixed axes X, then Y, then Z, as the Move tool shows it. */
 export function poseAngles(pose: Pose): Vec3 {
 	const euler = new Euler().setFromQuaternion(new Quaternion(...pose.rotation), 'ZYX');
 	return clean([euler.x, euler.y, euler.z].map(value => value * 180 / Math.PI) as Vec3, 1e-7);

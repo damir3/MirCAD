@@ -19,8 +19,8 @@ test('a client connects a tab with the link and sees the document', async contex
 	const file = pairingFile(context);
 	const { client, call } = await launch(context, ['--pairing', file]);
 	const { tools } = await client.listTools();
-	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_document', 'edit_part', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'open_file', 'save_copy', 'screenshot', 'undo_redo']);
-	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_document', 'edit_part', 'export_model', 'open_file', 'save_copy', 'undo_redo']);
+	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_document', 'edit_part', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'new_document', 'open_file', 'save_copy', 'screenshot', 'try_motion', 'undo_redo']);
+	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_document', 'edit_part', 'export_model', 'new_document', 'open_file', 'save_copy', 'undo_redo']);
 
 	const before = await call('get_status');
 	assert.equal(before.isError, false);
@@ -128,12 +128,17 @@ test('edits of the document and the assembly reach the tab as they were given', 
 				offset: [0, 'gap', 0], values: { rx: 'open' }, limits: { rx: { min: -110, max: 0 } },
 			},
 			{ op: 'edit_joint', id: '$turn', limits: { rx: null }, values: { rx: 5 } }, { op: 'add_motion_link', driver: { joint: '$turn' }, driven: { joint: 7, dof: 'rz' }, ratio: -2 },
+			{ op: 'add_explode_step', as: 'up', moves: [{ components: ['$lid'], translation: [0, 0, 50] }], after: null }, { op: 'edit_explode_step', id: '$up', turn: null }, { op: 'set_explode', shown: true, factor: 0.5 },
 			{ op: 'add_rigid_group', components: [3, '$lid'] }, { op: 'delete', id: 9, cascade: true },
 		],
 	};
 	for (const [tool, input] of [['edit_document', parts], ['edit_assembly', assembly], ['check', { kind: 'interference', components: [1, 2] }], ['check', { kind: 'seams', tolerances: { angle: 1 }, limit: 5 }]] as const) {
 		assert.equal((await call(tool, input)).isError, false, tool);
 	}
+	const motion = { drive: [{ joint: 4, to: 90, as: 'turn' }], watch: [{ as: 'tip', component: 2, at: [0, 0, 5] }], expect: [{ value: 'tip_z', equals: '5 * cos(turn)' }] };
+	assert.equal((await call('try_motion', motion)).isError, false);
+	assert.equal((await call('new_document')).isError, false);
+	assert.deepEqual(asked.splice(4), [['tryMotion', { ...motion, steps: 20, rows: 11 }], ['newDocument', undefined]]);
 	assert.deepEqual(asked, [['editDocument', parts], ['editAssembly', assembly], ['check', { kind: 'interference', components: [1, 2] }], ['check', { kind: 'seams', tolerances: { angle: 1 }, limit: 5 }]]);
 
 	const wrong = [

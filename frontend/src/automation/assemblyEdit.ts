@@ -1,8 +1,8 @@
 import { Vector3 } from 'three';
 import {
-	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, emptyAssembly, identityFrame, jointDofs, jointName, jointTypes, linkName, nextJointIndex, occurrenceName,
-	occurrenceNameLimit, poseAngles, poseMatrix, readAssembly, removeJoints, removeOccurrences, replacePart, rigidGroupName, transformFrame,
-	type Assembly, type Dof, type DofLimit, type DofRef, type Joint, type JointExpressionKey, type JointOrigin, type Occurrence, type Pose,
+	addOccurrence, addRigidGroup, anglesRotation, canLink, clampDof, emptyAssembly, explodedPoses, explodeStepName, identityFrame, insertExplodeStep, jointDofs, jointName, jointTypes, linkName,
+	nextJointIndex, occurrenceName, occurrenceNameLimit, poseAngles, poseMatrix, readAssembly, removeJoints, removeOccurrences, replacePart, rigidGroupName, stepEndFactor, transformFrame,
+	type Assembly, type Dof, type DofLimit, type DofRef, type ExplodeStep, type Joint, type JointExpressionKey, type JointOrigin, type Occurrence, type Pose,
 } from '../assembly';
 import type { AssemblySolution, JointStatus } from '../assemblySolver';
 import { changeAssembly, originFrame, type SettledAssembly } from '../jointEvaluation';
@@ -11,7 +11,7 @@ import { numericValue, parameterGraph } from '../parameters';
 import type { PartBuild } from '../partBuildService';
 import { checkVersion, GivenNames, inOperation, type DocumentHost } from './documentEdit';
 import type { PartSource } from './documentReport';
-import { AgentError, type AssemblyEdit, type AssemblyOperation, type ItemRef, type JointFields, type JointPlace, type JointPosition, type LinkFields, type NumberOrText } from './protocol';
+import { AgentError, type AssemblyEdit, type AssemblyOperation, type ExplodeStepFields, type ItemRef, type JointFields, type JointPlace, type JointPosition, type LinkFields, type NumberOrText } from './protocol';
 import { isFields, isTriple, onlyFields, References, type Fields } from './references';
 
 export interface AssemblyHost extends DocumentHost {
@@ -21,7 +21,7 @@ export interface AssemblyHost extends DocumentHost {
 	partBuild(part: PartSource): Promise<PartBuild>;
 }
 
-interface JointProblem {
+export interface JointProblem {
 	id: number;
 	name: string;
 	problem: string;
@@ -33,7 +33,7 @@ export interface TriedPosition {
 	problems: JointProblem[];
 }
 
-type Built = <T>(work: Promise<T>) => Promise<T>;
+export type Built = <T>(work: Promise<T>) => Promise<T>;
 
 const offsetKeys = ['ox', 'oy', 'oz'] as const;
 const round = (value: number) => Math.round(value * 1e4) / 1e4 || 0;
@@ -43,13 +43,15 @@ const problems: Partial<Record<JointStatus, string>> = {
 };
 
 /** Changes a copy of the assembly, with the joints solved after every operation as the Assembly workspace does. */
-class AssemblyDraft {
-	readonly assembly: Assembly;
+export class AssemblyDraft {
+	assembly: Assembly;
 	readonly made: { as?: string; id: number; edited?: boolean }[] = [];
 	readonly deleted: { id: number; name: string }[] = [];
 	private readonly names = new GivenNames();
 	private readonly builds = new Map<number, PartBuild>();
 	private solution?: AssemblySolution;
+	/** Whether the edit is about the exploded view. */
+	private exploding = false;
 
 	constructor(private readonly host: AssemblyHost, private readonly parameters: ReadonlyMap<string, number>, private readonly built: Built, assembly: Readonly<Assembly> | undefined, poses: ReadonlyMap<number, Pose>) {
 		this.assembly = structuredClone(assembly ?? emptyAssembly()) as Assembly;
@@ -58,6 +60,18 @@ class AssemblyDraft {
 
 	get statuses(): ReadonlyMap<number, JointStatus> {
 		return this.solution!.joints;
+	}
+
+	get solved(): AssemblySolution {
+		return this.solution!;
+	}
+
+	/** Moves joints on from where they stand now. If they do not get there, all stay where they were. */
+	async follow(position: JointPosition): Promise<JointProblem[]> {
+		const [assembly, solution] = [structuredClone(this.assembly), this.solution];
+		const problems = await this.move(position);
+		if (problems.length) [this.assembly, this.solution] = [assembly, solution];
+		return problems;
 	}
 
 	async settle(change: (assembly: Assembly) => void = () => {}): Promise<void> {
@@ -80,6 +94,7 @@ class AssemblyDraft {
 	}
 
 	async apply(operation: AssemblyOperation): Promise<void> {
+		if (operation.op.includes('explode')) this.exploding = true;
 		switch (operation.op) {
 			case 'add_component': return this.addComponent(operation);
 			case 'edit_component': return this.editComponent(operation);
@@ -109,6 +124,27 @@ class AssemblyDraft {
 				if (operation.name) group.name = operation.name;
 				await this.settle();
 				this.created(operation.as, group.id);
+				return;
+			}
+			case 'add_explode_step': {
+				if (!operation.moves) throw new Error('An explode step needs moves: [{ "components": [id], "translation": [x, y, z] }].');
+				this.created(operation.as, this.placeStep({ id: this.assembly.nextId++, ...this.stepWith(operation) }, operation.after).id);
+				return;
+			}
+			case 'edit_explode_step': {
+				const { index: _index, ...step } = this.explodeStep(operation.id);
+				const next = { ...step, ...this.stepWith(operation, step) };
+				if (operation.after === undefined) Object.assign(this.explodeStep(step.id), next);
+				else this.placeStep(next, operation.after);
+				if (!next.rotation) delete this.explodeStep(step.id).rotation;
+				this.edited(step.id);
+				return;
+			}
+			case 'set_explode': {
+				const { explode } = this.assembly;
+				if (!explode?.steps.length) throw new Error('There is no exploded view yet. Make its steps with add_explode_step.');
+				explode.active = operation.shown ?? explode.active;
+				explode.factor = operation.factor ?? explode.factor;
 				return;
 			}
 			case 'delete': return this.delete(this.names.id(operation.id), operation.cascade);
@@ -164,6 +200,32 @@ class AssemblyDraft {
 		const found = this.assembly.joints.find(entry => entry.id === id);
 		if (!found) throw new Error(`There is no joint ${id}. ${this.known(this.assembly.joints.map(entry => [entry.id, jointName(entry)]))}`);
 		return found;
+	}
+
+	private explodeStep(ref: ItemRef): ExplodeStep {
+		const id = this.names.id(ref);
+		const steps = this.assembly.explode?.steps ?? [];
+		const found = steps.find(entry => entry.id === id);
+		if (!found) throw new Error(`There is no explode step ${id}. ${this.known(steps.map(entry => [entry.id, explodeStepName(entry)]))}`);
+		return found;
+	}
+
+	private stepWith({ moves, turn }: ExplodeStepFields, step?: Omit<ExplodeStep, 'index'>): Pick<ExplodeStep, 'moves' | 'rotation'> {
+		const next = moves ? moves.flatMap(({ components, translation }) => components.map(ref => ({ occurrence: this.component(ref).id, translation: [...translation] as Pose['position'] }))) : step!.moves;
+		const twice = next.find(({ occurrence }, index) => next.findIndex(entry => entry.occurrence === occurrence) !== index);
+		if (twice) throw new Error(`${this.name(this.component(twice.occurrence))} is in the moves twice. A step moves a component once.`);
+		const rotation = turn === undefined ? step?.rotation : turn && { pivot: [...turn.pivot] as Pose['position'], angles: [...turn.angles] as Pose['position'] };
+		return { moves: next, ...(rotation ? { rotation } : { rotation: undefined }) };
+	}
+
+	/** Puts a new step, or one of the others, after `after` in the play order. */
+	private placeStep({ rotation, ...step }: Omit<ExplodeStep, 'index'>, after: ItemRef | null | undefined): ExplodeStep {
+		const explode = this.assembly.explode ??= { steps: [], active: false, factor: 1 };
+		const before = after === undefined || after === null ? undefined : this.explodeStep(after);
+		if (before?.id === step.id) throw new Error('A step cannot come after itself.');
+		explode.steps = explode.steps.filter(({ id }) => id !== step.id);
+		const position = after === undefined ? explode.steps.length : before ? explode.steps.indexOf(before) + 1 : 0;
+		return insertExplodeStep(this.assembly, position, { ...step, ...(rotation ? { rotation } : {}) });
 	}
 
 	private created(as: string | undefined, id: number): void {
@@ -316,7 +378,7 @@ class AssemblyDraft {
 		return joint;
 	}
 
-	private dof({ joint: ref, dof }: { joint: ItemRef; dof?: Dof }, what: string): DofRef {
+	dof({ joint: ref, dof }: { joint: ItemRef; dof?: Dof }, what: string): DofRef {
 		const joint = this.joint(ref);
 		const free = jointDofs(joint.type, joint.axis);
 		if (dof === undefined && free.length === 1) return { joint: joint.id, dof: free[0] };
@@ -350,11 +412,17 @@ class AssemblyDraft {
 		const { occurrences, joints, motionLinks, rigidGroups } = this.assembly;
 		const occurrence = occurrences.find(entry => entry.id === id), joint = joints.find(entry => entry.id === id);
 		const link = motionLinks.find(entry => entry.id === id), group = rigidGroups.find(entry => entry.id === id);
+		const step = this.assembly.explode?.steps.find(entry => entry.id === id);
+		if (step) {
+			this.assembly.explode!.steps = this.assembly.explode!.steps.filter(entry => entry !== step);
+			this.deleted.push({ id, name: explodeStepName(step) });
+			return;
+		}
 		const usedJoints = occurrence ? joints.filter(({ child, parent }) => child.occurrence === id || parent.occurrence === id) : joint ? [joint] : [];
 		const usedLinks = motionLinks.filter(({ driver, driven }) => usedJoints.some(entry => entry.id === driver.joint || entry.id === driven.joint));
 		const also = [...(occurrence ? usedJoints : []).map(entry => ({ id: entry.id, name: jointName(entry) })), ...usedLinks.map(entry => ({ id: entry.id, name: linkName(entry) }))];
 		const own = occurrence ? this.name(occurrence) : joint ? jointName(joint) : link ? linkName(link) : group ? rigidGroupName(group) : undefined;
-		if (own === undefined) throw new Error(`The assembly has no component, joint, motion link or rigid group ${id}.`);
+		if (own === undefined) throw new Error(`The assembly has no component, joint, motion link, rigid group or explode step ${id}.`);
 		if (also.length && !cascade) throw new Error(`${own} is used by ${also.map(({ name }) => name).join(', ')}. With cascade: true, these go too.`);
 		await this.settle(assembly => {
 			if (occurrence) removeOccurrences(assembly, [id]);
@@ -385,7 +453,7 @@ class AssemblyDraft {
 			id: occurrence.id, name: this.name(occurrence), position: occurrence.pose.position.map(round), angles: poseAngles(occurrence.pose).map(round),
 			...(occurrence.grounded ? { grounded: true } : {}),
 		});
-		const describe = (id: number): Fields => {
+		const describe = (id: number): Fields | undefined => {
 			const occurrence = occurrences.find(entry => entry.id === id), joint = joints.find(entry => entry.id === id), link = motionLinks.find(entry => entry.id === id);
 			if (occurrence) return { kind: 'component', ...component(occurrence), part: occurrence.part };
 			if (joint) {
@@ -396,16 +464,35 @@ class AssemblyDraft {
 				};
 			}
 			if (link) return { kind: 'motion_link', id, name: linkName(link) };
-			return { kind: 'rigid_group', id, name: rigidGroupName(rigidGroups.find(entry => entry.id === id)!) };
+			const { explode } = this.assembly;
+			const step = explode?.steps.find(entry => entry.id === id);
+			if (step) {
+				const shown = explodedPoses(new Map(occurrences.map(entry => [entry.id, entry.pose])), { ...explode!, active: true, factor: stepEndFactor(explode!, explode!.steps.indexOf(step)) });
+				return {
+					kind: 'explode_step', id, name: explodeStepName(step),
+					leaves: step.moves.map(({ occurrence }) => {
+						const entry = occurrences.find(({ id }) => id === occurrence)!;
+						return { id: occurrence, name: this.name(entry), position: shown.get(occurrence)!.position.map(round), ...(step.rotation ? { angles: poseAngles(shown.get(occurrence)!).map(round) } : {}) };
+					}),
+				};
+			}
+			const group = rigidGroups.find(entry => entry.id === id);
+			// A step whose components were all deleted went with them.
+			return group && { kind: 'rigid_group', id, name: rigidGroupName(group) };
 		};
-		const made = this.made.filter(({ id }) => !this.deleted.some(entry => entry.id === id)).map(({ as, id, edited }) => ({ ...(as ? { as } : {}), ...describe(id), edited }));
+		const made = this.made.filter(({ id }) => !this.deleted.some(entry => entry.id === id)).flatMap(({ as, id, edited }) => {
+			const entry = describe(id);
+			return entry ? [{ ...(as ? { as } : {}), ...entry, edited }] : [];
+		});
 		const list = (edited: boolean) => made.filter(entry => Boolean(entry.edited) === edited).map(({ edited: _edited, ...entry }) => entry);
 		const moved = occurrences.filter(({ id, pose }) => before.has(id) && !samePose(before.get(id), pose));
+		const { explode } = this.assembly;
 		const free = occurrences.filter(({ id, suppressed }) => !suppressed && !this.solution!.fixed.has(id));
 		return {
 			...(list(false).length ? { created: list(false) } : {}), ...(list(true).length ? { edited: list(true) } : {}),
 			...(this.deleted.length ? { deleted: this.deleted } : {}), ...(moved.length ? { moved: moved.map(component) } : {}),
 			...(free.length ? { notHeld: free.map(entry => this.name(entry)) } : {}),
+			...(this.exploding && explode ? { explode: { shown: explode.active, factor: explode.factor, steps: explode.steps.length } } : {}),
 		};
 	}
 }
@@ -459,8 +546,8 @@ export async function editAssembly(host: AssemblyHost, { expectedVersion, label,
 
 /** How joints work, for `describe_operations`. */
 export const assemblyGuide = {
-	summary: 'Components, joints, motion links and rigid groups, for edit_assembly.',
-	components: 'A component is a placed copy of a part: position is where the origin of the part goes, rotation is degrees about X, Y and Z of the assembly, Z first. The first one is grounded: it stays where it is, and joints carry the others from it. A component held by a joint moves with the values of the joint, not by its position.',
+	summary: 'Components, joints, motion links, rigid groups and the exploded view, for edit_assembly.',
+	components: 'A component is a placed copy of a part: position is where the origin of the part goes, rotation is degrees about the axes of the assembly, which stay still: about X first, then Y, then Z. angles in the answers are the same. The first one is grounded: it stays where it is, and joints carry the others from it. A component held by a joint moves with the values of the joint, not by its position.',
 	joint: {
 		how: 'A joint puts a place on the child onto a place on the parent. A place has a point and a direction Z: the normal of a face, the axis of a hole, a shaft or a circle. The two Z point at each other, as those of two faces that touch; flip: true makes them the same. So leave flip out when one part lies on the other, and if the child comes out upside down, change flip.',
 		direction: 'A positive turn is counterclockwise when axis points at you, and a positive slide goes along axis; it is the child that moves. The answer gives axis as a direction in the assembly: check it, and with dryRun where the component then stands. If the joint moves the wrong way, use negative values and limits: { "rx": { "min": -100, "max": 0 } }.',
@@ -477,6 +564,9 @@ export const assemblyGuide = {
 		expressions: 'Text in place of a number of values, offset and angle is an expression with parameters of the document.',
 	},
 	motion_link: 'driven = ratio × driver + offset, each a degree of freedom of a joint: { "joint": id, "dof": "rz" }. For gears: ratio -20/40.',
+	explode: 'The exploded view is a list of steps that play one after another, over where the joints place the components: joints, checks and exports do not see it. '
+		+ 'add_explode_step has moves: [{ "components": [ids], "translation": [x, y, z] }], in mm along the axes of the assembly and on top of the steps before, and turn: { "pivot": [x, y, z], "angles": [x, y, z] } for all of its components, made before they move; null takes it away. '
+		+ 'It comes last, unless after gives the id of a step, or null for the first place. The answer tells where a step leaves its components. set_explode { "shown": true, "factor": 1 } shows the components exploded: factor 0.5 is half way through all steps, 0 is assembled. A new exploded view is not shown.',
 	example: [
 		{ op: 'add_component', as: 'base', part: 1 },
 		{ op: 'add_component', as: 'arm', part: 2 },
@@ -484,5 +574,6 @@ export const assemblyGuide = {
 			op: 'add_joint', as: 'pivot', type: 'revolute', child: { component: '$arm', place: { face: { type: 'cylinder', side: 'inside', near: [0, 0, 0] } } },
 			parent: { component: '$base', place: { face: { type: 'cylinder', side: 'outside', near: [0, 0, 10] } } }, flip: true, limits: { rz: { min: -90, max: 90 } }, values: { rz: 30 },
 		},
+		{ op: 'add_explode_step', moves: [{ components: ['$arm'], translation: [0, 0, 40] }] },
 	] satisfies AssemblyOperation[],
 };

@@ -99,13 +99,15 @@ export interface Screenshot {
 
 export type Triple = [number, number, number];
 
-export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'assembly'] as const;
+export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'assembly', 'bom'] as const;
+/** What is told when nothing is asked for: all but the BOM, which measures every part. */
+export const usualSections = documentSections.filter(section => section !== 'bom');
 export type DocumentSection = typeof documentSections[number];
 
 export interface DocumentQuery {
 	/** The active part when left out. */
 	part?: number;
-	/** Everything when left out. */
+	/** `usualSections` when left out. */
 	include?: DocumentSection[];
 	/** Timeline items to give in full. */
 	items?: number[];
@@ -220,6 +222,8 @@ export interface PartEdit {
 	/** What the edit is, for the user. */
 	label: string;
 	operations: PartOperation[];
+	/** The part to change. Another one than the active is opened first. */
+	part?: number;
 	/** Try the edit and report what it would do. */
 	dryRun?: boolean;
 	/** Make it even if operations fail after it. */
@@ -286,8 +290,17 @@ export interface LinkFields {
 	name?: string;
 }
 
+export interface ExplodeStepFields {
+	/** Every component is in one of the moves. */
+	moves?: { components: ItemRef[]; translation: Triple }[];
+	/** All components of the step turn about the pivot, in degrees, before they move. */
+	turn?: { pivot: Triple; angles: Triple } | null;
+	/** The step it plays after, or null for the first; the last by default. */
+	after?: ItemRef | null;
+}
+
 export type AssemblyOperation =
-	/** `rotation` is in degrees about X, Y and Z. */
+	/** `rotation` is in degrees about the axes of the assembly: X, then Y, then Z. */
 	| { op: 'add_component'; as?: string; part: number; position?: Triple; rotation?: Triple; grounded?: boolean; name?: string }
 	| { op: 'edit_component'; id: ItemRef; part?: number; position?: Triple; rotation?: Triple; grounded?: boolean; hidden?: boolean; suppressed?: boolean; name?: string }
 	| ({ op: 'add_joint'; as?: string } & JointFields)
@@ -295,7 +308,12 @@ export type AssemblyOperation =
 	| ({ op: 'add_motion_link'; as?: string } & LinkFields)
 	| ({ op: 'edit_motion_link'; id: ItemRef } & LinkFields)
 	| { op: 'add_rigid_group'; as?: string; components: ItemRef[]; name?: string }
-	/** A component, joint, motion link or rigid group; with `cascade`, also what depends on it. */
+	/** The first step makes the exploded view, collapsed. */
+	| ({ op: 'add_explode_step'; as?: string } & ExplodeStepFields)
+	| ({ op: 'edit_explode_step'; id: ItemRef } & ExplodeStepFields)
+	/** Shows the components exploded or assembled, and how far the steps are played: 1 is all of them. */
+	| { op: 'set_explode'; shown?: boolean; factor?: number }
+	/** A component, joint, motion link, rigid group or explode step; with `cascade`, also what depends on it. */
 	| { op: 'delete'; id: ItemRef; cascade?: boolean };
 
 export interface AssemblyEdit {
@@ -320,6 +338,33 @@ export interface InterferenceCheck {
 
 /** Values of some joints. The others stay where they are. */
 export type JointPosition = { joint: number; values: Partial<Record<DofName, number>> }[];
+
+/**
+ * Takes joints through a range of values, each step from where the one before left the assembly, as a drag
+ * does. The document stays as it is.
+ */
+export interface MotionRequest {
+	/** These move together, from the first step to the last. */
+	drive: {
+		joint: number;
+		/** May be left out for a joint that moves in one way. */
+		dof?: DofName;
+		/** Where the joint stands now, when left out. */
+		from?: number;
+		to: number;
+		/** What expressions call the value. */
+		as?: string;
+	}[];
+	steps: number;
+	watch: MotionWatch[];
+	/** Checked at every step. Both sides are expressions with the names of `drive` and `watch`, and parameters. */
+	expect: { value: string; equals: string; tolerance: number }[];
+	/** How many of the steps to list. */
+	rows: number;
+}
+
+/** A value of a joint, or where a point of a component goes, in the assembly. */
+export type MotionWatch = { as: string; joint: number; dof?: DofName } | { as: string; component: number; at?: Triple };
 
 /** Looks at how faces meet along their edges. */
 export interface SeamCheck {
@@ -378,6 +423,8 @@ export interface AgentCommands {
 	measure: { params: { targets: MeasureTargetRef[] }; result: Record<string, unknown> };
 	describeOperations: { params: { kinds?: string[] }; result: Record<string, unknown> };
 	editPart: { params: PartEdit; result: Record<string, unknown> };
+	tryMotion: { params: Partial<MotionRequest>; result: Record<string, unknown> };
+	newDocument: { params: undefined; result: Record<string, unknown> };
 	check: { params: CheckRequest; result: Record<string, unknown> };
 	editDocument: { params: DocumentEdit; result: Record<string, unknown> };
 	editAssembly: { params: AssemblyEdit; result: Record<string, unknown> };

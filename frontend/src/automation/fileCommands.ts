@@ -20,6 +20,8 @@ export interface FileHost extends AssemblyHost {
 	 * `asking` is called when the user is asked about unsaved changes first.
 	 */
 	openFile(file: File, options: { asking(): void; signal?: AbortSignal }): Promise<boolean>;
+	/** Puts an empty document in place of this one. The rest is as for `openFile`. */
+	newDocument(options: { asking(): void; signal?: AbortSignal }): Promise<boolean>;
 	/** The bodies of a STEP file. */
 	readBodies(file: File): Promise<ImportedStepBody[]>;
 	/** A MirCAD or STEP file as a document; `name` is for its only part. */
@@ -53,17 +55,28 @@ async function reading<T>(file: File, work: Promise<T>): Promise<T> {
 	}
 }
 
-/** Opens a file in place of the document. When the user is asked first, says so at once: they may take their time. */
-function openDocument(host: FileHost, file: File, signal?: AbortSignal): Promise<Record<string, unknown>> {
+/** Replaces the document. When the user is asked first, says so at once: they may take their time. */
+function replaceDocument(host: FileHost, replace: (options: { asking(): void; signal?: AbortSignal }) => Promise<boolean>, { before, done, failed }: { before: string; done: object; failed: string }, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	return new Promise((resolve, reject) => {
-		const asking = () => reject(new AgentError('needs_user', `The document has unsaved changes, so MirCAD now asks the user whether to save them before ${file.name} is opened. `
+		const asking = () => reject(new AgentError('needs_user', `The document has unsaved changes, so MirCAD now asks the user whether to save them before ${before}. `
 			+ 'Tell the user to answer there and wait for them; then get_status shows which document is open. If they chose Cancel, leave it.'));
-		reading(file, Promise.resolve().then(() => host.openFile(file, { asking, signal }))).then(async opened => {
+		Promise.resolve().then(() => replace({ asking, signal })).then(async replaced => {
 			const status = await host.status();
-			if (opened) resolve({ opened: file.name, ...status });
-			else reject(signal?.aborted ? cancelled() : new AgentError('failed', `${file.name} was not opened. MirCAD says: ${status.build.message}`));
+			if (replaced) resolve({ ...done, ...status });
+			else reject(signal?.aborted ? cancelled() : new AgentError('failed', `${failed} MirCAD says: ${status.build.message}`));
 		}).catch(reject);
 	});
+}
+
+function openDocument(host: FileHost, file: File, signal?: AbortSignal): Promise<Record<string, unknown>> {
+	return replaceDocument(host, options => reading(file, Promise.resolve().then(() => host.openFile(file, options))),
+		{ before: `${file.name} is opened`, done: { opened: file.name }, failed: `${file.name} was not opened.` }, signal);
+}
+
+/** Puts an empty document in place of this one. */
+export async function newDocument(host: FileHost, signal?: AbortSignal): Promise<Record<string, unknown>> {
+	checkFree(host, signal);
+	return replaceDocument(host, options => host.newDocument(options), { before: 'a new one is made', done: { created: true }, failed: 'The new document was not made.' }, signal);
 }
 
 async function addBodies(host: FileHost, file: File, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {

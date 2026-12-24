@@ -1585,13 +1585,19 @@ async function agentBuild(project: Project, marker?: TimelineMarker): Promise<Pa
 	return { bodies, records: async ids => ids.map(body => records?.get(body)), failure, problems };
 }
 
+/** Waits until what the workspace shows is built: the active part, and the placed parts in Assembly. */
+async function agentBuilt(): Promise<void> {
+	await modelBuild.whenBuilt();
+	if (shownMode === 'assembly') await assembly?.whenBuilt();
+}
+
 /** Waits for a change of the document that began, and for its build. False if the document stayed as it was. */
 async function agentChange(begin: () => boolean | Promise<boolean>): Promise<boolean> {
 	const before = history.currentVersion;
 	if (!await begin()) return false;
 	await documents.whenOpened();
 	if (history.currentVersion === before) return false;
-	await modelBuild.whenBuilt();
+	await agentBuilt();
 	return true;
 }
 
@@ -1639,7 +1645,7 @@ const agentConnection = new AgentConnection({
 			}, label);
 			if (!began) return false;
 			await documents.whenOpened();
-			await modelBuild.whenBuilt();
+			await agentBuilt();
 			return kept || history.currentVersion !== version || documents.activePartId !== active;
 		},
 		partBuild: ({ project, marker }) => partBuilds.build(project, marker),
@@ -1647,6 +1653,13 @@ const agentConnection = new AgentConnection({
 		seams: (...args) => partBuilds.seams(...args),
 		historyStep: direction => history.peek(direction),
 		openFile: (file, { asking, signal }) => agentRead(file, agentChange(() => documents.openFile(file, { asking, signal, action: `the agent opens ${file.name}` }))),
+		newDocument: ({ asking, signal }) => agentChange(async () => {
+			if (!await documents.create({ asking, signal, action: 'the agent makes a new document' })) return false;
+			// Made by hand, a document starts with the choice of a plane for its first sketch.
+			closeModelTool();
+			show('The agent made a new document.');
+			return true;
+		}),
 		readBodies: file => agentRead(file, documents.readStepBodies(file)),
 		readDocument: file => agentRead(file, documents.readFile(file)),
 		insertTarget: () => ({ parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly }),

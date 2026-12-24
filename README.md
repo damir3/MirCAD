@@ -89,16 +89,18 @@ When **Available offline** appears, the browser has cached the app, the sketch e
 An MCP client on the same computer, such as Claude Code, can work with the document open in MirCAD. It can read the document, build and change its parts, and put them together in an assembly:
 
 - `get_status` reports the open document and the state of the last build.
-- `get_document` describes the parameters, the timeline and bodies of a part, and the assembly.
+- `get_document` describes the parameters, the timeline and bodies of a part, and the assembly with its exploded view. It can also list the bill of materials.
 - `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
 - `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
 - `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
 - `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
+- `try_motion` takes joints through a range of values, without changing the document. It tells whether the mechanism can follow, how far each joint goes, and where chosen points move, and it can compare the motion with formulas.
 - `describe_operations` explains to the agent how to draw sketches, which operations it can add, and how joints work, with examples.
-- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry. It also changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part.
+- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry. It also changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
-- `edit_assembly` places parts as components and joins them, sets limits and values of joints, and adds motion links and rigid groups.
+- `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
 - `undo_redo` takes the agent's own changes back, or makes them again.
+- `new_document` starts an empty document.
 - `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, or inserts a file into the assembly.
 - `save_copy` writes the document to a `.mircad` file.
 - `export_model` writes a part or the assembly to STEP, STL, or 3MF.
@@ -119,7 +121,7 @@ Start MirCAD with `npm run dev` and ask the agent for the MirCAD status. It give
 
 The server accepts connections only from this computer, only from MirCAD's own addresses, and only with the token in the link. It keeps the port and the token in `~/.mircad/mcp.json`.
 
-The agent opens and writes files only in the folder the server was started in. With `.mcp.json` that is the repository. To allow other folders instead, add `--root <folder>` to the server's arguments, once for each. A server started in your home folder or above it may use no files until you add one. The agent replaces a file only if it asks for that explicitly. If your document has unsaved changes, MirCAD asks you before the agent opens another one.
+The agent opens and writes files only in the folder the server was started in. With `.mcp.json` that is the repository. To allow other folders instead, add `--root <folder>` to the server's arguments, once for each. A server started in your home folder or above it may use no files until you add one. The agent replaces a file only if it asks for that explicitly. If your document has unsaved changes, MirCAD asks you before the agent opens another one or starts a new one.
 
 ### Work without a browser
 
