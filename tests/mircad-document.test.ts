@@ -358,7 +358,7 @@ test('a STEP file of one part names its part after the file, and saving writes e
 	assert.ok(saved);
 	const read = await readDocumentFile(saved);
 	assert.deepEqual(read.parts.map(part => part.name), ['Housing', 'Part 2']);
-	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 1, records: [record('housing')] }]));
+	assert.deepEqual(plain(read.parts[0].project.features), plain([{ kind: 'step_import', id: 1, name: 'Housing', records: [record('housing')] }]));
 
 	await controller.open(new File([saved], 'Gearbox.mircad'));
 	controller.completeOpen(requests.at(-1)!.request, []);

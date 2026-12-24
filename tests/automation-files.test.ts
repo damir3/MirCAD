@@ -171,11 +171,13 @@ test('a file is inserted into the assembly beside what is there, and the assembl
 	const step = await stepOf(source);
 	const bench = setup();
 	await open(bench, 'plate.step', step, 'components');
-	const { components, version } = await open(bench, 'plate.step', step, 'components') as never as { components: { id: number; name: string; position: number[] }[]; version: string };
+	const { components, partsReused, parts: added, version } = await open(bench, 'plate.step', step, 'components') as never as
+		{ components: { id: number; name: string; position: number[] }[]; partsReused: { id: number; name: string }[]; parts: object[]; version: string };
 	assert.equal(version, bench.version());
-	assert.deepEqual(parts(bench), ['Part 1', 'plate', 'plate (2)']);
+	assert.deepEqual(parts(bench), ['Part 1', 'plate']);
+	assert.deepEqual([added, partsReused], [[], [{ id: 2, name: 'plate' }]]);
 	// The box is 60 wide around the origin, and the gap is 5 for its diagonal of 64.
-	assert.deepEqual(components.map(({ name, position }) => [name, position.map(value => Math.round(value * 1e3) / 1e3)]), [['plate (2):1', [65, 0, 0]]]);
+	assert.deepEqual(components.map(({ name, position }) => [name, position.map(value => Math.round(value * 1e3) / 1e3)]), [['plate:2', [65, 0, 0]]]);
 	assert.deepEqual(bench.documents.history.labels, ['Insert plate.step', 'Insert plate.step']);
 
 	const { data, components: count } = await exported(bench, { format: 'step', assembly: true });
@@ -183,7 +185,8 @@ test('a file is inserted into the assembly beside what is there, and the assembl
 	assert.equal(text(data).match(/NEXT_ASSEMBLY_USAGE_OCCURRENCE/g)?.length, 2);
 	near(stlVolume((await exported(bench, { format: 'stl', assembly: true })).data), 24_000, 0.1);
 	const plate = objects((await exported(bench, { format: '3mf', assembly: true, plate: true })).data);
-	assert.deepEqual(plate.items.map(item => item!.slice(9)).map(([, , z]) => z), plate.meshes.map(({ min }) => -min[2] || 0));
+	assert.equal(plate.meshes.length, 1, 'Both components are copies of one part');
+	assert.deepEqual(plate.items.map(item => item!.slice(9)).map(([, , z]) => z), Array(2).fill(-plate.meshes[0].min[2] || 0));
 
 	bench.documents.assembly!.occurrences[1].hidden = true;
 	const shown = await exported(bench, { format: 'step', assembly: true });
@@ -193,6 +196,19 @@ test('a file is inserted into the assembly beside what is there, and the assembl
 	assert.equal(again.documents.assembly?.occurrences.length, 2);
 	await bench.run('history', { direction: 'undo', steps: 2 });
 	assert.equal(bench.documents.assembly, undefined);
+});
+
+test('a part changed since its STEP file was inserted is not used again, even while it is being edited', async () => {
+	const source = setup();
+	await source.edit([box(60)]);
+	const step = await stepOf(source);
+	const bench = setup();
+	await open(bench, 'plate.step', step);
+	await open(bench, 'plate.step', step, 'components');
+	assert.deepEqual(parts(bench), ['plate'], 'The open part is the one from the file');
+	await bench.edit([box(10)]);
+	await open(bench, 'plate.step', step, 'components');
+	assert.deepEqual(parts(bench), ['plate', 'plate (2)']);
 });
 
 test('a copy has the whole document, and does not count as saved', async () => {

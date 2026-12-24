@@ -4,6 +4,7 @@ import { addOccurrence, emptyAssembly, type Assembly, type Joint } from '../fron
 import { DocumentController } from '../frontend/src/documentController';
 import { insertDocument, moveComponents, renameDocumentParameters } from '../frontend/src/documentInsert';
 import { emptyDocument, partRecord, type MircadDocument } from '../frontend/src/mircadDocument';
+import { stepDocument } from '../frontend/src/stepDocument';
 import { emptyProject, type Feature, type Project } from '../frontend/src/project';
 import { writeDocumentFile } from '../frontend/src/projectFile';
 import type { EditorRequest } from '../frontend/src/sketchProtocol';
@@ -154,6 +155,62 @@ test('a file with no assembly places each part once; into an empty assembly the 
 	assert.deepEqual(several.newParts, [3, 4]);
 	assert.deepEqual(several.components.map(id => several.assembly.occurrences.find(entry => entry.id === id)!.part), [3, 4]);
 	assert.ok(several.components.every(id => !several.assembly.occurrences.find(entry => entry.id === id)!.grounded));
+});
+
+const screw = (name = 'Screw', byte = 1) => stepDocument({ bodies: [{ name: 'Body', record: new Uint8Array([byte, 2, 3]) }] }, name);
+const insertScrew = (target: Parameters<typeof insertDocument>[0], name = 'Screw', byte = 1) => insertDocument(target, screw(name, byte), { name, imported: true });
+const placed = ({ assembly }: { assembly: Assembly }) => assembly.occurrences.map(({ part, index }) => [part, index]);
+
+test('a STEP file inserted again places another component of the part it brought before', () => {
+	const first = insertScrew({ parameters: [], parts: emptyDocument().parts });
+	assert.deepEqual([first.newParts, first.reused], [[2], []]);
+	const second = insertScrew(first);
+	assert.deepEqual([second.newParts, second.reused.map(({ id }) => id)], [[], [2]]);
+	assert.deepEqual(second.parts.map(part => part.name), ['Part 1', 'Screw']);
+	assert.deepEqual(placed(second), [[2, 1], [2, 2]]);
+	assert.deepEqual(second.components, [second.assembly.occurrences[1].id]);
+	// A browser numbers a file that is downloaded again.
+	assert.deepEqual(placed(insertScrew(second, 'Screw (1)')), [[2, 1], [2, 2], [2, 3]]);
+	// Its name and its look are not its shape.
+	const renamed = { ...second, parts: second.parts.map(part => part.id === 2 ? { ...part, name: 'M6 x 20', project: { ...part.project, bodyMaterials: { 1: 1 } } } : part) };
+	assert.deepEqual(insertScrew(renamed).parts.map(part => part.name), ['Part 1', 'M6 x 20']);
+	// A MirCAD file brings its own parts, as before.
+	assert.deepEqual(insertDocument(first, screw(), { name: 'Screw' }).newParts, [3]);
+});
+
+test('a STEP file comes in as a new part when the one here is another shape, another product or was changed', () => {
+	const first = insertScrew({ parameters: [], parts: emptyDocument().parts });
+	assert.deepEqual(insertScrew(first, 'Screw', 9).parts.map(part => part.name), ['Part 1', 'Screw', 'Screw (2)']);
+	assert.deepEqual(insertScrew(first, 'Pin').parts.map(part => part.name), ['Part 1', 'Screw', 'Pin']);
+	const change = (edit: (project: Project) => void) => {
+		const project = structuredClone(first.parts[1].project);
+		edit(project);
+		return project;
+	};
+	const cut = change(project => { project.features.push(box(2)); });
+	const suppressed = change(project => { project.features[0].suppressed = true; });
+	const withPart = (project: Project, scene = first.parts[1].scene) => ({ ...first, parts: [first.parts[0], partRecord(2, 'Screw', project, scene)] });
+	assert.deepEqual(insertScrew(withPart(cut)).newParts, [3]);
+	assert.deepEqual(insertScrew(withPart(suppressed)).newParts, [3]);
+	const scene = { bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [], timelineMarkerAfterId: null };
+	assert.deepEqual(insertScrew(withPart(first.parts[1].project, scene)).newParts, [3], 'Rolled back to before the import');
+	// The record of the part being edited is from before the edit.
+	assert.deepEqual(insertScrew({ ...first, active: { id: 2, project: cut, marker: undefined } }).newParts, [3]);
+	const stale = withPart(emptyProject());
+	const current = insertScrew({ ...stale, active: { id: 2, project: first.parts[1].project, marker: undefined } });
+	assert.deepEqual([current.newParts, current.reused.map(({ id }) => id)], [[], [2]]);
+});
+
+test('a STEP assembly inserted again uses its parts again, each for its own components', () => {
+	const at = (x: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1];
+	const file = () => stepDocument({
+		bodies: [{ name: 'A', record: new Uint8Array([1]) }, { name: 'B', record: new Uint8Array([2]) }],
+		assembly: { parts: [{ name: 'Pin', bodies: [0] }, { name: 'Pin', bodies: [1] }], components: [{ part: 0, matrix: at(0) }, { part: 1, matrix: at(5) }, { part: 1, matrix: at(9) }] },
+	});
+	const first = insertDocument({ parameters: [], parts: emptyDocument().parts }, file(), { imported: true });
+	const second = insertDocument(first, file(), { imported: true });
+	assert.deepEqual(second.parts.map(part => part.name), ['Part 1', 'Pin', 'Pin (2)']);
+	assert.deepEqual(placed(second), [[2, 1], [3, 1], [3, 2], [2, 2], [3, 3], [3, 4]]);
 });
 
 test('inserting is one undoable step that takes the parameters, parts and assembly back', () => {

@@ -1,6 +1,6 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
-import { renameDocumentParameters } from './documentInsert';
+import { renameDocumentParameters, type InsertTarget } from './documentInsert';
 import type { DocumentMaterial } from './materials';
 import { parameterGraph, type ProjectParameter } from './parameters';
 import type { ImportedStep, ImportedStepBody } from './modelProtocol';
@@ -451,6 +451,12 @@ export class DocumentController {
 		this.history.record(before);
 		this.workspace.changed();
 		return ids;
+	}
+
+	/** What a file is inserted into. `marker` is the active part's timeline marker. */
+	insertTarget(marker: TimelineMarker): InsertTarget {
+		const { parameters, materials } = this.current;
+		return { parameters, materials, parts: this.storedParts, assembly: this.assemblyState, active: { id: this.activeId, project: this.current, marker } };
 	}
 
 	/**

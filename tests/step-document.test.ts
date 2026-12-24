@@ -41,7 +41,7 @@ test('a STEP assembly opens as its parts placed by components, in Assembly', () 
 	assert.equal(document.nameFromFile, undefined);
 	assert.deepEqual(document.parts.map(part => [part.id, part.name]), [[1, 'Pin'], [2, 'Pin (2)'], [3, 'Part 3']]);
 	assert.deepEqual(document.parts[0].project.bodyNames, { 1: 'Rod', [splitBodyId(1, 1)]: 'Cap' });
-	assert.deepEqual(document.parts[0].project.features, [{ kind: 'step_import', id: 1, records: [record(2), record(3)] }]);
+	assert.deepEqual(document.parts[0].project.features, [{ kind: 'step_import', id: 1, name: 'Pin', records: [record(2), record(3)] }]);
 	const occurrences = document.assembly!.occurrences;
 	assert.deepEqual(occurrences.map(entry => [entry.part, entry.index, entry.grounded ?? false]), [[2, 1, true], [1, 1, false], [1, 2, false]]);
 	assert.deepEqual(occurrences[1].pose.position, [5, 6, 7]);

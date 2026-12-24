@@ -1662,7 +1662,7 @@ const agentConnection = new AgentConnection({
 		}),
 		readBodies: file => agentRead(file, documents.readStepBodies(file)),
 		readDocument: file => agentRead(file, documents.readFile(file)),
-		insertTarget: () => ({ parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly }),
+		insertTarget: () => documents.insertTarget(timeline.timelineMarkerAfterId),
 		insert: ({ parameters, materials, parts, assembly: placed, components }, label) => {
 			if (!documents.insertDocument(parameters, materials, parts, placed, label)) return false;
 			show(`The agent inserted ${components.length === 1 ? 'a component' : `${components.length} components`}.`);

@@ -24,8 +24,8 @@ export interface FileHost extends AssemblyHost {
 	newDocument(options: { asking(): void; signal?: AbortSignal }): Promise<boolean>;
 	/** The bodies of a STEP file. */
 	readBodies(file: File): Promise<ImportedStepBody[]>;
-	/** A MirCAD or STEP file as a document; `name` is for its only part. */
-	readDocument(file: File): Promise<{ document: MircadDocument; name?: string }>;
+	/** A MirCAD or STEP file as a document; `name` is for its only part, `imported` tells that it is a STEP file. */
+	readDocument(file: File): Promise<{ document: MircadDocument; name?: string; imported: boolean }>;
 	/** What a file is inserted into. */
 	insertTarget(): InsertTarget;
 	/** Takes in what an insertion made, as one undoable step. False if it could not. */
@@ -104,9 +104,9 @@ async function assemblyBox(host: FileHost, geometry: Geometry): Promise<Box3> {
 }
 
 async function addComponents(host: FileHost, file: File, geometry: Geometry, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
-	const { document, name } = await reading(file, host.readDocument(file));
+	const { document, name, imported } = await reading(file, host.readDocument(file));
 	const { version } = host.document();
-	const insertion = insertDocument(host.insertTarget(), document, name ? { name } : {});
+	const insertion = insertDocument(host.insertTarget(), document, { imported, ...(name ? { name } : {}) });
 	if (!insertion.components.length) throw new AgentError('failed', `${file.name} has no parts to insert. Nothing was changed.`);
 	const taken = await assemblyBox(host, geometry);
 	const delta = taken.isEmpty() ? undefined : await besideOffset(insertion, () => taken, async (project, marker) => boxOf(await built(host.tryBuild(project, marker))));
@@ -114,9 +114,11 @@ async function addComponents(host: FileHost, file: File, geometry: Geometry, bui
 	checkFree(host, signal);
 	if (host.document().version !== version) throw new AgentError('version_conflict', 'The document changed while the file was read. Nothing was changed. Try again.');
 	if (!host.insert(insertion, `Insert ${file.name}`)) throw new AgentError('busy', 'MirCAD could not take the file in now. Nothing was changed. Try again.');
+	const named = (id: number) => ({ id, name: insertion.parts.find(part => part.id === id)!.name });
 	return {
 		version: host.document().version,
-		parts: insertion.newParts.map(id => ({ id, name: insertion.parts.find(part => part.id === id)!.name })),
+		parts: insertion.newParts.map(named),
+		...(insertion.reused.length ? { partsReused: insertion.reused.map(({ id }) => named(id)) } : {}),
 		components: insertion.assembly.occurrences.filter(({ id }) => insertion.components.includes(id))
 			.map(occurrence => ({ id: occurrence.id, name: occurrenceName(occurrence, insertion.parts), part: occurrence.part, position: occurrence.pose.position.map(value => Math.round(value * 1e4) / 1e4) })),
 		...(insertion.added.length ? { parametersAdded: insertion.added } : {}),

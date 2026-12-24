@@ -555,9 +555,14 @@ export function occurrenceName(occurrence: Occurrence, parts: readonly Pick<Part
 	return `${part?.name ?? 'Missing part'}:${occurrence.index}`;
 }
 
+/** The number of the next copy of `part`. */
+export function nextOccurrenceIndex(assembly: Assembly, part: number): number {
+	return assembly.occurrences.reduce((max, entry) => entry.part === part ? Math.max(max, entry.index) : max, 0) + 1;
+}
+
 /** Place a new copy of `part`. The first copy in an assembly is grounded. */
 export function addOccurrence(assembly: Assembly, part: number, pose: Pose = identityPose()): Occurrence {
-	const index = assembly.occurrences.reduce((max, entry) => entry.part === part ? Math.max(max, entry.index) : max, 0) + 1;
+	const index = nextOccurrenceIndex(assembly, part);
 	const occurrence: Occurrence = { id: assembly.nextId++, part, index, pose: structuredClone(pose) };
 	if (!assembly.occurrences.length) occurrence.grounded = true;
 	assembly.occurrences.push(occurrence);
@@ -570,12 +575,12 @@ export function addOccurrence(assembly: Assembly, part: number, pose: Pose = ide
  */
 export function replacePart(assembly: Assembly, ids: Iterable<number>, part: number): number {
 	const replaced = new Set(ids);
-	let index = assembly.occurrences.reduce((max, entry) => entry.part === part ? Math.max(max, entry.index) : max, 0);
+	let index = nextOccurrenceIndex(assembly, part);
 	let count = 0;
 	for (const occurrence of assembly.occurrences) {
 		if (!replaced.has(occurrence.id) || occurrence.part === part) continue;
 		occurrence.part = part;
-		occurrence.index = ++index;
+		occurrence.index = index++;
 		count++;
 	}
 	return count;

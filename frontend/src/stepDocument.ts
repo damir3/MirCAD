@@ -32,10 +32,12 @@ export function importIntoProject(project: Project, id: number, bodies: readonly
 	return feature;
 }
 
-/** A part that starts from imported bodies, in one STEP Import feature, grouped as `name` when several. */
+/** A part that starts from imported bodies, in one STEP Import feature called `name`, grouped as `name` when several. */
 function importedProject(bodies: readonly ImportedStepBody[], name: string): Project {
 	const project = emptyProject();
 	const { feature, bodyNames } = stepImportFeature(1, bodies);
+	const label = name.trim().slice(0, bodyNameLimit);
+	if (label) feature.name = label;
 	project.features = [feature];
 	project.bodyNames = bodyNames;
 	const group = importGroup(feature.id, bodies.length, undefined, name);

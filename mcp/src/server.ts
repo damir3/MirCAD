@@ -404,7 +404,7 @@ export function createMirCadServer({ host, files, tab }: ServerOptions): McpServ
 			+ (tab ? 'If that has unsaved changes, MirCAD asks the user, and the answer is needs_user: tell them, wait, and look with get_status. '
 				: 'If that has changes that are in no file, it is refused: write them with save_copy first. A STEP file that was opened and not changed has nothing to lose. ')
 			+ '"bodies" adds the bodies of a STEP file to the active part, as an operation of its timeline. '
-			+ '"components" adds the parts of either file to the document and places them in the assembly, beside what is there. Both can be undone.',
+			+ '"components" adds the parts of either file to the document and places them in the assembly, beside what is there. A part that came from the same STEP file before, and is unchanged, is used again: the answer lists it in partsReused. Both can be undone.',
 		inputSchema: z.object({ path, as: z.enum(fileUses).default('document') }),
 		annotations: writes,
 	}, async (input, context) => {

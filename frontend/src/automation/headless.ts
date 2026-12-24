@@ -223,7 +223,7 @@ export class HeadlessDocument {
 			},
 			readBodies: file => documents.readStepBodies(file),
 			readDocument: file => documents.readFile(file),
-			insertTarget: () => ({ parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly }),
+			insertTarget: () => documents.insertTarget(this.marker),
 			insert: ({ parameters, materials, parts, assembly }, label) => documents.insertDocument(parameters, materials, parts, assembly, label),
 			saveCopy: () => documents.copy(),
 		};

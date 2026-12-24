@@ -53,7 +53,7 @@ export interface AssemblyWorkspace {
 	sections: SectionController;
 	documents: Pick<DocumentController,
 		'assembly' | 'parts' | 'project' | 'activePartId' | 'editAssembly' | 'refreshAssembly' | 'usage' | 'createPart' | 'deletePart' | 'canEdit' | 'isOpening' | 'isSaving'
-		| 'parameterValues' | 'readFile' | 'insertDocument'>;
+		| 'parameterValues' | 'readFile' | 'insertTarget' | 'insertDocument'>;
 	builds: Pick<PartBuildService, 'key' | 'build' | 'cached'>;
 	/** The active part's timeline marker; other parts keep theirs in their scene. */
 	activeMarker(): TimelineMarker;
@@ -1914,10 +1914,8 @@ export class AssemblyController {
 			const { documents } = this.workspace;
 			const read = await documents.readFile(file);
 			if (!this.available) return;
-			const options = read.name ? { name: read.name } : {};
-			const target = () => ({
-				parameters: documents.project.parameters, materials: documents.project.materials, parts: documents.parts, assembly: documents.assembly,
-			});
+			const options = { imported: read.imported, ...read.name ? { name: read.name } : {} };
+			const target = () => documents.insertTarget(this.workspace.activeMarker());
 			let insertion = insertDocument(target(), read.document, options);
 			if (!insertion.components.length) {
 				this.workspace.show(`${file.name} has no parts to insert.`, true);
@@ -1926,7 +1924,8 @@ export class AssemblyController {
 			let delta: Vec3 | undefined;
 			const view = this.workspace.view();
 			if (this.occurrences.length && view && !view.bounds().isEmpty()) {
-				this.workspace.show(`Building ${insertion.newParts.length === 1 ? 'the part' : `${insertion.newParts.length} parts`}…`);
+				const parts = insertion.newParts.length + insertion.reused.length;
+				this.workspace.show(`Building ${parts === 1 ? 'the part' : `${parts} parts`}…`);
 				delta = await besideOffset(insertion, () => view.bounds(), async (project, marker) => boundsOf(await this.workspace.builds.build(project, marker)));
 				if (!this.available) return;
 			}
@@ -1937,6 +1936,9 @@ export class AssemblyController {
 			this.selected.clear();
 			for (const id of insertion.components) this.selected.add(id);
 			const what = `${insertion.components.length} ${insertion.components.length === 1 ? 'component' : 'components'}`;
+			const reused = !insertion.reused.length ? ''
+				: insertion.newParts.length ? ` Parts already in the document were used again: ${insertion.reused.length}.`
+					: insertion.reused.length === 1 ? ' Its part was already in the document.' : ' Its parts were already in the document.';
 			const renamed = insertion.renamed.length
 				? ` Parameters renamed: ${insertion.renamed.map(([from, to]) => `${from} → ${to}`).join(', ')}.` : '';
 			this.lastStatus = '';
@@ -1947,7 +1949,7 @@ export class AssemblyController {
 				return source && this.workspace.builds.build(source.project, source.marker, source.key);
 			}));
 			await new Promise(resolve => setTimeout(resolve));
-			if (this.active && built.every(build => build && !build.failure)) this.workspace.show(`Inserted ${what} from ${file.name}.${renamed}`);
+			if (this.active && built.every(build => build && !build.failure)) this.workspace.show(`Inserted ${what} from ${file.name}.${reused}${renamed}`);
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		} finally {

@@ -1,10 +1,10 @@
 import { Box3, Vector3 } from 'three';
-import { emptyAssembly, nextJointIndex, poseMatrix, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import { emptyAssembly, nextJointIndex, nextOccurrenceIndex, poseMatrix, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
 import { nextMaterialId, sameMaterial, uniqueMaterialName, type DocumentMaterial } from './materials';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
 import { mapSketchExpressions, renameExpression, usedParameters, type Expressions, type ProjectParameter } from './parameters';
-import type { TimelineMarker } from './partBuildService';
-import type { Project } from './project';
+import { activeFeatureCount, type TimelineMarker } from './partBuildService';
+import type { Project, StepImportFeature } from './project';
 
 /** The document a file is inserted into: its parameters, materials, parts and assembly. */
 export interface InsertTarget {
@@ -12,6 +12,15 @@ export interface InsertTarget {
 	materials?: readonly DocumentMaterial[];
 	parts: readonly PartRecord[];
 	assembly?: Readonly<Assembly>;
+	/** The active part as it is being edited: its record in `parts` has only a current id and name. */
+	active?: PartState;
+}
+
+/** A part's modeling data and how much of its timeline is built. */
+export interface PartState {
+	id: number;
+	project: Project;
+	marker: TimelineMarker;
 }
 
 /** The document after inserting a file, and what came in. */
@@ -22,6 +31,8 @@ export interface Insertion {
 	assembly: Assembly;
 	/** The new parts' ids, in the file's order. */
 	newParts: number[];
+	/** The parts already here that the file has too: its components are more copies of them. */
+	reused: PartState[];
 	/** The new components' ids. */
 	components: number[];
 	/** The file's parameters that came in under another name, as `[from, to]`. */
@@ -133,6 +144,38 @@ function remapMaterials(project: Project, ids: ReadonlyMap<number, number>): Pro
 	return refs.length ? { ...rest, bodyMaterials: Object.fromEntries(refs) } : rest;
 }
 
+/** The STEP Import that a part consists of, or undefined when anything else shapes its bodies. */
+function soleImport({ project, marker }: Omit<PartState, 'id'>): StepImportFeature | undefined {
+	const [feature, ...others] = project.features;
+	if (feature?.kind !== 'step_import' || others.length || feature.suppressed || !activeFeatureCount(project, marker)) return undefined;
+	return feature;
+}
+
+function sameRecords(a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean {
+	return a.length === b.length && a.every((record, index) => record.length === b[index].length && record.every((byte, at) => byte === b[index][at]));
+}
+
+/** A name without the number that a browser adds to a file downloaded again, or MirCAD to a name that is taken. */
+const unnumbered = (name: string) => name.replace(/\s*\(\d+\)$/, '') || name;
+
+/**
+ * The part here that a part of a STEP file came in as before, if its bodies are still the file's. The
+ * operation keeps the name it came with when the part is renamed. The name counts, as different products
+ * can have the same shape.
+ */
+function importedBefore(target: InsertTarget, part: PartRecord, name: string): PartState | undefined {
+	const incoming = soleImport({ project: part.project, marker: undefined });
+	if (!incoming) return undefined;
+	const wanted = incoming.name ?? name;
+	const same = target.parts.flatMap(({ id, name, project, scene }) => {
+		const state = target.active?.id === id ? target.active : { id, project, marker: scene?.timelineMarkerAfterId };
+		const feature = soleImport(state);
+		const known = feature?.name ?? name;
+		return feature && unnumbered(known) === unnumbered(wanted) && sameRecords(feature.records, incoming.records) ? [{ state, known }] : [];
+	});
+	return (same.find(({ known }) => known === wanted) ?? same[0])?.state;
+}
+
 /**
  * Insert a document into another: its parts come in after the others, under names not yet taken,
  * and its assembly's components, joints, rigid groups and motion links join this assembly. A file
@@ -140,19 +183,29 @@ function remapMaterials(project: Project, ids: ReadonlyMap<number, number>): Pro
  *
  * The file's grounded components stay grounded only when this assembly has no components yet;
  * otherwise what comes in is free, to be moved into place. `name` names the part of a single-part
- * file, which is how STEP parts are named.
+ * file, which is how STEP parts are named. With `imported`, for a STEP file, a part that came in from
+ * it before and has not been changed since is used again.
  */
-export function insertDocument(target: InsertTarget, source: MircadDocument, options: { name?: string } = {}): Insertion {
+export function insertDocument(target: InsertTarget, source: MircadDocument, options: { name?: string; imported?: boolean } = {}): Insertion {
 	const { parameters, renames, added } = mergeParameters(target.parameters, source.parameters);
 	const { materials, ids: materialIds } = mergeMaterials(target.materials ?? [], source.materials ?? []);
 	const parts = [...target.parts];
 	const partIds = new Map<number, number>();
+	const newParts: number[] = [];
+	const reused = new Map<number, PartState>();
 	for (const part of source.parts) {
-		const id = nextPartId(parts);
 		const wanted = source.parts.length === 1 && options.name?.trim() ? partName(options.name) : part.name;
+		const before = options.imported ? importedBefore(target, part, wanted) : undefined;
+		if (before) {
+			reused.set(before.id, before);
+			partIds.set(part.id, before.id);
+			continue;
+		}
+		const id = nextPartId(parts);
 		const name = parts.some(entry => entry.name === wanted) ? copyPartName(parts, wanted) : wanted;
 		parts.push(partRecord(id, name, remapMaterials(renamedProject(part.project, renames), materialIds), part.scene));
 		partIds.set(part.id, id);
+		newParts.push(id);
 	}
 
 	const assembly: Assembly = structuredClone(target.assembly ?? emptyAssembly()) as Assembly;
@@ -165,7 +218,9 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 	for (const occurrence of sourceOccurrences) {
 		const id = assembly.nextId++;
 		occurrenceIds.set(occurrence.id, id);
-		const copy: Occurrence = { ...structuredClone(occurrence), id, part: partIds.get(occurrence.part)! };
+		const part = partIds.get(occurrence.part)!;
+		const copy: Occurrence = { ...structuredClone(occurrence), id, part };
+		if (reused.has(part)) copy.index = nextOccurrenceIndex(assembly, part);
 		if (!keepGrounded || !occurrence.grounded) delete copy.grounded;
 		assembly.occurrences.push(copy);
 	}
@@ -208,7 +263,8 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 
 	return {
 		parameters, materials, parts, assembly,
-		newParts: [...partIds.values()],
+		newParts,
+		reused: [...reused.values()],
 		components: [...occurrenceIds.values()],
 		renamed: [...renames],
 		added: added.map(parameter => parameter.name),
@@ -217,15 +273,16 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 
 /**
  * How far to move the components of an insertion to set them down to the right of what is there.
- * `bounds` builds a new part and gives its box. Undefined when either side has no extent.
+ * `bounds` builds a part that came in and gives its box. Undefined when either side has no extent.
  */
-export async function besideOffset({ parts, parameters, newParts, components, assembly }: Insertion, taken: () => Box3,
+export async function besideOffset({ parts, parameters, newParts, reused, components, assembly }: Insertion, taken: () => Box3,
 	bounds: (project: Project, marker: TimelineMarker) => Promise<Box3>): Promise<Vec3 | undefined> {
 	const boxes = new Map<number, Box3>();
 	for (const id of newParts) {
 		const part = parts.find(entry => entry.id === id)!;
 		boxes.set(id, await bounds({ ...part.project, parameters }, part.scene?.timelineMarkerAfterId));
 	}
+	for (const { id, project, marker } of reused) boxes.set(id, await bounds({ ...project, parameters }, marker));
 	const added = new Box3();
 	for (const { id, part, pose } of assembly.occurrences) {
 		const box = boxes.get(part);
