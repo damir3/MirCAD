@@ -30,6 +30,7 @@ import { addOpenEdges, copyOpenEdges, SheetMaterials } from './sheetDisplay';
 import { OutlinedLineSegments, type OutlinedLineStyle } from './outlinedLines';
 import { anchorCameraOrbit, applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
+import type { ArrowControl } from './arrowGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createCircularPatternGizmo, type CircularPatternGizmoState } from './circularPatternGizmo';
 import { createPathPatternGizmo, type PathPatternGizmoState } from './pathPatternGizmo';
@@ -1087,7 +1088,6 @@ export function createViewport(
 		onChange: ({ translation }, commit) => onPattern?.spacing(2, translation[2], commit),
 		requestRender: render,
 	});
-	const transformGizmos = [transformGizmo, extrudeDistance2Gizmo, patternSpacing1Gizmo, patternSpacing2Gizmo];
 	const patternGizmo = createPatternGizmo(host, getCamera, copyIndex => onPattern?.toggleSuppression(copyIndex));
 	const circularPatternGizmo = createCircularPatternGizmo(host, getCamera, controls, (angle, commit) => onPattern?.circularAngle?.(angle, commit));
 	const pathPatternGizmo = createPathPatternGizmo(
@@ -1097,16 +1097,50 @@ export function createViewport(
 		(value, commit) => onPattern?.pathStart?.(value, commit),
 		(spacing, commit) => onPattern?.spacing(1, spacing, commit),
 	);
-	const transformDragging = () => transformGizmos.find(gizmo => gizmo.isDragging());
+	const shellGizmo = (side: ShellSide) => createPullGizmo(host, gizmoScene, getCamera, controls, {
+		onChange: (thickness, commit) => onShellChange(side, thickness, commit),
+		requestRender: render,
+	}, { min: 0.1, max: maxShellThickness, step: 0.5 });
+	const shellGizmos: Record<ShellSide, ReturnType<typeof createPullGizmo>> = { inside: shellGizmo('inside'), outside: shellGizmo('outside') };
 
-	const shellArrows = (['inside', 'outside'] as const).map(side => ({
-		side,
-		gizmo: createPullGizmo(host, gizmoScene, getCamera, controls, {
-			onChange: (thickness, commit) => onShellChange(side, thickness, commit),
-			requestRender: render,
-		}, { min: 0.1, max: maxShellThickness }),
-	}));
-	const shellArrowDragging = () => shellArrows.find(({ gizmo }) => gizmo.isDragging())?.gizmo;
+	/** Gizmos with arrows and when they take the pointer. Where they overlap, the first one gets it. */
+	const arrowGizmos: readonly { gizmo: ArrowControl<unknown>; takesPointer: (mode: ViewportPickMode) => boolean }[] = [
+		{ gizmo: chamferGizmo, takesPointer: mode => mode === 'edge' },
+		{ gizmo: filletGizmo, takesPointer: mode => mode === 'edge' },
+		{ gizmo: pullGizmo, takesPointer: mode => mode === 'pull' },
+		{ gizmo: transformGizmo, takesPointer: hasTransformArrows },
+		{ gizmo: extrudeDistance2Gizmo, takesPointer: mode => mode === 'extrude' || mode === 'sweepPath' },
+		{ gizmo: patternSpacing1Gizmo, takesPointer: mode => isPatternMode(mode) },
+		{ gizmo: patternSpacing2Gizmo, takesPointer: mode => isPatternMode(mode) },
+		{ gizmo: shellGizmos.inside, takesPointer: mode => mode === 'shell' },
+		{ gizmo: shellGizmos.outside, takesPointer: mode => mode === 'shell' },
+	];
+	const draggedArrow = () => arrowGizmos.find(({ gizmo }) => gizmo.isDragging())?.gizmo;
+	const gizmoDragging = () => Boolean(draggedArrow()) || extrudeGizmo.isDragging() || revolveGizmo.isDragging()
+		|| circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging();
+
+	/** Highlights the arrow under the pointer, and no other. */
+	function hoverArrows(ndc: Vector2 | undefined): { over: boolean; changed: boolean } {
+		let over = false, changed = false;
+		for (const { gizmo, takesPointer } of arrowGizmos) {
+			const target: unknown = !over && ndc && takesPointer(pickMode) ? gizmo.hitTarget(ndc) : undefined;
+			over ||= target !== undefined;
+			changed = gizmo.setHoveredTarget(target) || changed;
+		}
+		return { over, changed };
+	}
+
+	function beginArrowDrag(event: PointerEvent, ndc: Vector2): boolean {
+		return arrowGizmos.some(({ gizmo, takesPointer }) => {
+			if (!takesPointer(pickMode)) return false;
+			// Copies along a path are spaced along it, not along the arrow.
+			if (gizmo === patternSpacing1Gizmo && pathPatternGizmo.hasState() && gizmo.hitTarget(ndc) !== undefined
+				&& pathPatternGizmo.beginSpacingDrag(event)) return true;
+			return gizmo.beginDrag(event, ndc);
+		});
+	}
+
+	const endArrowDrag = (event: PointerEvent) => pathPatternGizmo.endSpacingDrag(event) || Boolean(draggedArrow()?.endDrag(event));
 
 	function setSketchPointTexture(target: PointsMaterial, fill: string, stroke: string): void {
 		const canvas = document.createElement('canvas');
@@ -1219,11 +1253,11 @@ export function createViewport(
 	}
 
 	function syncCursor(): void {
-		if (extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging()) {
+		if (gizmoDragging()) {
 			renderer.domElement.style.cursor = 'grabbing';
 			return;
 		}
-		if (chamferGizmo.isArrowActive() || filletGizmo.isArrowActive() || pullGizmo.isArrowActive() || transformGizmos.some(gizmo => gizmo.isActive()) || shellArrows.some(({ gizmo }) => gizmo.isArrowActive())) {
+		if (arrowGizmos.some(({ gizmo }) => gizmo.isActive())) {
 			renderer.domElement.style.cursor = 'grab';
 			return;
 		}
@@ -2850,11 +2884,7 @@ export function createViewport(
 		const planeChanged = hoveredPlane !== undefined;
 		const originAxisChanged = hoveredOriginAxis !== undefined;
 		const profileChanged = hoveredProfile !== undefined;
-		let arrowChanged = chamferGizmo.setHoveredArrow(undefined)
-			|| filletGizmo.setHoveredArrow(undefined)
-			|| pullGizmo.setHoveredArrow(false);
-		for (const gizmo of transformGizmos) arrowChanged = gizmo.setHoveredTarget(undefined) || arrowChanged;
-		for (const { gizmo } of shellArrows) arrowChanged = gizmo.setHoveredArrow(false) || arrowChanged;
+		const arrowChanged = hoverArrows(undefined).changed;
 		const previousHoveredBody = hoveredBody();
 		const previousHoveredMovePreview = hoveredMovePreview;
 		hoveredPlane = undefined;
@@ -2872,10 +2902,10 @@ export function createViewport(
 	}
 
 	function scheduleHover(): void {
-		if (overlay || pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition || hoverFrame) return;
+		if (overlay || pickMode === 'none' || gizmoDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (pickMode === 'none' || extrudeGizmo.isDragging() || revolveGizmo.isDragging() || circularPatternGizmo.isDragging() || pathPatternGizmo.isDragging() || chamferGizmo.isDragging() || filletGizmo.isDragging() || pullGizmo.isDragging() || transformDragging() || shellArrowDragging() || !hoverPosition) return;
+			if (pickMode === 'none' || gizmoDragging() || !hoverPosition) return;
 			const { x, y } = hoverPosition;
 			const altKey = altHeld;
 			let alignHoverChanged = false;
@@ -2901,7 +2931,6 @@ export function createViewport(
 			const previousHoveredMovePreview = hoveredMovePreview;
 			const previousPiece = hoveredPiece;
 			hoveredPiece = undefined;
-			let arrowChanged = false;
 			const previousLine = hoveredLine;
 			const previousEdge = hoveredEdge;
 			const previousSweepCurve = hoveredSweepCurve;
@@ -2911,29 +2940,8 @@ export function createViewport(
 			hoveredOriginAxis = undefined;
 			hoveredMovePreview = false;
 			movePointHover = undefined;
-			const edgeNdc = pickMode === 'edge' ? pointerNdc(x, y) : undefined;
-			const chamferArrow = edgeNdc ? chamferGizmo.hitArrow(edgeNdc) : undefined;
-			const filletArrow = !chamferArrow && edgeNdc ? filletGizmo.hitArrow(edgeNdc) : undefined;
-			arrowChanged = chamferGizmo.setHoveredArrow(chamferArrow);
-			arrowChanged = filletGizmo.setHoveredArrow(filletArrow) || arrowChanged;
-			const faceToolNdc = (pickMode === 'pull' || pickMode === 'shell') ? pointerNdc(x, y) : undefined;
-			const overPullArrow = Boolean(pickMode === 'pull' && faceToolNdc && pullGizmo.isArrowHit(faceToolNdc));
-			arrowChanged = pullGizmo.setHoveredArrow(overPullArrow) || arrowChanged;
-			const shellHit = pickMode === 'shell' && faceToolNdc
-				? shellArrows.find(({ gizmo }) => gizmo.isArrowHit(faceToolNdc)) : undefined;
-			for (const arrow of shellArrows) arrowChanged = arrow.gizmo.setHoveredArrow(arrow === shellHit) || arrowChanged;
-			const transformNdc = (hasTransformArrows(pickMode) || isPatternMode()) ? pointerNdc(x, y) : undefined;
-			const primaryTransformHit = transformNdc && !isPatternMode() ? transformGizmo.hitTarget(transformNdc) : undefined;
-			const secondTransformHit = !primaryTransformHit && (pickMode === 'extrude' || pickMode === 'sweepPath') && transformNdc
-				? extrudeDistance2Gizmo.hitTarget(transformNdc) : undefined;
-			const pattern1Hit = isPatternMode() && transformNdc ? patternSpacing1Gizmo.hitTarget(transformNdc) : undefined;
-			const pattern2Hit = !pattern1Hit && isPatternMode() && transformNdc ? patternSpacing2Gizmo.hitTarget(transformNdc) : undefined;
-			const transformHit = primaryTransformHit ?? secondTransformHit ?? pattern1Hit ?? pattern2Hit;
-			arrowChanged = transformGizmo.setHoveredTarget(primaryTransformHit) || arrowChanged;
-			arrowChanged = extrudeDistance2Gizmo.setHoveredTarget(secondTransformHit) || arrowChanged;
-			arrowChanged = patternSpacing1Gizmo.setHoveredTarget(pattern1Hit) || arrowChanged;
-			arrowChanged = patternSpacing2Gizmo.setHoveredTarget(pattern2Hit) || arrowChanged;
-			if (!chamferArrow && !filletArrow && ((pickMode === 'select' && !altKey) || picksEdges())) hoveredEdge = pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX);
+			const { over: overArrow, changed: arrowChanged } = hoverArrows(pointerNdc(x, y));
+			if (!overArrow && ((pickMode === 'select' && !altKey) || picksEdges())) hoveredEdge = pickEdgeAt(x, y, EDGE_PICK_RADIUS_PX);
 			if (pickMode === 'select' && !hoveredEdge && !altKey) hoveredLine = pickSketchAxisAt(x, y, 6)?.points;
 			if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
@@ -2941,7 +2949,7 @@ export function createViewport(
 				hoveredSweepCurve = curve?.points;
 				hoveredEdge = edge;
 			} else if (pickMode === 'construction') {
-				constructionHover = transformHit ? undefined : pickConstruction(x, y, altKey, 10);
+				constructionHover = overArrow ? undefined : pickConstruction(x, y, altKey, 10);
 				const hit = constructionHover;
 				hovered = hit?.face;
 				hoveredPlane = hit?.datum;
@@ -2983,7 +2991,7 @@ export function createViewport(
 				constructionGizmo.setMarkers(movePointHover?.markers ?? [], movePointHover?.marker, movePointHover?.constructionId);
 			} else if (isTransformBodyMode()) {
 				hoveredPlane = hoveredProfile = undefined;
-				const surfaceHit = transformHit ? undefined : pickSurfaceAt(x, y);
+				const surfaceHit = overArrow ? undefined : pickSurfaceAt(x, y);
 				hovered = surfaceHit?.pick;
 				hoveredMovePreview = Boolean(surfaceHit?.movedPreview);
 				constructionGizmo.setMarkers([]);
@@ -3001,13 +3009,13 @@ export function createViewport(
 				draftPlaneHover = undefined;
 				constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'sectionPlane') {
-				draftPlaneHover = transformHit ? undefined : pickDraftPlaneAt(x, y, altKey);
+				draftPlaneHover = overArrow ? undefined : pickDraftPlaneAt(x, y, altKey);
 				hoveredProfile = undefined;
 				hoveredPlane = draftPlaneHover?.kind === 'plane' ? draftPlaneHover.axis : undefined;
 				hovered = draftPlaneHover?.kind === 'face' ? draftPlaneHover.pick : undefined;
 				constructionGizmo.setMarkers([], undefined, draftPlaneHover?.kind === 'construction' ? draftPlaneHover.id : undefined);
 			} else if (pickMode === 'splitTool') {
-				const hit = transformHit ? undefined : pickSplitToolAt(x, y, altKey, 9);
+				const hit = overArrow ? undefined : pickSplitToolAt(x, y, altKey, 9);
 				splitToolHover = hit?.target;
 				hoveredProfile = undefined;
 				hoveredPlane = hit?.target.kind === 'plane' ? hit.target.axis : undefined;
@@ -3016,7 +3024,7 @@ export function createViewport(
 				constructionGizmo.setMarkers([], undefined, hit?.target.kind === 'construction' ? hit.target.id : undefined);
 			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') {
 				hoveredPlane = hoveredProfile = undefined;
-				hovered = overPullArrow || shellHit || transformHit ? undefined : pickFaceToolFaceAt(x, y);
+				hovered = overArrow ? undefined : pickFaceToolFaceAt(x, y);
 				if (pickMode === 'moveFace') constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'axis') {
 				hoveredProfile = undefined;
@@ -3029,20 +3037,20 @@ export function createViewport(
 			} else if (pickMode === 'combine' || pickMode === 'mirror' || pickMode === 'splitBody' || picksSheets() || pickMode === 'patternBody') {
 				hoveredPlane = hoveredProfile = undefined;
 				patternHoveredConstruction = undefined;
-				hovered = transformHit ? undefined : pickAt(x, y);
+				hovered = overArrow ? undefined : pickAt(x, y);
 				if (pickMode !== 'combine') constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'patternFace' || pickMode === 'mirrorFace') {
 				hoveredPlane = hoveredProfile = undefined;
 				patternHoveredConstruction = undefined;
-				hovered = transformHit ? undefined : pickFaceToolFaceAt(x, y);
+				hovered = overArrow ? undefined : pickFaceToolFaceAt(x, y);
 				constructionGizmo.setMarkers([]);
 			} else if (pickMode === 'patternConstruction' || pickMode === 'mirrorConstruction') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
-				patternHoveredConstruction = transformHit ? undefined : pickPatternConstructionAt(x, y, 10);
+				patternHoveredConstruction = overArrow ? undefined : pickPatternConstructionAt(x, y, 10);
 				constructionGizmo.setMarkers([], undefined, patternHoveredConstruction);
 			} else if (pickMode === 'patternAxis') {
 				hoveredPlane = hoveredProfile = hovered = undefined;
-				const hit = transformHit ? undefined : pickPatternAxisAt(x, y, 10);
+				const hit = overArrow ? undefined : pickPatternAxisAt(x, y, 10);
 				hoveredEdge = hit?.edge;
 				hoveredLine = hit?.points;
 				hoveredOriginAxis = hit?.originAxis;
@@ -3050,7 +3058,7 @@ export function createViewport(
 				constructionGizmo.setMarkers([], undefined, patternHoveredConstruction);
 			} else if (pickMode === 'circularAxis') {
 				hoveredPlane = hoveredProfile = undefined;
-				const hit = transformHit ? undefined : pickCircularAxisAt(x, y, 10);
+				const hit = overArrow ? undefined : pickCircularAxisAt(x, y, 10);
 				hovered = hit?.face;
 				hoveredEdge = hit?.edge;
 				hoveredLine = hit?.points;
@@ -3066,7 +3074,7 @@ export function createViewport(
 				constructionGizmo.setMarkers([], undefined, hoveredSketchPlane);
 			} else {
 				hoveredPlane = undefined;
-				const target = transformHit ? undefined : pickModelTargetAt(x, y, (pickMode === 'emboss' && embossFacesOnly) || ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'emboss') && altKey));
+				const target = overArrow ? undefined : pickModelTargetAt(x, y, (pickMode === 'emboss' && embossFacesOnly) || ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'emboss') && altKey));
 				const hit = target && (
 					pickMode === 'select'
 						? true
@@ -3109,17 +3117,7 @@ export function createViewport(
 		if (overlay || !event.isPrimary || event.button !== 0 || event.target !== renderer.domElement) return;
 		const ndc = pointerNdc(event.clientX, event.clientY);
 		if (!ndc) return;
-		const started = (pickMode === 'edge' && (chamferGizmo.beginArrowDrag(event, ndc) || filletGizmo.beginArrowDrag(event, ndc)))
-			|| (pickMode === 'pull' && pullGizmo.beginArrowDrag(event, ndc))
-			|| (hasTransformArrows(pickMode) && transformGizmo.beginDrag(event, ndc))
-			|| ((pickMode === 'extrude' || pickMode === 'sweepPath') && extrudeDistance2Gizmo.beginDrag(event, ndc))
-			|| (isPatternMode() && (
-				(pathPatternGizmo.hasState() && Boolean(patternSpacing1Gizmo.hitTarget(ndc)) && pathPatternGizmo.beginSpacingDrag(event))
-				|| patternSpacing1Gizmo.beginDrag(event, ndc)
-				|| patternSpacing2Gizmo.beginDrag(event, ndc)
-			))
-			|| (pickMode === 'shell' && shellArrows.some(({ gizmo }) => gizmo.beginArrowDrag(event, ndc)));
-		if (started) {
+		if (beginArrowDrag(event, ndc)) {
 			event.stopPropagation();
 			event.preventDefault();
 			renderer.domElement.setPointerCapture(event.pointerId);
@@ -3226,30 +3224,14 @@ export function createViewport(
 	renderer.domElement.addEventListener('pointermove', event => {
 		if (!event.isPrimary) return;
 		setAltHeld(event.altKey);
-		if (chamferGizmo.isDragging()) {
-			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) chamferGizmo.moveArrowDrag(event, ndc);
-			return;
-		}
-		if (filletGizmo.isDragging()) {
-			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) filletGizmo.moveArrowDrag(event, ndc);
-			return;
-		}
 		if (pathPatternGizmo.isSpacingDragging()) {
 			pathPatternGizmo.moveSpacingDrag(event);
 			return;
 		}
-		const transformDrag = transformDragging();
-		if (transformDrag) {
-			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) transformDrag.moveDrag(event, ndc);
-			return;
-		}
-		const drag = shellArrowDragging() ?? (pullGizmo.isDragging() ? pullGizmo : undefined);
+		const drag = draggedArrow();
 		if (drag) {
 			const ndc = pointerNdc(event.clientX, event.clientY);
-			if (ndc) drag.moveArrowDrag(event, ndc);
+			if (ndc) drag.moveDrag(event, ndc);
 			return;
 		}
 		if (event.pointerType === 'touch') return;
@@ -3261,10 +3243,10 @@ export function createViewport(
 		scheduleHover();
 	});
 	renderer.domElement.addEventListener('pointerleave', () => {
-		if (!extrudeGizmo.isDragging() && !revolveGizmo.isDragging() && !circularPatternGizmo.isDragging() && !pathPatternGizmo.isDragging() && !chamferGizmo.isDragging() && !filletGizmo.isDragging() && !pullGizmo.isDragging() && !transformDragging() && !shellArrowDragging()) clearHover();
+		if (!gizmoDragging()) clearHover();
 	});
 	renderer.domElement.addEventListener('pointercancel', event => {
-		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || pathPatternGizmo.endSpacingDrag(event) || transformDragging()?.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -3276,7 +3258,7 @@ export function createViewport(
 	});
 	renderer.domElement.addEventListener('pointerup', event => {
 		setAltHeld(event.altKey);
-		if (chamferGizmo.endArrowDrag(event) || filletGizmo.endArrowDrag(event) || pullGizmo.endArrowDrag(event) || pathPatternGizmo.endSpacingDrag(event) || transformDragging()?.endDrag(event) || shellArrowDragging()?.endArrowDrag(event)) {
+		if (endArrowDrag(event)) {
 			if (renderer.domElement.hasPointerCapture(event.pointerId)) {
 				renderer.domElement.releasePointerCapture(event.pointerId);
 			}
@@ -3462,15 +3444,11 @@ export function createViewport(
 		syncOriginAxes();
 		extrudeGizmo.sync();
 		revolveGizmo.sync();
-		chamferGizmo.sync();
-		filletGizmo.sync();
-		pullGizmo.sync();
 		draftGizmo.sync();
-		for (const gizmo of transformGizmos) gizmo.sync();
+		for (const { gizmo } of arrowGizmos) gizmo.sync();
 		patternGizmo.sync();
 		circularPatternGizmo.sync();
 		pathPatternGizmo.sync();
-		for (const { gizmo } of shellArrows) gizmo.sync();
 		inspectorPopup?.schedule(host, popupOrigins, constructionGizmo.toScreen);
 		revolvePreview.visible = (pickMode === 'revolve' || pickMode === 'axis' || heldPreviews.has('revolve'))
 			&& !revolveGizmo.hasPreview() && revolvePreview.geometry.hasAttribute('position');
@@ -4742,12 +4720,7 @@ export function createViewport(
 			splitToolHover = undefined;
 			constructionGizmo.setMarkers([]);
 		}
-		if (mode !== 'edge') {
-			chamferGizmo.setHoveredArrow(undefined);
-			filletGizmo.setHoveredArrow(undefined);
-		}
-		if (mode !== 'pull') pullGizmo.setHoveredArrow(false);
-		if (!hasTransformArrows(mode)) transformGizmo.setHoveredTarget(undefined);
+		for (const { gizmo, takesPointer } of arrowGizmos) if (!takesPointer(mode)) gizmo.setHoveredTarget(undefined);
 		if (!isTransformPointMode(mode) && movePointHover !== undefined) {
 			movePointHover = undefined;
 			constructionGizmo.setMarkers([]);
@@ -4758,7 +4731,6 @@ export function createViewport(
 			constructionGizmo.setMarkers([]);
 		}
 		syncGizmoSelectedPoints();
-		if (mode !== 'shell') for (const { gizmo } of shellArrows) gizmo.setHoveredArrow(false);
 		if (mode !== 'extrude' && mode !== 'revolve' && mode !== 'loft' && mode !== 'sweep' && mode !== 'cellGrid' && mode !== 'emboss' && mode !== 'select') hoveredProfile = undefined;
 		if (mode === 'cellGrid') hovered = undefined;
 		if (mode !== 'axis' && mode !== 'select' && mode !== 'patternAxis' && mode !== 'circularAxis') hoveredLine = undefined;
@@ -4770,10 +4742,6 @@ export function createViewport(
 		if (mode !== 'patternConstruction' && mode !== 'mirrorConstruction' && mode !== 'patternAxis' && mode !== 'circularAxis' && patternHoveredConstruction !== undefined) {
 			patternHoveredConstruction = undefined;
 			constructionGizmo.setMarkers([]);
-		}
-		if (!isPatternMode(mode)) {
-			patternSpacing1Gizmo.setHoveredTarget(undefined);
-			patternSpacing2Gizmo.setHoveredTarget(undefined);
 		}
 		if (mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'splitTool' && mode !== 'construction') hoveredSweepCurve = undefined;
 		if (mode === 'none' || picksEdges(mode) || mode === 'sweepPath' || mode === 'patternPath' || mode === 'section') hovered = undefined;
@@ -4947,7 +4915,8 @@ export function createViewport(
 	}
 
 	function setShellGizmos(states: Partial<Record<ShellSide, PullGizmoState>>): void {
-		for (const { side, gizmo } of shellArrows) gizmo.setState(states[side]);
+		shellGizmos.inside.setState(states.inside);
+		shellGizmos.outside.setState(states.outside);
 		popupOrigins.shell = (states.inside ?? states.outside)?.frame.origin;
 		syncCursor();
 		render();
@@ -5748,12 +5717,8 @@ export function createViewport(
 		syncOriginAxisStyles();
 		extrudeGizmo.setTheme(theme);
 		revolveGizmo.setTheme(theme);
-		chamferGizmo.setTheme(theme);
-		filletGizmo.setTheme(theme);
-		pullGizmo.setTheme(theme);
-		for (const gizmo of transformGizmos) gizmo.setTheme(theme);
+		for (const { gizmo } of arrowGizmos) gizmo.setTheme(theme);
 		patternGizmo.setTheme(theme);
-		for (const { gizmo } of shellArrows) gizmo.setTheme(theme);
 		syncRevolvePreviewColor();
 		syncLoftPreviewColor();
 		syncSweepPreviewColor();

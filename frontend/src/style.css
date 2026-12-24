@@ -2170,9 +2170,7 @@
 
 .mircad-extrude-gizmo,
 .mircad-revolve-gizmo,
-.mircad-chamfer-gizmo,
-.mircad-fillet-gizmo,
-.mircad-pull-gizmo,
+.mircad-arrow-gizmo,
 .mircad-transform-gizmo,
 .mircad-revolve-axis {
   position: absolute;
@@ -2185,9 +2183,7 @@
 }
 
 .mircad-revolve-gizmo,
-.mircad-chamfer-gizmo,
-.mircad-fillet-gizmo,
-.mircad-pull-gizmo,
+.mircad-arrow-gizmo,
 .mircad-transform-gizmo {
   z-index: 5;
 }

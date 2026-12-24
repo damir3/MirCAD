@@ -1,13 +1,15 @@
 import {
-	BufferGeometry, ConeGeometry, CylinderGeometry, DoubleSide, EdgesGeometry, Group,
-	Line, LineBasicMaterial, LineSegments, MathUtils, Matrix4, Mesh, MeshBasicMaterial, Plane,
-	PlaneGeometry, Quaternion, Raycaster, Scene, SphereGeometry, Vector2, Vector3,
+	BufferGeometry, DoubleSide, EdgesGeometry, Group, Line, LineBasicMaterial, LineSegments, MathUtils, Matrix4,
+	Mesh, MeshBasicMaterial, Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { createAngleGizmo, formatAngle, type AngleDial, type AngleGizmo } from './angleGizmo';
-import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
-import { createGizmoPill, pillSize, projectPoint, svgEl } from './gizmoSvg';
+import {
+	createArrow, createArrowDot, formatDistance, pickMesh, placePillPast, pointerOnAxis, snapDistance, type Arrow, type ArrowControl,
+} from './arrowGizmo';
+import { worldPerPixelAt, type ViewportCamera } from './camera';
+import { createGizmoPill, projectPoint, svgEl } from './gizmoSvg';
 import type { Point3 } from './modelProtocol';
 import type { Path } from './pathCurve';
 import { pathDistanceAt, pathSnapAt } from './pathTrack';
@@ -87,16 +89,6 @@ const TRACK_SNAP_RADIUS_PX = 10;
 const ROTATE_REST_DEG = 45;
 const ROTATE_REST_SPAN_DEG = 28;
 
-function cleanZero(value: number): number {
-	return Object.is(value, -0) || Math.abs(value) < 1e-9 ? 0 : value;
-}
-
-function formatNumber(value: number, decimals = 2): string {
-	const factor = 10 ** decimals;
-	const rounded = cleanZero(Math.round(value * factor) / factor);
-	return Number.isInteger(rounded) ? String(rounded) : String(Number(rounded.toFixed(decimals)));
-}
-
 function sameTarget(a: TransformTarget | undefined, b: TransformTarget | undefined): boolean {
 	if (a === b) return true;
 	if (!a || !b || a.kind !== b.kind) return false;
@@ -104,18 +96,11 @@ function sameTarget(a: TransformTarget | undefined, b: TransformTarget | undefin
 		: a.kind === 'plane' && b.kind === 'plane' ? a.plane === b.plane : false;
 }
 
-interface ArrowMeshes {
-	axis: TransformAxis;
-	material: MeshBasicMaterial;
-	stemMaterial: LineBasicMaterial;
-	group: Group;
+interface AxisArrow {
+	arrow: Arrow;
+	/** From the middle of the gizmo to the arrow. */
 	stem: Line;
-	shaftOutline: Mesh;
-	coneOutline: Mesh;
-	shaft: Mesh;
-	shaftHit: Mesh;
-	cone: Mesh;
-	coneHit: Mesh;
+	stemMaterial: LineBasicMaterial;
 }
 
 interface PlaneMeshes {
@@ -157,61 +142,33 @@ export function createTransformGizmo(
 	getCamera: () => ViewportCamera,
 	controls: OrbitControls,
 	callbacks: TransformGizmoCallbacks,
-) {
+): ArrowControl<TransformTarget> & { setState: (next: TransformGizmoState | undefined) => void } {
 	let state: TransformGizmoState | undefined;
 	let currentTheme: Theme | undefined;
 	let hovered3D: TransformTarget | undefined;
 	let drag3D: AxisDrag | PlaneDrag | undefined;
 
 	const hitMaterial = new MeshBasicMaterial({ visible: false, side: DoubleSide });
-	const outlineMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
-	});
-	const anchorMaterial = new MeshBasicMaterial({
-		depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
-	});
-
-	const dotGeo = new SphereGeometry(1, 14, 10);
-	const shaftGeo = new CylinderGeometry(1, 1, 1, 10);
-	shaftGeo.translate(0, 0.5, 0);
-	const coneGeo = new ConeGeometry(1, 1, 16);
-	coneGeo.translate(0, 0.5, 0);
+	const stemAxis = new Vector3(0, 1, 0);
 	const stemGeo = new BufferGeometry().setFromPoints([new Vector3(0, 0, 0), new Vector3(0, 1, 0)]);
 	const squareGeo = new PlaneGeometry(1, 1);
 	squareGeo.translate(0.5, 0.5, 0);
 	const squareOutlineGeo = new EdgesGeometry(squareGeo);
 
-	const anchorOutline = new Mesh(dotGeo, outlineMaterial);
-	const anchorDot = new Mesh(dotGeo, anchorMaterial);
-	anchorOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchorOutline;
-	anchorDot.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoAnchor;
+	const root3D = new Group();
+	root3D.visible = false;
+	scene.add(root3D);
 
-	function makeArrow(axis: TransformAxis): ArrowMeshes {
-		const material = new MeshBasicMaterial({
-			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.arrow.opacity, toneMapped: false,
-		});
+	function makeArrow(axis: TransformAxis): AxisArrow {
 		const stemMaterial = new LineBasicMaterial({
 			depthTest: false, depthWrite: false, transparent: true, opacity: VIEWPORT_STYLES.gizmos.transform.stemOpacity, toneMapped: false,
 		});
 		const stem = new Line(stemGeo, stemMaterial);
-		const shaftOutline = new Mesh(shaftGeo, outlineMaterial);
-		const coneOutline = new Mesh(coneGeo, outlineMaterial);
-		const shaft = new Mesh(shaftGeo, material);
-		const shaftHit = new Mesh(shaftGeo, hitMaterial);
-		const cone = new Mesh(coneGeo, material);
-		const coneHit = new Mesh(coneGeo, hitMaterial);
 		stem.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-		shaftOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-		coneOutline.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoOutline;
-		shaft.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoShaft;
-		cone.renderOrder = VIEWPORT_STYLES.renderOrder.gizmoCone;
-		const target: TransformTarget = { kind: 'axis', axis };
-		shaftHit.userData.transformTarget = target;
-		coneHit.userData.transformTarget = target;
-		const group = new Group();
-		group.visible = false;
-		group.add(stem, shaftOutline, coneOutline, shaft, shaftHit, cone, coneHit);
-		return { axis, material, stemMaterial, group, stem, shaftOutline, coneOutline, shaft, shaftHit, cone, coneHit };
+		const arrow = createArrow(root3D);
+		arrow.group.add(stem);
+		for (const hit of arrow.hits) hit.userData.transformTarget = { kind: 'axis', axis } satisfies TransformTarget;
+		return { arrow, stem, stemMaterial };
 	}
 
 	function makePlane(plane: TransformPlane): PlaneMeshes {
@@ -235,25 +192,14 @@ export function createTransformGizmo(
 		return { plane, fillMaterial, outlineMaterial: outlineMaterialPlane, group, fill, outline, hit };
 	}
 
-	const arrows: Record<TransformAxis, ArrowMeshes> = {
-		x: makeArrow('x'),
-		y: makeArrow('y'),
-		z: makeArrow('z'),
-	};
 	const planes: Record<TransformPlane, PlaneMeshes> = {
 		xy: makePlane('xy'),
 		yz: makePlane('yz'),
 		xz: makePlane('xz'),
 	};
-
-	const root3D = new Group();
-	root3D.visible = false;
-	root3D.add(
-		planes.xy.group, planes.yz.group, planes.xz.group,
-		arrows.x.group, arrows.y.group, arrows.z.group,
-		anchorOutline, anchorDot,
-	);
-	scene.add(root3D);
+	root3D.add(planes.xy.group, planes.yz.group, planes.xz.group);
+	const arrows: Record<TransformAxis, AxisArrow> = { x: makeArrow('x'), y: makeArrow('y'), z: makeArrow('z') };
+	const dot = createArrowDot(root3D);
 
 	const svg = svgEl('svg', { class: 'mircad-transform-gizmo', 'aria-hidden': 'true' });
 	const rings: Record<TransformAxis, AngleGizmo> = { x: makeRing('x'), y: makeRing('y'), z: makeRing('z') };
@@ -263,16 +209,8 @@ export function createTransformGizmo(
 	host.append(svg);
 
 	const raycaster = new Raycaster();
-	const upAxis = new Vector3(0, 1, 0);
-	const tempQuat = new Quaternion();
 	const tempMat = new Matrix4();
 	const tempOrigin = new Vector3();
-	const tempTip = new Vector3();
-	const tempFillTip = new Vector3();
-	const tempTail = new Vector3();
-	const tempConeBase = new Vector3();
-	const tempShaftOutlinePos = new Vector3();
-	const tempConeOutlineBase = new Vector3();
 
 	const basisVectors: Record<TransformAxis, Vector3> = {
 		x: new Vector3(1, 0, 0),
@@ -303,26 +241,28 @@ export function createTransformGizmo(
 		return resolveColor(spec, currentTheme);
 	}
 
+	function targetActive(target: TransformTarget): boolean {
+		return sameTarget(hovered3D, target)
+			|| (drag3D?.kind === 'axis' && target.kind === 'axis' && drag3D.axis === target.axis)
+			|| (drag3D?.kind === 'plane' && target.kind === 'plane' && drag3D.plane === target.plane);
+	}
+
 	function applyColors(): void {
 		const style = VIEWPORT_STYLES.gizmos.transform;
 		const outlineColor = currentTheme ? resolveColor(VIEWPORT_STYLES.gizmos.arrow.outlineColor, currentTheme) : '#000000';
-		const anchorColor = currentTheme ? resolveColor(VIEWPORT_STYLES.gizmos.svg.handleFill, currentTheme) : '#ffffff';
-		outlineMaterial.color.set(outlineColor);
-		anchorMaterial.color.set(anchorColor);
 
 		for (const axis of AXES) {
 			const color = axisColor(axis);
-			const active = (hovered3D?.kind === 'axis' && hovered3D.axis === axis)
-				|| (drag3D?.kind === 'axis' && drag3D.axis === axis);
-			arrows[axis].material.color.set(color);
-			arrows[axis].stemMaterial.color.set(color);
-			arrows[axis].stemMaterial.opacity = active ? 1 : style.stemOpacity;
+			const active = targetActive({ kind: 'axis', axis });
+			const { arrow, stemMaterial } = arrows[axis];
+			arrow.setColor(color, outlineColor, active);
+			stemMaterial.color.set(color);
+			stemMaterial.opacity = active ? 1 : style.stemOpacity;
 			rings[axis].group.style.color = color;
 		}
 		for (const plane of PLANES) {
 			const color = axisColor(PLANE_SPEC[plane].normal);
-			const active = (hovered3D?.kind === 'plane' && hovered3D.plane === plane)
-				|| (drag3D?.kind === 'plane' && drag3D.plane === plane);
+			const active = targetActive({ kind: 'plane', plane });
 			planes[plane].fillMaterial.color.set(color);
 			planes[plane].fillMaterial.opacity = active ? style.planeActiveOpacity : style.planeIdleOpacity;
 			planes[plane].outlineMaterial.color.set(color);
@@ -332,6 +272,7 @@ export function createTransformGizmo(
 
 	function setTheme(theme: Theme): void {
 		currentTheme = theme;
+		dot.setTheme(theme);
 		applyColors();
 	}
 
@@ -425,126 +366,42 @@ export function createTransformGizmo(
 		}
 
 		const wpp = worldPerPixelAt(camera, tempOrigin, height);
-		const arrowStyle = VIEWPORT_STYLES.gizmos.arrow;
 		const tStyle = VIEWPORT_STYLES.gizmos.transform;
-		const outline = arrowStyle.outlineWidthPx * wpp;
 
 		const enabledTranslate = state.translateAxes ?? AXES;
 		const enabledPlanes = state.translatePlanes ?? PLANES;
 		const enabledRotate = state.rotateAxes ?? AXES;
 		const axisLabels = state.axisLabels ?? ['X', 'Y', 'Z'];
-		const attachTail = state.arrowAnchor === 'tail';
+		const anchor = state.arrowAnchor ?? 'tip';
 
-		// Anchor dot at pivot
-		const anchorRad = arrowStyle.anchorRadiusPx * wpp;
-		anchorOutline.visible = true;
-		anchorDot.visible = true;
-		anchorOutline.position.copy(tempOrigin);
-		anchorOutline.scale.setScalar(anchorRad + outline);
-		anchorDot.position.copy(tempOrigin);
-		anchorDot.scale.setScalar(anchorRad);
-
-		// 3D arrows: either tip at arrowTipDistancePx with a stem, or tail directly at origin
-		const tipDist = tStyle.arrowTipDistancePx * wpp;
-		const totalLen = arrowStyle.lengthPx * wpp;
-		const coneLen = Math.min(arrowStyle.coneLengthPx * wpp, totalLen);
-		const shaftLen = Math.max(0, totalLen - coneLen);
-		const coneRad = arrowStyle.coneRadiusPx * wpp;
-		const coneSlant = Math.hypot(coneRad, coneLen);
-		const tipExt = outline > 0 && coneRad > 1e-9 ? outline * coneSlant / coneRad : 0;
-		const coneOutlineRad = outline > 0 && coneLen > 1e-9 ? coneRad + outline * (coneSlant + coneRad) / coneLen : coneRad;
-		const coneOutlineLen = coneLen + outline + tipExt;
+		dot.place(tempOrigin, wpp);
 
 		let pillShown = false;
 
 		for (const axis of AXES) {
-			const mesh = arrows[axis];
+			const { arrow, stem } = arrows[axis];
 			const dir = basisVectors[axis];
-			const enabled = enabledTranslate.includes(axis);
-			const hiddenByRotate = ringDragging();
-			if (!enabled || hiddenByRotate) {
-				mesh.group.visible = false;
-				continue;
-			}
+			arrow.group.visible = enabledTranslate.includes(axis) && !ringDragging();
+			if (!arrow.group.visible) continue;
 			const idx = AXIS_INDEX[axis];
 			const flips = Array.isArray(state.flipNegativeAxes) ? state.flipNegativeAxes.includes(axis) : state.flipNegativeAxes;
 			const visualDir = flips && state.translation[idx] < 0
 				? dir.clone().negate()
 				: dir;
-			const isActive = (hovered3D?.kind === 'axis' && hovered3D.axis === axis)
-				|| (drag3D?.kind === 'axis' && drag3D.axis === axis);
-			const shaftRad = (isActive ? arrowStyle.activeShaftRadiusPx : arrowStyle.shaftRadiusPx) * wpp;
-
-			tempQuat.setFromUnitVectors(upAxis, visualDir);
-			let tipPos: Vector3;
-			let tailPos: Vector3;
-			let coneBase: Vector3;
-			let shaftOutlinePos: Vector3;
-			let coneOutlineBase: Vector3;
-			if (attachTail) {
-				shaftOutlinePos = tempShaftOutlinePos.copy(tempOrigin);
-				tailPos = tempTail.copy(tempOrigin).addScaledVector(visualDir, outline);
-				coneBase = tempConeBase.copy(tailPos).addScaledVector(visualDir, shaftLen);
-				coneOutlineBase = tempConeOutlineBase.copy(coneBase).addScaledVector(visualDir, -outline);
-				tipPos = tempTip.copy(coneBase).addScaledVector(visualDir, coneLen + tipExt);
-				mesh.stem.visible = false;
-			} else {
-				tipPos = tempTip.copy(tempOrigin).addScaledVector(visualDir, tipDist);
-				const fillTip = tempFillTip.copy(tipPos).addScaledVector(visualDir, -tipExt);
-				tailPos = tempTail.copy(fillTip).addScaledVector(visualDir, -totalLen);
-				coneBase = tempConeBase.copy(fillTip).addScaledVector(visualDir, -coneLen);
-				shaftOutlinePos = tempShaftOutlinePos.copy(tailPos).addScaledVector(visualDir, -outline);
-				coneOutlineBase = tempConeOutlineBase.copy(coneBase).addScaledVector(visualDir, -outline);
-				const stemLen = Math.max(0, tipDist - totalLen - tipExt - outline);
-				mesh.stem.visible = true;
-				mesh.stem.position.copy(tempOrigin);
-				mesh.stem.quaternion.copy(tempQuat);
-				mesh.stem.scale.set(1, stemLen, 1);
-			}
-
-			mesh.shaftOutline.position.copy(shaftOutlinePos);
-			mesh.shaftOutline.quaternion.copy(tempQuat);
-			mesh.shaftOutline.scale.set(shaftRad + outline, shaftLen + outline, shaftRad + outline);
-
-			mesh.coneOutline.position.copy(coneOutlineBase);
-			mesh.coneOutline.quaternion.copy(tempQuat);
-			mesh.coneOutline.scale.set(coneOutlineRad, coneOutlineLen, coneOutlineRad);
-
-			mesh.shaft.position.copy(tailPos);
-			mesh.shaft.quaternion.copy(tempQuat);
-			mesh.shaft.scale.set(shaftRad, shaftLen, shaftRad);
-
-			mesh.shaftHit.position.copy(tailPos);
-			mesh.shaftHit.quaternion.copy(tempQuat);
-			mesh.shaftHit.scale.set(11 * wpp, shaftLen, 11 * wpp);
-
-			mesh.cone.position.copy(coneBase);
-			mesh.cone.quaternion.copy(tempQuat);
-			mesh.cone.scale.set(coneRad, coneLen, coneRad);
-
-			mesh.coneHit.position.copy(coneBase);
-			mesh.coneHit.quaternion.copy(tempQuat);
-			mesh.coneHit.scale.set(15 * wpp, coneLen * 1.4, 15 * wpp);
-
-			mesh.group.visible = true;
+			const isActive = targetActive({ kind: 'axis', axis });
+			// The tip stands off the origin, with a stem up to the arrow, or the tail is right at it.
+			const at = anchor === 'tail' ? tempOrigin : tempOrigin.clone().addScaledVector(visualDir, tStyle.arrowTipDistancePx * wpp);
+			const { tip, tail } = arrow.place(at, visualDir, anchor, wpp, isActive);
+			stem.visible = anchor === 'tip';
+			stem.position.copy(tempOrigin);
+			stem.quaternion.setFromUnitVectors(stemAxis, visualDir);
+			stem.scale.set(1, tail.distanceTo(tempOrigin), 1);
 
 			if (isActive && !pillShown) {
-				const tipScreen = projectPoint(camera, tipPos, width, height);
+				const tipScreen = projectPoint(camera, tip, width, height);
 				if (tipScreen) {
 					const prefix = axisLabels[idx] ? `${axisLabels[idx]} ` : '';
-					const label = `${prefix}${formatNumber(state.translation[idx])} mm`;
-					let outX = tipScreen.x - originScreen.x;
-					let outY = tipScreen.y - originScreen.y;
-					const outLen = Math.hypot(outX, outY);
-					if (outLen > 2) {
-						outX /= outLen;
-						outY /= outLen;
-					} else {
-						outX = 0;
-						outY = -1;
-					}
-					const { w, h } = pillSize(label);
-					pill.show(label, tipScreen.x + outX * (w * 0.5 + 28), tipScreen.y + outY * (h * 0.5 + 26));
+					placePillPast(pill, `${prefix}${formatDistance(state.translation[idx])} mm`, originScreen, tipScreen, [28, 26]);
 					pillShown = true;
 				}
 			}
@@ -565,8 +422,7 @@ export function createTransformGizmo(
 				mesh.group.visible = false;
 				continue;
 			}
-			const isActive = (hovered3D?.kind === 'plane' && hovered3D.plane === plane)
-				|| (drag3D?.kind === 'plane' && drag3D.plane === plane);
+			const isActive = targetActive({ kind: 'plane', plane });
 
 			tempMat.makeBasis(uDir, vDir, nDir);
 			mesh.group.position.copy(tempOrigin)
@@ -585,7 +441,7 @@ export function createTransformGizmo(
 					const ui = AXIS_INDEX[spec.u];
 					const vi = AXIS_INDEX[spec.v];
 					const [first, second] = ui < vi ? [ui, vi] : [vi, ui];
-					const label = `${axisLabels[first]} ${formatNumber(state.translation[first])}, ${axisLabels[second]} ${formatNumber(state.translation[second])} mm`;
+					const label = `${axisLabels[first]} ${formatDistance(state.translation[first])}, ${axisLabels[second]} ${formatDistance(state.translation[second])} mm`;
 					pill.show(label, centerScreen.x, centerScreen.y - 48);
 					pillShown = true;
 				}
@@ -606,22 +462,6 @@ export function createTransformGizmo(
 		svg.style.display = '';
 	}
 
-	function projectRayToAxis(ndc: Vector2, anchor: Vector3, dir: Vector3): number | undefined {
-		const camera = getCamera();
-		camera.updateMatrixWorld();
-		raycaster.setFromCamera(ndc, camera);
-		const ro = raycaster.ray.origin;
-		const rd = raycaster.ray.direction;
-		const w = anchor.clone().sub(ro);
-		const dragAxis = arrowDragAxis(camera, anchor, dir);
-		const b = dragAxis.dot(rd);
-		const denom = 1 - b * b;
-		if (denom < 1e-4) return undefined;
-		const d = dragAxis.dot(w);
-		const e = rd.dot(w);
-		return (b * e - d) / denom;
-	}
-
 	function intersectRayPlane(ndc: Vector2, plane: Plane): Vector3 | undefined {
 		const camera = getCamera();
 		camera.updateMatrixWorld();
@@ -634,18 +474,11 @@ export function createTransformGizmo(
 	function hitTarget(ndc: Vector2): TransformTarget | undefined {
 		if (!state || !root3D.visible || ringDragging()) return undefined;
 		sync();
-		const hitMeshes: Mesh[] = [];
-		// Prioritize arrows over plane squares when overlapping
-		for (const axis of AXES) {
-			if (arrows[axis].group.visible) hitMeshes.push(arrows[axis].coneHit, arrows[axis].shaftHit);
-		}
-		for (const plane of PLANES) {
-			if (planes[plane].group.visible) hitMeshes.push(planes[plane].hit);
-		}
-		if (!hitMeshes.length) return undefined;
-		raycaster.setFromCamera(ndc, getCamera());
-		const hit = raycaster.intersectObjects(hitMeshes, false)[0];
-		return hit?.object.userData.transformTarget as TransformTarget | undefined;
+		const meshes = [
+			...AXES.flatMap(axis => arrows[axis].arrow.group.visible ? arrows[axis].arrow.hits : []),
+			...PLANES.flatMap(plane => planes[plane].group.visible ? planes[plane].hit : []),
+		];
+		return pickMesh(getCamera(), ndc, meshes)?.userData.transformTarget as TransformTarget | undefined;
 	}
 
 	function setHoveredTarget(target: TransformTarget | undefined): boolean {
@@ -701,7 +534,7 @@ export function createTransformGizmo(
 		if (target.kind === 'axis') {
 			const dir = basisVectors[target.axis].clone();
 			const anchor = tempOrigin.clone();
-			const startT = projectRayToAxis(ndc, anchor, dir);
+			const startT = pointerOnAxis(getCamera(), ndc, anchor, dir);
 			if (startT === undefined) return false;
 			drag3D = {
 				kind: 'axis',
@@ -741,12 +574,9 @@ export function createTransformGizmo(
 
 	function moveDrag(event: PointerEvent, ndc: Vector2): boolean {
 		if (!drag3D || !state || event.pointerId !== drag3D.pointerId) return false;
-		const { stepless, steps = [1, 1, 1] } = state;
-		const inSteps = (raw: number, axis: 0 | 1 | 2) => {
-			const step = steps[axis] * (event.shiftKey ? 0.1 : 1);
-			return cleanZero(Math.round(Math.round(raw / step) * step * 1000) / 1000);
-		};
-		const toStep = (raw: number, axis: 0 | 1 | 2) => stepless ? cleanZero(raw) : inSteps(raw, axis);
+		const { stepless, steps } = state;
+		const inSteps = (raw: number, axis: 0 | 1 | 2) => snapDistance(raw, steps?.[axis], event.shiftKey);
+		const toStep = (raw: number, axis: 0 | 1 | 2) => stepless ? raw || 0 : inSteps(raw, axis);
 		const nextTrans: [number, number, number] = [...drag3D.startTranslation];
 		if (drag3D.kind === 'axis') {
 			const idx = AXIS_INDEX[drag3D.axis];
@@ -756,7 +586,7 @@ export function createTransformGizmo(
 				nextTrans[idx] = toStep(drag3D.startTranslation[idx] + distance - drag3D.track.start, idx);
 				return finishMove(nextTrans);
 			}
-			const t = projectRayToAxis(ndc, drag3D.anchor, drag3D.dir);
+			const t = pointerOnAxis(getCamera(), ndc, drag3D.anchor, drag3D.dir);
 			if (t === undefined) return true;
 			const raw = drag3D.startTranslation[idx] + (t - drag3D.startT);
 			nextTrans[idx] = toStep(raw, idx);

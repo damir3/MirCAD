@@ -378,7 +378,8 @@ export const VIEWPORT_STYLES = {
 			color: OPERATION_COLORS.default,
 			cutColor: OPERATION_COLORS.cut,
 			intersectColor: OPERATION_COLORS.intersect,
-			activeColor: (t: Theme) => t.canvas.selected,
+			/** How much lighter a hovered or dragged arrow gets, of the same hue. */
+			activeLightness: 0.12,
 			outlineColor: { light: '#000000', dark: '#ffffff' },
 			outlineWidthPx: 1,
 			opacity: 0.95,
