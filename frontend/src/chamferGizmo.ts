@@ -4,18 +4,15 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { arrowDragAxis, cameraDirectionFrom, worldPerPixelAt, type ViewportCamera } from './camera';
+import { createAngleGizmo } from './angleGizmo';
+import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import { createGizmoPill, pillSize, projectPoint, svgEl, type GizmoPill } from './gizmoSvg';
 import type { ChamferFrame, ChamferParameters } from './modelProtocol';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
-const ANGLE_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.chamferRadiusPx;
-const ANGLE_SNAP_STEP_DEG = 15;
-const ANGLE_SNAP_THRESHOLD_DEG = 3.5;
-const ANGLE_ARC_STEP_DEG = 4;
 const MIN_DISTANCE = 0.1;
 const MIN_ANGLE_DEG = 1;
 const ANGLE_MARGIN_DEG = 1;
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface ChamferGizmoState {
 	frame: ChamferFrame;
@@ -29,7 +26,6 @@ export interface ChamferGizmoCallbacks {
 
 interface AngleBasis {
 	center: Vector3;
-	axisDir: Vector3;
 	uDir: Vector3;
 	vDir: Vector3;
 	maxAngleDeg: number;
@@ -47,21 +43,6 @@ interface ArrowMeshes {
 	coneHit: Mesh;
 }
 
-interface PillElements {
-	group: SVGGElement;
-	bg: SVGRectElement;
-	text: SVGTextElement;
-}
-
-interface PillBox {
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-	label: string;
-	visible: boolean;
-}
-
 interface ArrowDrag {
 	side: 1 | 2;
 	pointerId: number;
@@ -70,15 +51,6 @@ interface ArrowDrag {
 	dragScale: number;
 	startDist: number;
 	startT: number;
-}
-
-interface AngleDrag {
-	pointerId: number;
-	accumulated: number;
-	lastRawDeg: number | undefined;
-	lastClientX: number;
-	lastClientY: number;
-	target: Element;
 }
 
 function computeBisector(frame: ChamferFrame): Vector3 {
@@ -100,55 +72,13 @@ function chamferBisectorScale(wedge: number): number {
 	return Math.max(0, Math.cos(clampedHalfWedge(wedge)));
 }
 
-function pillSize(label: string): { w: number; h: number } {
-	return { w: Math.max(38, label.length * 7.2 + 12), h: 22 };
-}
-
-function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string>): SVGElementTagNameMap[K] {
-	const el = document.createElementNS(SVG_NS, tag);
-	if (attrs) {
-		for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
-	}
-	return el;
-}
-
 function clamp(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, value));
-}
-
-function wrapDeltaDeg(delta: number): number {
-	let wrapped = ((delta + 180) % 360 + 360) % 360 - 180;
-	if (wrapped === -180 && delta > 0) wrapped = 180;
-	return wrapped;
 }
 
 function formatDistance(distance: number): string {
 	const rounded = Math.round(distance * 100) / 100;
 	return `${Number.isInteger(rounded) ? rounded : Number(rounded.toFixed(2))} mm`;
-}
-
-function formatAngle(angle: number): string {
-	const rounded = Math.round(angle * 10) / 10;
-	const clean = rounded === 0 ? 0 : rounded;
-	const text = Number.isInteger(clean) ? String(clean) : clean.toFixed(1);
-	return `${text}°`;
-}
-
-function snapChamferAngle(rawDeg: number, minAngle: number, maxAngle: number, disableSnap: boolean): { angle: number; snapped: boolean } {
-	const clamped = clamp(rawDeg, minAngle, maxAngle);
-	if (!disableSnap) {
-		const nearest = Math.round(clamped / ANGLE_SNAP_STEP_DEG) * ANGLE_SNAP_STEP_DEG;
-		if (nearest >= minAngle - 1e-6 && nearest <= maxAngle + 1e-6 && Math.abs(clamped - nearest) <= ANGLE_SNAP_THRESHOLD_DEG) {
-			return { angle: nearest, snapped: true };
-		}
-	}
-	const rounded = clamp(Math.round(clamped * 2) / 2, minAngle, maxAngle);
-	return { angle: rounded, snapped: false };
-}
-
-function isAngleSnapped(angle: number, minAngle: number, maxAngle: number): boolean {
-	const nearest = Math.round(angle / ANGLE_SNAP_STEP_DEG) * ANGLE_SNAP_STEP_DEG;
-	return nearest >= minAngle - 1e-6 && nearest <= maxAngle + 1e-6 && Math.abs(angle - nearest) < 0.05;
 }
 
 function computeAngleBasis(frame: ChamferFrame, flip: boolean): AngleBasis | undefined {
@@ -166,13 +96,10 @@ function computeAngleBasis(frame: ChamferFrame, flip: boolean): AngleBasis | und
 	const vDir = secondary.clone().addScaledVector(primary, -secondary.dot(primary));
 	if (vDir.lengthSq() < 1e-10) return undefined;
 	vDir.normalize();
-	const axisDir = new Vector3().crossVectors(uDir, vDir);
-	if (axisDir.lengthSq() < 1e-10) return undefined;
-	axisDir.normalize();
 
 	const wedgeDeg = frame.wedge * 180 / Math.PI;
 	const maxAngleDeg = clamp(180 - wedgeDeg, MIN_ANGLE_DEG + ANGLE_MARGIN_DEG + 1, 179);
-	return { center, axisDir, uDir, vDir, maxAngleDeg };
+	return { center, uDir, vDir, maxAngleDeg };
 }
 
 export function createChamferGizmo(
@@ -185,11 +112,8 @@ export function createChamferGizmo(
 	let state: ChamferGizmoState | undefined;
 	let angleBasis: AngleBasis | undefined;
 	let hoveredArrow: 1 | 2 | undefined;
-	let angleHovered = false;
 	let arrowDrag: ArrowDrag | undefined;
-	let angleDrag: AngleDrag | undefined;
 	let currentTheme: Theme | undefined;
-	let currentRadius3D = 1;
 
 	// Shared 3D geometries for distance arrows (matching extrudeGizmo)
 	const arrowHitMaterial = new MeshBasicMaterial({ visible: false });
@@ -232,62 +156,24 @@ export function createChamferGizmo(
 	arrowRoot.add(arrows[1].group, arrows[2].group);
 	scene.add(arrowRoot);
 
-	// 3D-projected SVG overlay for distance pills and angle gizmo (matching revolveGizmo)
 	const svg = svgEl('svg', { class: 'mircad-chamfer-gizmo', 'aria-hidden': 'true' });
-	const angleGroup = svgEl('g');
-	const trackArc = svgEl('path', { class: 'mircad-taper-track' });
-	const sweepArc = svgEl('path', { class: 'mircad-taper-sweep' });
-	const trackHit = svgEl('path', { class: 'mircad-taper-hit' });
-	const zeroLine = svgEl('line', { class: 'mircad-revolve-zero' });
-	const maxLine = svgEl('line', { class: 'mircad-revolve-zero' });
-	const radialLine = svgEl('line', { class: 'mircad-taper-radial' });
-	const centerDot = svgEl('circle', { class: 'mircad-revolve-center', r: String(VIEWPORT_STYLES.gizmos.arc.centerDotRadiusPx) });
-	const ticksGroup = svgEl('g');
-	const tickAngles = [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165];
-	const ticks = tickAngles.map(angle => {
-		const major = angle % 90 === 0;
-		const medium = !major && angle % 45 === 0;
-		const cls = major ? 'mircad-taper-tick major' : medium ? 'mircad-taper-tick medium' : 'mircad-taper-tick';
-		const line = svgEl('line', { class: cls });
-		ticksGroup.append(line);
-		return { angle, line };
+	const dial = createAngleGizmo(svg, host, getCamera, controls, {
+		onChange: (angle, commit) => {
+			if (state?.parameters.type !== 'distance_angle') return;
+			state.parameters = { ...state.parameters, angle };
+			sync();
+			callbacks.onChange(state.parameters, commit);
+			callbacks.requestRender();
+		},
+		onStateChange: sync,
 	});
-	const handleHit = svgEl('circle', { class: 'mircad-taper-handle-hit', r: '16' });
-	const handleDot = svgEl('circle', { class: 'mircad-taper-handle', r: String(VIEWPORT_STYLES.gizmos.arc.handleRadiusPx) });
-
-	function makePill(): PillElements {
-		const group = svgEl('g', { class: 'mircad-gizmo-pill' });
-		const bg = svgEl('rect', { rx: '4', ry: '4' });
-		const text = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
-		group.append(bg, text);
-		group.style.display = 'none';
-		return { group, bg, text };
-	}
-
-	const distPills: Record<1 | 2, PillElements> = { 1: makePill(), 2: makePill() };
-	const anglePill = makePill();
-
-	angleGroup.append(
-		trackArc,
-		sweepArc,
-		zeroLine,
-		maxLine,
-		radialLine,
-		centerDot,
-		ticksGroup,
-		trackHit,
-		handleHit,
-		handleDot,
-		anglePill.group,
-	);
-	angleGroup.style.display = 'none';
-	svg.append(angleGroup, distPills[2].group, distPills[1].group);
+	const distPills: Record<1 | 2, GizmoPill> = { 1: createGizmoPill(), 2: createGizmoPill() };
+	svg.append(distPills[2].group, distPills[1].group);
 	svg.style.display = 'none';
 	host.append(svg);
 
 	const raycaster = new Raycaster();
 	const upAxis = new Vector3(0, 1, 0);
-	const tempVec = new Vector3();
 	const tempQuat = new Quaternion();
 	const tempTip = new Vector3();
 	const tempFillTip = new Vector3();
@@ -309,75 +195,6 @@ export function createChamferGizmo(
 	function setTheme(theme: Theme): void {
 		currentTheme = theme;
 		applyColors();
-	}
-
-	function projectPoint(point: Vector3, width: number, height: number): Vector2 | undefined {
-		const camera = getCamera();
-		const cam = tempVec.copy(point).applyMatrix4(camera.matrixWorldInverse);
-		const depth = -cam.z;
-		if (depth < camera.near || depth > camera.far) return undefined;
-		cam.applyMatrix4(camera.projectionMatrix);
-		return new Vector2((cam.x + 1) * width * 0.5, (1 - cam.y) * height * 0.5);
-	}
-
-	function projectSegment(a: Vector3, b: Vector3, width: number, height: number): [Vector2, Vector2] | undefined {
-		const camera = getCamera();
-		const camA = a.clone().applyMatrix4(camera.matrixWorldInverse);
-		const camB = b.clone().applyMatrix4(camera.matrixWorldInverse);
-		const { near, far } = camera;
-		const depthA = -camA.z;
-		const depthB = -camB.z;
-		if (Math.max(depthA, depthB) < near || Math.min(depthA, depthB) > far) return undefined;
-		const clip = (from: Vector3, to: Vector3, depth: number, targetDepth: number) => {
-			const visibleDepth = clamp(depth, near, far);
-			return visibleDepth === depth ? from : from.clone().lerp(to, (visibleDepth - depth) / (targetDepth - depth));
-		};
-		const clippedA = clip(camA, camB, depthA, depthB).applyMatrix4(camera.projectionMatrix);
-		const clippedB = clip(camB, camA, depthB, depthA).applyMatrix4(camera.projectionMatrix);
-		return [
-			new Vector2((clippedA.x + 1) * width * 0.5, (1 - clippedA.y) * height * 0.5),
-			new Vector2((clippedB.x + 1) * width * 0.5, (1 - clippedB.y) * height * 0.5),
-		];
-	}
-
-	function pointOnArc(radius: number, deg: number, out: Vector3): Vector3 {
-		const rad = deg * Math.PI / 180;
-		return out.copy(angleBasis!.center)
-			.addScaledVector(angleBasis!.uDir, radius * Math.cos(rad))
-			.addScaledVector(angleBasis!.vDir, radius * Math.sin(rad));
-	}
-
-	function buildArcPath(radius: number, startDeg: number, endDeg: number, width: number, height: number): string {
-		const span = endDeg - startDeg;
-		const steps = Math.max(2, Math.ceil(Math.abs(span) / ANGLE_ARC_STEP_DEG));
-		let d = '';
-		let penDown = false;
-		const p = new Vector3();
-		for (let i = 0; i <= steps; i++) {
-			const deg = startDeg + span * (i / steps);
-			pointOnArc(radius, deg, p);
-			const screen = projectPoint(p, width, height);
-			if (!screen) {
-				penDown = false;
-				continue;
-			}
-			d += `${penDown ? 'L' : 'M'}${screen.x.toFixed(1)} ${screen.y.toFixed(1)}`;
-			penDown = true;
-		}
-		return d;
-	}
-
-	function setPillPosition(el: PillElements, label: string, x: number, y: number): PillBox {
-		el.text.textContent = label;
-		const { w, h } = pillSize(label);
-		el.bg.setAttribute('x', (x - w / 2).toFixed(1));
-		el.bg.setAttribute('y', (y - h / 2).toFixed(1));
-		el.bg.setAttribute('width', w.toFixed(1));
-		el.bg.setAttribute('height', String(h));
-		el.text.setAttribute('x', x.toFixed(1));
-		el.text.setAttribute('y', y.toFixed(1));
-		el.group.style.display = '';
-		return { x, y, w, h, label, visible: true };
 	}
 
 	function arrowSpec(side: 1 | 2): { dir: Vector3; tipOffset: number; dragScale: number; distance: number; label: string } | undefined {
@@ -407,14 +224,14 @@ export function createChamferGizmo(
 		return { dir, tipOffset: dist, dragScale: 1, distance: dist, label: formatDistance(dist) };
 	}
 
-	function syncArrow(side: 1 | 2, width: number, height: number): PillBox {
+	function syncArrow(side: 1 | 2, width: number, height: number): void {
 		const mesh = arrows[side];
 		const pill = distPills[side];
 		const spec = arrowSpec(side);
 		if (!spec) {
 			mesh.group.visible = false;
-			pill.group.style.display = 'none';
-			return { x: 0, y: 0, w: 0, h: 0, label: '', visible: false };
+			pill.hide();
+			return;
 		}
 
 		const tipPos = tempTip.copy(originVec).addScaledVector(spec.dir, spec.tipOffset);
@@ -466,8 +283,8 @@ export function createChamferGizmo(
 		mesh.coneHit.scale.set(15 * wpp, coneLen * 1.4, 15 * wpp);
 		mesh.group.visible = true;
 
-		const tipScreen = projectPoint(tipPos, width, height);
-		const tailScreen = projectPoint(shaftOutlinePos, width, height);
+		const tipScreen = projectPoint(getCamera(), tipPos, width, height);
+		const tailScreen = projectPoint(getCamera(), shaftOutlinePos, width, height);
 		if (tailScreen) {
 			let outX = tipScreen ? tailScreen.x - tipScreen.x : -1;
 			let outY = tipScreen ? tailScreen.y - tipScreen.y : 0;
@@ -482,23 +299,9 @@ export function createChamferGizmo(
 			const { w, h } = pillSize(spec.label);
 			const pillX = tailScreen.x + outX * (w * 0.5 + 10);
 			const pillY = tailScreen.y + outY * (h * 0.5 + 8);
-			return setPillPosition(pill, spec.label, pillX, pillY);
-		}
-		pill.group.style.display = 'none';
-		return { x: 0, y: 0, w: 0, h: 0, label: '', visible: false };
-	}
-
-	function separatePills(a: PillBox, b: PillBox, elB: PillElements): void {
-		if (!a.visible || !b.visible) return;
-		const dx = b.x - a.x;
-		const dy = b.y - a.y;
-		const minDx = (a.w + b.w) * 0.5 + 4;
-		const minDy = (a.h + b.h) * 0.5 + 4;
-		if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
-			const pushY = dy >= 0 ? minDy : -minDy;
-			const nextY = a.y + pushY;
-			b.y = nextY;
-			setPillPosition(elB, b.label, b.x, nextY);
+			pill.show(spec.label, pillX, pillY);
+		} else {
+			pill.hide();
 		}
 	}
 
@@ -506,6 +309,7 @@ export function createChamferGizmo(
 		if (!state) {
 			arrowRoot.visible = false;
 			svg.style.display = 'none';
+			dial.update(undefined);
 			return;
 		}
 		const width = host.clientWidth;
@@ -515,140 +319,30 @@ export function createChamferGizmo(
 		const camera = getCamera();
 		camera.updateMatrixWorld();
 		originVec.set(...state.frame.origin);
-		const wpp = worldPerPixelAt(camera, originVec, height);
-		const centerScreen = projectPoint(originVec, width, height);
-
-		const pill1 = syncArrow(1, width, height);
-		const pill2 = syncArrow(2, width, height);
+		syncArrow(1, width, height);
+		syncArrow(2, width, height);
 		arrowRoot.visible = true;
 		arrowRoot.updateMatrixWorld(true);
 
-		let anglePillBox: PillBox = { x: 0, y: 0, w: 0, h: 0, label: '', visible: false };
-
-		if (state.parameters.type === 'distance_angle' && angleBasis && centerScreen) {
-			const radius3D = ANGLE_RADIUS_PX * wpp;
-			currentRadius3D = radius3D;
-			const maxDeg = angleBasis.maxAngleDeg;
-			const minDrag = MIN_ANGLE_DEG;
-			const maxDrag = Math.max(minDrag, maxDeg - ANGLE_MARGIN_DEG);
-			const rawAngle = Number.isFinite(state.parameters.angle) ? state.parameters.angle : 45;
-			const displayDeg = clamp(rawAngle, 0.1, maxDeg - 0.1);
-
-			const trackD = buildArcPath(radius3D, 0, maxDeg, width, height);
-			if (trackD) {
-				trackArc.setAttribute('d', trackD);
-				trackHit.setAttribute('d', trackD);
-
-				const sweepD = buildArcPath(radius3D, 0, displayDeg, width, height);
-				sweepArc.setAttribute('d', sweepD);
-				sweepArc.style.display = sweepD ? '' : 'none';
-
-				centerDot.setAttribute('cx', centerScreen.x.toFixed(1));
-				centerDot.setAttribute('cy', centerScreen.y.toFixed(1));
-
-				const zeroWorld = pointOnArc(radius3D, 0, new Vector3());
-				const zeroSeg = projectSegment(angleBasis.center, zeroWorld, width, height);
-				if (zeroSeg) {
-					zeroLine.setAttribute('x1', zeroSeg[0].x.toFixed(1));
-					zeroLine.setAttribute('y1', zeroSeg[0].y.toFixed(1));
-					zeroLine.setAttribute('x2', zeroSeg[1].x.toFixed(1));
-					zeroLine.setAttribute('y2', zeroSeg[1].y.toFixed(1));
-					zeroLine.style.display = '';
-				} else {
-					zeroLine.style.display = 'none';
-				}
-
-				const maxWorld = pointOnArc(radius3D, maxDeg, new Vector3());
-				const maxSeg = projectSegment(angleBasis.center, maxWorld, width, height);
-				if (maxSeg) {
-					maxLine.setAttribute('x1', maxSeg[0].x.toFixed(1));
-					maxLine.setAttribute('y1', maxSeg[0].y.toFixed(1));
-					maxLine.setAttribute('x2', maxSeg[1].x.toFixed(1));
-					maxLine.setAttribute('y2', maxSeg[1].y.toFixed(1));
-					maxLine.style.display = '';
-				} else {
-					maxLine.style.display = 'none';
-				}
-
-				const handleWorld = pointOnArc(radius3D, displayDeg, new Vector3());
-				const handleScreen = projectPoint(handleWorld, width, height);
-				const radialSeg = projectSegment(angleBasis.center, handleWorld, width, height);
-				if (radialSeg) {
-					radialLine.setAttribute('x1', radialSeg[0].x.toFixed(1));
-					radialLine.setAttribute('y1', radialSeg[0].y.toFixed(1));
-					radialLine.setAttribute('x2', radialSeg[1].x.toFixed(1));
-					radialLine.setAttribute('y2', radialSeg[1].y.toFixed(1));
-					radialLine.style.display = '';
-				} else {
-					radialLine.style.display = 'none';
-				}
-
-				const tickP1 = new Vector3();
-				const tickP2 = new Vector3();
-				for (const tick of ticks) {
-					if (tick.angle > maxDeg + 0.05) {
-						tick.line.style.display = 'none';
-						continue;
-					}
-					const isMajor = tick.angle % 90 === 0;
-					const isMedium = !isMajor && tick.angle % 45 === 0;
-					const halfLen = (isMajor ? 7 : isMedium ? 5.5 : 4) * wpp;
-					pointOnArc(radius3D - halfLen, tick.angle, tickP1);
-					pointOnArc(radius3D + halfLen, tick.angle, tickP2);
-					const seg = projectSegment(tickP1, tickP2, width, height);
-					if (!seg) {
-						tick.line.style.display = 'none';
-						continue;
-					}
-					tick.line.setAttribute('x1', seg[0].x.toFixed(1));
-					tick.line.setAttribute('y1', seg[0].y.toFixed(1));
-					tick.line.setAttribute('x2', seg[1].x.toFixed(1));
-					tick.line.setAttribute('y2', seg[1].y.toFixed(1));
-					tick.line.classList.toggle('active', Math.abs(rawAngle - tick.angle) < 0.05);
-					tick.line.style.display = '';
-				}
-
-				const isActive = angleHovered || Boolean(angleDrag);
-				const isSnapped = isAngleSnapped(rawAngle, minDrag, maxDrag);
-				if (handleScreen) {
-					handleHit.setAttribute('cx', handleScreen.x.toFixed(1));
-					handleHit.setAttribute('cy', handleScreen.y.toFixed(1));
-					handleHit.style.display = '';
-					handleDot.setAttribute('cx', handleScreen.x.toFixed(1));
-					handleDot.setAttribute('cy', handleScreen.y.toFixed(1));
-					handleDot.setAttribute('r', String(isActive ? VIEWPORT_STYLES.gizmos.arc.activeHandleRadiusPx : VIEWPORT_STYLES.gizmos.arc.handleRadiusPx));
-					handleDot.classList.toggle('active', isActive);
-					handleDot.classList.toggle('snapped', isSnapped);
-					handleDot.style.display = '';
-
-					let outX = handleScreen.x - centerScreen.x;
-					let outY = handleScreen.y - centerScreen.y;
-					const outLen = Math.hypot(outX, outY);
-					if (outLen > 2) {
-						outX /= outLen;
-						outY /= outLen;
-					} else {
-						outX = 0;
-						outY = -1;
-					}
-					const pillX = handleScreen.x + outX * 26;
-					const pillY = handleScreen.y + outY * 26;
-					anglePillBox = setPillPosition(anglePill, formatAngle(rawAngle), pillX, pillY);
-				} else {
-					handleHit.style.display = 'none';
-					handleDot.style.display = 'none';
-					anglePill.group.style.display = 'none';
-				}
-				angleGroup.style.display = '';
-			} else {
-				angleGroup.style.display = 'none';
-			}
+		const { parameters } = state;
+		if (parameters.type === 'distance_angle' && angleBasis) {
+			const { center, uDir, vDir, maxAngleDeg } = angleBasis;
+			dial.update({
+				center,
+				zero: uDir,
+				quarter: vDir,
+				range: [0, maxAngleDeg],
+				handles: [{
+					value: Number.isFinite(parameters.angle) ? clamp(parameters.angle, 0, maxAngleDeg) : 45,
+					min: MIN_ANGLE_DEG,
+					max: maxAngleDeg - ANGLE_MARGIN_DEG,
+				}],
+			});
+			dial.pill()?.keepOff(distPills[1]);
 		} else {
-			angleGroup.style.display = 'none';
+			dial.update(undefined);
 		}
-
-		separatePills(pill1, pill2, distPills[2]);
-		separatePills(pill1, anglePillBox, anglePill);
+		distPills[2].keepOff(distPills[1]);
 
 		svg.style.display = '';
 	}
@@ -755,195 +449,20 @@ export function createChamferGizmo(
 		return true;
 	}
 
-	type RayPlaneResult =
-		| { kind: 'angle'; deg: number }
-		| { kind: 'center' }
-		| { kind: 'grazing' };
-
-	function rayAngleOnPlane(event: PointerEvent): RayPlaneResult {
-		if (!angleBasis) return { kind: 'grazing' };
-		const rect = host.getBoundingClientRect();
-		if (!rect.width || !rect.height) return { kind: 'grazing' };
-		const ndc = new Vector2(
-			((event.clientX - rect.left) / rect.width) * 2 - 1,
-			1 - ((event.clientY - rect.top) / rect.height) * 2,
-		);
-		const camera = getCamera();
-		camera.updateMatrixWorld();
-		raycaster.setFromCamera(ndc, camera);
-		const ro = raycaster.ray.origin;
-		const rd = raycaster.ray.direction;
-		const denom = rd.dot(angleBasis.axisDir);
-		if (Math.abs(denom) < 0.08) return { kind: 'grazing' };
-		const t = tempVec.copy(angleBasis.center).sub(ro).dot(angleBasis.axisDir) / denom;
-		if (t <= 0) return { kind: 'grazing' };
-		const local = tempVec.copy(ro).addScaledVector(rd, t).sub(angleBasis.center);
-		const x = local.dot(angleBasis.uDir);
-		const y = local.dot(angleBasis.vDir);
-		const minR = currentRadius3D * 0.08;
-		if (x * x + y * y < minR * minR) return { kind: 'center' };
-		return { kind: 'angle', deg: Math.atan2(y, x) * 180 / Math.PI };
-	}
-
-	function grazingDeltaDeg(dx: number, dy: number): number {
-		if (!angleBasis) return 0;
-		const width = host.clientWidth;
-		const height = host.clientHeight;
-		if (!width || !height) return 0;
-		const toCam = cameraDirectionFrom(getCamera(), angleBasis.center);
-		toCam.addScaledVector(angleBasis.axisDir, -toCam.dot(angleBasis.axisDir));
-		if (toCam.lengthSq() < 1e-8) return 0;
-		toCam.normalize();
-		const frontTangent = new Vector3().crossVectors(angleBasis.axisDir, toCam).normalize();
-		const s0 = projectPoint(angleBasis.center, width, height);
-		const s1 = projectPoint(angleBasis.center.clone().addScaledVector(frontTangent, currentRadius3D), width, height);
-		if (!s0 || !s1) return 0;
-		const tx = s1.x - s0.x;
-		const ty = s1.y - s0.y;
-		const len = Math.hypot(tx, ty);
-		if (len < 1) return 0;
-		const projPx = (dx * tx + dy * ty) / len;
-		return (projPx / ANGLE_RADIUS_PX) * (180 / Math.PI);
-	}
-
-	function applyDraggedAngle(rawAngle: number, disableSnap: boolean, commit: boolean): void {
-		if (!state || state.parameters.type !== 'distance_angle' || !angleBasis) return;
-		const minDrag = MIN_ANGLE_DEG;
-		const maxDrag = Math.max(minDrag, angleBasis.maxAngleDeg - ANGLE_MARGIN_DEG);
-		const snapped = snapChamferAngle(rawAngle, minDrag, maxDrag, disableSnap);
-		const prev = state.parameters.angle;
-		const next: ChamferParameters = { ...state.parameters, angle: snapped.angle };
-		const changed = Math.abs(snapped.angle - prev) > 1e-6;
-		state.parameters = next;
-		sync();
-		if (changed || commit) {
-			callbacks.onChange(next, commit);
-			callbacks.requestRender();
-		}
-	}
-
-	function cancelAngleDrag(): void {
-		if (!angleDrag) return;
-		const { target, pointerId } = angleDrag;
-		angleDrag = undefined;
-		controls.enabled = true;
-		if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
-	}
-
-	function beginAngleDrag(target: Element, event: PointerEvent, jumpToTrack: boolean): void {
-		if (!state || state.parameters.type !== 'distance_angle' || !angleBasis) return;
-		const minDrag = MIN_ANGLE_DEG;
-		const maxDrag = Math.max(minDrag, angleBasis.maxAngleDeg - ANGLE_MARGIN_DEG);
-		const ray = rayAngleOnPlane(event);
-		const rawDeg = ray.kind === 'angle' ? ray.deg : undefined;
-		let startAccumulated = Number.isFinite(state.parameters.angle) ? state.parameters.angle : 45;
-		if (jumpToTrack && rawDeg !== undefined) {
-			startAccumulated = clamp(rawDeg, minDrag, maxDrag);
-		}
-		angleDrag = {
-			pointerId: event.pointerId,
-			accumulated: startAccumulated,
-			lastRawDeg: rawDeg,
-			lastClientX: event.clientX,
-			lastClientY: event.clientY,
-			target,
-		};
-		controls.enabled = false;
-		target.setPointerCapture(event.pointerId);
-		applyDraggedAngle(startAccumulated, event.shiftKey, false);
-	}
-
-	function moveAngleDrag(event: PointerEvent): void {
-		if (!angleDrag || event.pointerId !== angleDrag.pointerId || !state || !angleBasis) return;
-		event.stopPropagation();
-		const minDrag = MIN_ANGLE_DEG;
-		const maxDrag = Math.max(minDrag, angleBasis.maxAngleDeg - ANGLE_MARGIN_DEG);
-		const ray = rayAngleOnPlane(event);
-		let delta = 0;
-		if (ray.kind === 'angle') {
-			if (angleDrag.lastRawDeg !== undefined) {
-				delta = wrapDeltaDeg(ray.deg - angleDrag.lastRawDeg);
-			}
-			angleDrag.lastRawDeg = ray.deg;
-		} else if (ray.kind === 'grazing') {
-			delta = grazingDeltaDeg(event.clientX - angleDrag.lastClientX, event.clientY - angleDrag.lastClientY);
-			angleDrag.lastRawDeg = undefined;
-		}
-		angleDrag.lastClientX = event.clientX;
-		angleDrag.lastClientY = event.clientY;
-		if (ray.kind === 'center') return;
-		angleDrag.accumulated = clamp(angleDrag.accumulated + delta, minDrag, maxDrag);
-		applyDraggedAngle(angleDrag.accumulated, event.shiftKey, false);
-	}
-
-	function finishAngleDrag(target: Element, event: PointerEvent): void {
-		if (!angleDrag || event.pointerId !== angleDrag.pointerId) return;
-		event.stopPropagation();
-		const { accumulated } = angleDrag;
-		if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
-		angleDrag = undefined;
-		controls.enabled = true;
-		applyDraggedAngle(accumulated, event.shiftKey, true);
-		sync();
-	}
-
-	handleHit.addEventListener('pointerenter', () => {
-		angleHovered = true;
-		sync();
-	});
-	handleHit.addEventListener('pointerleave', () => {
-		angleHovered = false;
-		sync();
-	});
-	handleHit.addEventListener('pointerdown', event => {
-		if (!event.isPrimary || event.button !== 0 || !state) return;
-		event.stopPropagation();
-		event.preventDefault();
-		beginAngleDrag(handleHit, event, false);
-	});
-	handleHit.addEventListener('pointermove', moveAngleDrag);
-	handleHit.addEventListener('pointerup', event => finishAngleDrag(handleHit, event));
-	handleHit.addEventListener('pointercancel', event => finishAngleDrag(handleHit, event));
-	handleHit.addEventListener('lostpointercapture', () => {
-		if (!angleDrag || angleDrag.target !== handleHit) return;
-		angleDrag = undefined;
-		controls.enabled = true;
-		sync();
-	});
-
-	trackHit.addEventListener('pointerdown', event => {
-		if (!event.isPrimary || event.button !== 0 || !state) return;
-		event.stopPropagation();
-		event.preventDefault();
-		beginAngleDrag(trackHit, event, true);
-	});
-	trackHit.addEventListener('pointermove', moveAngleDrag);
-	trackHit.addEventListener('pointerup', event => finishAngleDrag(trackHit, event));
-	trackHit.addEventListener('pointercancel', event => finishAngleDrag(trackHit, event));
-	trackHit.addEventListener('lostpointercapture', () => {
-		if (!angleDrag || angleDrag.target !== trackHit) return;
-		angleDrag = undefined;
-		controls.enabled = true;
-		sync();
-	});
-
 	function setState(next: ChamferGizmoState | undefined): void {
 		state = next ? { frame: next.frame, parameters: { ...next.parameters } } : undefined;
 		if (state) {
 			angleBasis = state.parameters.type === 'distance_angle'
 				? computeAngleBasis(state.frame, state.parameters.flip)
 				: undefined;
-			if (!angleBasis) cancelAngleDrag();
 			applyColors();
 		} else {
 			angleBasis = undefined;
 			hoveredArrow = undefined;
-			angleHovered = false;
 			if (arrowDrag) {
 				arrowDrag = undefined;
 				controls.enabled = true;
 			}
-			cancelAngleDrag();
 		}
 		sync();
 	}
@@ -958,6 +477,6 @@ export function createChamferGizmo(
 		moveArrowDrag,
 		endArrowDrag,
 		isArrowActive: () => hoveredArrow !== undefined || arrowDrag !== undefined,
-		isDragging: () => Boolean(arrowDrag || angleDrag),
+		isDragging: () => arrowDrag !== undefined || dial.isDragging(),
 	};
 }

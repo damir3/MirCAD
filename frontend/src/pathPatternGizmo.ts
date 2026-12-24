@@ -86,7 +86,7 @@ export function createPathPatternGizmo(
 	// Subtle snap target marker on the path at the closest point to the object center.
 	const closestMarker = el('circle', { class: 'mircad-path-gizmo-closest', r: '4.5' });
 
-	const startHit = el('circle', { class: 'mircad-taper-handle-hit', r: '14' });
+	const startHit = el('circle', { class: 'mircad-gizmo-handle-hit', r: '14' });
 	const startRing = el('circle', { class: 'mircad-path-gizmo-start-ring', r: '8' });
 	const startDot = el('circle', { class: 'mircad-path-gizmo-start-dot', r: '5.5' });
 

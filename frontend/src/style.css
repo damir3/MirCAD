@@ -2199,156 +2199,135 @@
   stroke-dasharray: var(--gizmo-axis-dash, 12 4 2 4);
 }
 
-.mircad-revolve-zero {
-  stroke: var(--gizmo-zero-color, var(--text-muted));
-  stroke-width: var(--gizmo-zero-width, 1);
-  stroke-dasharray: var(--gizmo-zero-dash, 3 3);
-  stroke-opacity: var(--gizmo-zero-opacity, 0.65);
-}
-
-.mircad-revolve-center {
-  fill: var(--gizmo-center-fill, var(--bg-surface));
-  stroke: var(--gizmo-accent, var(--cad-blue));
-  stroke-width: var(--gizmo-center-stroke-width, 1.75);
-}
-
-.mircad-revolve-gizmo.is-cut .mircad-revolve-center {
-  stroke: var(--gizmo-cut, var(--cad-red));
-}
-
-.mircad-revolve-gizmo.is-intersect .mircad-revolve-center {
-  stroke: var(--gizmo-intersect, var(--op-intersect));
-}
-
-.mircad-taper-track {
+.mircad-angle-gizmo {
+  color: var(--gizmo-accent, var(--cad-blue));
   fill: none;
-  stroke: var(--gizmo-track-color, var(--text-muted));
-  stroke-width: var(--gizmo-track-width, 1.5);
-  stroke-opacity: var(--gizmo-track-opacity, 0.7);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.12s ease;
 }
 
-.mircad-taper-hit {
-  fill: none;
+.is-cut > .mircad-angle-gizmo {
+  color: var(--gizmo-cut, var(--cad-red));
+}
+
+.is-intersect > .mircad-angle-gizmo {
+  color: var(--gizmo-intersect, var(--op-intersect));
+}
+
+.mircad-angle-gizmo.dimmed {
+  opacity: 0.24;
+}
+
+/* Lifts the scale off a body of any color. */
+.mircad-angle-gizmo .angle-face {
+  fill: var(--gizmo-halo, var(--bg-surface));
+  fill-opacity: 0.5;
+}
+
+.mircad-angle-gizmo .angle-sector {
+  fill: currentColor;
+  fill-opacity: 0.2;
+}
+
+.mircad-angle-gizmo .angle-halo {
+  stroke: var(--gizmo-halo, var(--bg-surface));
+  stroke-width: 5;
+  stroke-opacity: 0.6;
+}
+
+.mircad-angle-gizmo .angle-track {
+  stroke: var(--gizmo-track, var(--text-secondary));
+  stroke-width: 1.25;
+  stroke-opacity: 0.6;
+}
+
+.mircad-transform-gizmo .mircad-angle-gizmo .angle-track {
+  stroke: currentColor;
+  stroke-opacity: 0.8;
+}
+
+.mircad-angle-gizmo .angle-tick {
+  stroke: var(--gizmo-track, var(--text-secondary));
+  stroke-width: 1.25;
+  stroke-opacity: 0.7;
+}
+
+.mircad-angle-gizmo .angle-tick.medium {
+  stroke-width: 1.5;
+  stroke-opacity: 0.85;
+}
+
+.mircad-angle-gizmo .angle-tick.major {
+  stroke: var(--gizmo-tick-major, var(--text-primary));
+  stroke-width: 1.75;
+  stroke-opacity: 0.9;
+}
+
+.mircad-angle-gizmo .angle-tick.swept {
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-opacity: 1;
+}
+
+.mircad-angle-gizmo .angle-sweep {
+  stroke: currentColor;
+  stroke-width: 3;
+}
+
+.mircad-angle-gizmo .angle-zero,
+.mircad-angle-gizmo .angle-arm {
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.mircad-angle-gizmo .angle-zero {
+  stroke-width: 1.25;
+  stroke-opacity: 0.45;
+}
+
+.mircad-angle-gizmo .angle-center {
+  fill: currentColor;
+  stroke: var(--gizmo-halo, var(--bg-surface));
+  stroke-width: 1.5;
+}
+
+.mircad-angle-gizmo .angle-glow {
+  fill: currentColor;
+  fill-opacity: 0;
+  transition: fill-opacity 0.12s ease;
+}
+
+.mircad-angle-gizmo .angle-glow.active {
+  fill-opacity: 0.22;
+}
+
+.mircad-angle-gizmo .angle-knob {
+  fill: currentColor;
+  stroke: var(--gizmo-handle-fill, var(--bg-surface));
+  stroke-width: 2.5;
+  transition: r 0.1s ease;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.35));
+}
+
+.mircad-angle-gizmo .angle-track-hit {
   stroke: transparent;
   stroke-width: 18;
   pointer-events: stroke;
   cursor: pointer;
+  touch-action: none;
 }
 
-.mircad-taper-hit:active {
-  cursor: grabbing;
-}
-
-.mircad-taper-sweep {
-  fill: none;
-  stroke: var(--gizmo-accent, var(--cad-blue));
-  stroke-width: var(--gizmo-sweep-width, 2.5);
-}
-
-.mircad-extrude-gizmo.is-cut .mircad-taper-sweep,
-.mircad-revolve-gizmo.is-cut .mircad-taper-sweep {
-  stroke: var(--gizmo-cut, var(--cad-red));
-}
-
-.mircad-extrude-gizmo.is-intersect .mircad-taper-sweep,
-.mircad-revolve-gizmo.is-intersect .mircad-taper-sweep {
-  stroke: var(--gizmo-intersect, var(--op-intersect));
-}
-
-.mircad-taper-radial {
-  stroke: var(--gizmo-accent, var(--cad-blue));
-  stroke-width: var(--gizmo-radial-width, 1.25);
-  stroke-dasharray: var(--gizmo-radial-dash, 4 3);
-  stroke-opacity: var(--gizmo-radial-opacity, 0.75);
-}
-
-.mircad-extrude-gizmo.is-cut .mircad-taper-radial,
-.mircad-revolve-gizmo.is-cut .mircad-taper-radial {
-  stroke: var(--gizmo-cut, var(--cad-red));
-}
-
-.mircad-extrude-gizmo.is-intersect .mircad-taper-radial,
-.mircad-revolve-gizmo.is-intersect .mircad-taper-radial {
-  stroke: var(--gizmo-intersect, var(--op-intersect));
-}
-
-.mircad-taper-tick {
-  stroke: var(--gizmo-tick-color, var(--text-muted));
-  stroke-width: var(--gizmo-tick-width, 1.25);
-  stroke-opacity: var(--gizmo-tick-opacity, 0.75);
-}
-
-.mircad-taper-tick.medium {
-  stroke: var(--gizmo-tick-medium-color, var(--text-secondary));
-  stroke-width: var(--gizmo-tick-medium-width, 1.5);
-  stroke-opacity: var(--gizmo-tick-medium-opacity, 0.85);
-}
-
-.mircad-taper-tick.major {
-  stroke: var(--gizmo-tick-major-color, var(--text-secondary));
-  stroke-width: var(--gizmo-tick-major-width, 1.75);
-  stroke-opacity: var(--gizmo-tick-major-opacity, 0.9);
-}
-
-.mircad-taper-tick.active {
-  stroke: var(--gizmo-accent, var(--cad-blue));
-  stroke-width: var(--gizmo-tick-active-width, 2.25);
-  stroke-opacity: var(--gizmo-tick-active-opacity, 1);
-}
-
-.mircad-extrude-gizmo.is-cut .mircad-taper-tick.active,
-.mircad-revolve-gizmo.is-cut .mircad-taper-tick.active {
-  stroke: var(--gizmo-cut, var(--cad-red));
-}
-
-.mircad-extrude-gizmo.is-intersect .mircad-taper-tick.active,
-.mircad-revolve-gizmo.is-intersect .mircad-taper-tick.active {
-  stroke: var(--gizmo-intersect, var(--op-intersect));
-}
-
-.mircad-taper-handle-hit {
+.mircad-gizmo-handle-hit {
   fill: transparent;
   pointer-events: fill;
   cursor: grab;
+  touch-action: none;
 }
 
-.mircad-taper-handle-hit:active {
+.mircad-angle-gizmo .angle-track-hit:active,
+.mircad-gizmo-handle-hit:active {
   cursor: grabbing;
-}
-
-.mircad-taper-handle {
-  fill: var(--gizmo-handle-fill, var(--bg-surface));
-  stroke: var(--gizmo-accent, var(--cad-blue));
-  stroke-width: var(--gizmo-handle-stroke-width, 2.5);
-  transition: r 0.08s ease;
-}
-
-.mircad-taper-handle.active {
-  fill: var(--gizmo-accent-soft, var(--cad-blue-soft));
-}
-
-.mircad-taper-handle.snapped {
-  stroke-width: var(--gizmo-handle-snapped-width, 3);
-}
-
-.mircad-extrude-gizmo.is-cut .mircad-taper-handle,
-.mircad-revolve-gizmo.is-cut .mircad-taper-handle {
-  stroke: var(--gizmo-cut, var(--cad-red));
-}
-
-.mircad-extrude-gizmo.is-cut .mircad-taper-handle.active,
-.mircad-revolve-gizmo.is-cut .mircad-taper-handle.active {
-  fill: var(--gizmo-cut-soft, var(--cad-red-soft));
-}
-
-.mircad-extrude-gizmo.is-intersect .mircad-taper-handle,
-.mircad-revolve-gizmo.is-intersect .mircad-taper-handle {
-  stroke: var(--gizmo-intersect, var(--op-intersect));
-}
-
-.mircad-extrude-gizmo.is-intersect .mircad-taper-handle.active,
-.mircad-revolve-gizmo.is-intersect .mircad-taper-handle.active {
-  fill: var(--gizmo-intersect-soft, var(--cad-amber-soft));
 }
 
 .has-gizmo-popup .mircad-gizmo-pill {
@@ -2546,30 +2525,6 @@
   stroke-width: 2px;
 }
 
-.construction-handle .construction-angle-ring {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.35px;
-  stroke-opacity: 0.8;
-}
-
-.construction-handle .construction-angle-arc,
-.construction-handle .construction-angle-side {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.5px;
-}
-
-.construction-handle .construction-angle-side {
-  stroke-width: 1.5px;
-}
-
-.construction-handle .construction-angle-zero {
-  stroke: currentColor;
-  stroke-width: 1.35px;
-  stroke-dasharray: 4 3;
-}
-
 .mircad-construction-gizmo text {
   fill: currentColor;
   font: 600 11px system-ui, sans-serif;
@@ -2577,14 +2532,6 @@
   stroke: var(--bg-surface, #242424);
   stroke-width: 3px;
   stroke-linejoin: round;
-}
-
-.mircad-construction-gizmo .construction-handle-hit {
-  fill: transparent;
-  stroke: none;
-  pointer-events: all;
-  cursor: grab;
-  touch-action: none;
 }
 
 .construction-geometry.construction-reference {
@@ -2601,44 +2548,6 @@
   fill: var(--cad-blue);
   stroke: currentColor;
   stroke-width: 2.5px;
-}
-
-.mircad-transform-ring {
-  transition: opacity 0.1s ease;
-}
-
-.mircad-transform-ring.dimmed {
-  opacity: 0.24;
-}
-
-.mircad-transform-ring .mircad-taper-track {
-  stroke: currentColor;
-  stroke-opacity: 0.72;
-}
-
-.mircad-transform-ring.active .mircad-taper-track {
-  stroke-opacity: 0.85;
-}
-
-.mircad-transform-ring .mircad-taper-sweep {
-  stroke: currentColor;
-}
-
-.mircad-transform-ring .mircad-taper-radial {
-  stroke: currentColor;
-}
-
-.mircad-transform-ring .mircad-taper-tick.active {
-  stroke: currentColor;
-}
-
-.mircad-transform-ring .mircad-taper-handle {
-  stroke: currentColor;
-}
-
-.mircad-transform-ring .mircad-taper-handle.active {
-  fill: var(--gizmo-handle-fill, var(--bg-surface));
-  stroke-width: 3;
 }
 
 /* Inside the axis overlay, so it must beat `.mircad-revolve-axis line`; hole axes stay axes. */

@@ -39,7 +39,6 @@ export class ConstructionController {
 	private pointModeExplicit = false;
 	constructionDraft: (ConstructionDefinition & { id?: number }) | undefined;
 	selectedConstructionId: number | undefined;
-	private constructionDragStart = 0;
 
 	constructor(private readonly workspace: Workspace) {
 		for (const [index, control] of this.constructionToolButtons.entries()) control.onclick = () => this.beginConstruction(this.constructionTools[index]);
@@ -299,7 +298,7 @@ export class ConstructionController {
 			references, excluded, reference => {
 				if (primitive) this.workspace.pickPrimitiveConstructionPoint(reference);
 				else this.acceptConstructionInput(reference);
-			}, this.dragConstruction.bind(this), primitivePickingPoint ? placementPlane : undefined);
+			}, this.turnConstruction.bind(this), primitivePickingPoint ? placementPlane : undefined);
 		if (primitive?.point && placementPlane && placementPoint && !primitivePickingPoint
 			&& !primitive.pickingProfile && !primitive.pending) {
 			const reference = primitive.point.kind === 'reference';
@@ -467,18 +466,10 @@ export class ConstructionController {
 		draft.inputs = next;
 	}
 
-	private dragConstruction(index: number, amount: number, start: boolean): void {
+	private turnConstruction(index: number, angle: number): void {
 		const draft = this.constructionDraft;
 		if (this.workspace.tool !== 'construct' || !draft) return;
-		if (start) {
-			this.constructionDragStart = draft.values[index];
-			return;
-		}
-		const step = draft.mode === 'tangentPlane' ? 5 : 0.001;
-		const value = roundCoord(Math.round((this.constructionDragStart + amount) / step) * step);
-		if (!Number.isFinite(value)) return;
-		draft.values[index] = value;
-		input(`construction-value-${index}`).value = String(value);
+		this.setConstructionValue(draft, index, angle);
 		this.refreshConstruction();
 	}
 

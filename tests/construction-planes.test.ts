@@ -120,12 +120,15 @@ test('a sketch on any construction plane has X level and Y up, from either side'
 });
 
 test('a tangent plane gives the angle it draws from its reference', () => {
-	const { handles: [handle] } = resolveConstruction([], {
+	const { geometry, handle } = resolveConstruction([], {
 		datum: axis => datumFrame({ axis, offset: 0 }), sketch: () => undefined, face: () => undefined, axis: () => undefined, center: () => undefined, round: () => cylinder,
 	}).evaluate({ mode: 'tangentPlane', inputs: [roundFace, { kind: 'datum', axis: 'YZ' }], values: [90, 0] })!;
-	assert.equal(handle.angle, 90);
-	assert.ok(Math.abs(new Vector3(...handle.from!).dot(new Vector3(...handle.radial))) < 1e-9);
-	near(new Vector3(...handle.from!).cross(new Vector3(...handle.radial)).toArray(), handle.direction);
+	assert.equal(handle?.angle, 90);
+	assert.ok(geometry.kind === 'plane');
+	const from = new Vector3(...handle.from);
+	const radial = new Vector3(...geometry.plane.origin).sub(new Vector3(...handle.origin)).normalize();
+	assert.ok(Math.abs(from.dot(radial)) < 1e-9);
+	near(from.cross(radial).toArray(), handle.direction);
 });
 
 test('a tangent plane holds a line of a cone and passes through its apex', () => {

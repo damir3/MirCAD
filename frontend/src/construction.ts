@@ -149,20 +149,21 @@ export type ConstructionGeometry =
 	| { kind: 'axis'; points: Segment }
 	| { kind: 'point'; point: Point3 };
 
+/** An angle of the item that is dragged round an axis in the view. */
 export interface ConstructionHandle {
+	/** Which of the item's values it is. */
 	index: number;
 	origin: Point3;
 	direction: Point3;
-	label: string;
-	radial: Point3;
-	/** Where the angle is measured from, and the angle in degrees, to draw it. */
-	from?: Point3;
-	angle?: number;
+	/** Where the angle is measured from, a unit vector square to the direction. */
+	from: Point3;
+	/** In degrees. */
+	angle: number;
 }
 
 export interface ConstructionPreview {
 	geometry: ConstructionGeometry;
-	handles: ConstructionHandle[];
+	handle?: ConstructionHandle;
 	/** The path a plane stands on, unless it is an endless axis, how long it is, and where on it the plane is. */
 	path?: { curve?: Path; length: number; distance: number };
 }
@@ -296,7 +297,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 	function standingPlane(point: Vector3, along: Vector3, up: Vector3, distance: number): ConstructionPreview {
 		const x = along.clone().normalize(), y = up.clone().normalize();
 		const origin = point.clone().addScaledVector(x.clone().cross(y), distance);
-		return { geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: y.toArray() } }, handles: [] };
+		return { geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: y.toArray() } } };
 	}
 
 	/** Axes for a plane square to `normal`: along or across `line` in it, whichever has Y point up
@@ -329,8 +330,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		const origin = new Vector3(...round.origin).addScaledVector(radial, round.radius).addScaledVector(normal, distance);
 		return {
 			geometry: { kind: 'plane', plane: { origin: origin.toArray(), x_dir: x.toArray(), y_dir: y.toArray() } },
-			handles: [{ index: 0, origin: round.origin, direction: direction.toArray(), radial: radial.toArray(), label: 'Angle',
-				from: start.toArray(), angle }],
+			handle: { index: 0, origin: round.origin, direction: direction.toArray(), from: start.toArray(), angle },
 		};
 	}
 
@@ -416,7 +416,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		else if (extent === pathExtent.proportional && !axis) distance = values[1] * path.length;
 		else return;
 		const { point, tangent } = path.at(distance);
-		return { geometry: { kind: 'plane', plane: planeFromNormal(point.toArray(), tangent.toArray()) }, handles: [],
+		return { geometry: { kind: 'plane', plane: planeFromNormal(point.toArray(), tangent.toArray()) },
 			path: { curve: axis ? undefined : path, length: path.length, distance } };
 	}
 
@@ -444,13 +444,13 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 					const start = planeFromNormal(axis[0], direction.toArray()).x_dir;
 					const radial = new Vector3(...start).applyAxisAngle(direction, first % 360 * Math.PI / 180);
 					base = { origin: axis[0], x_dir: direction.toArray(), y_dir: radial.toArray() };
-					angleHandle = { index: 0, origin: base.origin, direction: direction.toArray(), radial: radial.toArray(), label: 'Angle' };
+					angleHandle = { index: 0, origin: base.origin, direction: direction.toArray(), from: start, angle: first };
 				}
 				if (!base) return;
 				const normal = planeNormal(base);
 				const origin = new Vector3(...base.origin).addScaledVector(normal, values[offsetIndex]).toArray();
 				const plane = { ...base, origin };
-				return { geometry: { kind: 'plane', plane }, handles: angleHandle ? [angleHandle] : [] };
+				return { geometry: { kind: 'plane', plane }, handle: angleHandle };
 			}
 			case 'midplane': {
 				const planeA = resolvePlane(a), planeB = resolvePlane(b);
@@ -480,7 +480,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 					center.addScaledVector(bisector, -residual / bisector.lengthSq());
 				}
 				const plane = planeFromNormal(center.toArray(), bisector.toArray());
-				return { geometry: { kind: 'plane', plane }, handles: [] };
+				return { geometry: { kind: 'plane', plane } };
 			}
 			case 'planeThroughEdges': {
 				const edgeA = resolveAxis(a), edgeB = resolveAxis(b);
@@ -500,7 +500,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				if (Math.abs(distance) > 1e-7 || Math.abs(b1.sub(b0).dot(normal)) > 1e-7) return;
 				const origin = firstCenter.lerp(secondCenter, 0.5).addScaledVector(normal, -distance / 2);
 				const plane = { origin: origin.toArray(), x_dir: x.toArray(), y_dir: normal.cross(x).toArray() };
-				return { geometry: { kind: 'plane', plane }, handles: [] };
+				return { geometry: { kind: 'plane', plane } };
 			}
 			case 'planeThroughPoints': {
 				const p = resolvePoint(a), q = resolvePoint(b), r = resolvePoint(c);
@@ -515,7 +515,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 					origin: p.point.clone().add(q.point).add(r.point).divideScalar(3).toArray(),
 					x_dir: x.toArray(), y_dir: normal.normalize().cross(x).toArray(),
 				};
-				return { geometry: { kind: 'plane', plane }, handles: [] };
+				return { geometry: { kind: 'plane', plane } };
 			}
 			case 'tangentPlane': return tangentPlane(a, b, first, second);
 			case 'perpendicularPlane': return perpendicularPlane(a, b, first === 1, second);
@@ -534,7 +534,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				origin.addScaledVector(dir, midpoint.sub(origin).dot(dir));
 				return { geometry: { kind: 'axis', points: [
 					origin.clone().addScaledVector(dir, -0.5).toArray(), origin.addScaledVector(dir, 0.5).toArray(),
-				] }, handles: [] };
+				] } };
 			}
 			case 'perpendicularFace': {
 				if (a.kind !== 'face') return;
@@ -545,18 +545,18 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				const normal = planeNormal(plane);
 				return { geometry: { kind: 'axis', points: [
 					center.clone().addScaledVector(normal, -0.5).toArray(), center.addScaledVector(normal, 0.5).toArray(),
-				] }, handles: [] };
+				] } };
 			}
 			case 'twoPoints': {
 				const p = resolvePoint(a), q = resolvePoint(b);
 				const geometry = p && q && lineThrough(p.point, q.point);
-				if (geometry) return { geometry, handles: [] };
+				if (geometry) return { geometry };
 				return;
 			}
 			case 'edgeAxis':
 			case 'surfaceAxis': {
 				const points = resolveAxis(a);
-				if (points) return { geometry: { kind: 'axis', points }, handles: [] };
+				if (points) return { geometry: { kind: 'axis', points } };
 				return;
 			}
 			case 'spacePoint':
@@ -566,7 +566,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				const point = mode === 'spacePoint'
 					? anchor.point.add(new Vector3(first, second, values[2])).toArray()
 					: anchor.point.addScaledVector(anchor.normal, first).toArray();
-				return { geometry: { kind: 'point', point }, handles: [] };
+				return { geometry: { kind: 'point', point } };
 			}
 		}
 	}

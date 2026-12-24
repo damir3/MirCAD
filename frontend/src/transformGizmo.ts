@@ -1,11 +1,13 @@
 import {
 	BufferGeometry, ConeGeometry, CylinderGeometry, DoubleSide, EdgesGeometry, Group,
-	Line, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, Plane,
+	Line, LineBasicMaterial, LineSegments, MathUtils, Matrix4, Mesh, MeshBasicMaterial, Plane,
 	PlaneGeometry, Quaternion, Raycaster, Scene, SphereGeometry, Vector2, Vector3,
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { createAngleGizmo, formatAngle, type AngleDial, type AngleGizmo } from './angleGizmo';
 import { arrowDragAxis, worldPerPixelAt, type ViewportCamera } from './camera';
+import { createGizmoPill, pillSize, projectPoint, svgEl } from './gizmoSvg';
 import type { Point3 } from './modelProtocol';
 import type { Path } from './pathCurve';
 import { pathDistanceAt, pathSnapAt } from './pathTrack';
@@ -81,25 +83,9 @@ const ROTATE_SPEC: Record<TransformAxis, { u: TransformAxis; v: TransformAxis }>
 };
 
 const TRACK_SNAP_RADIUS_PX = 10;
-const ROTATE_SNAP_STEP_DEG = 15;
-const ROTATE_SNAP_THRESHOLD_DEG = 3.5;
-const ROTATE_IDLE_START_DEG = 17;
-const ROTATE_IDLE_END_DEG = 73;
-const ROTATE_IDLE_MID_DEG = 45;
-const ROTATE_TICK_ANGLES = Array.from({ length: 24 }, (_, i) => i * 15);
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string>): SVGElementTagNameMap[K] {
-	const el = document.createElementNS(SVG_NS, tag);
-	if (attrs) {
-		for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
-	}
-	return el;
-}
-
-function pillSize(label: string): { w: number; h: number } {
-	return { w: Math.max(42, label.length * 7.2 + 12), h: 22 };
-}
+/** A ring's handle rests in the middle of the quadrant between two arrows. */
+const ROTATE_REST_DEG = 45;
+const ROTATE_REST_SPAN_DEG = 28;
 
 function cleanZero(value: number): number {
 	return Object.is(value, -0) || Math.abs(value) < 1e-9 ? 0 : value;
@@ -109,31 +95,6 @@ function formatNumber(value: number, decimals = 2): string {
 	const factor = 10 ** decimals;
 	const rounded = cleanZero(Math.round(value * factor) / factor);
 	return Number.isInteger(rounded) ? String(rounded) : String(Number(rounded.toFixed(decimals)));
-}
-
-function formatAngle(angle: number): string {
-	const rounded = cleanZero(Math.round(angle * 10) / 10);
-	const abs = Math.abs(rounded);
-	const text = Number.isInteger(abs) ? String(abs) : abs.toFixed(1);
-	if (rounded > 0) return `+${text}°`;
-	if (rounded < 0) return `-${text}°`;
-	return '0°';
-}
-
-function wrapDeltaDeg(delta: number): number {
-	let wrapped = ((delta + 180) % 360 + 360) % 360 - 180;
-	if (wrapped === -180 && delta > 0) wrapped = 180;
-	return wrapped;
-}
-
-function snapRotateAngle(rawDeg: number, disableSnap: boolean): { angle: number; snapped: boolean } {
-	if (!disableSnap) {
-		const nearest = Math.round(rawDeg / ROTATE_SNAP_STEP_DEG) * ROTATE_SNAP_STEP_DEG;
-		if (Math.abs(rawDeg - nearest) <= ROTATE_SNAP_THRESHOLD_DEG) {
-			return { angle: cleanZero(nearest), snapped: true };
-		}
-	}
-	return { angle: cleanZero(Math.round(rawDeg)), snapped: false };
 }
 
 function sameTarget(a: TransformTarget | undefined, b: TransformTarget | undefined): boolean {
@@ -167,20 +128,6 @@ interface PlaneMeshes {
 	hit: Mesh;
 }
 
-interface RotateRingElements {
-	axis: TransformAxis;
-	group: SVGGElement;
-	track: SVGPathElement;
-	sweep: SVGPathElement;
-	zeroLine: SVGLineElement;
-	radialLine: SVGLineElement;
-	ticksGroup: SVGGElement;
-	ticks: { angle: number; line: SVGLineElement }[];
-	trackHit: SVGPathElement;
-	handleHit: SVGCircleElement;
-	handleDot: SVGCircleElement;
-}
-
 interface AxisDrag {
 	kind: 'axis';
 	axis: TransformAxis;
@@ -204,22 +151,6 @@ interface PlaneDrag {
 	startTranslation: [number, number, number];
 }
 
-interface RotateDrag {
-	axis: TransformAxis;
-	pointerId: number;
-	origin: Vector3;
-	axisDir: Vector3;
-	uDir: Vector3;
-	vDir: Vector3;
-	startRotation: [number, number, number];
-	accumulatedDelta: number;
-	lastRawDeg: number | undefined;
-	lastClientX: number;
-	lastClientY: number;
-	screenTangent: Vector2;
-	target: Element;
-}
-
 export function createTransformGizmo(
 	host: HTMLElement,
 	scene: Scene,
@@ -230,10 +161,7 @@ export function createTransformGizmo(
 	let state: TransformGizmoState | undefined;
 	let currentTheme: Theme | undefined;
 	let hovered3D: TransformTarget | undefined;
-	let hoveredRotate: TransformAxis | undefined;
 	let drag3D: AxisDrag | PlaneDrag | undefined;
-	let rotateDrag: RotateDrag | undefined;
-	let rotateSnapped = true;
 
 	const hitMaterial = new MeshBasicMaterial({ visible: false, side: DoubleSide });
 	const outlineMaterial = new MeshBasicMaterial({
@@ -327,49 +255,15 @@ export function createTransformGizmo(
 	);
 	scene.add(root3D);
 
-	// SVG overlay for the 3 rotate gizmos (extrude-style arcs) + value pill
 	const svg = svgEl('svg', { class: 'mircad-transform-gizmo', 'aria-hidden': 'true' });
-
-	function makeRotateRing(axis: TransformAxis): RotateRingElements {
-		const group = svgEl('g', { class: `mircad-transform-ring axis-${axis}` });
-		const track = svgEl('path', { class: 'mircad-taper-track' });
-		const sweep = svgEl('path', { class: 'mircad-taper-sweep' });
-		const zeroLine = svgEl('line', { class: 'mircad-revolve-zero' });
-		const radialLine = svgEl('line', { class: 'mircad-taper-radial' });
-		const ticksGroup = svgEl('g');
-		const ticks = ROTATE_TICK_ANGLES.map(angle => {
-			const major = angle % 45 === 0;
-			const line = svgEl('line', { class: major ? 'mircad-taper-tick major' : 'mircad-taper-tick' });
-			ticksGroup.append(line);
-			return { angle, line };
-		});
-		const trackHit = svgEl('path', { class: 'mircad-taper-hit' });
-		const handleHit = svgEl('circle', { class: 'mircad-taper-handle-hit', r: '15' });
-		const handleDot = svgEl('circle', { class: 'mircad-taper-handle', r: String(VIEWPORT_STYLES.gizmos.arc.handleRadiusPx) });
-		group.append(track, sweep, zeroLine, radialLine, ticksGroup, trackHit, handleHit, handleDot);
-		group.style.display = 'none';
-		return { axis, group, track, sweep, zeroLine, radialLine, ticksGroup, ticks, trackHit, handleHit, handleDot };
-	}
-
-	const rings: Record<TransformAxis, RotateRingElements> = {
-		x: makeRotateRing('x'),
-		y: makeRotateRing('y'),
-		z: makeRotateRing('z'),
-	};
-
-	const pillGroup = svgEl('g', { class: 'mircad-gizmo-pill' });
-	const pillBg = svgEl('rect', { rx: '4', ry: '4' });
-	const pillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
-	pillGroup.append(pillBg, pillText);
-	pillGroup.style.display = 'none';
-
-	svg.append(rings.x.group, rings.y.group, rings.z.group, pillGroup);
+	const rings: Record<TransformAxis, AngleGizmo> = { x: makeRing('x'), y: makeRing('y'), z: makeRing('z') };
+	const pill = createGizmoPill();
+	svg.append(pill.group);
 	svg.style.display = 'none';
 	host.append(svg);
 
 	const raycaster = new Raycaster();
 	const upAxis = new Vector3(0, 1, 0);
-	const tempVec = new Vector3();
 	const tempQuat = new Quaternion();
 	const tempMat = new Matrix4();
 	const tempOrigin = new Vector3();
@@ -441,89 +335,77 @@ export function createTransformGizmo(
 		applyColors();
 	}
 
-	function projectPoint(point: Vector3, width: number, height: number): Vector2 | undefined {
-		const camera = getCamera();
-		const cam = tempVec.copy(point).applyMatrix4(camera.matrixWorldInverse);
-		const depth = -cam.z;
-		if (depth < camera.near || depth > camera.far) return undefined;
-		cam.applyMatrix4(camera.projectionMatrix);
-		return new Vector2((cam.x + 1) * width * 0.5, (1 - cam.y) * height * 0.5);
+	function makeRing(axis: TransformAxis): AngleGizmo {
+		return createAngleGizmo(svg, host, getCamera, controls, {
+			onChange: (angle, commit) => {
+				if (!state) return;
+				state.rotation[AXIS_INDEX[axis]] = angle;
+				sync();
+				emitChange(commit);
+				callbacks.requestRender();
+			},
+			onStateChange: () => {
+				sync();
+				callbacks.requestRender();
+			},
+			// Arrows stand in front of the rings.
+			intercept: (event, press) => {
+				if (drag3D) return true;
+				const ndc = clientNdc(event);
+				const target = ndc && hitTarget(ndc);
+				const arrow = target?.kind === 'axis' ? target : undefined;
+				if (press) {
+					if (!arrow || !beginDrag(event, ndc!)) return false;
+					controls.domElement?.setPointerCapture(event.pointerId);
+					callbacks.requestRender();
+					return true;
+				}
+				if ((arrow || hovered3D?.kind === 'axis') && setHoveredTarget(arrow)) callbacks.requestRender();
+				return arrow !== undefined;
+			},
+		});
 	}
 
-	function showPill(label: string, x: number, y: number): void {
-		pillText.textContent = label;
-		const { w, h } = pillSize(label);
-		pillBg.setAttribute('x', (x - w / 2).toFixed(1));
-		pillBg.setAttribute('y', (y - h / 2).toFixed(1));
-		pillBg.setAttribute('width', w.toFixed(1));
-		pillBg.setAttribute('height', String(h));
-		pillText.setAttribute('x', x.toFixed(1));
-		pillText.setAttribute('y', y.toFixed(1));
-		pillGroup.style.display = '';
+	function emitChange(commit: boolean): void {
+		if (state) callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, commit);
 	}
 
-	function hidePill(): void {
-		pillGroup.style.display = 'none';
-	}
-
-	function ringPoint(origin: Vector3, uDir: Vector3, vDir: Vector3, radius: number, deg: number, out = new Vector3()): Vector3 {
-		const rad = deg * Math.PI / 180;
-		return out.copy(origin)
-			.addScaledVector(uDir, radius * Math.cos(rad))
-			.addScaledVector(vDir, radius * Math.sin(rad));
-	}
-
-	function ringRadiusPx(axis: TransformAxis): number {
-		const style = VIEWPORT_STYLES.gizmos.transform;
-		return state?.rotateFrom?.[axis] ? style.rotateOuterRadiusPx : style.rotateRadiusPx;
-	}
-
-	/** The directions the ring's angles are drawn from, its handle halfway between them. */
-	function ringBasis(axis: TransformAxis): { axisDir: Vector3; uDir: Vector3; vDir: Vector3 } {
-		const override = state?.rotateRingBases?.[axis];
+	function ringDial(axis: TransformAxis): AngleDial {
+		const { rotation, rotateFrom, rotateRingBases, rotateLabels } = state!;
+		const value = rotation[AXIS_INDEX[axis]];
+		const label = rotateLabels ? rotateLabels[AXIS_INDEX[axis]] : axis.toUpperCase();
+		const override = rotateRingBases?.[axis];
 		const axisDir = override ? new Vector3(...override.axis).normalize() : basisVectors[axis].clone();
-		const from = state?.rotateFrom?.[axis];
-		if (state && from) {
-			const at = (deg: number) => new Vector3(...from).normalize().applyAxisAngle(axisDir, deg * Math.PI / 180);
-			const angle = state.rotation[AXIS_INDEX[axis]];
-			return { axisDir, uDir: at(angle - ROTATE_IDLE_MID_DEG), vDir: at(angle + 90 - ROTATE_IDLE_MID_DEG) };
+		const from = rotateFrom?.[axis];
+		const zero = new Vector3();
+		if (from) {
+			zero.set(...from);
+		} else {
+			// The handle stays where it rests, so 0 is as far back from there as the angle.
+			const spec = ROTATE_SPEC[axis];
+			zero.copy(override ? new Vector3(...override.u) : basisVectors[spec.u])
+				.applyAxisAngle(axisDir, MathUtils.degToRad(ROTATE_REST_DEG - value));
 		}
-		const spec = ROTATE_SPEC[axis];
+		zero.normalize();
 		return {
-			axisDir,
-			uDir: override ? new Vector3(...override.u).normalize() : basisVectors[spec.u].clone(),
-			vDir: override ? new Vector3(...override.v).normalize() : basisVectors[spec.v].clone(),
+			center: tempOrigin.clone(),
+			zero,
+			quarter: axisDir.cross(zero).normalize(),
+			radiusPx: from ? VIEWPORT_STYLES.gizmos.transform.rotateOuterRadiusPx : undefined,
+			restSpan: ROTATE_REST_SPAN_DEG,
+			handles: [{ value, label: label ? `${label} ${formatAngle(value)}` : undefined }],
 		};
 	}
 
-	function buildArcPath(
-		origin: Vector3,
-		uDir: Vector3,
-		vDir: Vector3,
-		radius: number,
-		startDeg: number,
-		endDeg: number,
-		width: number,
-		height: number,
-		stepDeg = 4,
-	): string | undefined {
-		const span = endDeg - startDeg;
-		const steps = Math.max(2, Math.ceil(Math.abs(span) / stepDeg));
-		const pt = new Vector3();
-		const parts: string[] = [];
-		for (let i = 0; i <= steps; i++) {
-			const deg = startDeg + span * (i / steps);
-			const screen = projectPoint(ringPoint(origin, uDir, vDir, radius, deg, pt), width, height);
-			if (!screen) return undefined;
-			parts.push(`${i === 0 ? 'M' : 'L'} ${screen.x.toFixed(1)} ${screen.y.toFixed(1)}`);
-		}
-		return parts.join(' ');
+	function hideRings(): void {
+		for (const axis of AXES) rings[axis].update(undefined);
 	}
 
 	function sync(): void {
 		if (!state) {
 			root3D.visible = false;
 			svg.style.display = 'none';
+			hideRings();
 			return;
 		}
 		const width = host.clientWidth;
@@ -534,7 +416,7 @@ export function createTransformGizmo(
 		camera.updateMatrixWorld();
 		readBasis();
 
-		const originScreen = projectPoint(tempOrigin, width, height);
+		const originScreen = projectPoint(camera, tempOrigin, width, height);
 		state.placePopup?.(host, originScreen);
 		if (!originScreen) {
 			root3D.visible = false;
@@ -579,7 +461,7 @@ export function createTransformGizmo(
 			const mesh = arrows[axis];
 			const dir = basisVectors[axis];
 			const enabled = enabledTranslate.includes(axis);
-			const hiddenByRotate = rotateDrag !== undefined;
+			const hiddenByRotate = ringDragging();
 			if (!enabled || hiddenByRotate) {
 				mesh.group.visible = false;
 				continue;
@@ -647,7 +529,7 @@ export function createTransformGizmo(
 			mesh.group.visible = true;
 
 			if (isActive && !pillShown) {
-				const tipScreen = projectPoint(tipPos, width, height);
+				const tipScreen = projectPoint(camera, tipPos, width, height);
 				if (tipScreen) {
 					const prefix = axisLabels[idx] ? `${axisLabels[idx]} ` : '';
 					const label = `${prefix}${formatNumber(state.translation[idx])} mm`;
@@ -662,7 +544,7 @@ export function createTransformGizmo(
 						outY = -1;
 					}
 					const { w, h } = pillSize(label);
-					showPill(label, tipScreen.x + outX * (w * 0.5 + 28), tipScreen.y + outY * (h * 0.5 + 26));
+					pill.show(label, tipScreen.x + outX * (w * 0.5 + 28), tipScreen.y + outY * (h * 0.5 + 26));
 					pillShown = true;
 				}
 			}
@@ -678,7 +560,7 @@ export function createTransformGizmo(
 			const vDir = basisVectors[spec.v];
 			const nDir = basisVectors[spec.normal];
 			const enabled = enabledPlanes.includes(plane);
-			const hiddenByRotate = rotateDrag !== undefined;
+			const hiddenByRotate = ringDragging();
 			if (!enabled || hiddenByRotate) {
 				mesh.group.visible = false;
 				continue;
@@ -698,13 +580,13 @@ export function createTransformGizmo(
 				const center3D = mesh.group.position.clone()
 					.addScaledVector(uDir, planeSize * 0.5)
 					.addScaledVector(vDir, planeSize * 0.5);
-				const centerScreen = projectPoint(center3D, width, height);
+				const centerScreen = projectPoint(camera, center3D, width, height);
 				if (centerScreen) {
 					const ui = AXIS_INDEX[spec.u];
 					const vi = AXIS_INDEX[spec.v];
 					const [first, second] = ui < vi ? [ui, vi] : [vi, ui];
 					const label = `${axisLabels[first]} ${formatNumber(state.translation[first])}, ${axisLabels[second]} ${formatNumber(state.translation[second])} mm`;
-					showPill(label, centerScreen.x, centerScreen.y - 48);
+					pill.show(label, centerScreen.x, centerScreen.y - 48);
 					pillShown = true;
 				}
 			}
@@ -713,154 +595,14 @@ export function createTransformGizmo(
 		root3D.visible = true;
 		root3D.updateMatrixWorld(true);
 
-		// 3 rotate gizmos (extrude-style arcs + protractor on active)
-		const activeRotate = rotateDrag?.axis ?? hoveredRotate;
-		const dragging3D = drag3D !== undefined;
-
+		const activeRing = AXES.find(axis => rings[axis].isActive());
 		for (const axis of AXES) {
-			const ring = rings[axis];
-			const enabled = enabledRotate.includes(axis) && !dragging3D;
-			if (!enabled) {
-				ring.group.style.display = 'none';
-				continue;
-			}
-			const isDraggingThis = rotateDrag?.axis === axis;
-			const { uDir, vDir } = isDraggingThis ? rotateDrag! : ringBasis(axis);
-			const rotRadius = ringRadiusPx(axis) * wpp;
-			const isHoveredThis = hoveredRotate === axis;
-			const isExpanded = isDraggingThis || isHoveredThis;
-			const isDimmed = activeRotate !== undefined && activeRotate !== axis;
-
-			const idx = AXIS_INDEX[axis];
-			const currentAngle = state.rotation[idx];
-			// How far round the handle's place at rest is from where the angle is 0.
-			const restAngle = isDraggingThis ? rotateDrag!.startRotation[idx] : state.rotateFrom?.[axis] ? currentAngle : 0;
-			const zeroDeg = ROTATE_IDLE_MID_DEG - restAngle;
-			const handleDeg = isDraggingThis ? ROTATE_IDLE_MID_DEG + (currentAngle - rotateDrag!.startRotation[idx]) : ROTATE_IDLE_MID_DEG;
-
-			const trackD = isExpanded
-				? buildArcPath(tempOrigin, uDir, vDir, rotRadius, 0, 360, width, height, 5)
-				: buildArcPath(tempOrigin, uDir, vDir, rotRadius, ROTATE_IDLE_START_DEG, ROTATE_IDLE_END_DEG, width, height, 4);
-			const handleScreen = projectPoint(ringPoint(tempOrigin, uDir, vDir, rotRadius, handleDeg), width, height);
-			if (!trackD || !handleScreen) {
-				ring.group.style.display = 'none';
-				continue;
-			}
-
-			ring.track.setAttribute('d', trackD);
-			ring.trackHit.setAttribute('d', trackD);
-
-			// Sweep arc & radial lines when expanded (extrude-style protractor)
-			if (isExpanded) {
-				const zeroScreen = projectPoint(ringPoint(tempOrigin, uDir, vDir, rotRadius, zeroDeg), width, height);
-				if (zeroScreen) {
-					ring.zeroLine.setAttribute('x1', originScreen.x.toFixed(1));
-					ring.zeroLine.setAttribute('y1', originScreen.y.toFixed(1));
-					ring.zeroLine.setAttribute('x2', zeroScreen.x.toFixed(1));
-					ring.zeroLine.setAttribute('y2', zeroScreen.y.toFixed(1));
-					ring.zeroLine.style.display = '';
-				} else {
-					ring.zeroLine.style.display = 'none';
-				}
-				ring.radialLine.setAttribute('x1', originScreen.x.toFixed(1));
-				ring.radialLine.setAttribute('y1', originScreen.y.toFixed(1));
-				ring.radialLine.setAttribute('x2', handleScreen.x.toFixed(1));
-				ring.radialLine.setAttribute('y2', handleScreen.y.toFixed(1));
-				ring.radialLine.style.display = '';
-
-				const sweepSpan = isDraggingThis ? currentAngle : restAngle;
-				const sweepD = Math.abs(sweepSpan) > 0.05
-					? buildArcPath(tempOrigin, uDir, vDir, rotRadius, zeroDeg, zeroDeg + Math.max(-360, Math.min(360, sweepSpan)), width, height, 4)
-					: undefined;
-				if (sweepD) {
-					ring.sweep.setAttribute('d', sweepD);
-					ring.sweep.style.display = '';
-				} else {
-					ring.sweep.style.display = 'none';
-				}
-
-				const innerMinor = rotRadius - 4.5 * wpp;
-				const outerMinor = rotRadius + 4.5 * wpp;
-				const innerMajor = rotRadius - 7 * wpp;
-				const outerMajor = rotRadius + 7 * wpp;
-				const normCurrent = ((currentAngle % 360) + 360) % 360;
-				for (const { angle, line } of ring.ticks) {
-					const deg = zeroDeg + angle;
-					const major = angle % 45 === 0;
-					const p0 = projectPoint(ringPoint(tempOrigin, uDir, vDir, major ? innerMajor : innerMinor, deg), width, height);
-					const p1 = projectPoint(ringPoint(tempOrigin, uDir, vDir, major ? outerMajor : outerMinor, deg), width, height);
-					if (p0 && p1) {
-						line.setAttribute('x1', p0.x.toFixed(1));
-						line.setAttribute('y1', p0.y.toFixed(1));
-						line.setAttribute('x2', p1.x.toFixed(1));
-						line.setAttribute('y2', p1.y.toFixed(1));
-						const diff = Math.abs(normCurrent - angle);
-						line.classList.toggle('active', Math.min(diff, 360 - diff) < 0.05);
-						line.style.display = '';
-					} else {
-						line.style.display = 'none';
-					}
-				}
-				ring.ticksGroup.style.display = '';
-			} else {
-				ring.zeroLine.style.display = 'none';
-				ring.radialLine.style.display = 'none';
-				ring.sweep.style.display = 'none';
-				// Show 3 crisp ticks along the idle quadrant arc (like extrude gizmo ticks)
-				const inner = rotRadius - 4 * wpp;
-				const outer = rotRadius + 4 * wpp;
-				for (const { angle, line } of ring.ticks) {
-					if (angle === 30 || angle === 45 || angle === 60) {
-						const p0 = projectPoint(ringPoint(tempOrigin, uDir, vDir, inner, angle), width, height);
-						const p1 = projectPoint(ringPoint(tempOrigin, uDir, vDir, outer, angle), width, height);
-						if (p0 && p1) {
-							line.setAttribute('x1', p0.x.toFixed(1));
-							line.setAttribute('y1', p0.y.toFixed(1));
-							line.setAttribute('x2', p1.x.toFixed(1));
-							line.setAttribute('y2', p1.y.toFixed(1));
-							line.classList.remove('active');
-							line.style.display = '';
-							continue;
-						}
-					}
-					line.style.display = 'none';
-				}
-				ring.ticksGroup.style.display = '';
-			}
-
-			ring.handleHit.setAttribute('cx', handleScreen.x.toFixed(1));
-			ring.handleHit.setAttribute('cy', handleScreen.y.toFixed(1));
-			ring.handleDot.setAttribute('cx', handleScreen.x.toFixed(1));
-			ring.handleDot.setAttribute('cy', handleScreen.y.toFixed(1));
-			ring.handleDot.setAttribute('r', String(isExpanded
-				? VIEWPORT_STYLES.gizmos.arc.activeHandleRadiusPx
-				: VIEWPORT_STYLES.gizmos.arc.handleRadiusPx));
-			ring.handleDot.classList.toggle('active', isExpanded);
-			ring.handleDot.classList.toggle('snapped', isDraggingThis && rotateSnapped);
-			ring.group.classList.toggle('active', isExpanded);
-			ring.group.classList.toggle('dimmed', isDimmed);
-			ring.group.style.display = '';
-
-			if (isExpanded && !pillShown) {
-				const rotateLabel = state.rotateLabels ? state.rotateLabels[AXIS_INDEX[axis]] : axis.toUpperCase();
-				const angleLabel = rotateLabel ? `${rotateLabel} ${formatAngle(currentAngle)}` : formatAngle(currentAngle);
-				let outX = handleScreen.x - originScreen.x;
-				let outY = handleScreen.y - originScreen.y;
-				const outLen = Math.hypot(outX, outY);
-				if (outLen > 2) {
-					outX /= outLen;
-					outY /= outLen;
-				} else {
-					outX = 0;
-					outY = -1;
-				}
-				const { w, h } = pillSize(angleLabel);
-				showPill(angleLabel, handleScreen.x + outX * (w * 0.5 + 28), handleScreen.y + outY * (h * 0.5 + 26));
-				pillShown = true;
-			}
+			const shown = enabledRotate.includes(axis) && !drag3D;
+			rings[axis].update(shown ? ringDial(axis) : undefined);
+			rings[axis].group.classList.toggle('dimmed', activeRing !== undefined && activeRing !== axis);
 		}
 
-		if (!pillShown) hidePill();
+		if (!pillShown) pill.hide();
 		svg.style.display = '';
 	}
 
@@ -890,7 +632,7 @@ export function createTransformGizmo(
 	}
 
 	function hitTarget(ndc: Vector2): TransformTarget | undefined {
-		if (!state || !root3D.visible || rotateDrag) return undefined;
+		if (!state || !root3D.visible || ringDragging()) return undefined;
 		sync();
 		const hitMeshes: Mesh[] = [];
 		// Prioritize arrows over plane squares when overlapping
@@ -920,7 +662,7 @@ export function createTransformGizmo(
 		getCamera().updateMatrixWorld();
 		return {
 			pointer: new Vector2(event.clientX - rect.left, event.clientY - rect.top),
-			toScreen: (point: Point3) => projectPoint(new Vector3(...point), rect.width, rect.height),
+			toScreen: (point: Point3) => projectPoint(getCamera(), new Vector3(...point), rect.width, rect.height),
 		};
 	}
 
@@ -952,7 +694,7 @@ export function createTransformGizmo(
 	}
 
 	function beginDrag(event: PointerEvent, ndc: Vector2): boolean {
-		if (!state || rotateDrag) return false;
+		if (!state || ringDragging()) return false;
 		const target = hitTarget(ndc);
 		if (!target) return false;
 		readBasis();
@@ -991,7 +733,6 @@ export function createTransformGizmo(
 			};
 		}
 		hovered3D = target;
-		hoveredRotate = undefined;
 		controls.enabled = false;
 		applyColors();
 		sync();
@@ -1038,7 +779,7 @@ export function createTransformGizmo(
 		if (!state || nextTrans.every((v, i) => v === state!.translation[i])) return true;
 		state.translation = nextTrans;
 		sync();
-		callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, false);
+		emitChange(false);
 		callbacks.requestRender();
 		return true;
 	}
@@ -1049,31 +790,9 @@ export function createTransformGizmo(
 		controls.enabled = true;
 		applyColors();
 		sync();
-		if (state) {
-			callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, true);
-		}
+		emitChange(true);
 		callbacks.requestRender();
 		return true;
-	}
-
-	// SVG Rotate Ring pointer events
-	function rayRotateDeg(event: PointerEvent, drag: Pick<RotateDrag, 'origin' | 'axisDir' | 'uDir' | 'vDir'>): number | undefined {
-		const rect = host.getBoundingClientRect();
-		if (!rect.width || !rect.height) return undefined;
-		const ndc = new Vector2(
-			(event.clientX - rect.left) / rect.width * 2 - 1,
-			1 - (event.clientY - rect.top) / rect.height * 2,
-		);
-		const camera = getCamera();
-		camera.updateMatrixWorld();
-		raycaster.setFromCamera(ndc, camera);
-		const denom = drag.axisDir.dot(raycaster.ray.direction);
-		if (Math.abs(denom) < 0.08) return undefined;
-		const t = tempVec.copy(drag.origin).sub(raycaster.ray.origin).dot(drag.axisDir) / denom;
-		if (t < 0) return undefined;
-		const offset = raycaster.ray.at(t, new Vector3()).sub(drag.origin);
-		if (offset.lengthSq() < 1e-10) return undefined;
-		return Math.atan2(offset.dot(drag.vDir), offset.dot(drag.uDir)) * 180 / Math.PI;
 	}
 
 	function clientNdc(event: PointerEvent): Vector2 | undefined {
@@ -1085,152 +804,8 @@ export function createTransformGizmo(
 		);
 	}
 
-	function arrowHitFromEvent(event: PointerEvent): TransformTarget | undefined {
-		const ndc = clientNdc(event);
-		if (!ndc) return undefined;
-		const hit = hitTarget(ndc);
-		return hit?.kind === 'axis' ? hit : undefined;
-	}
-
-	for (const axis of AXES) {
-		const ring = rings[axis];
-		const onHover = (event: PointerEvent) => {
-			if (drag3D || rotateDrag) return;
-			const arrowHit = arrowHitFromEvent(event);
-			if (arrowHit) {
-				const hadRotate = hoveredRotate !== undefined;
-				hoveredRotate = undefined;
-				if (setHoveredTarget(arrowHit) || hadRotate) {
-					sync();
-					callbacks.requestRender();
-				}
-				return;
-			}
-			const arrowCleared = hovered3D?.kind === 'axis' ? setHoveredTarget(undefined) : false;
-			if (hoveredRotate !== axis || arrowCleared) {
-				hoveredRotate = axis;
-				sync();
-				callbacks.requestRender();
-			}
-		};
-		const onLeave = (event: PointerEvent) => {
-			if (rotateDrag) return;
-			let changed = false;
-			if (hoveredRotate === axis) {
-				hoveredRotate = undefined;
-				changed = true;
-			}
-			if (hovered3D?.kind === 'axis' && !arrowHitFromEvent(event)) {
-				changed = setHoveredTarget(undefined) || changed;
-			}
-			if (changed) {
-				sync();
-				callbacks.requestRender();
-			}
-		};
-		const onDown = (event: PointerEvent) => {
-			if (!state || !event.isPrimary || event.button !== 0 || drag3D || rotateDrag) return;
-			const ndc = clientNdc(event);
-			if (ndc && hitTarget(ndc)?.kind === 'axis' && beginDrag(event, ndc)) {
-				event.preventDefault();
-				event.stopPropagation();
-				controls.domElement?.setPointerCapture(event.pointerId);
-				callbacks.requestRender();
-				return;
-			}
-			event.preventDefault();
-			event.stopPropagation();
-			readBasis();
-			const { axisDir, uDir, vDir } = ringBasis(axis);
-			const origin = tempOrigin.clone();
-			const width = host.clientWidth;
-			const height = host.clientHeight;
-			const wpp = worldPerPixelAt(getCamera(), origin, height);
-			const r = ringRadiusPx(axis) * wpp;
-			const pPrev = projectPoint(ringPoint(origin, uDir, vDir, r, ROTATE_IDLE_MID_DEG - 2), width, height);
-			const pNext = projectPoint(ringPoint(origin, uDir, vDir, r, ROTATE_IDLE_MID_DEG + 2), width, height);
-			const tangent = pPrev && pNext ? pNext.sub(pPrev) : new Vector2(1, 0);
-			if (tangent.lengthSq() < 1e-4) tangent.set(1, 0);
-			tangent.normalize();
-
-			const basis = { origin, axisDir, uDir, vDir };
-			const target = event.currentTarget as Element;
-			target.setPointerCapture(event.pointerId);
-			rotateDrag = {
-				axis,
-				pointerId: event.pointerId,
-				...basis,
-				startRotation: [...state.rotation],
-				accumulatedDelta: 0,
-				lastRawDeg: rayRotateDeg(event, basis),
-				lastClientX: event.clientX,
-				lastClientY: event.clientY,
-				screenTangent: tangent,
-				target,
-			};
-			hoveredRotate = axis;
-			controls.enabled = false;
-			sync();
-			callbacks.requestRender();
-		};
-		const onMove = (event: PointerEvent) => {
-			if (!rotateDrag || rotateDrag.axis !== axis || !state || event.pointerId !== rotateDrag.pointerId) return;
-			event.preventDefault();
-			event.stopPropagation();
-			const raw = rayRotateDeg(event, rotateDrag);
-			let stepDelta: number;
-			if (raw !== undefined && rotateDrag.lastRawDeg !== undefined) {
-				stepDelta = wrapDeltaDeg(raw - rotateDrag.lastRawDeg);
-			} else {
-				const dx = event.clientX - rotateDrag.lastClientX;
-				const dy = event.clientY - rotateDrag.lastClientY;
-				stepDelta = (dx * rotateDrag.screenTangent.x + dy * rotateDrag.screenTangent.y) * 0.8;
-			}
-			rotateDrag.lastRawDeg = raw;
-			rotateDrag.lastClientX = event.clientX;
-			rotateDrag.lastClientY = event.clientY;
-			rotateDrag.accumulatedDelta += stepDelta;
-
-			const idx = AXIS_INDEX[axis];
-			const rawTotal = rotateDrag.startRotation[idx] + rotateDrag.accumulatedDelta;
-			const { angle, snapped } = snapRotateAngle(rawTotal, event.shiftKey);
-			rotateSnapped = snapped;
-			const nextRot: [number, number, number] = [...rotateDrag.startRotation];
-			nextRot[idx] = angle;
-			if (nextRot[idx] === state.rotation[idx]) {
-				sync();
-				return;
-			}
-			state.rotation = nextRot;
-			sync();
-			callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, false);
-			callbacks.requestRender();
-		};
-		const onEnd = (event: PointerEvent) => {
-			if (!rotateDrag || rotateDrag.axis !== axis || event.pointerId !== rotateDrag.pointerId) return;
-			event.stopPropagation();
-			const target = rotateDrag.target;
-			if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
-			rotateDrag = undefined;
-			hoveredRotate = undefined;
-			controls.enabled = true;
-			sync();
-			if (state) {
-				callbacks.onChange({ translation: [...state.translation], rotation: [...state.rotation] }, true);
-			}
-			callbacks.requestRender();
-		};
-
-		for (const el of [ring.handleHit, ring.trackHit]) {
-			el.addEventListener('pointerenter', onHover);
-			el.addEventListener('pointermove', onHover);
-			el.addEventListener('pointerleave', onLeave);
-			el.addEventListener('pointerdown', onDown);
-			el.addEventListener('pointermove', onMove);
-			el.addEventListener('pointerup', onEnd);
-			el.addEventListener('pointercancel', onEnd);
-			el.addEventListener('lostpointercapture', onEnd);
-		}
+	function ringDragging(): boolean {
+		return AXES.some(axis => rings[axis].isDragging());
 	}
 
 	function setState(next: TransformGizmoState | undefined): void {
@@ -1244,16 +819,9 @@ export function createTransformGizmo(
 			applyColors();
 		} else {
 			hovered3D = undefined;
-			hoveredRotate = undefined;
 			if (drag3D) {
 				drag3D = undefined;
 				controls.enabled = true;
-			}
-			if (rotateDrag) {
-				const { target, pointerId } = rotateDrag;
-				rotateDrag = undefined;
-				controls.enabled = true;
-				if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
 			}
 		}
 		sync();
@@ -1268,7 +836,7 @@ export function createTransformGizmo(
 		beginDrag,
 		moveDrag,
 		endDrag,
-		isActive: () => hovered3D !== undefined || hoveredRotate !== undefined || drag3D !== undefined || rotateDrag !== undefined,
-		isDragging: () => drag3D !== undefined || rotateDrag !== undefined,
+		isActive: () => hovered3D !== undefined || drag3D !== undefined || AXES.some(axis => rings[axis].isActive()),
+		isDragging: () => drag3D !== undefined || ringDragging(),
 	};
 }

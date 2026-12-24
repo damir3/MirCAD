@@ -100,7 +100,8 @@ test('Plane at Angle resolves the saved X, Y, and Z axes through the origin', ()
 		direction[index] = 1;
 		assert.deepEqual(result.geometry.plane.x_dir, direction);
 		assert.ok(new Vector3(...result.geometry.plane.y_dir).distanceTo(new Vector3().fromArray(radial[index])) < 1e-10);
-		assert.deepEqual(result.handles[0].direction, direction);
+		assert.deepEqual(result.handle?.direction, direction);
+		assert.equal(result.handle?.angle, 30);
 	}
 });
 

@@ -5771,7 +5771,7 @@ export function createViewport(
 
 	function setConstruction(items: readonly ConstructionDisplay[], preview: ConstructionPreview | undefined, mode: ConstructionViewportPickMode | undefined,
 		references: ConstructionSelection | undefined, excluded: ReadonlySet<number>, onPick: (input: ConstructionViewportInput) => void,
-		onDrag: (index: number, amount: number, start: boolean) => void, placementPlane?: SketchPlane): void {
+		onAngle: (index: number, angle: number) => void, placementPlane?: SketchPlane): void {
 		const active = items.length > 0 || Boolean(preview || mode || references);
 		if (!active && !hasConstruction) return;
 		hasConstruction = active;
@@ -5789,7 +5789,7 @@ export function createViewport(
 		constructionItems = items;
 		syncGizmoSelectedPoints();
 		constructionGizmo.setItems(items);
-		constructionGizmo.setPreview(preview?.geometry, preview?.handles ?? [], onDrag);
+		constructionGizmo.setPreview(preview?.geometry, preview?.handle, onAngle);
 		constructionPath = preview?.path?.curve;
 		syncPathSnaps(mode === 'path' ? constructionPath : undefined);
 		originPlanes.visible = pickMode === 'sketch' || pickMode === 'draftPlane' || pickMode === 'mirrorPlane' || pickMode === 'splitTool' || pickMode === 'sectionPlane' || (pickMode === 'construction' && picksPlanes(mode));

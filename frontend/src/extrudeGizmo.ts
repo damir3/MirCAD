@@ -5,17 +5,15 @@ import {
 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
+import { createAngleGizmo, formatAngle, type AngleDial, type AngleGizmo } from './angleGizmo';
 import type { ViewportCamera } from './camera';
+import { svgEl } from './gizmoSvg';
 import type { BodyPick, ExtrudeDirection, Operation, SketchPlane } from './modelProtocol';
 import type { Coordinates, Loop, Profile } from './sketchProtocol';
 import { operationColor, resolveColor, VIEWPORT_STYLES } from './styles';
 import type { TransformGizmoState } from './transformGizmo';
 
-export const TAPER_SNAP_ANGLES = [-75, -60, -45, -30, -22.5, -15, 0, 15, 22.5, 30, 45, 60, 75] as const;
-const TAPER_RADIUS_PX = VIEWPORT_STYLES.gizmos.arc.taperRadiusPx;
-const TAPER_SNAP_THRESHOLD_DEG = 3.5;
 const TAPER_MAX_DEG = 89;
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export interface ExtrudeGizmoState {
 	plane: SketchPlane;
@@ -34,6 +32,8 @@ export interface ExtrudeGizmoState {
 }
 
 export type ExtrudeSide = 1 | 2;
+
+const TAPER_KEY = { 1: 'taperAngle', 2: 'taperAngle2' } as const;
 
 export function coplanarPlanes(a: SketchPlane, b: SketchPlane): boolean {
 	const na = new Vector3(...a.x_dir).cross(new Vector3(...a.y_dir));
@@ -348,39 +348,6 @@ function buildExtrudePreviewGeometry(state: ExtrudeGizmoState): BufferGeometry |
 	return geometry;
 }
 
-function snapTaperAngle(rawDeg: number, disableSnap: boolean): { angle: number; snapped: boolean } {
-	const clamped = Math.max(-TAPER_MAX_DEG, Math.min(TAPER_MAX_DEG, rawDeg));
-	if (!disableSnap) {
-		let best: number | undefined;
-		let bestDist = Infinity;
-		for (const candidate of TAPER_SNAP_ANGLES) {
-			const dist = Math.abs(clamped - candidate);
-			if (dist <= TAPER_SNAP_THRESHOLD_DEG && dist < bestDist) {
-				best = candidate;
-				bestDist = dist;
-			}
-		}
-		if (best !== undefined) return { angle: best, snapped: true };
-	}
-	return { angle: Math.round(clamped * 2) / 2, snapped: false };
-}
-
-function formatAngle(angle: number): string {
-	const abs = Math.abs(angle);
-	const text = Number.isInteger(abs) ? String(abs) : abs.toFixed(1);
-	if (angle > 0) return `+${text}°`;
-	if (angle < 0) return `-${text}°`;
-	return '0°';
-}
-
-function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs?: Record<string, string>): SVGElementTagNameMap[K] {
-	const el = document.createElementNS(SVG_NS, tag);
-	if (attrs) {
-		for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
-	}
-	return el;
-}
-
 export function createExtrudeGizmo(
 	host: HTMLElement,
 	scene: Scene,
@@ -391,7 +358,6 @@ export function createExtrudeGizmo(
 	let state: ExtrudeGizmoState | undefined;
 	const anchor3D = new Vector3();
 	const normal3D = new Vector3(0, 0, 1);
-	let taperDrag: { side: ExtrudeSide; pointerId: number; target: SVGElement } | undefined;
 	let previewHeld = false;
 	let heldOperation: Operation = 'new';
 
@@ -463,204 +429,54 @@ export function createExtrudeGizmo(
 		applyPreviewColors(theme);
 	}
 
-	function updatePill(group: SVGGElement, bg: SVGRectElement, text: SVGTextElement, label: string, x: number, y: number): void {
-		text.textContent = label;
-		const width = Math.max(38, label.length * 7.2 + 12);
-		const height = 22;
-		bg.setAttribute('x', String(x - width / 2));
-		bg.setAttribute('y', String(y - height / 2));
-		bg.setAttribute('width', String(width));
-		bg.setAttribute('height', String(height));
-		text.setAttribute('x', String(x));
-		text.setAttribute('y', String(y));
-		group.style.display = '';
-	}
-
-	function finishTaperDrag(): void {
-		if (!taperDrag) return;
-		const { target, pointerId } = taperDrag;
-		taperDrag = undefined;
-		controls.enabled = true;
-		if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
-	}
-
-	function makeTaperControl(side: ExtrudeSide) {
-		const angleKey = side === 1 ? 'taperAngle' : 'taperAngle2';
-		const gizmoRoot = svgEl('g', { 'data-side': String(side) });
-		const trackArc = svgEl('path', { class: 'mircad-taper-track' });
-		const trackHit = svgEl('path', { class: 'mircad-taper-hit' });
-		const sweepArc = svgEl('path', { class: 'mircad-taper-sweep' });
-		const radialLine = svgEl('line', { class: 'mircad-taper-radial' });
-		const ticksGroup = svgEl('g');
-		const tickLines = TAPER_SNAP_ANGLES.map(angle => {
-			const major = angle === 0 || Math.abs(angle) === 45;
-			const line = svgEl('line', { class: major ? 'mircad-taper-tick major' : 'mircad-taper-tick' });
-			ticksGroup.append(line);
-			return { angle, line };
-		});
-		const handleHit = svgEl('circle', { class: 'mircad-taper-handle-hit', r: '16' });
-		const handleDot = svgEl('circle', { class: 'mircad-taper-handle', r: String(VIEWPORT_STYLES.gizmos.arc.handleRadiusPx) });
-		const anglePillGroup = svgEl('g', { class: 'mircad-gizmo-pill' });
-		const anglePillBg = svgEl('rect', { rx: '4', ry: '4' });
-		const anglePillText = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
-		anglePillGroup.append(anglePillBg, anglePillText);
-
-		gizmoRoot.append(trackArc, sweepArc, radialLine, ticksGroup, trackHit, handleHit, handleDot, anglePillGroup);
-		svg.append(gizmoRoot);
-
-		let center: { x: number; y: number } | undefined;
-		let up = -1;
-		let hovered = false;
-		let snapped = true;
-
-		function render(point: typeof center, vertical: number): void {
-			center = point;
-			up = vertical;
-			gizmoRoot.style.display = center && state ? '' : 'none';
-			if (!center || !state) {
-				hovered = false;
-				return;
-			}
-			const { x: cx, y: cy } = center;
-			const angleValue = state[angleKey];
-			const R = TAPER_RADIUS_PX;
-			const arcD = `M ${(cx - R).toFixed(1)} ${cy.toFixed(1)} A ${R} ${R} 0 0 ${up < 0 ? 1 : 0} ${(cx + R).toFixed(1)} ${cy.toFixed(1)}`;
-			trackArc.setAttribute('d', arcD);
-			trackHit.setAttribute('d', arcD);
-
-			const rad = angleValue * Math.PI / 180;
-			const hx = cx + R * Math.sin(rad);
-			const hy = cy + up * R * Math.cos(rad);
-
-			if (Math.abs(angleValue) > 0.05) {
-				const topX = cx, topY = cy + up * R;
-				const sweepFlag = angleValue * up < 0 ? 1 : 0;
-				sweepArc.setAttribute('d', `M ${topX.toFixed(1)} ${topY.toFixed(1)} A ${R} ${R} 0 0 ${sweepFlag} ${hx.toFixed(1)} ${hy.toFixed(1)}`);
-				sweepArc.style.display = '';
-			} else {
-				sweepArc.style.display = 'none';
-			}
-
-			radialLine.setAttribute('x1', cx.toFixed(1));
-			radialLine.setAttribute('y1', cy.toFixed(1));
-			radialLine.setAttribute('x2', hx.toFixed(1));
-			radialLine.setAttribute('y2', hy.toFixed(1));
-
-			for (const { angle, line } of tickLines) {
-				const a = angle * Math.PI / 180;
-				const sin = Math.sin(a), cos = Math.cos(a);
-				const isMajor = angle === 0 || Math.abs(angle) === 45;
-				const isActive = Math.abs(angleValue - angle) < 0.05;
-				const inner = R - (isMajor ? 7 : 4.5);
-				const outer = R + (isMajor ? 7 : 4.5);
-				line.setAttribute('x1', (cx + inner * sin).toFixed(1));
-				line.setAttribute('y1', (cy + up * inner * cos).toFixed(1));
-				line.setAttribute('x2', (cx + outer * sin).toFixed(1));
-				line.setAttribute('y2', (cy + up * outer * cos).toFixed(1));
-				line.classList.toggle('active', isActive);
-			}
-
-			handleHit.setAttribute('cx', hx.toFixed(1));
-			handleHit.setAttribute('cy', hy.toFixed(1));
-			handleDot.setAttribute('cx', hx.toFixed(1));
-			handleDot.setAttribute('cy', hy.toFixed(1));
-			handleDot.setAttribute('r', String(taperDrag?.side === side || hovered ? VIEWPORT_STYLES.gizmos.arc.activeHandleRadiusPx : VIEWPORT_STYLES.gizmos.arc.handleRadiusPx));
-			handleDot.classList.toggle('active', Boolean(taperDrag?.side === side || hovered));
-			handleDot.classList.toggle('snapped', snapped);
-
-			const pillR = R + 24;
-			const px = cx + pillR * Math.sin(rad);
-			const py = cy + up * pillR * Math.cos(rad);
-			const label = state.direction === 'two' ? `${side} · ${formatAngle(angleValue)}` : formatAngle(angleValue);
-			updatePill(anglePillGroup, anglePillBg, anglePillText, label, px, py);
-		}
-
-		function updateAngle(event: PointerEvent): void {
-			if (!state || !center) return;
-			const rect = host.getBoundingClientRect();
-			const dx = event.clientX - rect.left - center.x;
-			const dy = up * (event.clientY - rect.top - center.y);
-			const result = snapTaperAngle(Math.atan2(dx, Math.max(0, dy)) * 180 / Math.PI, event.shiftKey);
-			snapped = result.snapped;
-			if (Math.abs(result.angle - state[angleKey]) > 1e-6) {
-				state[angleKey] = result.angle;
+	function makeTaperDial(side: ExtrudeSide): AngleGizmo {
+		return createAngleGizmo(svg, host, getCamera, controls, {
+			onChange: angle => {
+				if (!state || state[TAPER_KEY[side]] === angle) return;
+				state[TAPER_KEY[side]] = angle;
 				rebuildPreview();
-				callbacks.onTaperChange(side, result.angle);
-			}
-			callbacks.requestRender();
-		}
-
-		for (const target of [handleHit, trackHit]) {
-			target.addEventListener('pointerenter', () => {
-				hovered = true;
 				sync();
-			});
-			target.addEventListener('pointerleave', () => {
-				hovered = false;
-				sync();
-			});
-			target.addEventListener('pointerdown', event => {
-				if (!event.isPrimary || event.button !== 0 || !state || !center || taperDrag) return;
-				event.stopPropagation();
-				event.preventDefault();
-				target.setPointerCapture(event.pointerId);
-				taperDrag = { side, pointerId: event.pointerId, target };
-				controls.enabled = false;
-				updateAngle(event);
-			});
-			target.addEventListener('pointermove', event => {
-				if (taperDrag?.target !== target || event.pointerId !== taperDrag.pointerId) return;
-				event.stopPropagation();
-				updateAngle(event);
-			});
-			const finish = (event: PointerEvent) => {
-				if (taperDrag?.target !== target || event.pointerId !== taperDrag.pointerId) return;
-				event.stopPropagation();
-				finishTaperDrag();
-				if (event.type === 'pointerup') updateAngle(event);
-				else sync();
-			};
-			target.addEventListener('pointerup', finish);
-			target.addEventListener('pointercancel', finish);
-			target.addEventListener('lostpointercapture', finish);
-		}
-
-		function syncSnap(angle: number): void {
-			snapped = TAPER_SNAP_ANGLES.some(tick => Math.abs(angle - tick) < 0.05);
-		}
-
-		return { render, syncSnap };
+				callbacks.onTaperChange(side, angle);
+				callbacks.requestRender();
+			},
+			onStateChange: sync,
+		});
 	}
 
-	const taper1 = makeTaperControl(1);
-	const taper2 = makeTaperControl(2);
-	const projectedEnd = new Vector3();
+	const taperDials: Record<ExtrudeSide, AngleGizmo> = { 1: makeTaperDial(1), 2: makeTaperDial(2) };
+
+	/** The dial faces the viewer: 0 points up or down from the end of the extrusion, and positive angles lean right. */
+	function taperDial(side: ExtrudeSide, center: Vector3, up: number): AngleDial | undefined {
+		if (!state) return;
+		const { quaternion } = getCamera();
+		const value = state[TAPER_KEY[side]];
+		return {
+			center,
+			zero: new Vector3(0, up, 0).applyQuaternion(quaternion),
+			quarter: new Vector3(1, 0, 0).applyQuaternion(quaternion),
+			range: [-90, 90],
+			handles: [{ value, min: -TAPER_MAX_DEG, max: TAPER_MAX_DEG,
+				label: state.direction === 'two' ? `${side} · ${formatAngle(value)}` : undefined }],
+		};
+	}
 
 	function sync(): void {
 		svg.style.display = state && !state.anchor ? '' : 'none';
 		if (!state || state.anchor) {
-			taper1.render(undefined, -1);
-			taper2.render(undefined, 1);
+			taperDials[1].update(undefined);
+			taperDials[2].update(undefined);
 			if (!previewHeld) previewGroup.visible = false;
 			return;
 		}
-		const width = host.clientWidth, height = host.clientHeight;
-		if (!width || !height) return;
 		const camera = getCamera();
 		camera.updateMatrixWorld();
-
-		const offset = state.offset;
-		const projectEnd = (distance: number) => {
-			const point = projectedEnd.copy(anchor3D).addScaledVector(normal3D, offset + distance).project(camera);
-			if (point.z < -1 || point.z > 1) return;
-			return { x: (point.x + 1) * width / 2, y: (1 - point.y) * height / 2 };
-		};
-		const first = projectEnd(state.signedDistance);
-		const second = state.direction === 'two' ? projectEnd(oppositeSideSign(state) * state.distance2) : undefined;
+		const endAt = (distance: number) => anchor3D.clone().addScaledVector(normal3D, state!.offset + distance);
+		const first = endAt(state.signedDistance);
+		const second = state.direction === 'two' ? endAt(oppositeSideSign(state) * state.distance2) : undefined;
 		// Keep both arcs accessible when the ends project to the same point.
-		const up = first && second && first.y > second.y ? 1 : -1;
-		taper1.render(first, up);
-		taper2.render(second, -up);
+		const up = second && first.clone().project(camera).y < second.clone().project(camera).y ? -1 : 1;
+		taperDials[1].update(taperDial(1, first, up));
+		taperDials[2].update(second && taperDial(2, second, -up));
 		svg.classList.toggle('is-cut', state.operation === 'cut');
 		svg.classList.toggle('is-intersect', state.operation === 'intersect');
 	}
@@ -692,7 +508,6 @@ export function createExtrudeGizmo(
 			|| state.profiles.some((p, i) => p !== next.profiles[i])
 			|| state.anchor?.[0] !== next.anchor?.[0] || state.anchor?.[1] !== next.anchor?.[1];
 		state = next && (next.profiles.length || next.anchor) ? { ...next } : undefined;
-		if (!state || (state.direction !== 'two' && taperDrag?.side === 2)) finishTaperDrag();
 		if (state) {
 			previewHeld = false;
 			if (profilesChanged) {
@@ -706,8 +521,6 @@ export function createExtrudeGizmo(
 				normal3D.set(x[0], x[1], x[2]).cross(new Vector3(y[0], y[1], y[2])).normalize();
 				previewSignature = '';
 			}
-			taper1.syncSnap(state.taperAngle);
-			taper2.syncSnap(state.taperAngle2);
 			rebuildPreview();
 			if (currentTheme) applyPreviewColors(currentTheme);
 		}
@@ -738,7 +551,7 @@ export function createExtrudeGizmo(
 		sync,
 		holdPreview,
 		releaseHeldPreview,
-		isDragging: () => Boolean(taperDrag),
+		isDragging: () => taperDials[1].isDragging() || taperDials[2].isDragging(),
 		getState: () => state,
 		distanceHandle,
 	};

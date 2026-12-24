@@ -128,8 +128,7 @@ export class ExtrusionController {
 		if (this.workspace.tool !== 'extrude' || !this.workspace.profileSelection.length) return;
 		const field = side === 1 ? this.taperAngle : this.extrudeTaper2;
 		field.value = String(angle);
-		this.syncExtrudeOperation();
-		this.updateExtrudeButton();
+		this.syncExtrusionInputs();
 	}
 
 	private extrudeInputsValid(): boolean {

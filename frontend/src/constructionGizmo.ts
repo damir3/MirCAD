@@ -3,9 +3,9 @@ import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SNAP_GRID_ATTRS } from '../../vendor/svg-sketcher/src/canvas/styles';
 import { createSvgRect } from '../../vendor/svg-sketcher/src/canvas/svg';
 import { Vec2 } from '../../vendor/svg-sketcher/src/math/vector';
+import { createAngleGizmo } from './angleGizmo';
 import { worldPerPixelAt, type ViewportCamera } from './camera';
 import { planeNormal, type ConstructionGeometry, type ConstructionHandle, type Segment } from './construction';
-import { VIEWPORT_STYLES } from './styles';
 import { sketchPoint, type Point3, type SketchPlane } from './modelProtocol';
 
 export interface ConstructionDisplay {
@@ -36,31 +36,16 @@ function planeCorners(plane: SketchPlane, size: number): Point3[] {
 		sketchPoint(plane, [size, size]), sketchPoint(plane, [-size, size])];
 }
 
-/** The angle a handle is turned by: an arc from where it is measured to where it is now. */
-function angleArc(handle: ConstructionHandle, center: Vector2, radius: number, toScreen: (point: Point3) => Vector2 | undefined): SVGElement[] {
-	if (!handle.from || handle.angle === undefined || !Number.isFinite(handle.angle)) return [];
-	const origin = new Vector3(...handle.origin), direction = new Vector3(...handle.direction), from = new Vector3(...handle.from);
-	const turn = handle.angle % 360 * Math.PI / 180;
-	const steps = Math.max(1, Math.ceil(Math.abs(turn) / (Math.PI / 24)));
-	const arc = Array.from({ length: steps + 1 }, (_, i) =>
-		toScreen(from.clone().applyAxisAngle(direction, turn * i / steps).multiplyScalar(radius).add(origin).toArray()));
-	if (!arc.every(point => point !== undefined)) return [];
-	const line = (to: Vector2, cls: string) => svgElement('line', { class: cls, x1: String(center.x), y1: String(center.y), x2: String(to.x), y2: String(to.y) });
-	const zero = line(arc[0], 'construction-angle-zero');
-	return turn ? [svgElement('polyline', { class: 'construction-angle-arc', points: arc.map(pointText).join(' ') }),
-		zero, line(arc[steps], 'construction-angle-side')] : [zero];
-}
-
 export function createConstructionGizmo(host: HTMLElement, getCamera: () => ViewportCamera, controls: OrbitControls<ViewportCamera>) {
 	const svg = svgElement('svg', { class: 'mircad-construction-gizmo', 'aria-hidden': 'true' });
 	const geometryLayer = svgElement('g');
 	const markerLayer = svgElement('g');
-	const handleLayer = svgElement('g');
-	svg.append(geometryLayer, markerLayer, handleLayer);
-	host.append(svg);
+	const dialLayer = svgElement('svg', { class: 'mircad-revolve-gizmo', 'aria-hidden': 'true' });
+	svg.append(geometryLayer, markerLayer);
+	host.append(svg, dialLayer);
 	let items: readonly ConstructionDisplay[] = [];
 	let preview: ConstructionGeometry | undefined;
-	let handles: readonly ConstructionHandle[] = [];
+	let handle: ConstructionHandle | undefined;
 	let markers: readonly Point3[] = [];
 	let selectedPoints: readonly Point3[] = [];
 	let hover: Point3 | undefined;
@@ -69,9 +54,12 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 	let hoveredId: number | undefined;
 	let externalHoveredId: number | undefined;
 	let externalGhost: ConstructionDisplay | undefined;
-	let onDrag: ((index: number, amount: number, start: boolean) => void) | undefined;
-	let drag: { id: number; move: (event: PointerEvent) => void } | undefined;
+	let onTurn: ((index: number, angle: number) => void) | undefined;
 	const ray = new Raycaster();
+	const dial = createAngleGizmo(dialLayer, host, getCamera, controls, {
+		onChange: angle => { if (handle) onTurn?.(handle.index, angle); },
+		onStateChange: syncDial,
+	});
 
 	function toScreen(value: Point3): Vector2 | undefined {
 		const projected = new Vector3(...value).project(getCamera());
@@ -126,93 +114,21 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		geometryLayer.append(group);
 	}
 
-	function startDrag(event: PointerEvent, handle: ConstructionHandle, screenAxis: Vector2): void {
-		if (event.button !== 0 || !event.isPrimary || drag || !onDrag) return;
-		event.preventDefault();
-		event.stopPropagation();
-		const callback = onDrag;
-		const start = new Vector2(event.clientX, event.clientY);
-		const origin = new Vector3(...handle.origin);
-		const direction = new Vector3(...handle.direction);
-		const angularPlane = new Plane().setFromNormalAndCoplanarPoint(direction, origin);
-		const rotateVector = (event: PointerEvent) => pointerRay(event).intersectPlane(angularPlane, new Vector3())?.sub(origin).normalize();
-		const exactAngle = Math.abs(pointerRay(event).direction.dot(direction)) > 0.15;
-		let previous = exactAngle ? rotateVector(event) : undefined;
-		let angle = 0;
-		drag = {
-			id: event.pointerId,
-			move: next => {
-				const delta = new Vector2(next.clientX, next.clientY).sub(start);
-				let amount: number;
-				const current = exactAngle ? rotateVector(next) : undefined;
-				if (current && previous) {
-					angle += Math.atan2(direction.dot(previous.clone().cross(current)), previous.dot(current)) * 180 / Math.PI;
-					previous = current;
-					amount = angle;
-				} else {
-					amount = delta.dot(screenAxis) * 0.8;
-				}
-				callback(handle.index, amount, false);
-			},
-		};
-		controls.enabled = false;
-		svg.setPointerCapture(event.pointerId);
-		callback(handle.index, 0, true);
-	}
-
-	function finishDrag(): void {
-		if (!drag) return;
-		const { id } = drag;
-		drag = undefined;
-		controls.enabled = true;
-		if (svg.hasPointerCapture(id)) svg.releasePointerCapture(id);
-	}
-
-	svg.addEventListener('pointermove', event => {
-		if (drag?.id === event.pointerId) drag.move(event);
-	});
-	for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
-		svg.addEventListener(type, event => {
-			if (drag?.id === event.pointerId) finishDrag();
+	function syncDial(): void {
+		if (!handle) return dial.update(undefined);
+		const zero = new Vector3(...handle.from);
+		dial.update({
+			center: new Vector3(...handle.origin),
+			zero,
+			quarter: new Vector3(...handle.direction).cross(zero),
+			handles: [{ value: handle.angle }],
 		});
-	}
-
-	function addHandle(handle: ConstructionHandle): void {
-		if (!toScreen(handle.origin)) return;
-		const scale = scaleAt(handle.origin);
-		const origin = new Vector3(...handle.origin);
-		const direction = new Vector3(...handle.direction);
-		const radial = new Vector3(...handle.radial);
-		const radius = VIEWPORT_STYLES.gizmos.arc.constructionRadiusPx * scale;
-		const circlePoint = (angle: number) => toScreen(radial.clone().applyAxisAngle(direction, angle).multiplyScalar(radius).add(origin).toArray());
-		const ring = Array.from({ length: 49 }, (_, index) => circlePoint(index * Math.PI / 24));
-		if (!ring.every(point => point !== undefined)) return;
-		const tip = ring[0];
-		const center = toScreen(handle.origin)!;
-		const screenAxis = ring[1].clone().sub(tip).normalize();
-		if (!screenAxis.lengthSq()) screenAxis.set(0, -1);
-		const group = svgElement('g', { class: 'construction-handle' });
-		const x = String(tip.x), y = String(tip.y);
-		group.append(
-			svgElement('polyline', { class: 'construction-angle-ring', points: ring.map(pointText).join(' ') }),
-			...angleArc(handle, center, radius, toScreen),
-			svgElement('circle', { cx: x, cy: y, r: '5' }),
-		);
-		const hit = svgElement('circle', { class: 'construction-handle-hit', cx: x, cy: y, r: '12' });
-		hit.addEventListener('pointerdown', event => startDrag(event, handle, screenAxis));
-		const title = svgElement('title');
-		title.textContent = handle.label;
-		hit.append(title);
-		const text = svgElement('text', { x: String(tip.x + 8), y: String(tip.y - 8) });
-		text.textContent = handle.angle === undefined ? handle.label : `${handle.label} ${Math.round(handle.angle * 100) / 100}°`;
-		group.append(hit, text);
-		handleLayer.append(group);
 	}
 
 	function sync(size: () => number): void {
 		if (host.clientHeight < 1) return;
 		if (!items.length && !externalGhost && !preview && !markers.length && !selectedPoints.length && !hover && !geometryLayer.hasChildNodes()
-			&& !markerLayer.hasChildNodes() && !handleLayer.hasChildNodes()) return;
+			&& !markerLayer.hasChildNodes()) return;
 		getCamera().updateMatrixWorld();
 		extent = size();
 		geometryLayer.replaceChildren();
@@ -245,8 +161,7 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 			}
 		}
 
-		handleLayer.replaceChildren();
-		for (const handle of handles) addHandle(handle);
+		syncDial();
 	}
 
 	function pick(x: number, y: number, kind: ConstructionGeometry['kind'], exclude: ReadonlySet<number>, radius: number): number | undefined {
@@ -301,14 +216,14 @@ export function createConstructionGizmo(host: HTMLElement, getCamera: () => View
 		}),
 		setVisible: (visible: boolean) => {
 			svg.style.display = visible ? '' : 'none';
-			if (!visible) finishDrag();
+			if (!visible) dial.update(undefined);
 		},
 		setItems: (next: readonly ConstructionDisplay[]) => { items = next; },
-		setPreview: (next: ConstructionGeometry | undefined, nextHandles: readonly ConstructionHandle[], callback?: typeof onDrag) => {
+		setPreview: (next: ConstructionGeometry | undefined, nextHandle?: ConstructionHandle, callback?: typeof onTurn) => {
 			preview = next;
-			handles = nextHandles;
-			onDrag = callback;
-			if (!next) finishDrag();
+			handle = nextHandle;
+			onTurn = callback;
+			if (!handle) dial.update(undefined);
 		},
 		setSelectedPoints: (next: readonly Point3[]) => { selectedPoints = next; },
 		setExternalHover: (id?: number, ghost?: ConstructionDisplay) => {
