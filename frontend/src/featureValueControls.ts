@@ -3,7 +3,7 @@ import { errorMessage } from './parameters';
 
 type Evaluation = { value: number; error?: undefined } | { value?: undefined; error: string };
 
-function formatNumber(value: number): string {
+export function formatNumber(value: number): string {
 	return String(Number(value.toPrecision(8)));
 }
 

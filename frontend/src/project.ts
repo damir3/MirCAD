@@ -1721,6 +1721,8 @@ export function readProjectData(value: unknown): ProjectFile {
 				|| (type === 'gear' && (typeof shape.gearType !== 'string' || !Object.hasOwn(gearTypes, shape.gearType)))) {
 				throw new Error('Invalid primitive shape.');
 			}
+			// Coils saved before they had an angle went straight up.
+			if (type === 'coil') shape.coilAngle ??= 0;
 			if (type === 'gear') {
 				// Gears saved before helical gears were straight and right-handed.
 				shape.helix ??= 0;

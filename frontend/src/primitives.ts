@@ -67,6 +67,8 @@ export type PrimitiveShape =
 	| { type: 'sphere'; radius: number }
 	| { type: 'torus'; majorRadius: number; minorRadius: number }
 	| { type: 'coil'; coilType: CoilType; diameter: number; revolutions: number; pitch: number; height: number;
+		/** How far the coil widens as it goes, degrees from its axis; a spiral does not use it. */
+		coilAngle: number;
 		sectionSize: number; section: CoilSection; startAngle: number; clockwise: boolean; reverseDirection: boolean }
 	| { type: 'gear'; gearType: GearType; module: number; teeth: number; pressureAngle: number; shift: number;
 		addendum: number; clearance: number; rootRadius: number; backlash: number; width: number; bore: number;
@@ -99,6 +101,7 @@ export const primitiveDimensions = {
 	minorRadius: ['Minor Radius', 'mm', 2],
 	revolutions: ['Revolutions', '', 3],
 	pitch: ['Pitch', 'mm', 5],
+	coilAngle: ['Coil Angle', '°', 0],
 	sectionSize: ['Section Size', 'mm', 3],
 	startAngle: ['Start Angle', '°', 0],
 	wall: ['Wall', 'mm', 1],
@@ -135,7 +138,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	cone: ['diameter', 'topDiameter', 'height'],
 	sphere: ['radius'],
 	torus: ['majorRadius', 'minorRadius'],
-	coil: ['diameter', 'revolutions', 'pitch', 'height', 'sectionSize', 'startAngle'],
+	coil: ['diameter', 'revolutions', 'pitch', 'height', 'coilAngle', 'sectionSize', 'startAngle'],
 	gear: ['module', 'diametralPitch', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width', 'chamfer',
 		'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
 	pipe: ['diameter', 'wall'],
@@ -178,9 +181,40 @@ export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: Pipe
 		const ratio = partner && takesRatio(gear, partner);
 		return [...dimensions.flatMap(key => key === 'teeth' && ratio ? [key, 'gearRatio' as const] : [key]), 'matePosition'];
 	}
-	const hidden = tool === 'pipe' && pipe === 'solid' ? 'wall' : tool !== 'coil' ? undefined
-		: coil === 'height_pitch' ? 'revolutions' : coil === 'revolution_height' ? 'pitch' : 'height';
-	return shapeDimensions[tool].filter(key => key !== hidden);
+	const hidden: readonly PrimitiveDimension[] = tool === 'pipe' && pipe === 'solid' ? ['wall']
+		: tool === 'coil' ? coil === 'spiral' ? ['height', 'coilAngle'] : [coilDerived[coil]] : [];
+	return shapeDimensions[tool].filter(key => !hidden.includes(key));
+}
+
+/** What follows from the two values that a coil's type names, as its height is its revolutions by its pitch. */
+const coilDerived = { revolution_pitch: 'height', revolution_height: 'pitch', height_pitch: 'revolutions' } as const;
+
+type CoilValues = Record<'revolutions' | 'pitch' | 'height', number>;
+
+/** What changes to keep a coil's height equal to its revolutions by its pitch: the value that its
+ * type leaves out, or the pitch when that is the height and an arrow has set it. */
+export function coilFollower(type: CoilType, values: CoilValues, edited?: string): { key: keyof CoilValues; value: number } | undefined {
+	if (type === 'spiral') return;
+	const derived = coilDerived[type];
+	const key = derived === 'height' && edited === 'height' ? 'pitch' : derived;
+	const { revolutions, pitch, height } = values;
+	const raw = key === 'height' ? revolutions * pitch : height / (key === 'pitch' ? revolutions : pitch);
+	if (!Number.isFinite(raw) || raw <= 0) return;
+	// A height of 20 in 3 turns has a pitch of 6.666666667, which has to give 20 again.
+	const short = Math.round(raw * 1e4) / 1e4;
+	return { key, value: short > 0 && Math.abs(raw - short) < 1e-5 ? short : Number(raw.toPrecision(10)) };
+}
+
+type CoilShape = Extract<PrimitiveShape, { type: 'coil' }>;
+
+/** How far a coil goes along its axis, from the middle of its first turn to the last; a spiral stays flat. */
+export function coilRise({ coilType, revolutions, pitch, height }: CoilShape): number | undefined {
+	return coilType === 'spiral' ? undefined : coilType === 'revolution_pitch' ? revolutions * pitch : height;
+}
+
+/** How far a coil's section reaches from its middle towards the axis. The kernel keeps every spiral as far off as the widest section. */
+export function coilReach({ coilType, section, sectionSize }: CoilShape): number {
+	return sectionSize / (coilType === 'spiral' || section === 'triangular_internal' ? Math.sqrt(3) : section === 'triangular_external' ? Math.sqrt(12) : 2);
 }
 
 export function dimensionId(key: PrimitiveDimension): string {
@@ -192,12 +226,13 @@ export function defaultDimension(tool: PrimitiveTool, key: PrimitiveDimension): 
 	return primitiveDimensions[key][2];
 }
 
-const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'shift', 'phase', 'matePosition'];
+const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'coilAngle', 'shift', 'phase', 'matePosition'];
 const nonnegativeDimensions: readonly PrimitiveDimension[] = ['topDiameter', 'clearance', 'rootRadius', 'backlash', 'bore', 'chamfer'];
 
 export function validDimension(key: PrimitiveDimension, value: unknown): value is number {
 	if (typeof value !== 'number' || !Number.isFinite(value)) return false;
 	if (key === 'teeth' || key === 'mateTeeth' || key === 'starts') return Number.isInteger(value) && value >= 1;
+	if (key === 'coilAngle') return Math.abs(value) < 90;
 	if (key === 'shaftAngle') return value > 0 && value < 180;
 	if (key === 'pressureAngle') return value > 0 && value < 45;
 	if (key === 'helix') return value >= 0 && value <= 45;

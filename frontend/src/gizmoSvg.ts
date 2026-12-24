@@ -39,16 +39,17 @@ export function pillSize(label: string): { w: number; h: number } {
 	return { w: Math.max(38, label.length * 7.2 + 12), h: PILL_HEIGHT };
 }
 
-/** A value shown beside a gizmo. */
+/** A value shown beside a gizmo. Where a popup has the same value in its fields, only an active one is seen. */
 export function createGizmoPill() {
 	const group = svgEl('g', { class: 'mircad-gizmo-pill' });
 	const background = svgEl('rect', { rx: '5', ry: '5' });
 	const text = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central' });
 	group.append(background, text);
 	group.style.display = 'none';
-	let shown: { label: string; x: number; y: number } | undefined;
+	let shown: { label: string; x: number; y: number; active: boolean } | undefined;
 
-	function show(label: string, x: number, y: number): void {
+	/** `active` when its gizmo is hovered or dragged. */
+	function show(label: string, x: number, y: number, active: boolean): void {
 		const { w, h } = pillSize(label);
 		text.textContent = label;
 		background.setAttribute('x', (x - w / 2).toFixed(1));
@@ -57,8 +58,9 @@ export function createGizmoPill() {
 		background.setAttribute('height', String(h));
 		text.setAttribute('x', x.toFixed(1));
 		text.setAttribute('y', y.toFixed(1));
+		group.setAttribute('class', `mircad-gizmo-pill${active ? ' active' : ''}`);
 		group.style.display = '';
-		shown = { label, x, y };
+		shown = { label, x, y, active };
 	}
 
 	return {
@@ -76,7 +78,7 @@ export function createGizmoPill() {
 			const minX = (pillSize(shown.label).w + pillSize(fixed.label).w) / 2 + 4;
 			const minY = PILL_HEIGHT + 4;
 			const dy = shown.y - fixed.y;
-			if (Math.abs(shown.x - fixed.x) < minX && Math.abs(dy) < minY) show(shown.label, shown.x, fixed.y + (dy >= 0 ? minY : -minY));
+			if (Math.abs(shown.x - fixed.x) < minX && Math.abs(dy) < minY) show(shown.label, shown.x, fixed.y + (dy >= 0 ? minY : -minY), shown.active);
 		},
 	};
 }

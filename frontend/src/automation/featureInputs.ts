@@ -129,7 +129,7 @@ const basicInputs: Record<string, OperationInput> = {
 		summary: 'A box, cylinder, cone, sphere, torus, coil or gear, without a sketch.',
 		fields: {
 			shape: '{ "type": "box", "length": along X, "width": along Y, "height" }; cylinder: diameter, height; cone: diameter, topDiameter, height; sphere: radius; torus: majorRadius, minorRadius; '
-				+ 'coil: coilType (revolution_pitch, revolution_height, height_pitch, spiral), diameter, revolutions, pitch, height, sectionSize, section (circular, square), clockwise; '
+				+ 'coil: coilType (revolution_pitch, revolution_height, height_pitch, spiral), diameter, revolutions, pitch, height, coilAngle (degrees the coil widens by, negative narrows), sectionSize, section (circular, square), clockwise; '
 				+ 'gear: gearType (spur, helical, herringbone, internal, rack, bevel), module, teeth, width, bore, pressureAngle, helix.',
 			at: '[x, y, z] of the part: the middle of the base, or the center of a sphere or a torus. The origin by default. Takes expressions.',
 			plane: 'What it stands on: XY (default, up along +Z), XZ (along +Y) or YZ (along +X).',

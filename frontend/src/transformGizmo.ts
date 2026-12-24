@@ -401,7 +401,7 @@ export function createTransformGizmo(
 				const tipScreen = projectPoint(camera, tip, width, height);
 				if (tipScreen) {
 					const prefix = axisLabels[idx] ? `${axisLabels[idx]} ` : '';
-					placePillPast(pill, `${prefix}${formatDistance(state.translation[idx])} mm`, originScreen, tipScreen, [28, 26]);
+					placePillPast(pill, `${prefix}${formatDistance(state.translation[idx])} mm`, originScreen, tipScreen, [28, 26], true);
 					pillShown = true;
 				}
 			}
@@ -442,7 +442,7 @@ export function createTransformGizmo(
 					const vi = AXIS_INDEX[spec.v];
 					const [first, second] = ui < vi ? [ui, vi] : [vi, ui];
 					const label = `${axisLabels[first]} ${formatDistance(state.translation[first])}, ${axisLabels[second]} ${formatDistance(state.translation[second])} mm`;
-					pill.show(label, centerScreen.x, centerScreen.y - 48);
+					pill.show(label, centerScreen.x, centerScreen.y - 48, true);
 					pillShown = true;
 				}
 			}

@@ -283,7 +283,8 @@ export function createAngleGizmo(
 				const away = tip.clone().sub(pivotScreen);
 				if (away.length() > 2) away.normalize();
 				else away.set(0, index ? 1 : -1);
-				pill.show(handle.label ?? formatAngle(handle.value), tip.x + away.x * PILL_GAP_PX, tip.y + away.y * PILL_GAP_PX);
+				pill.show(handle.label ?? formatAngle(handle.value), tip.x + away.x * PILL_GAP_PX, tip.y + away.y * PILL_GAP_PX,
+					drag ? drag.handle === index : hovered === index || hovered === 'track');
 			}
 			const active = drag ? drag.handle === index : hovered === index || (hovered === 'track' && restSpan !== undefined);
 			knob.setAttribute('r', String(active ? style.activeHandleRadiusPx : style.handleRadiusPx));

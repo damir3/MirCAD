@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Mesh, OrthographicCamera, Scene, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createChamferGizmo } from '../frontend/src/chamferGizmo';
+import { createCoilGizmo, type CoilGizmoState } from '../frontend/src/coilGizmo';
 import { createFilletGizmo } from '../frontend/src/filletGizmo';
 import { VIEWPORT_STYLES } from '../frontend/src/styles';
 import type { ChamferFrame, ChamferParameters, FilletParameters } from '../frontend/src/modelProtocol';
@@ -20,7 +21,14 @@ class FakeElement {
 	setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
 	append(...nodes: FakeElement[]): void { this.children.push(...nodes); }
 	prepend(...nodes: FakeElement[]): void { this.children.unshift(...nodes); }
-	addEventListener(): void {}
+	readonly listeners: [string, (event: Record<string, unknown>) => void][] = [];
+	addEventListener(type: string, listener: (event: Record<string, unknown>) => void): void { this.listeners.push([type, listener]); }
+	setPointerCapture(): void {}
+	hasPointerCapture(): boolean { return false; }
+	fire(type: string, x: number, z: number): void {
+		const event = { ...pointer(x, z), isPrimary: true, button: 0, preventDefault() {}, stopPropagation() {} };
+		for (const [name, listener] of this.listeners) if (name === type) listener(event);
+	}
 	all(name: string): FakeElement[] {
 		return [...this.attributes.get('class') === name ? [this] : [], ...this.children.flatMap(child => child.all(name))];
 	}
@@ -189,6 +197,105 @@ test('the Fillet arrows set radii, a chord and two offsets', t => {
 	assert.deepEqual(changes.at(-1), { type: 'variable', startRadius: 5, endRadius: 0 });
 	drag(gizmo, [[-20 - back + half, -back + half], [-10, 10]]);
 	assert.deepEqual(changes.at(-1), { type: 'variable', startRadius: 0.1, endRadius: 0 });
+});
+
+function coil(t: Parameters<typeof setUp>[0], state: Partial<CoilGizmoState> = {}) {
+	const view = setUp(t);
+	const changes: [string, number][] = [];
+	const gizmo = createCoilGizmo(view.host, view.scene, view.getCamera, view.controls, {
+		...noRender, onChange: (key, value) => changes.push([key, value]),
+	});
+	const set = (next: Partial<CoilGizmoState>) => gizmo.setState({
+		origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], reverse: false,
+		diameter: 10, rise: 15, angle: 0, reach: 1.5, ...next,
+	});
+	set(state);
+	/** Turns the dial from one point to others: its middle is at the end of the height, 10 mm from its ring. */
+	const turn = ([from, ...path]: [number, number][]) => {
+		const [hit] = view.overlay.all('mircad-gizmo-handle-hit');
+		hit.fire('pointerdown', ...from);
+		assert.ok(gizmo.isDragging());
+		for (const point of path) hit.fire('pointermove', ...point);
+		hit.fire('pointerup', ...path.at(-1)!);
+		assert.ok(!gizmo.isDragging());
+	};
+	return { ...view, gizmo, changes, set, turn };
+}
+
+test('the Coil arrows set its diameter and height', t => {
+	const { gizmo, changes, scene, set } = coil(t);
+	const [across, up] = heads(scene);
+	assert.deepEqual([across.dir.toArray(), up.dir.toArray()], [[-1, 0, 0], [0, 0, 1]]);
+	assert.ok(across.at.x < -5 && up.at.z > 15);
+	// The arrow stands at the side, so the diameter grows twice as fast.
+	drag(gizmo, [[-7, 0], [-10, 0]]);
+	assert.deepEqual(changes, [['diameter', 16]]);
+	changes.length = 0;
+	drag(gizmo, [[0, 17], [0, 22.2], [0, -30]]);
+	assert.deepEqual(changes, [['height', 20], ['height', 0.1]]);
+	set({ reverse: true });
+	assert.deepEqual(heads(scene)[1].dir.toArray(), [0, 0, -1]);
+	drag(gizmo, [[0, -17], [0, -20]]);
+	assert.deepEqual(changes.at(-1), ['height', 18]);
+});
+
+test('the Coil dial leans its side out and in, but not up to the axis', t => {
+	const { changes, set, turn } = coil(t);
+	const at = (degrees: number): [number, number] => [10 * Math.sin(degrees * Math.PI / 180), 15 + 10 * Math.cos(degrees * Math.PI / 180)];
+	turn([at(0), at(20)]);
+	assert.deepEqual(changes.at(-1), ['coilAngle', 20]);
+	set({});
+	// 3.5 mm are left between the section and the axis, over 15 mm of height: 13.1°.
+	turn([at(0), at(-40)]);
+	assert.deepEqual(changes.at(-1), ['coilAngle', -13]);
+	set({ reverse: true });
+	const down = (degrees: number): [number, number] => [at(degrees)[0], -at(degrees)[1]];
+	turn([down(0), down(33)]);
+	assert.deepEqual(changes.at(-1), ['coilAngle', 33]);
+});
+
+test('a Coil that narrows keeps its diameter and height clear of the axis', t => {
+	const { gizmo, changes, set } = coil(t, { angle: -10 });
+	drag(gizmo, [[-7, 0], [-1, 0]]);
+	// 2 × (1.5 + 15 tan 10°) = 8.29
+	assert.deepEqual(changes.at(-1), ['diameter', 8.3]);
+	set({ angle: -10 });
+	drag(gizmo, [[0, 17], [0, 40]]);
+	// 3.5 / tan 10° = 19.85
+	assert.deepEqual(changes.at(-1), ['height', 19.8]);
+});
+
+test('the value of a Coil arrow or dial is active only under the pointer or in a drag', t => {
+	const { gizmo, overlay } = coil(t);
+	const active = () => overlay.all('mircad-gizmo-pill active').filter(pill => pill.style.display !== 'none').map(pill => pill.children[1].textContent);
+	assert.deepEqual(active(), []);
+	const height = gizmo.hitTarget(over(0, 17));
+	assert.notEqual(height, undefined);
+	gizmo.setHoveredTarget(height);
+	assert.deepEqual(active(), ['Height 15 mm']);
+	gizmo.setHoveredTarget(undefined);
+	assert.deepEqual(active(), []);
+	assert.ok(gizmo.beginDrag(pointer(0, 17), over(0, 17)));
+	gizmo.moveDrag(pointer(0, 22), over(0, 22));
+	assert.deepEqual(active(), ['Height 20 mm']);
+	gizmo.endDrag(pointer(0, 22));
+	assert.deepEqual(active(), []);
+	const [knob] = overlay.all('mircad-gizmo-handle-hit').filter(hit => hit.style.display !== 'none');
+	knob.fire('pointerenter', 0, 30);
+	assert.deepEqual(active(), ['0°']);
+	knob.fire('pointerleave', 0, 30);
+	assert.deepEqual(active(), []);
+});
+
+test('the Coil shows only what its type has', t => {
+	const { gizmo, scene, overlay, set } = coil(t);
+	assert.equal(heads(scene).length, 2);
+	assert.equal(overlay.all('mircad-gizmo-handle-hit').length, 1);
+	set({ rise: undefined });
+	assert.equal(heads(scene).length, 1);
+	assert.ok(!gizmo.isActive());
+	gizmo.setState(undefined);
+	assert.equal(heads(scene).length, 0);
 });
 
 function transform(t: Parameters<typeof setUp>[0], state: Partial<TransformGizmoState>) {

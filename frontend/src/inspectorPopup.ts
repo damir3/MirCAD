@@ -53,7 +53,6 @@ export function createInspectorPopup(tool: () => Tool, parameters: () => Readonl
 			if (!origin || !form) {
 				pending?.abort();
 				panel = undefined;
-				host.classList.remove('has-gizmo-popup');
 				popup.hide();
 				return;
 			}
@@ -65,7 +64,6 @@ export function createInspectorPopup(tool: () => Tool, parameters: () => Readonl
 					label: field.labels?.[0]?.textContent?.trim() || field.id,
 					unit: field.nextElementSibling?.textContent?.trim() ?? '',
 				}));
-			host.classList.toggle('has-gizmo-popup', Boolean(position && fields.length));
 			if (!fields.length) {
 				pending?.abort();
 				popup.hide();

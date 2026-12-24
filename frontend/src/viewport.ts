@@ -35,6 +35,7 @@ import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createCircularPatternGizmo, type CircularPatternGizmoState } from './circularPatternGizmo';
 import { createPathPatternGizmo, type PathPatternGizmoState } from './pathPatternGizmo';
 import { createFilletGizmo, type FilletGizmoState } from './filletGizmo';
+import { createCoilGizmo, type CoilGizmoKey, type CoilGizmoState } from './coilGizmo';
 import { createDraftGizmo, type DraftGizmoState } from './draftGizmo';
 import { PatternGhosts, type PatternGhostRequest } from './patternGhosts';
 import { createPatternGizmo, type PatternCheckboxItem } from './patternGizmo';
@@ -291,6 +292,7 @@ export function createViewport(
 	onPullChange: (distance: number, commit: boolean) => void,
 	onFaceToolPick: (pick: BodyPick, mode: FaceTool) => void,
 	onShellChange: (side: ShellSide, thickness: number, commit: boolean) => void,
+	onCoilChange: (key: CoilGizmoKey, value: number) => void,
 	onDraftAngle: (angle: number, commit: boolean) => void,
 	onDraftPlane: (target: SketchPickTarget) => void,
 	onTransformChange: (next: { translation: [number, number, number]; rotation: [number, number, number] }, commit: boolean) => void,
@@ -1103,11 +1105,14 @@ export function createViewport(
 	}, { min: 0.1, max: maxShellThickness, step: 0.5 });
 	const shellGizmos: Record<ShellSide, ReturnType<typeof createPullGizmo>> = { inside: shellGizmo('inside'), outside: shellGizmo('outside') };
 
+	const coilGizmo = createCoilGizmo(host, gizmoScene, getCamera, controls, { onChange: onCoilChange, requestRender: render });
+
 	/** Gizmos with arrows and when they take the pointer. Where they overlap, the first one gets it. */
 	const arrowGizmos: readonly { gizmo: ArrowControl<unknown>; takesPointer: (mode: ViewportPickMode) => boolean }[] = [
 		{ gizmo: chamferGizmo, takesPointer: mode => mode === 'edge' },
 		{ gizmo: filletGizmo, takesPointer: mode => mode === 'edge' },
 		{ gizmo: pullGizmo, takesPointer: mode => mode === 'pull' },
+		{ gizmo: coilGizmo, takesPointer: mode => mode === 'construction' },
 		{ gizmo: transformGizmo, takesPointer: hasTransformArrows },
 		{ gizmo: extrudeDistance2Gizmo, takesPointer: mode => mode === 'extrude' || mode === 'sweepPath' },
 		{ gizmo: patternSpacing1Gizmo, takesPointer: mode => isPatternMode(mode) },
@@ -4922,6 +4927,12 @@ export function createViewport(
 		render();
 	}
 
+	function setCoilGizmo(state: CoilGizmoState | undefined): void {
+		coilGizmo.setState(state);
+		syncCursor();
+		render();
+	}
+
 	function setFaceToolSelection(mode: FaceTool, faces: readonly BodyPick[]): void {
 		faceToolFaces[mode] = faces;
 		syncFaceHighlights();
@@ -5960,5 +5971,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

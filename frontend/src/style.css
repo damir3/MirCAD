@@ -2326,7 +2326,7 @@
   cursor: grabbing;
 }
 
-.has-gizmo-popup .mircad-gizmo-pill {
+.has-gizmo-popup .mircad-gizmo-pill:not(.active) {
   display: none;
 }
 
@@ -2744,6 +2744,58 @@
 
 .mircad-value-control .mircad-value-error strong {
   color: var(--cad-red);
+}
+
+.mircad-tool-popup .tool-popup-row:not(.mircad-computed) .inspector-expr-badge,
+.mircad-tool-popup .tool-popup-row:not(.mircad-computed) .mircad-popup-value,
+.mircad-tool-popup .tool-popup-row.mircad-computed .dim-eval-preview,
+.mircad-tool-popup .tool-popup-row:not(:focus-within) .dim-eval-preview {
+  display: none;
+}
+
+/* As in the sidebar, it hangs under the field: the popup neither grows nor moves with it. */
+.mircad-tool-popup .tool-popup-row {
+  position: relative;
+}
+
+.mircad-tool-popup .tool-popup-row .dim-eval-preview {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  height: 24px;
+  max-width: 240px;
+  background: var(--bg-surface);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--text-primary) 15%, transparent);
+}
+
+.mircad-tool-popup .tool-popup-input-wrapper input {
+  flex: 1 0 52px;
+}
+
+.mircad-popup-value {
+  min-width: 32px;
+  color: var(--text-primary);
+  font: 600 13px monospace;
+  text-align: right;
+}
+
+.mircad-tool-popup .tool-popup-row.mircad-computed .tool-popup-input-wrapper {
+  position: relative;
+}
+
+/* The field lies unseen over its result, to take the focus and the pointer. */
+.mircad-tool-popup .tool-popup-row.mircad-computed input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: text;
+}
+
+.mircad-tool-popup .tool-popup-row.mircad-computed .tool-popup-lock-btn {
+  position: relative;
 }
 
 .mircad-path-pattern-gizmo .mircad-path-gizmo-guide {

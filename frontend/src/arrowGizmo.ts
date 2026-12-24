@@ -82,12 +82,12 @@ export function pointerOnAxis(camera: ViewportCamera, ndc: Vector2, anchor: Vect
 }
 
 /** Puts a pill past `to`, on the line that comes from `from`. */
-export function placePillPast(pill: GizmoPill, label: string, from: Vector2 | undefined, to: Vector2, gap: readonly [number, number]): void {
+export function placePillPast(pill: GizmoPill, label: string, from: Vector2 | undefined, to: Vector2, gap: readonly [number, number], active: boolean): void {
 	const out = from ? to.clone().sub(from) : new Vector2();
 	if (out.length() > 2) out.normalize();
 	else out.set(0, -1);
 	const { w, h } = pillSize(label);
-	pill.show(label, to.x + out.x * (w / 2 + gap[0]), to.y + out.y * (h / 2 + gap[1]));
+	pill.show(label, to.x + out.x * (w / 2 + gap[0]), to.y + out.y * (h / 2 + gap[1]), active);
 }
 
 function fillMaterial(): MeshBasicMaterial {
@@ -251,7 +251,7 @@ export function createArrowGizmo(
 			// The value stands past the end that is away from the arrow's place.
 			const [near, far] = anchor === 'tail' ? [ends.tail, ends.tip] : [ends.tip, ends.tail];
 			const farScreen = projectPoint(camera, far, width, height);
-			if (farScreen) placePillPast(pill, `${label ? `${label} ` : ''}${formatDistance(value)} mm`, projectPoint(camera, near, width, height), farScreen, [10, 8]);
+			if (farScreen) placePillPast(pill, `${label ? `${label} ` : ''}${formatDistance(value)} mm`, projectPoint(camera, near, width, height), farScreen, [10, 8], isActive(index));
 			if (index) pill.keepOff(views[index - 1].pill);
 		}
 		root.updateMatrixWorld(true);

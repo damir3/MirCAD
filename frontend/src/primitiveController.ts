@@ -12,7 +12,8 @@ import { sketchPoint } from './modelProtocol';
 import { solidIdsBefore } from './project';
 import type { Feature, SweepPathRef } from './project';
 import type { PipeFeature, PrimitiveFeature } from './project';
-import { activeDimensions, bevelCone, boreTypes, diametralPitchSeries, moduleSeries, toothStandardOf, toothStandards, toothStandardValues, type ToothStandardId, isWorm, pitchTypes, wormLead, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
+import type { CoilGizmoKey } from './coilGizmo';
+import { activeDimensions, bevelCone, coilFollower, coilReach, coilRise, boreTypes, diametralPitchSeries, moduleSeries, toothStandardOf, toothStandards, toothStandardValues, type ToothStandardId, isWorm, pitchTypes, wormLead, type PitchType, coilSections, coilTypes, defaultDimension, dimensionId, dimensionKeys, gearDiameters, gearError,
 	gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, resolveGear, validPipe, validShape, type CoilType,
 	type GearHand, type GearShape, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
@@ -122,6 +123,7 @@ export class PrimitiveController {
 	readonly primitivePopup: ReturnType<typeof createToolPopup>;
 	private confirmPopupRequest?: number;
 	private primitivePreviewWanted: Extract<ModelRequest, { type: 'primitive-preview' }> | undefined;
+	private coilGizmoShown = false;
 	private pipeSelectionActive = false;
 	private pipeChainKey = '';
 	private pipeChainRequest = 0;
@@ -157,7 +159,10 @@ export class PrimitiveController {
 			this.syncPrimitive();
 			this.workspace.refreshConstruction();
 		};
-		this.primitiveSettings.oninput = syncInput;
+		this.primitiveSettings.oninput = () => {
+			this.deriveCoil();
+			syncInput();
+		};
 		this.primitiveSection.onchange = syncInput;
 		this.primitiveGearBoreType.onchange = syncInput;
 		this.primitiveGearType.onchange = () => {
@@ -284,6 +289,7 @@ export class PrimitiveController {
 		this.primitivePointZ.value = String(placed?.planePoint?.[2] ?? 0);
 		this.primitivePointOffset.value = String(placed?.pointOffset ?? 0);
 		this.workspace.restoreFeatureExpressions(feature);
+		this.deriveCoil();
 		this.setPrimitiveTargets(feature?.target ?? preselectedBody);
 		this.updatePrimitiveMode(kind);
 		this.workspace.updateInspector();
@@ -402,6 +408,39 @@ export class PrimitiveController {
 		const ids = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
 		this.primitiveOperation.setDisabledOptions(op => op !== 'new' && !ids.length);
 		this.workspace.bodyOptions(this.primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
+	}
+
+	dragCoil(key: CoilGizmoKey, value: number): void {
+		const draft = this.primitiveDraft;
+		if (draft?.kind !== 'coil' || draft.pending) return;
+		input(dimensionId(key)).value = String(value);
+		this.deriveCoil(key);
+		draft.error = undefined;
+		this.syncPrimitive();
+	}
+
+	/** Keeps the value of a coil that its type hides equal to what the others make, so that the
+	 * height has its arrow in every type, and another type starts from the same coil. */
+	private deriveCoil(edited?: CoilGizmoKey): void {
+		if (this.primitiveDraft?.kind !== 'coil') return;
+		const field = (key: PrimitiveDimension) => input(dimensionId(key));
+		const number = (key: PrimitiveDimension) => this.workspace.fieldNumber(field(key));
+		const values = { revolutions: number('revolutions'), pitch: number('pitch'), height: number('height') };
+		const next = coilFollower(this.primitiveCoilType.value as CoilType, values, edited);
+		if (next && values[next.key] !== next.value) field(next.key).value = String(next.value);
+	}
+
+	/** Shows the handles of a coil that stands in its place. */
+	private syncCoilGizmo(feature?: SolidPrimitiveFeature, plane?: SketchPlane): void {
+		const shape = feature?.kind === 'primitive' && feature.shape.type === 'coil' ? feature.shape : undefined;
+		const shown = Boolean(shape && plane);
+		if (!shown && !this.coilGizmoShown) return;
+		this.coilGizmoShown = shown;
+		if (feature?.kind !== 'primitive' || !shape || !plane) return this.workspace.view?.setCoilGizmo(undefined);
+		this.workspace.view?.setCoilGizmo({
+			origin: feature.point, x: plane.x_dir, y: plane.y_dir, reverse: shape.reverseDirection,
+			diameter: shape.diameter, rise: coilRise(shape), angle: shape.coilAngle, reach: coilReach(shape),
+		});
 	}
 
 	pickPrimitiveProfile(target: SketchPickTarget): void {
@@ -689,6 +728,7 @@ export class PrimitiveController {
 		const draft = this.primitiveDraft;
 		if (!draft || this.workspace.documents.isOpening) {
 			this.primitivePopup.hide();
+			this.syncCoilGizmo();
 			this.requestPrimitivePreview();
 			if (this.pipeSelectionActive && this.workspace.tool !== 'sweep') this.workspace.view?.setSweepSelection([], [], [], [], []);
 			this.pipeSelectionActive = false;
@@ -805,6 +845,7 @@ export class PrimitiveController {
 			this.pipeChain = [];
 		}
 		const feature = this.readPrimitiveFeature(draft);
+		this.syncCoilGizmo(draft.pickingPoint || draft.pending ? undefined : feature, plane);
 		const rawGear = isGear ? this.readGearShape(draft) : undefined;
 		const resolvedGear = rawGear && resolveGear(rawGear, this.gearShape);
 		const gearShape = resolvedGear && !('error' in resolvedGear) ? resolvedGear.shape : undefined;

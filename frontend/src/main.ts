@@ -855,6 +855,7 @@ try {
 			else draftToolController.pickDraftFace(target);
 		},
 		shellToolController.handleShellChange.bind(shellToolController),
+		primitives.dragCoil.bind(primitives),
 		draftToolController.handleDraftAngle.bind(draftToolController),
 		target => {
 			if (selection.tool === 'mirror') mirrorToolController.pickMirrorPlane(target);

@@ -89,6 +89,9 @@ pub enum PrimitiveShape {
         revolutions: f64,
         pitch: f64,
         height: f64,
+        /// How far the coil widens as it rises, degrees from its axis; a spiral has none.
+        #[serde(default)]
+        coil_angle: f64,
         section_size: f64,
         section: CoilSection,
         start_angle: f64,
@@ -632,6 +635,7 @@ pub(crate) fn build(
             revolutions,
             pitch,
             height,
+            coil_angle,
             section_size,
             section,
             start_angle,
@@ -647,6 +651,7 @@ pub(crate) fn build(
                 turns,
                 pitch,
                 diameter / 2.0,
+                coil_angle,
                 section_size,
                 section,
                 start_angle,
@@ -769,6 +774,7 @@ fn coil(
     turns: f64,
     pitch: f64,
     radius: f64,
+    taper: f64,
     size: f64,
     section: CoilSection,
     start: f64,
@@ -788,6 +794,23 @@ fn coil(
     {
         return Err("Coil dimensions and revolutions must be positive and finite.".into());
     }
+    if !spiral && !(taper.is_finite() && taper.abs() < 90.0) {
+        return Err("The coil angle must be between -90 and 90 degrees.".into());
+    }
+    // How far the section moves off the axis in each turn.
+    let widening = if spiral {
+        0.0
+    } else {
+        pitch * taper.to_radians().tan()
+    };
+    let inner = match section {
+        CoilSection::Circular | CoilSection::Square => size / 2.0,
+        CoilSection::TriangularExternal => size / 12.0_f64.sqrt(),
+        CoilSection::TriangularInternal => size / 3.0_f64.sqrt(),
+    };
+    if widening < 0.0 && radius + widening * turns <= inner {
+        return Err("The coil reaches its axis: use a larger diameter or coil angle.".into());
+    }
     let direction = if reverse { -1.0 } else { 1.0 };
     let winding = if clockwise { -1.0 } else { 1.0 };
     let start = start.rem_euclid(360.0).to_radians();
@@ -798,7 +821,7 @@ fn coil(
             let radial_turns = if reverse { turns - turn } else { turn };
             radial * (radius + pitch * radial_turns)
         } else {
-            radial * radius + Vec3::Z * (direction * pitch * turn)
+            radial * (radius + widening * turn) + Vec3::Z * (direction * pitch * turn)
         };
         Plane {
             origin,
@@ -819,13 +842,10 @@ fn coil(
     // Line contact between adjacent turns is not a manifold solid. Preserve pitch and keep
     // the section's shape, with a gap large enough for the approximated sweep surfaces.
     let clear_size = pitch.min(size) - (4.0 * COIL_SWEEP_TOLERANCE).min(size * 0.01);
-    let body = if spiral {
-        if radius <= size / 3.0_f64.sqrt() {
-            return Err("The spiral section must stay clear of its axis.".into());
-        }
+    let skin = |size| {
         let count = (turns * 24.0).ceil().max(2.0) as usize;
         if count >= MAX_STATIONS {
-            return Err("The spiral has too many revolutions.".into());
+            return Err("The coil has too many revolutions.".to_string());
         }
         let stations = (0..=count)
             .map(|i| {
@@ -836,14 +856,40 @@ fn coil(
                 }
             })
             .collect::<Vec<_>>();
+        sweep_stations(&curves(size, &Plane::XY)?, &stations, Ends::Capped)
+            .map_err(at("Create coil"))
+    };
+    let body = if spiral {
+        if radius <= size / 3.0_f64.sqrt() {
+            return Err("The spiral section must stay clear of its axis.".into());
+        }
         // The station sweep does not join flanks of touching square turns.
-        let size = if closed_pitch && matches!(section, CoilSection::Circular | CoilSection::Square) {
+        let size = if closed_pitch && matches!(section, CoilSection::Circular | CoilSection::Square)
+        {
             clear_size
         } else {
             size
         };
-        sweep_stations(&curves(size, &Plane::XY)?, &stations, Ends::Capped)
+        skin(size)?
+    } else if widening != 0.0 && turns >= 1.0 && size >= pitch + COIL_SWEEP_TOLERANCE {
+        // The screw sweep takes no turns that share a height when they widen, though the angle
+        // may hold them apart.
+        let (gap, reach) = match section {
+            CoilSection::Circular => (widening.hypot(pitch), size),
+            CoilSection::Square => (widening.abs().max(pitch), size),
+            CoilSection::TriangularExternal | CoilSection::TriangularInternal => {
+                (widening.hypot(pitch), 2.0 * size / 3.0_f64.sqrt())
+            }
+        };
+        if gap < reach * 1.01 {
+            return Err(
+                "The turns of the coil run into each other: use a larger pitch or a smaller section."
+                    .into(),
+            );
+        }
+        skin(size)?
     } else {
+        let law = [(0.0, 0.0), (turns, widening * turns)];
         let sweep = |profile: &[Curve]| {
             screw_sweep(
                 profile,
@@ -851,19 +897,20 @@ fn coil(
                 [0.0, 0.0, winding],
                 pitch * direction * winding,
                 turns,
-                None,
+                (widening != 0.0).then_some(&law[..]),
                 COIL_SWEEP_TOLERANCE,
             )
         };
-        match sweep(&curves(size, &first)?) {
+        let touching = widening != 0.0 && closed_pitch;
+        match sweep(&curves(if touching { clear_size } else { size }, &first)?) {
             Err(Error::Refused {
                 reason: "neighbouring turns touch along a line without overlapping: the result would not be a solid",
                 ..
             }) if closed_pitch => sweep(&curves(clear_size, &first)?),
             result => result,
         }
-    }
-    .map_err(at("Create coil"))?;
+        .map_err(at("Create coil"))?
+    };
     Ok((
         body,
         vec![("start".into(), first), ("end".into(), frame(turns))],
@@ -941,7 +988,7 @@ mod tests {
             (CoilSection::Square, true),
         ] {
             let (body, faces) =
-                coil(4.0, 3.0, 10.0, 3.0, section, 0.0, false, false, spiral).unwrap();
+                coil(4.0, 3.0, 10.0, 0.0, 3.0, section, 0.0, false, false, spiral).unwrap();
             let end = faces[1].1.origin;
             if spiral {
                 assert!((end.x - 22.0).abs() < 1e-9);
@@ -986,6 +1033,7 @@ mod tests {
                     revolutions: 4.0,
                     pitch: 6.0,
                     height: 24.0,
+                    coil_angle: 0.0,
                     section_size: 3.0,
                     section,
                     start_angle: 25.0,
@@ -996,5 +1044,114 @@ mod tests {
             .unwrap();
             mesh_body(&body).unwrap();
         }
+    }
+
+    #[test]
+    fn coil_angle_widens_and_narrows_a_coil() {
+        crate::model::enable_kernel_fixes();
+        let area = std::f64::consts::PI * 2.25;
+        for (angle, clockwise, reverse) in [
+            (20.0, false, false),
+            (-15.0, true, false),
+            (30.0, false, true),
+        ] {
+            let (turns, pitch, radius) = (4.0, 6.0, 12.0);
+            let (body, faces) = coil(
+                turns,
+                pitch,
+                radius,
+                angle,
+                3.0,
+                CoilSection::Circular,
+                25.0,
+                clockwise,
+                reverse,
+                false,
+            )
+            .unwrap();
+            let end = faces[1].1.origin;
+            let end_radius = radius + turns * pitch * f64::to_radians(angle).tan();
+            assert!((end.x.hypot(end.y) - end_radius).abs() < 1e-9);
+            assert!((end.z - if reverse { -24.0 } else { 24.0 }).abs() < 1e-9);
+            // Each point of the section goes round the axis at its own radius, so the section's
+            // area times the way round of its center is the volume.
+            let volume = body.volume(1e-6).unwrap();
+            let expected = area * TAU * turns * (radius + end_radius) / 2.0;
+            assert!(
+                (volume / expected - 1.0).abs() < 1e-3,
+                "{angle}: {volume} for {expected}"
+            );
+            assert_eq!(body.solid_count().unwrap(), 1);
+            mesh_body(&body).unwrap();
+        }
+    }
+
+    #[test]
+    fn coils_with_an_angle_build_when_turns_touch() {
+        crate::model::enable_kernel_fixes();
+        for section in [
+            CoilSection::Circular,
+            CoilSection::Square,
+            CoilSection::TriangularExternal,
+            CoilSection::TriangularInternal,
+        ] {
+            for angle in [0.5, -10.0] {
+                let (body, _) = coil(
+                    4.0, 3.0, 10.0, angle, 3.0, section, 0.0, false, false, false,
+                )
+                .unwrap();
+                assert_eq!(body.solid_count().unwrap(), 1);
+                mesh_body(&body).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn coil_angle_holds_apart_turns_that_share_a_height() {
+        crate::model::enable_kernel_fixes();
+        let flat = |section, angle| {
+            coil(
+                3.0, 2.0, 10.0, angle, 3.0, section, 0.0, false, false, false,
+            )
+        };
+        let volume = |section, area: f64| {
+            let (body, _) = flat(section, 70.0).unwrap();
+            assert_eq!(body.solid_count().unwrap(), 1);
+            mesh_body(&body).unwrap();
+            let end_radius = 10.0 + 6.0 * 70.0_f64.to_radians().tan();
+            let expected = area * TAU * 3.0 * (10.0 + end_radius) / 2.0;
+            let volume = body.volume(1e-6).unwrap();
+            assert!(
+                (volume / expected - 1.0).abs() < 1e-3,
+                "{volume} for {expected}"
+            );
+        };
+        volume(CoilSection::Circular, std::f64::consts::PI * 2.25);
+        volume(CoilSection::Square, 9.0);
+        volume(CoilSection::TriangularExternal, 9.0 * 3.0_f64.sqrt() / 4.0);
+        let error = flat(CoilSection::Circular, 20.0).err().unwrap();
+        assert!(error.contains("run into each other"), "{error}");
+    }
+
+    #[test]
+    fn refuses_coil_angles_that_reach_the_axis() {
+        let error = |angle| {
+            coil(
+                4.0,
+                6.0,
+                10.0,
+                angle,
+                3.0,
+                CoilSection::Circular,
+                0.0,
+                false,
+                false,
+                false,
+            )
+            .err()
+            .unwrap()
+        };
+        assert!(error(-30.0).contains("reaches its axis"));
+        assert!(error(90.0).contains("between -90 and 90"));
     }
 }
