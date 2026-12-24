@@ -4,7 +4,7 @@ import { isRotation, jointDofs, linkChain, linkedValues, type Dof, type Joint, t
 export const positionTolerance = 1e-3;
 export const angleTolerance = 1e-4;
 
-type Values = ReadonlyMap<number, Joint['values']>;
+export type Values = ReadonlyMap<number, Joint['values']>;
 
 /** A joint, or a rigid group's tie, between two components. */
 export interface LoopEdge {
@@ -38,7 +38,7 @@ export interface LoopResult {
 }
 
 /** A degree of freedom a loop moves, in the solver's units (radians or mm), and where it may go. */
-interface Unknown {
+export interface Unknown {
 	joint: number;
 	dof: Dof;
 	/** Solver units per degree or mm. */
@@ -48,7 +48,7 @@ interface Unknown {
 }
 
 /** How many mm a radian of misfit counts as, so turns and shifts weigh alike. */
-const lengthScale = 100;
+export const lengthScale = 100;
 /** Misfit below this needs no solving, so saved values stay as they are; solving goes on to a tighter one. */
 const closedEnough = 1e-6;
 const closedTight = 1e-9;
@@ -132,7 +132,7 @@ function solveLinear(a: number[][], b: number[]): number[] | undefined {
 	return x;
 }
 
-const largest = (values: readonly number[]) => values.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
+export const largest = (values: readonly number[]) => values.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
 const dot = (a: readonly number[], b: readonly number[]) => a.reduce((sum, value, index) => sum + value * b[index], 0);
 
 /**
@@ -177,7 +177,7 @@ function leastSquares(misfit: (x: number[]) => number[], start: number[], bounds
 }
 
 /** Add how far `placed` is from `target`: the shift in mm, then the turn as a rotation vector weighed by `lengthScale`. */
-function addMisfit(target: Matrix4, placed: Matrix4, out: number[]): void {
+export function addMisfit(target: Matrix4, placed: Matrix4, out: number[]): void {
 	const pa = new Vector3(), pb = new Vector3(), qa = new Quaternion(), qb = new Quaternion(), scale = new Vector3();
 	target.decompose(pa, qa, scale);
 	placed.decompose(pb, qb, scale);
@@ -197,8 +197,8 @@ function fits(r: readonly number[]): boolean {
 	return true;
 }
 
-/** The misfit of a block's loops at given joint values: spanning trees from its grounded components, and what closes them. */
-function blockMisfit(edges: readonly LoopEdge[], grounded: ReadonlyMap<number, Matrix4>): (values: Values) => number[] {
+/** Where a block's components stand at given joint values, and the misfit of its loops: spanning trees from its grounded components, and what closes them. */
+export function blockPlacement(edges: readonly LoopEdge[], grounded: ReadonlyMap<number, Matrix4>): (values: Values) => { poses: Map<number, Matrix4>; misfit: number[] } {
 	interface Step { edge: number; from: number; to: number; forward: boolean }
 	const adjacent = new Map<number, Step[]>();
 	edges.forEach(({ from, to }, edge) => {
@@ -240,8 +240,22 @@ function blockMisfit(edges: readonly LoopEdge[], grounded: ReadonlyMap<number, M
 		for (const step of tree) poses.set(step.to, follow(step));
 		const r: number[] = [];
 		for (const step of closing) addMisfit(poses.get(step.to)!, follow(step), r);
-		return r;
+		return { poses, misfit: r };
 	};
+}
+
+/** The edges that share loops, together with those of loops that motion links make close with them. */
+export function closedBlocks({ edges, grounded, motionLinks }: Pick<LoopInput, 'edges' | 'grounded' | 'motionLinks'>): LoopEdge[][] {
+	const ties = [...grounded.keys()].map(to => ({ from: ground, to }));
+	let blocks = loopBlocks([...edges, ...ties]).map(block => block.filter(index => index < edges.length).map(index => edges[index]));
+
+	// A motion link between two loops makes them close together.
+	for (const link of motionLinks) {
+		const head = linkChain(motionLinks, link.driven).at(-1)!.ref.joint;
+		const [first, ...rest] = blocks.filter(block => block.some(edge => edge.joint && (edge.joint.id === head || edge.joint.id === link.driven.joint)));
+		if (rest.length) blocks = [...blocks.filter(block => block !== first && !rest.includes(block)), [first, ...rest].flat()];
+	}
+	return blocks;
 }
 
 /**
@@ -250,18 +264,10 @@ function blockMisfit(edges: readonly LoopEdge[], grounded: ReadonlyMap<number, M
  * links drive stay as given. A loop that cannot close keeps the values it starts from.
  */
 export function closeLoops(input: LoopInput): LoopResult {
-	const { joints, motionLinks, edges, grounded, held, guess } = input;
+	const { joints, motionLinks, grounded, held, guess } = input;
 	const result: LoopResult = { values: input.values, solved: new Set(), open: new Set() };
-	const ties = [...grounded.keys()].map(to => ({ from: ground, to }));
-	let blocks = loopBlocks([...edges, ...ties]).map(block => block.filter(index => index < edges.length).map(index => edges[index]));
+	const blocks = closedBlocks(input);
 	if (!blocks.length) return result;
-
-	// A motion link between two loops makes them close together.
-	for (const link of motionLinks) {
-		const head = linkChain(motionLinks, link.driven).at(-1)!.ref.joint;
-		const [first, ...rest] = blocks.filter(block => block.some(edge => edge.joint && (edge.joint.id === head || edge.joint.id === link.driven.joint)));
-		if (rest.length) blocks = [...blocks.filter(block => block !== first && !rest.includes(block)), [first, ...rest].flat()];
-	}
 
 	const driven = new Set(motionLinks.map(link => `${link.driven.joint}:${link.driven.dof}`));
 	for (const block of blocks) {
@@ -274,7 +280,7 @@ export function closeLoops(input: LoopInput): LoopResult {
 				return { joint: joint.id, dof, scale, min: (limit?.min ?? -Infinity) * scale, max: (limit?.max ?? Infinity) * scale };
 			}));
 		const base = result.values;
-		const misfit = blockMisfit(block, grounded);
+		const place = blockPlacement(block, grounded);
 		const initial = unknowns.map(({ joint, dof }) => guess?.get(joint)?.[dof] ?? base.get(joint)?.[dof] ?? 0);
 		const start = unknowns.map(({ scale }, index) => initial[index] * scale);
 		// What did not move keeps its value to the last digit, not turned to radians and back.
@@ -284,7 +290,7 @@ export function closeLoops(input: LoopInput): LoopResult {
 			unknowns.forEach((unknown, index) => next.get(unknown.joint)![unknown.dof] = x[index] === start[index] ? initial[index] : x[index] / unknown.scale);
 			return motionLinks.length ? linkedValues(joints, motionLinks, next) : next;
 		};
-		const close = (x: number[], from: Values) => leastSquares(at => misfit(valuesAt(at, from)), x, unknowns);
+		const close = (x: number[], from: Values) => leastSquares(at => place(valuesAt(at, from)).misfit, x, unknowns);
 		let { x, r } = close(start, base);
 
 		if (!fits(r) && guess && unknowns.length) {

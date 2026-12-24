@@ -11,6 +11,8 @@ import {
 import { alignSnapLabel, fixedSnapFrame, originSnaps, type OriginSnap } from './align';
 import { alignedPose, alignGroup, applyAlign } from './assemblyAlign';
 import { beginComponentDrag, type ComponentDrag, type DragResult, type DragView } from './assemblyDrag';
+import { dragTiming } from './dragTiming';
+import { glidePoses } from './assemblyGlide';
 import { armFollower } from './assemblyArmDrag';
 import { bom, bomCsv, type BomPart, type BomRow } from './assemblyBom';
 import { autoExplode } from './assemblyExplode';
@@ -135,6 +137,11 @@ interface Motion {
 	/** The degrees of freedom the drag sets: the dragged ones, or what drives them through motion links. */
 	heads?: DofRef[];
 	pose?: { id: number; pose: Pose };
+	/** Whether it is still on its way to the pointer, and what showed when that was cut short. */
+	more?: boolean;
+	from?: AssemblySolution;
+	/** Whether the values are of all joints of a loop, which already close it. */
+	loop?: boolean;
 	/** The dragged joint's values as far as its loops close, and the loops that were open before it moved. */
 	reached?: Joint['values'];
 	open: ReadonlySet<number>;
@@ -208,6 +215,8 @@ const statusText: Partial<Record<JointStatus, string>> = {
 	conflict: 'This joint does not fit with the other joints and grounded components. Unground a component or change a joint.',
 };
 const tweenTime = 280;
+/** How long a drag may solve on one frame, in ms, so that the view keeps up with the pointer. */
+const dragBudget = 8;
 /** How long Play takes over each explode step, in ms. */
 const explodeStepTime = 700;
 
@@ -255,7 +264,8 @@ export class AssemblyController {
 	/** A selected rigid group; its members show as selected. */
 	private selectedGroup: number | undefined;
 	/** Components gliding into place after a joint is made. */
-	private tween: { from: Map<number, Pose>; start: number; frame: number } | undefined;
+	/** On the way to a new place: each component by itself, or with `joints`, as a mechanism from the values they had. */
+	private tween: { from: Map<number, Pose>; joints?: { values: ReadonlyMap<number, Joint['values']>; heads: DofRef[] }; start: number; frame: number } | undefined;
 	private motion: Motion | undefined;
 	private armPreview?: { frame: number; values: Map<number, Joint['values']>; assembly?: Assembly };
 	private animation: Animation | undefined;
@@ -859,15 +869,21 @@ export class AssemblyController {
 		if (this.tween && solution) {
 			const t = Math.min(1, (performance.now() - this.tween.start) / tweenTime);
 			const eased = 1 - (1 - t) ** 3;
-			const blended = new Map(solution.poses);
-			for (const [id, from] of this.tween.from) {
-				const to = solution.poses.get(id);
-				if (!to) continue;
-				const position = new Vector3(...from.position).lerp(new Vector3(...to.position), eased);
-				const rotation = new Quaternion(...from.rotation).slerp(new Quaternion(...to.rotation), eased);
-				blended.set(id, { position: position.toArray(), rotation: rotation.toArray() as Pose['rotation'] });
+			const { joints, from } = this.tween;
+			if (joints) {
+				// Where a loop does not close on the way, what showed last stays for that frame.
+				if (t < 1) poses = this.tween.from = glidePoses(this.working()!, joints.values, solution, eased, joints.heads, origin => this.frameOf(origin)) ?? from;
+			} else {
+				const blended = new Map(solution.poses);
+				for (const [id, start] of from) {
+					const to = solution.poses.get(id);
+					if (!to) continue;
+					const position = new Vector3(...start.position).lerp(new Vector3(...to.position), eased);
+					const rotation = new Quaternion(...start.rotation).slerp(new Quaternion(...to.rotation), eased);
+					blended.set(id, { position: position.toArray(), rotation: rotation.toArray() as Pose['rotation'] });
+				}
+				poses = blended;
 			}
-			poses = blended;
 			if (t >= 1) this.tween = undefined;
 			else if (!this.tween.frame) {
 				this.tween.frame = requestAnimationFrame(() => {
@@ -1062,22 +1078,32 @@ export class AssemblyController {
 		return true;
 	}
 
-	dragMove(ray: Ray, view: DragView): void {
+	/** Follow the pointer; the last time, all the way. Whether the component is still on its way there. */
+	dragMove(ray: Ray, view: DragView, last = false): boolean {
 		const motion = this.motion;
-		if (!motion) return;
-		const result = motion.drag.update(ray, view);
+		if (!motion) return false;
+		// What is left of the way when the pointer is let go is shown as a glide.
+		if (last && motion.more) motion.from = this.solution;
+		const result = dragTiming.time('solve', () => motion.drag.update(ray, view, last ? undefined : dragBudget));
+		motion.more = result.more;
 		if (result.chain) {
 			motion.values = result.chain.values;
 			motion.heads = result.chain.heads;
 			if (this.solution) {
 				if (!this.armPreview) this.followArm(motion, result.chain.heads, this.solution);
-				return;
+				return false;
 			}
+		}
+		if (result.loop) {
+			motion.values = result.loop.values;
+			motion.heads = result.loop.heads;
+			motion.loop = true;
 		}
 		const assembly = this.working();
 		const stopped = Boolean(result.joint && assembly) && this.dragJoint(motion, result.joint!, assembly!);
 		if (result.pose) motion.pose = result.pose;
 		this.showDrag(motion, result, assembly, stopped);
+		return result.more ?? false;
 	}
 
 	/**
@@ -1138,6 +1164,8 @@ export class AssemblyController {
 			const values = result.joint!.values;
 			this.workspace.show(`${jointName(joint)}: ${motion.drag.dofs.map(dof => `${dofLabel(dof)} ${number.format(values[dof] ?? 0)}${dofUnit(dof) === '°' ? '°' : ' mm'}`).join(', ')}${stopped ? ' (a loop stops it here)' : ''}`);
 			this.lastStatus = '';
+		} else if (result.loop) {
+			this.showPose(result.loop.moved, result.loop.turned);
 		} else if (result.chain && assembly) {
 			const { values, heads } = result.chain;
 			const strokes = motion.drag.mode === 'slide' && this.solution ? findCylinders(assembly, this.solution).list.flatMap(({ slider, pivot }) => {
@@ -1168,7 +1196,7 @@ export class AssemblyController {
 			this.refresh();
 			return;
 		}
-		const shown = new Map(this.solution?.poses ?? []);
+		const shown = motion.from ?? this.solution;
 		let settled = this.dragSettled(motion);
 		if (settled.rested) {
 			// A rest value a loop cannot reach does not pull it apart: the joint stays where it was dragged.
@@ -1187,9 +1215,9 @@ export class AssemblyController {
 			for (const { ref, value } of settled.values) setJointValue(assembly, ref, value);
 		});
 		if (this.armPreview) this.armPreview.assembly = this.assembly;
-		if (rested) {
+		if (shown && (rested || motion.from)) {
 			this.stopArmPreview();
-			this.tween = { from: shown, start: performance.now(), frame: 0 };
+			this.tween = { from: shown.poses, joints: { values: shown.values, heads: settled.values.map(({ ref }) => ref) }, start: performance.now(), frame: 0 };
 		}
 		this.refresh();
 	}
@@ -1212,6 +1240,13 @@ export class AssemblyController {
 			heads = back.heads;
 		}
 		let rested = rests.length > 0;
+		if (motion.loop && !rested) {
+			// Only the grabbed joint, or what drives it, springs back; the loop then closes around it.
+			const own = this.drive(assembly, values, motion.drag.dofs.map(dof => ({ joint: motion.drag.joint!, dof }))).heads;
+			const rests = (ref: DofRef) => assembly.joints.find(entry => entry.id === ref.joint)?.limits?.[ref.dof]?.rest !== undefined;
+			if (spring && own.some(rests)) heads = own;
+			else spring = false;
+		}
 		const settled = heads.map(ref => {
 			const rest = rests.length || !spring ? undefined : assembly.joints.find(entry => entry.id === ref.joint)?.limits?.[ref.dof]?.rest;
 			if (rest !== undefined) rested = true;

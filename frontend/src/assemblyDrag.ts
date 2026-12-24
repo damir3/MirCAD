@@ -6,6 +6,7 @@ import {
 import { beginArmDrag, beginCylinderDrag } from './assemblyArmDrag';
 import { freeDofs } from './assemblyMotion';
 import { findCylinders, type Cylinder } from './assemblyCylinders';
+import { beginLoopDrag } from './assemblyLoopDrag';
 import type { AssemblySolution, FrameResolver } from './assemblySolver';
 
 export type DragMode = 'rotate' | 'slide' | 'plane' | 'ball' | 'free' | 'reach';
@@ -23,6 +24,10 @@ export interface DragResult {
 	joint?: { id: number; values: Joint['values'] };
 	/** Independent pivots moved together by dragging an arm. */
 	chain?: { values: Map<number, Joint['values']>; heads: DofRef[] };
+	/** Joints of closed loops moved together, the degrees of freedom that place them, and how far the grabbed point went and its component turned. */
+	loop?: { values: Map<number, Joint['values']>; heads: DofRef[]; moved: Vec3; turned: Vec3 };
+	/** Whether it is still on its way to the pointer: ask again on the next frame. */
+	more?: boolean;
 	/** A free root's new pose. */
 	pose?: { id: number; pose: Pose };
 }
@@ -32,7 +37,8 @@ export interface ComponentDrag {
 	joint?: number;
 	/** The degrees of freedom the drag changes. */
 	dofs: Dof[];
-	update(ray: Ray, view: DragView): DragResult;
+	/** With `budget`, in ms, a mechanism that takes longer to solve or would leap goes only part of the way. */
+	update(ray: Ray, view: DragView, budget?: number): DragResult;
 }
 
 const degrees = 180 / Math.PI;
@@ -80,7 +86,7 @@ export interface DragInput {
 	viewDirection: Vec3;
 }
 
-/** Alt isolates the grabbed pivot or cylinder, or selects the alternate motion of a multi-axis joint. */
+/** Alt isolates the grabbed pivot, cylinder or joint of a loop, or selects the alternate motion of a multi-axis joint. */
 export function beginComponentDrag(input: DragInput): ComponentDrag | undefined {
 	const { solution } = input;
 	const target = dragTarget(input.assembly, solution, input.occurrence, input.frame);
@@ -111,6 +117,10 @@ export function beginComponentDrag(input: DragInput): ComponentDrag | undefined 
 	if (!input.alt && joint.type === 'revolute') {
 		const arm = beginArmDrag(input, joint);
 		if (arm) return arm;
+	}
+	if (!input.alt) {
+		const loop = beginLoopDrag(input, joint, dofs, Boolean(cylinder));
+		if (loop) return loop;
 	}
 	const parentPose = solution.poses.get(joint.parent.occurrence);
 	if (!parentPose) return;

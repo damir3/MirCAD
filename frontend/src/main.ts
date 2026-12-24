@@ -919,7 +919,7 @@ try {
 		transform: (next, commit) => assembly?.transform(next, commit),
 		snap: pick => assembly?.snap(pick),
 		dragStart: input => assembly?.dragStart(input) ?? false,
-		dragMove: (ray, view) => assembly?.dragMove(ray, view),
+		dragMove: (ray, view, last) => assembly?.dragMove(ray, view, last) ?? false,
 		dragEnd: commit => assembly?.dragEnd(commit),
 		measurePick: target => assembly?.measurePick(target),
 	});

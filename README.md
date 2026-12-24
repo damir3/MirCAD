@@ -32,7 +32,7 @@ Switch the workspace selector to **Surface** to work with surfaces in the same p
 ### Assemblies
 
 - **Parts and components.** Keep several parts in one document and switch between them in the header. In the **Assembly** workspace, place parts as components, then move, align, ground, suppress, or isolate them. Editing a part updates every component that uses it. Copy or move bodies into new parts, replace a component's part, or insert parts and whole assemblies from another file.
-- **Joints and motion.** Connect components with rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints, or hold them together in rigid groups. Drag components to move them within their joints, set limits and rest positions, and animate a joint. Motion links make one joint drive another by a ratio, as in a gear train or a rack and pinion.
+- **Joints and motion.** Connect components with rigid, revolute, slider, cylindrical, pin-slot, planar, and ball joints, or hold them together in rigid groups. Drag components to move them within their joints, and a mechanism follows the point you hold; hold Alt to move one joint only. Set limits and rest positions, and animate a joint. Motion links make one joint drive another by a ratio, as in a gear train or a rack and pinion.
 - **Exploded views.** Separate components automatically or in your own steps, then play the steps or scrub through them. The assembled positions stay unchanged.
 
 ### Inspection and workspace

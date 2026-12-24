@@ -10,6 +10,7 @@ import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { sectionClipPlane, type ResolvedSection } from './section';
 import type { SectionRenderBody } from './sectionRenderer';
 import { poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
+import { dragTiming } from './dragTiming';
 import type { DragView } from './assemblyDrag';
 import { bodyOutlineMaterial, setBodyOutline } from './bodyOutline';
 import { addOpenEdges, SheetMaterials } from './sheetDisplay';
@@ -66,7 +67,8 @@ export interface AssemblyViewCallbacks {
 	snap?(pick: SnapPick): void;
 	/** A press on a component: whether dragging it moves it, along its joint or freely. */
 	dragStart?(input: { occurrence: number; grab: Vec3; alt: boolean; viewDirection: Vec3 }): boolean;
-	dragMove?(ray: Ray, view: DragView): void;
+	/** The pointer moved, for the `last` time before the drag ends. Whether the component is still on its way there. */
+	dragMove?(ray: Ray, view: DragView, last: boolean): boolean;
 	/** The drag ended: `commit` is false when the pointer did not move, or the drag was cancelled. */
 	dragEnd?(commit: boolean): void;
 	/** A click on what Measure measures. */
@@ -801,7 +803,7 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	}, { capture: true });
 
 	// Dragging a component along its joint, or freely in the screen plane.
-	let componentDrag: { id: number; x: number; y: number; moved: boolean; mode: AssemblyPickMode; occurrence: number } | undefined;
+	let componentDrag: { id: number; x: number; y: number; moved: boolean; mode: AssemblyPickMode; occurrence: number; next?: { x: number; y: number }; frame?: number } | undefined;
 	const pickMode = (event: MouseEvent): AssemblyPickMode => event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace';
 
 	context.host.addEventListener('pointerdown', event => {
@@ -825,20 +827,43 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 	function moveComponent(event: PointerEvent): void {
 		const drag = componentDrag!;
 		if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 4) return;
+		if (!drag.moved) dragTiming.begin();
 		drag.moved = true;
-		const ndc = context.pointerNdc(event.clientX, event.clientY);
+		// Solving a mechanism can take longer than events are apart: move once a frame, to where the pointer is by then.
+		drag.next = { x: event.clientX, y: event.clientY };
+		scheduleFollow(drag);
+		syncCursor();
+	}
+
+	function scheduleFollow(drag: NonNullable<typeof componentDrag>): void {
+		drag.frame ??= requestAnimationFrame(() => {
+			drag.frame = undefined;
+			if (componentDrag === drag) followPointer(drag, false);
+		});
+	}
+
+	/** Move the dragged component to the last place of the pointer it has not gone to yet. */
+	function followPointer(drag: NonNullable<typeof componentDrag>, last: boolean): void {
+		const { next } = drag;
+		drag.next = undefined;
+		const ndc = next && context.pointerNdc(next.x, next.y);
 		if (!ndc) return;
 		const camera = context.getCamera();
 		raycaster.setFromCamera(ndc, camera);
 		const right = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize().toArray() as Vec3;
 		const up = new Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize().toArray() as Vec3;
-		callbacks.dragMove?.(raycaster.ray, { right, up, pixels: [event.clientX - drag.x, event.clientY - drag.y] });
-		syncCursor();
+		const more = dragTiming.time('move', () => callbacks.dragMove?.(raycaster.ray, { right, up, pixels: [next.x - drag.x, next.y - drag.y] }, last));
+		if (!more || last) return;
+		drag.next = next;
+		scheduleFollow(drag);
 	}
 
 	function endComponentDrag(event: PointerEvent, cancelled: boolean): boolean {
 		const drag = componentDrag;
 		if (!drag || drag.id !== event.pointerId) return false;
+		if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
+		if (!cancelled) followPointer(drag, true);
+		dragTiming.end();
 		componentDrag = undefined;
 		if (drag.moved || cancelled) {
 			hoverPoint = cancelled ? undefined : { x: event.clientX, y: event.clientY };
@@ -989,7 +1014,10 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		setActive(next: boolean): void {
 			active = next;
 			if (!next) {
-				if (componentDrag) callbacks.dragEnd?.(false);
+				if (componentDrag) {
+					callbacks.dragEnd?.(false);
+					dragTiming.end();
+				}
 				componentDrag = undefined;
 				pointerStart = undefined;
 				hoverPoint = undefined;

@@ -116,39 +116,10 @@ function sameMatrix(a: Matrix4, b: Matrix4): boolean {
 	return pa.distanceTo(pb) <= positionTolerance && qa.angleTo(qb) <= angleTolerance;
 }
 
-/**
- * Place every component. Grounded components and the root of each free group keep their own pose
- * (or the one in `poses`); the rest follow through joints and rigid groups, breadth first. Joints
- * on loops first move until the loops close; passive joints are solved as linkages on the way. A
- * joint that closes a loop and still does not fit is a conflict. A suppressed component stays where
- * it was saved, held by nothing: its joints are suppressed and it leaves its rigid groups.
- */
-export function solveAssembly(
-	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'> & Partial<Pick<Assembly, 'motionLinks'>>,
-	options: SolveOptions = {},
-): AssemblySolution {
-	const resolve = options.frame ?? savedFrame;
+/** What holds components together: the joints that count, with their frames, and the ties of rigid groups. */
+export function connections(assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'>, resolve: FrameResolver = savedFrame) {
 	const occurrences = new Map(assembly.occurrences.map(occurrence => [occurrence.id, occurrence]));
-	const links = new Map<number, Link[]>([...occurrences.keys()].map(id => [id, []]));
 	const joints = new Map<number, JointStatus>();
-	const children = new Set<number>();
-	const pending = new Map<number, PassiveJoint>();
-	const link = (from: number, to: number, matrix: Matrix4, joint?: number) => {
-		const inverse = matrix.clone().invert();
-		links.get(from)!.push({ to, matrix, joint, forward: true });
-		links.get(to)!.push({ to: from, matrix: inverse, joint, forward: false });
-		return inverse;
-	};
-	// Direct solver callers can also override a stroke without going through the drag controller.
-	const strokes: DofRef[] = [];
-	if (options.values) for (const joint of assembly.joints) {
-		if (!joint.passive || joint.type !== 'slider') continue;
-		const dof = jointDofs(joint.type, joint.axis)[0];
-		if (options.values.get(joint.id)?.[dof] !== undefined) strokes.push({ joint: joint.id, dof });
-	}
-	const overrides = strokes.length ? driveAssembly(assembly, options.values!, strokes, resolve).values : options.values;
-	const own = (id: number) => poseMatrix(options.poses?.get(id) ?? occurrences.get(id)!.pose);
-
 	const active: { joint: Joint; frames: [Frame, Frame] }[] = [];
 	const ties: LoopEdge[] = [];
 	for (const joint of assembly.joints) {
@@ -174,13 +145,50 @@ export function solveAssembly(
 			ties.push({ from: first.occurrence, to: member.occurrence, place: () => matrix.clone() });
 		}
 	}
+	// Passive joints are solved as linkages, not as loops.
+	const edges = [...active.filter(({ joint }) => !joint.passive).map(({ joint, frames }): LoopEdge => ({
+		from: joint.parent.occurrence, to: joint.child.occurrence, joint,
+		place: values => jointTransform({ ...joint, values: values ?? joint.values }, ...frames),
+	})), ...ties];
+	return { joints, active, ties, edges };
+}
 
+/**
+ * Place every component. Grounded components and the root of each free group keep their own pose
+ * (or the one in `poses`); the rest follow through joints and rigid groups, breadth first. Joints
+ * on loops first move until the loops close; passive joints are solved as linkages on the way. A
+ * joint that closes a loop and still does not fit is a conflict. A suppressed component stays where
+ * it was saved, held by nothing: its joints are suppressed and it leaves its rigid groups.
+ */
+export function solveAssembly(
+	assembly: Pick<Assembly, 'occurrences' | 'joints' | 'rigidGroups'> & Partial<Pick<Assembly, 'motionLinks'>>,
+	options: SolveOptions = {},
+): AssemblySolution {
+	const resolve = options.frame ?? savedFrame;
+	const occurrences = new Map(assembly.occurrences.map(occurrence => [occurrence.id, occurrence]));
+	const links = new Map<number, Link[]>([...occurrences.keys()].map(id => [id, []]));
+	const children = new Set<number>();
+	const pending = new Map<number, PassiveJoint>();
+	const link = (from: number, to: number, matrix: Matrix4, joint?: number) => {
+		const inverse = matrix.clone().invert();
+		links.get(from)!.push({ to, matrix, joint, forward: true });
+		links.get(to)!.push({ to: from, matrix: inverse, joint, forward: false });
+		return inverse;
+	};
+	// Direct solver callers can also override a stroke without going through the drag controller.
+	const strokes: DofRef[] = [];
+	if (options.values) for (const joint of assembly.joints) {
+		if (!joint.passive || joint.type !== 'slider') continue;
+		const dof = jointDofs(joint.type, joint.axis)[0];
+		if (options.values.get(joint.id)?.[dof] !== undefined) strokes.push({ joint: joint.id, dof });
+	}
+	const overrides = strokes.length ? driveAssembly(assembly, options.values!, strokes, resolve).values : options.values;
+	const own = (id: number) => poseMatrix(options.poses?.get(id) ?? occurrences.get(id)!.pose);
+
+	const { joints, active, ties, edges } = connections(assembly, resolve);
 	const { values, solved, open } = closeLoops({
 		joints: assembly.joints, motionLinks: assembly.motionLinks ?? [],
-		edges: [...active.filter(({ joint }) => !joint.passive).map(({ joint, frames }): LoopEdge => ({
-			from: joint.parent.occurrence, to: joint.child.occurrence, joint,
-			place: values => jointTransform({ ...joint, values: values ?? joint.values }, ...frames),
-		})), ...ties],
+		edges,
 		grounded: new Map(assembly.occurrences.filter(entry => entry.grounded && !entry.suppressed).map(entry => [entry.id, own(entry.id)])),
 		values: linkedValues(assembly.joints, assembly.motionLinks ?? [], overrides),
 		held: new Set([...overrides?.keys() ?? [], ...options.pinned ?? []]),
