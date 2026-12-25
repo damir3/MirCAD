@@ -1,4 +1,4 @@
-import { Box2, Frustum, Matrix4, OrthographicCamera, Vector2, Vector3 } from 'three';
+import { Box2, Frustum, Matrix3, Matrix4, OrthographicCamera, Vector2, Vector3 } from 'three';
 import { SNAP_GRID_DISTANCE_PX } from '../../vendor/svg-sketcher/src/canvas/distances';
 import { getGridStep, GRID_SUBDIVISIONS } from '../../vendor/svg-sketcher/src/canvas/gridSpacing';
 import { COLORS, STROKE_WIDTH, SVG_NS } from '../../vendor/svg-sketcher/src/canvas/styles';
@@ -7,6 +7,11 @@ import type { Point3, SketchPlane } from './modelProtocol';
 import type { Coordinates } from './sketchProtocol';
 
 type GridAxis = 'x' | 'y';
+
+// Where the grid starts to fade, from its far edge (0) to the point in focus (1), by reciprocal depth.
+const FADE_START = 0.4;
+// Smoothstep, so that neither end of the fade shows as a line.
+const FADE_STOPS = [0, 0.25, 0.5, 0.75, 1].map(t => [t, t * t * (3 - 2 * t)]);
 
 function gridPath(stroke: string, width: number): SVGPathElement {
 	const path = document.createElementNS(SVG_NS, 'path');
@@ -27,6 +32,35 @@ function projectedGridScale(projection: Matrix4, x: number, y: number, width: nu
 	// Spacing between neighboring lines is measured perpendicular to each line.
 	const length = axis === 'x' ? Math.hypot(ex, ey) : Math.hypot(dx, dy);
 	return Math.abs(dx * ey - dy * ex) / (length || 1);
+}
+
+/**
+ * A CSS mask that fades the grid out toward the depth where its lines are clipped. The reciprocal
+ * of depth on the grid plane is linear across the screen, so a linear gradient follows it exactly.
+ */
+function distanceFadeMask(projection: Matrix4, width: number, height: number, focusDepth: number, endDepth: number): string {
+	const m = projection.elements;
+	const inverse = new Matrix3().set(
+		m[0], m[4], m[12],
+		m[1], m[5], m[13],
+		m[3], m[7], m[15],
+	).invert().elements;
+	// Reciprocal depth at the center of the screen, and how it changes per pixel.
+	const middle = inverse[8];
+	const dx = inverse[2] * 2 / width;
+	const dy = -inverse[5] * 2 / height;
+	const slope = Math.hypot(dx, dy);
+	const end = 1 / endDepth;
+	const start = end + (1 / focusDepth - end) * FADE_START;
+	// CSS gradients run through the center, between the perpendiculars from two opposite corners.
+	const half = (Math.abs(dx) * width + Math.abs(dy) * height) / (2 * slope);
+	// Nothing on the screen is far enough to fade, as when looking straight at the plane.
+	if (!(slope > 0) || middle - half * slope >= start) return 'none';
+	const stops = FADE_STOPS.map(([position, opacity]) => {
+		const offset = half + (end + (start - end) * position - middle) / slope;
+		return `rgb(0 0 0 / ${opacity}) ${offset.toFixed(1)}px`;
+	});
+	return `linear-gradient(${Math.atan2(dx, -dy).toFixed(5)}rad, ${stops.join(', ')})`;
 }
 
 export function createViewportGrid(host: HTMLElement) {
@@ -143,6 +177,7 @@ export function createViewportGrid(host: HTMLElement) {
 			const count = updateBounds();
 			if (count) focus = center.clone().divideScalar(count);
 		}
+		let mask = 'none';
 		if (perspective) {
 			// Clip both families of lines at one depth before computing their
 			// ranges. At three times the focus depth, spacing along the view
@@ -150,6 +185,7 @@ export function createViewportGrid(host: HTMLElement) {
 			const m = projection.elements;
 			const depth = m[3] * focus.x + m[7] * focus.y + m[15];
 			farPlane.constant = Math.min(farPlane.constant, 3 * depth - m[15]);
+			mask = distanceFadeMask(projection, width, height, depth, farPlane.constant + m[15]);
 		}
 		const corners = updateBounds();
 
@@ -228,6 +264,7 @@ export function createViewportGrid(host: HTMLElement) {
 			}
 		}
 		if (!visible) return;
+		svg.style.maskImage = mask;
 		minor.setAttribute('d', minorLines.join(' '));
 		major.setAttribute('d', majorLines.join(' '));
 		xAxis.setAttribute('d', axes.x);

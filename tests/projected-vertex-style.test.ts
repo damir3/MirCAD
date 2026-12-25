@@ -201,6 +201,21 @@ test('both perspective grid directions reach the same edge below the horizon', (
 		assert.equal(edges.size, 1);
 		const [edge] = edges;
 		assert.ok(edge > horizonY + 1 && edge < host.clientHeight / 2);
+
+		// The camera has no roll, so the fade runs straight down from that edge.
+		const { style } = host.children[0];
+		const [, angle, stops] = /^linear-gradient\((\S+)rad, (.+)\)$/.exec(style.maskImage)!;
+		assert.ok(Math.abs(Math.abs(Number(angle)) - Math.PI) < 1e-4);
+		const fade = [...stops.matchAll(/\/ (\S+)\) (\S+)px/g)].map(match => match.slice(1).map(Number));
+		assert.equal(fade[0][0], 0);
+		assert.ok(Math.abs(fade[0][1] - edge) < 0.2);
+		assert.equal(fade.at(-1)![0], 1);
+		assert.ok(fade.at(-1)![1] > edge + 10 && fade.at(-1)![1] < host.clientHeight / 2);
+
+		camera.position.set(0, -0.001, 100);
+		camera.lookAt(target);
+		grid.render(camera, target, host.clientWidth, host.clientHeight);
+		assert.equal(style.maskImage, 'none');
 	} finally {
 		globalThis.document = previousDocument;
 	}
