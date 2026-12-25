@@ -5,18 +5,20 @@ import type { Project } from './project';
 /** The one gear a part is made of, if it has exactly one. */
 export function partGear(project: Pick<Project, 'features'>): GearShape | undefined {
 	const gears = project.features.flatMap(feature =>
-		feature.kind === 'primitive' && !feature.suppressed && feature.shape.type === 'gear' ? [feature.shape] : []);
+		feature.kind === 'primitive' && !feature.suppressed && feature.shape.type === 'gear' && feature.shape.gearType !== 'belt' ? [feature.shape] : []);
 	return gears.length === 1 ? gears[0] : undefined;
 }
 
 /**
  * The ratio for gears in mesh: a gear driving another turns it the other way by the tooth ratio
- * (an internal gear the same way); a pinion moves a rack by its pitch circle, π·m·z a turn.
+ * (an internal gear the same way, and so do two pulleys of one belt); a pinion moves a rack by its pitch circle, π·m·z a turn.
  */
 export function gearRatio(driver: { gear: GearShape; dof: Dof }, driven: { gear: GearShape; dof: Dof }): number | undefined {
 	const a = driver.gear, b = driven.gear;
-	if (a.module !== b.module || a.teeth <= 0 || b.teeth <= 0) return;
+	if (a.teeth <= 0 || b.teeth <= 0) return;
 	const turns = isRotation(driver.dof), follows = isRotation(driven.dof);
+	if (a.gearType === 'pulley' || b.gearType === 'pulley') return turns && follows && a.gearType === b.gearType && a.belt === b.belt ? a.teeth / b.teeth : undefined;
+	if (a.module !== b.module) return;
 	if (turns && follows) {
 		if (a.gearType === 'rack' || b.gearType === 'rack') return;
 		const sign = a.gearType === 'internal' || b.gearType === 'internal' ? 1 : -1;

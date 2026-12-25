@@ -20,6 +20,8 @@ import gearRack from './assets/icons/gear-rack.svg?raw';
 import gearBevel from './assets/icons/gear-bevel.svg?raw';
 import gearWorm from './assets/icons/gear-worm.svg?raw';
 import gearWormWheel from './assets/icons/gear-worm-wheel.svg?raw';
+import gearPulley from './assets/icons/gear-pulley.svg?raw';
+import gearBelt from './assets/icons/gear-belt.svg?raw';
 import boreRound from './assets/icons/bore-round.svg?raw';
 import boreKeyway from './assets/icons/bore-keyway.svg?raw';
 import boreDFlat from './assets/icons/bore-d-flat.svg?raw';
@@ -278,6 +280,8 @@ export const gearTypeIcons: Record<GearType, string> = {
 	bevel: gearBevel,
 	worm: gearWorm,
 	worm_wheel: gearWormWheel,
+	pulley: gearPulley,
+	belt: gearBelt,
 };
 
 export const boreTypeIcons: Record<BoreType, string> = {

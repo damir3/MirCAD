@@ -1,6 +1,5 @@
 import type { Frame } from './assembly';
 import type { BodyPointReference, SurfacePoint } from './construction';
-import type { PrimitiveShape } from './primitives';
 import { Vector3 } from 'three';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 import type { Coordinates, FaceKey, NamedCircle, NamedCurve, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
@@ -1074,7 +1073,7 @@ export interface PrimitiveStep {
 	point: Point3;
 	planePoint?: Point3;
 	pointOffset?: number;
-	shape: PrimitiveShape;
+	shape: ReturnType<typeof import('./primitives').primitiveStepShape>;
 	operation: Operation;
 	target: number | null;
 }

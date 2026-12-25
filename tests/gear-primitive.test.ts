@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeDimensions, bevelCone, defaultDimension, primitiveDimensions, toothStandardOf, toothStandards, toothStandardValues, type PrimitiveDimension, gearModule, wormLead, gearDiameters, gearError, gearMesh, resolveGear, validShape, type PrimitiveShape } from '../frontend/src/primitives';
+import { activeDimensions, beltThickness, bevelCone, canMesh, defaultDimension, primitiveDimensions, toothStandardOf, toothStandards, toothStandardValues, type PrimitiveDimension, gearModule, wormLead, gearDiameters, gearError, gearMesh, primitiveStepShape, resolveGear, toothedFace, validShape, type PrimitiveShape } from '../frontend/src/primitives';
 import { emptyProject, readProject } from '../frontend/src/project';
 import { resolveFeature } from '../frontend/src/featureParameters';
 
@@ -10,7 +10,8 @@ const spur: GearShape = { type: 'gear', gearType: 'spur', module: 2, teeth: 20, 
 	clearance: 0.25, rootRadius: 0.38, backlash: 0, width: 10, bore: 8, rim: 30, base: 3, phase: 0, helix: 0, hand: 'right',
 	mateTeeth: 30, shaftAngle: 90, starts: 1, wormDiameter: 10,
 	boreType: 'round', keyWidth: 2, keyDepth: 1, flatDepth: 0.5, chamfer: 0,
-	pitchType: 'module', diametralPitch: 32 };
+	pitchType: 'module', diametralPitch: 32,
+	belt: 'gt2_2m', groovePlay: 0, flanges: 'none', flangeHeight: 1.5, flangeThickness: 1 };
 
 test('Gear shows only the fields of its type', () => {
 	const fields = (type: GearShape['gearType']) => activeDimensions('gear', 'revolution_pitch', 'solid', type);
@@ -281,4 +282,133 @@ test('the tooth standards: the default is the printing one, and each is recognis
 	const worm = activeDimensions('gear', 'revolution_pitch', 'solid', 'worm', false);
 	assert.equal('rootRadius' in toothStandardValues('iso_b', worm), false);
 	assert.equal(toothStandardOf({ ...defaults, ...toothStandardValues('iso_b', worm) }, worm), 'iso_a');
+});
+
+test('A belt pulley shows its teeth, bore and flanges, and takes its tooth size from the belt', () => {
+	const fields = (options: Parameters<typeof activeDimensions>[5] = {}) => activeDimensions('gear', 'revolution_pitch', 'solid', 'pulley', false, options);
+	assert.deepEqual(fields(), ['teeth', 'width', 'groovePlay', 'bore', 'phase']);
+	assert.deepEqual(fields({ flanges: 'both', bore: 'd_flat' }), ['teeth', 'width', 'groovePlay', 'flangeHeight', 'flangeThickness', 'bore', 'flatDepth', 'phase']);
+	const spurFields = activeDimensions('gear', 'revolution_pitch', 'solid', 'spur', false, { flanges: 'both' });
+	assert.ok(!spurFields.includes('groovePlay') && !spurFields.includes('flangeHeight'));
+	const pulley: GearShape = { ...spur, gearType: 'pulley', belt: 'gt2_2m', teeth: 20, bore: 5 };
+	assert.ok(validShape(pulley));
+	// The common GT2 pulley of 20 teeth: 40 mm of belt a turn, 12.22 mm across.
+	assert.ok(Math.abs(gearDiameters(pulley).pitch * Math.PI - 40) < 1e-9);
+	assert.ok(Math.abs(gearDiameters(pulley).tip - 12.22) < 0.01);
+	// The backlash goes around the belt's tooth: the grooves are deeper by half of it, and the outside stays.
+	const loose = gearDiameters({ ...pulley, groovePlay: 0.2 });
+	assert.equal(loose.tip, gearDiameters(pulley).tip);
+	assert.ok(Math.abs(gearDiameters(pulley).root - loose.root - 0.2) < 1e-9);
+	assert.equal(defaultDimension('gear', 'groovePlay'), 0);
+	assert.match(gearError({ ...pulley, groovePlay: -0.1 }) ?? '', /Only a belt/);
+	// The spur gear's fields that it does not show change nothing.
+	assert.deepEqual(gearDiameters({ ...pulley, module: 9, addendum: 3 }), gearDiameters(pulley));
+	assert.match(gearError({ ...pulley, teeth: 9 }) ?? '', /at least 10 teeth/);
+	assert.match(gearError({ ...pulley, bore: 9.5 }) ?? '', /under the grooves/);
+	assert.ok(!validShape({ ...pulley, groovePlay: -0.1 }));
+	assert.ok(!validShape({ ...pulley, belt: 'gt9' as GearShape['belt'] }));
+	assert.ok(!validShape({ ...pulley, flanges: 'left' as GearShape['flanges'] }));
+	// The kernel gets the groove; other gears go as they are.
+	const step = primitiveStepShape(pulley);
+	assert.equal('groove' in step && step.groove?.pitch, 2);
+	assert.equal(primitiveStepShape(spur), spur);
+	// The outline of the teeth is on the end without a flange.
+	assert.deepEqual((['none', 'start', 'end', 'both'] as const).map(flanges => toothedFace({ ...pulley, flanges })), ['start', 'end', 'start', undefined]);
+	assert.equal(toothedFace({ ...spur, flanges: 'both' }), 'start');
+});
+
+test('A pulley meshes with no gear', () => {
+	const pulley: GearShape = { ...spur, gearType: 'pulley' };
+	const belt: GearShape = { ...spur, gearType: 'belt', teeth: 90, mate: { gear: 2, position: 0 } };
+	assert.ok('error' in resolveGear({ ...belt, mate: { gear: 1, position: 0 } }, id => id === 1 ? spur : undefined));
+	assert.ok('error' in resolveGear({ ...spur, mate: { gear: 1, position: 0 } }, id => id === 1 ? belt : pulley));
+	for (const [own, partner] of [[pulley, spur], [spur, pulley], [pulley, pulley]]) {
+		const result = resolveGear({ ...own, mate: { gear: 1, position: 0 } }, id => id === 1 ? partner : undefined);
+		assert.ok('error' in result && /does not mesh/.test(result.error));
+	}
+});
+
+test('A timing belt goes around a pulley, and its second pulley takes its place and teeth from the belt', () => {
+	const fields = (type: GearShape['gearType'], mated = true) => activeDimensions('gear', 'revolution_pitch', 'solid', type, mated, { flanges: 'none' });
+	assert.deepEqual(fields('belt'), ['teeth', 'width', 'mateTeeth', 'groovePlay', 'matePosition']);
+	assert.deepEqual(fields('pulley'), ['width', 'groovePlay', 'bore']);
+	assert.ok(fields('spur', false).includes('width'));
+	assert.deepEqual([canMesh('belt', 'pulley'), canMesh('pulley', 'belt'), canMesh('belt', 'belt'), canMesh('pulley', 'pulley'), canMesh('belt', 'spur'), canMesh('spur', 'belt'), canMesh('spur', 'rack')],
+		[true, true, false, false, false, false, true]);
+
+	const first: GearShape = { ...spur, gearType: 'pulley', belt: 'htd_5m', teeth: 20, width: 10, flanges: 'both' };
+	const belt: GearShape = { ...spur, gearType: 'belt', teeth: 80, width: 9, mateTeeth: 40, mate: { gear: 1, position: 90 } };
+	const second: GearShape = { ...spur, gearType: 'pulley', teeth: 17, width: 10, mate: { gear: 2, position: 0 } };
+	const gears = (more: Record<number, GearShape> = {}) => (id: number) => ({ 1: first, 2: belt, ...more })[id];
+	const loop = resolveGear(belt, gears());
+	assert.ok(!('error' in loop) && loop.partner);
+	assert.equal(loop.shape.belt, 'htd_5m');
+	assert.equal(gearError(loop.shape), undefined);
+	// Backlash makes the belt's teeth smaller; a negative one the whole belt larger, which a slot for it is cut with.
+	for (const [groovePlay, thickness] of [[0, 3.8], [0.2, 3.7], [-0.2, 4]]) {
+		const shape = { ...loop.shape, groovePlay };
+		assert.ok(validShape(shape), String(groovePlay));
+		assert.ok(Math.abs(beltThickness(shape) - thickness) < 1e-9, String(groovePlay));
+	}
+	const { distance, ratio } = gearMesh(loop.shape, loop.partner);
+	assert.equal(ratio, 2);
+	assert.ok(Math.abs(distance - 123.98) < 0.01, String(distance));
+	const end = resolveGear(second, gears());
+	assert.ok(!('error' in end));
+	assert.deepEqual([end.shape.belt, end.shape.teeth], ['htd_5m', 40]);
+
+	// The kernel gets the first pulley's profile for all three.
+	const steps = [belt, second].map(shape => primitiveStepShape(shape, gears()));
+	assert.equal(steps[0].beltTooth?.pitch, 5);
+	assert.equal(steps[0].beltThickness, 3.8);
+	assert.deepEqual(steps[1].groove, primitiveStepShape(first).groove);
+
+	// Also where the belt does not fit, so that the kernel tells that, and not that the profiles differ.
+	const tight = { 2: { ...belt, teeth: 20 } };
+	assert.equal(primitiveStepShape(tight[2], gears(tight)).beltTooth?.pitch, 5);
+	assert.deepEqual(primitiveStepShape(second, gears(tight)).groove, steps[1].groove);
+
+	const problem = (shape: GearShape, more?: Record<number, GearShape>) => {
+		const result = resolveGear(shape, gears(more));
+		return 'error' in result ? result.error : gearError(result.shape) ?? '';
+	};
+	assert.match(problem({ ...belt, teeth: 40 }), /too short.*at least 51 teeth/);
+	assert.match(problem({ ...belt, mateTeeth: 6 }), /second pulley needs at least 10 teeth/);
+	assert.match(problem({ ...belt, width: 11 }), /wider than its pulley, 10 mm/);
+	assert.equal(problem({ ...belt, width: 11 }, { 1: { ...first, flanges: 'none' } }), '');
+	assert.match(problem({ ...second, width: 8, flanges: 'start' }), /narrower than its belt, 9 mm/);
+	assert.match(problem({ ...second, bore: 60 }), /under the grooves/);
+	const { mate: _mate, ...alone } = belt;
+	assert.match(gearError(alone) ?? '', /Choose the pulley/);
+	assert.ok(validShape(belt) && !validShape(alone));
+
+	// It is saved as it is, without the kernel's sizes.
+	const base = { kind: 'primitive', support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0], operation: 'new', target: null };
+	const features = [first, belt, second].map((shape, index) => ({ ...base, id: index + 1, shape }));
+	const read = readProject(JSON.stringify({ ...emptyProject(), features }));
+	assert.deepEqual(read.features.map(feature => feature.kind === 'primitive' && feature.shape), [first, belt, second]);
+	assert.throws(() => readProject(JSON.stringify({ ...emptyProject(), features: [{ ...base, id: 1, shape: alone }] })), /Choose the pulley/);
+});
+
+test('Pulleys round-trip through a project, and gears saved before them load as they were', () => {
+	const project = emptyProject();
+	const base = { kind: 'primitive', id: 1, support: null, plane: { axis: 'XY', offset: 0 }, point: [0, 0, 0], operation: 'new', target: null };
+	const read = (shape: object, more: object = {}) => {
+		const [feature] = readProject(JSON.stringify({ ...project, features: [{ ...base, shape, ...more }] })).features;
+		assert.equal(feature.kind, 'primitive');
+		return feature;
+	};
+	const shapeOf = (feature: ReturnType<typeof read>) => feature.kind === 'primitive' ? feature.shape : undefined;
+	const pulley: GearShape = { ...spur, gearType: 'pulley', belt: 'htd_5m', teeth: 24, groovePlay: 0.1, flanges: 'both', flangeHeight: 2, flangeThickness: 1.2 };
+	assert.deepEqual(shapeOf(read(pulley)), pulley);
+	const { belt: _belt, groovePlay: _play, flanges: _flanges, flangeHeight: _height, flangeThickness: _thickness, ...legacy } = spur;
+	assert.deepEqual(shapeOf(read(legacy)), spur);
+	assert.throws(() => read({ ...pulley, belt: 'gt9' }), /Unknown belt.*gt2_2m/);
+	assert.throws(() => read({ ...pulley, flanges: 'left' }), /none, both, start, end/);
+	assert.throws(() => read({ ...pulley, teeth: 6 }), /at least 10 teeth/);
+	// The fields of a pulley take expressions, those of its flanges too.
+	const resolved = resolveFeature(read(pulley, { expressions: { 'primitive-teeth': 'z', 'primitive-flange-height': 'h' } }), new Map([['z', 30], ['h', 3]]));
+	assert.equal(resolved.error, undefined);
+	const shape = resolved.feature.kind === 'primitive' ? resolved.feature.shape : undefined;
+	assert.ok(shape?.type === 'gear' && shape.teeth === 30 && shape.flangeHeight === 3);
 });

@@ -10,6 +10,7 @@ import {
 	type TimelineItemPresentation,
 } from './featurePresentation';
 import { mircadIcons } from './icons';
+import { toothedFace } from './primitives';
 import { UNRESOLVED_REFERENCE } from './modelProtocol';
 import { isSheetFeature, isSurfaceFeature } from './project';
 import type { Feature, ProjectItem } from './project';
@@ -545,24 +546,27 @@ export class TimelineBarController {
 					onSelect: () => this.workspace.toggleFeatureSuppression(feature),
 				},
 			);
-			if (feature.kind === 'primitive' && feature.shape.type === 'gear') items.push({
-				kind: 'action',
-				id: 'sketch-on-gear',
-				label: 'Sketch on Gear Face',
-				icon: mircadIcons.new,
-				disabled: rolledBack || feature.suppressed,
-				title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch on the gear\'s start face, with its outline projected',
-				onSelect: () => this.workspace.sketchOnFace({ feature: feature.id, role: 'start' }),
-			});
-			items.push({
-				kind: 'action',
-				id: 'copy-gear-profile',
-				label: 'Copy Gear Profile to Sketch',
-				icon: mircadIcons.new,
-				disabled: rolledBack || feature.suppressed,
-				title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
-				onSelect: () => this.workspace.sketchOnFace({ feature: feature.id, role: 'start' }, true),
-			});
+			if (feature.kind === 'primitive' && feature.shape.type === 'gear') {
+				const toothed = toothedFace(feature.shape);
+				const face = { feature: feature.id, role: toothed ?? 'start' };
+				items.push({
+					kind: 'action',
+					id: 'sketch-on-gear',
+					label: 'Sketch on Gear Face',
+					icon: mircadIcons.new,
+					disabled: rolledBack || feature.suppressed,
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : `A sketch on the gear's ${face.role} face, with its outline projected`,
+					onSelect: () => this.workspace.sketchOnFace(face),
+				}, {
+					kind: 'action',
+					id: 'copy-gear-profile',
+					label: 'Copy Gear Profile to Sketch',
+					icon: mircadIcons.new,
+					disabled: rolledBack || feature.suppressed || !toothed,
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : !toothed ? 'Flanges cover the teeth at both ends of this pulley' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+					onSelect: () => this.workspace.sketchOnFace(face, true),
+				});
+			}
 		} else if (entry.kind === 'sketch') {
 			const sketch = this.workspace.documents.project.sketches.find(s => s.id === entry.id);
 			if (!sketch) return;

@@ -63,7 +63,7 @@ interface NumericField {
 	offset: number;
 }
 
-const shapeOptions = ['type', 'coilType', 'section', 'clockwise', 'reverseDirection', 'gearType', 'hand', 'boreType', 'pitchType', 'mate'];
+const shapeOptions = ['type', 'coilType', 'section', 'clockwise', 'reverseDirection', 'gearType', 'hand', 'boreType', 'pitchType', 'mate', 'belt', 'flanges'];
 const probe = 7001;
 
 /** Where in an operation each of its numeric inputs, which can hold an expression, puts its value. */

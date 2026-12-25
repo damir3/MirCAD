@@ -11,6 +11,7 @@ import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyI
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
 import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
+import { primitiveStepShape, type GearShape } from './primitives';
 import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
 import { surfaceStep } from './surfaceCurves';
@@ -266,6 +267,11 @@ export async function prepareModelSteps(
 			sketchPlane: (id: number) => sketches.get(id)?.plane,
 		});
 	}
+	/** From the steps, as those before the first of `targetFeatures` are made already when a feature is added to them. */
+	const builtGear = (id: number): GearShape | undefined => {
+		const step = steps.find(candidate => candidate.id === id);
+		return step?.kind === 'primitive' && step.shape.type === 'gear' ? step.shape : undefined;
+	};
 	features: for (const saved of targetFeatures) {
 		const resolved = resolveFeature(saved, context.parameters());
 		let feature = resolved.feature;
@@ -590,7 +596,7 @@ export async function prepareModelSteps(
 		}
 		if (feature.kind === 'primitive') {
 			const { kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target } = feature;
-			steps.push({ kind, id, support, plane, point, planePoint, pointOffset, shape, operation, target });
+			steps.push({ kind, id, support, plane, point, planePoint, pointOffset, shape: primitiveStepShape(shape, builtGear), operation, target });
 			await acceptFeature(feature);
 			if (!context.isCurrent()) return;
 			continue;

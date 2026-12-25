@@ -1,4 +1,5 @@
-import { coilSections, coilTypes, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
+import { beltProfiles } from './beltCatalog';
+import { coilSections, coilTypes, flangeEnds, gearError, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
 import type { CellGridCellKey, CellGridSettings, CellGridShape, EmbossSettings, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, defaultEmbossSettings, embossSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
 import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
@@ -1738,7 +1739,14 @@ export function readProjectData(value: unknown): ProjectFile {
 				shape.chamfer ??= 0;
 				shape.pitchType ??= 'module';
 				shape.diametralPitch ??= 24;
+				shape.belt ??= 'gt2_2m';
+				shape.groovePlay ??= 0;
+				shape.flanges ??= 'none';
+				shape.flangeHeight ??= 1.5;
+				shape.flangeThickness ??= 1;
 				if (typeof shape.hand !== 'string' || !Object.hasOwn(gearHands, shape.hand)) throw new Error('Invalid gear hand.');
+				if (typeof shape.belt !== 'string' || !Object.hasOwn(beltProfiles, shape.belt)) throw new Error(`Unknown belt. The belts of pulleys: ${Object.keys(beltProfiles).join(', ')}.`);
+				if (typeof shape.flanges !== 'string' || !Object.hasOwn(flangeEnds, shape.flanges)) throw new Error(`The flanges of a pulley are ${Object.keys(flangeEnds).join(', ')}.`);
 				if (shape.mate !== undefined) {
 					const mate = object(shape.mate);
 					if (typeof mate.gear !== 'number' || !priorFeatures.has(mate.gear)
@@ -1749,7 +1757,7 @@ export function readProjectData(value: unknown): ProjectFile {
 				}
 			}
 			const spec = shape as PrimitiveShape;
-			if (!validShape(spec)) throw new Error('Invalid primitive dimensions.');
+			if (!validShape(spec)) throw new Error(spec.type === 'gear' && (spec.gearType === 'pulley' || spec.gearType === 'belt') && gearError(spec) || 'Invalid primitive dimensions.');
 			const operation = readSolidOperation(feature.operation);
 			const target = readSolidTarget(operation, feature.target);
 			const support = feature.support === null ? null : readFace(feature.support);

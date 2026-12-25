@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M6.5 6.2H17.5A5.8 5.8 0 0 1 17.5 17.8H6.5A5.8 5.8 0 0 1 6.5 6.2Z" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="4.4"/>
+  <path d="M6.5 6.2H17.5A5.8 5.8 0 0 1 17.5 17.8H6.5A5.8 5.8 0 0 1 6.5 6.2Z" stroke="var(--cad-icon-blue-light, #bce0fb)" stroke-width="2.3"/>
+  <path d="M6.5 8.3H17.5A3.7 3.7 0 0 1 17.5 15.7H6.5A3.7 3.7 0 0 1 6.5 8.3Z" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.6" stroke-dasharray="1.5 1.44"/>
+</svg>

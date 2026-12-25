@@ -1,3 +1,5 @@
+import { beltDistance, beltGroove, beltProfile, beltProfiles, beltTooth, type BeltGroove, type BeltId } from './beltCatalog';
+
 export const primitiveNames = {
 	box: 'Box', cylinder: 'Cylinder', cone: 'Cone', sphere: 'Sphere', torus: 'Torus', coil: 'Coil', gear: 'Gear', pipe: 'Pipe',
 } as const;
@@ -6,17 +8,19 @@ export type PrimitiveTool = keyof typeof primitiveNames;
 export type CoilType = 'revolution_pitch' | 'revolution_height' | 'height_pitch' | 'spiral';
 export type CoilSection = 'circular' | 'square' | 'triangular_external' | 'triangular_internal';
 export type PipeType = 'solid' | 'hollow';
-export type GearType = 'spur' | 'helical' | 'herringbone' | 'internal' | 'rack' | 'bevel' | 'worm' | 'worm_wheel';
+export type GearType = 'spur' | 'helical' | 'herringbone' | 'internal' | 'rack' | 'bevel' | 'worm' | 'worm_wheel' | 'pulley' | 'belt';
 export type GearHand = 'right' | 'left';
 export type BoreType = 'round' | 'keyway' | 'd_flat';
 export type PitchType = 'module' | 'diametral_pitch';
+export type FlangeEnds = 'none' | 'both' | 'start' | 'end';
 
 export const gearTypes: Record<GearType, string> = {
 	spur: 'Spur', helical: 'Helical', herringbone: 'Herringbone', internal: 'Internal', rack: 'Rack', bevel: 'Bevel',
-	worm: 'Worm', worm_wheel: 'Worm Wheel',
+	worm: 'Worm', worm_wheel: 'Worm Wheel', pulley: 'Belt Pulley', belt: 'Timing Belt',
 };
 export const gearHands: Record<GearHand, string> = { right: 'Right', left: 'Left' };
 export const boreTypes: Record<BoreType, string> = { round: 'Round', keyway: 'Keyway', d_flat: 'D-Flat' };
+export const flangeEnds: Record<FlangeEnds, string> = { none: 'None', both: 'Both Ends', start: 'Start', end: 'End' };
 export const pitchTypes: Record<PitchType, string> = { module: 'Module (mm)', diametral_pitch: 'Diametral Pitch (in)' };
 
 /** The tooth proportions of a standard basic rack, in modules, and the backlash it is cut with. */
@@ -73,7 +77,8 @@ export type PrimitiveShape =
 	| { type: 'gear'; gearType: GearType; module: number; teeth: number; pressureAngle: number; shift: number;
 		addendum: number; clearance: number; rootRadius: number; backlash: number; width: number; bore: number;
 		rim: number; base: number; phase: number; helix: number; hand: GearHand;
-		/** A bevel gear's: the teeth of the bevel gear it is made for and the angle between their axes. */
+		/** A bevel gear's: the teeth of the bevel gear it is made for and the angle between their axes.
+		 * A belt's: the teeth of its second pulley. */
 		mateTeeth: number; shaftAngle: number;
 		/** A worm's starts and pitch diameter; a worm wheel's are those of its worm. */
 		starts: number; wormDiameter: number;
@@ -84,6 +89,12 @@ export type PrimitiveShape =
 		/** Whether the module or the diametral pitch (teeth per inch of pitch diameter) sets the
 		 * tooth size; an inch gear's module is 25.4 / diametralPitch. */
 		pitchType: PitchType; diametralPitch: number;
+		/** A belt pulley's belt, its backlash (how much wider than the belt's profile each groove is: half of it is
+		 * on each side of the belt's tooth and under it), and the flanges beside the toothed rim, which is as wide
+		 * as the width. The belt sets the tooth size. A timing belt goes around the pulley it meshes with and has
+		 * its profile; its second pulley meshes with the belt. A belt's backlash makes its teeth smaller in
+		 * the same way, and a negative one the whole belt larger: cut out of a body, it leaves a slot that holds the belt. */
+		belt: BeltId; groovePlay: number; flanges: FlangeEnds; flangeHeight: number; flangeThickness: number;
 		/** The gear this one meshes with (its feature id), and where: degrees about a round gear's
 		 * axis, mm along a rack. The mate takes that gear's module, pressure angle, helix and plane. */
 		mate?: { gear: number; position: number } };
@@ -117,6 +128,9 @@ export const primitiveDimensions = {
 	rootRadius: ['Root Radius', '× m', 0.38],
 	backlash: ['Backlash', 'mm', 0.15],
 	chamfer: ['Tip Chamfer', 'mm', 0],
+	groovePlay: ['Backlash', 'mm', 0],
+	flangeHeight: ['Flange Height', 'mm', 1.5],
+	flangeThickness: ['Flange Thickness', 'mm', 1],
 	bore: ['Bore', 'mm', 0],
 	keyWidth: ['Key Width', 'mm', 2],
 	keyDepth: ['Key Depth', 'mm', 1],
@@ -140,6 +154,7 @@ const shapeDimensions: Record<PrimitiveTool, readonly PrimitiveDimension[]> = {
 	torus: ['majorRadius', 'minorRadius'],
 	coil: ['diameter', 'revolutions', 'pitch', 'height', 'coilAngle', 'sectionSize', 'startAngle'],
 	gear: ['module', 'diametralPitch', 'teeth', 'starts', 'wormDiameter', 'pressureAngle', 'helix', 'shift', 'addendum', 'clearance', 'rootRadius', 'backlash', 'width', 'chamfer',
+		'groovePlay', 'flangeHeight', 'flangeThickness',
 		'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'rim', 'base', 'mateTeeth', 'shaftAngle', 'phase'],
 	pipe: ['diameter', 'wall'],
 };
@@ -148,10 +163,16 @@ export function dimensionKeys(tool: PrimitiveTool): readonly PrimitiveDimension[
 	return shapeDimensions[tool];
 }
 
-const gearOnly: Record<GearType, PrimitiveDimension> = { spur: 'bore', helical: 'bore', herringbone: 'bore', internal: 'rim', rack: 'base', bevel: 'bore',
-	worm: 'bore', worm_wheel: 'bore' };
+const gearOnly: Partial<Record<GearType, PrimitiveDimension>> = { spur: 'bore', helical: 'bore', herringbone: 'bore', internal: 'rim', rack: 'base', bevel: 'bore',
+	worm: 'bore', worm_wheel: 'bore', pulley: 'bore' };
 const bevelOnly: readonly PrimitiveDimension[] = ['mateTeeth', 'shaftAngle'];
 const wormOnly: readonly PrimitiveDimension[] = ['starts', 'wormDiameter'];
+const flangeOnly: readonly PrimitiveDimension[] = ['flangeHeight', 'flangeThickness'];
+const pulleyOnly: readonly PrimitiveDimension[] = ['groovePlay', ...flangeOnly];
+/** What a pulley has besides these; the rest of its teeth follows from its belt. */
+const onPulley: readonly PrimitiveDimension[] = ['teeth', 'width', 'bore', 'keyWidth', 'keyDepth', 'flatDepth', 'phase'];
+/** What a belt has: its own teeth, its width, the teeth of its second pulley and the backlash of its teeth. */
+const onBelt: readonly PrimitiveDimension[] = ['teeth', 'width', 'mateTeeth', 'groovePlay'];
 /** A worm's teeth are its starts; its thread has no profile shift or rounded root. */
 const notOnWorm: readonly PrimitiveDimension[] = ['teeth', 'shift', 'rootRadius'];
 /** What a gear that meshes with another takes from it instead of its own fields. */
@@ -160,23 +181,32 @@ const mateTaken: readonly PrimitiveDimension[] = ['module', 'diametralPitch', 'p
 const noHelix = (gear: GearType) => gear === 'spur' || gear === 'bevel' || isWorm(gear);
 export const isWorm = (gear: GearType) => gear === 'worm' || gear === 'worm_wheel';
 
+/** Whether a type is a belt or its pulley: these mesh with each other only. */
+export const isBeltDrive = (gear: GearType) => gear === 'pulley' || gear === 'belt';
+/** Whether a gear of type `gear` can go on one of type `partner`, as far as the types tell: a belt on a pulley, a pulley in a belt. */
+export const canMesh = (gear: GearType, partner: GearType) => isBeltDrive(gear) || isBeltDrive(partner)
+	? gear !== partner && isBeltDrive(gear) && isBeltDrive(partner) : true;
+
 /** Gear types whose tooth count follows from a ratio to the partner they mesh with. */
 export function takesRatio(gear: GearType, partner: GearType): boolean {
-	return gear !== 'bevel' && gear !== 'rack' && gear !== 'worm' && partner !== 'rack' && partner !== 'bevel';
+	return gear !== 'bevel' && gear !== 'rack' && gear !== 'worm' && partner !== 'rack' && partner !== 'bevel' && !isBeltDrive(gear) && !isBeltDrive(partner);
 }
 
 export function activeDimensions(tool: PrimitiveTool, coil: CoilType, pipe: PipeType, gear: GearType = 'spur', mated = false,
-	{ bore = 'round', partner, pitch = 'module' }: { bore?: BoreType; partner?: GearType; pitch?: PitchType } = {}): readonly PrimitiveDimension[] {
+	{ bore = 'round', partner, pitch = 'module', flanges = 'none' }: { bore?: BoreType; partner?: GearType; pitch?: PitchType; flanges?: FlangeEnds } = {}): readonly PrimitiveDimension[] {
+	if (tool === 'gear' && gear === 'belt') return mated ? [...onBelt, 'matePosition'] : onBelt;
 	if (tool === 'gear') {
 		const bored = gearOnly[gear] === 'bore';
 		const dimensions = shapeDimensions.gear.filter(key => (!Object.values(gearOnly).includes(key) || gearOnly[gear] === key)
+			&& (gear === 'pulley' ? onPulley.includes(key) || pulleyOnly.includes(key) && (flanges !== 'none' || !flangeOnly.includes(key)) : !pulleyOnly.includes(key))
 			&& (key !== 'chamfer' || gear !== 'bevel' && gear !== 'rack')
 			&& (key !== 'module' || pitch === 'module') && (key !== 'diametralPitch' || pitch === 'diametral_pitch')
 			&& (key !== 'keyWidth' && key !== 'keyDepth' || bored && bore === 'keyway') && (key !== 'flatDepth' || bored && bore === 'd_flat')
 			&& (key !== 'helix' || !noHelix(gear)) && (!bevelOnly.includes(key) || gear === 'bevel')
 			&& (!wormOnly.includes(key) || isWorm(gear)) && (gear !== 'worm' || !notOnWorm.includes(key))
-			&& (!mated || (!mateTaken.includes(key) && (key !== 'teeth' || gear !== 'bevel'))));
-		if (!mated) return dimensions;
+			&& (!mated || (!mateTaken.includes(key) && (key !== 'teeth' || gear !== 'bevel' && gear !== 'pulley'))));
+		// A belt's second pulley has one place in it.
+		if (!mated || gear === 'pulley') return dimensions;
 		// The ratio sits beside the tooth count it sets.
 		const ratio = partner && takesRatio(gear, partner);
 		return [...dimensions.flatMap(key => key === 'teeth' && ratio ? [key, 'gearRatio' as const] : [key]), 'matePosition'];
@@ -226,7 +256,7 @@ export function defaultDimension(tool: PrimitiveTool, key: PrimitiveDimension): 
 	return primitiveDimensions[key][2];
 }
 
-const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'coilAngle', 'shift', 'phase', 'matePosition'];
+const signedDimensions: readonly PrimitiveDimension[] = ['startAngle', 'coilAngle', 'shift', 'phase', 'matePosition', 'groovePlay'];
 const nonnegativeDimensions: readonly PrimitiveDimension[] = ['topDiameter', 'clearance', 'rootRadius', 'backlash', 'bore', 'chamfer'];
 
 export function validDimension(key: PrimitiveDimension, value: unknown): value is number {
@@ -286,6 +316,11 @@ export function bevelCone(shape: GearShape): { angle: number; distance: number }
 
 export function gearDiameters(shape: GearShape): { pitch: number; tip: number; root: number } {
 	const { gearType, module: m, teeth, shift, addendum, clearance } = shape;
+	if (isBeltDrive(gearType)) {
+		const { pitch: step, pitchLine, depth } = beltGroove(shape.belt, teeth);
+		const pitch = step * teeth / Math.PI;
+		return { pitch, tip: pitch - 2 * pitchLine, root: pitch - 2 * (pitchLine + depth) - shape.groovePlay };
+	}
 	if (gearType === 'bevel') {
 		// At the heel: the heights stand on the back cone.
 		const cos = Math.cos(bevelCone(shape).angle);
@@ -303,8 +338,42 @@ export function gearDiameters(shape: GearShape): { pitch: number; tip: number; r
 	return { pitch, tip: pitch + 2 * m * (addendum + shift), root: pitch - 2 * m * (addendum + clearance - shift) };
 }
 
-/** The gear's module, mm: an inch gear's from its diametral pitch. */
+/** How thick a belt is from its teeth's tips to its back, mm: backlash lowers the teeth, and a negative one moves both out. */
+export function beltThickness({ belt, groovePlay }: GearShape): number {
+	return beltProfile(belt).thickness - (groovePlay < 0 ? groovePlay : groovePlay / 2);
+}
+
+/** How long a pulley is with its flanges, mm. */
+export function pulleyLength({ width, flanges, flangeThickness }: GearShape): number {
+	return width + flangeThickness * { none: 0, start: 1, end: 1, both: 2 }[flanges];
+}
+
+/** The end face that has the outline of the teeth; none where flanges cover both ends of a pulley. */
+export function toothedFace({ gearType, flanges }: Pick<GearShape, 'gearType' | 'flanges'>): 'start' | 'end' | undefined {
+	return gearType !== 'pulley' || flanges === 'none' || flanges === 'end' ? 'start' : flanges === 'start' ? 'end' : undefined;
+}
+
+/** The shape as the kernel takes it: a pulley with the groove of its belt, and a belt with its tooth. In mesh with each
+ * other they have one belt, which `gear` finds. */
+export function primitiveStepShape(shape: PrimitiveShape, gear: (id: number) => GearShape | undefined = () => undefined):
+	PrimitiveShape & { groove?: BeltGroove; beltTooth?: BeltGroove; beltThickness?: number } {
+	if (shape.type !== 'gear' || !isBeltDrive(shape.gearType)) return shape;
+	const { belt, teeth } = onDrive(shape, gear);
+	return { ...shape, ...(shape.gearType === 'belt' ? beltTooth(belt) : { groove: beltGroove(belt, teeth) }) };
+}
+
+/** The profile and teeth of a pulley or belt from the chain it is in, also where the sizes do not fit: the kernel tells
+ * that better than a difference between the profiles. */
+function onDrive(shape: GearShape, gear: (id: number) => GearShape | undefined, seen: readonly number[] = []): Pick<GearShape, 'belt' | 'teeth'> {
+	const id = shape.mate?.gear;
+	const partner = id === undefined || seen.includes(id) ? undefined : gear(id);
+	if (id === undefined || !partner || !canMesh(shape.gearType, partner.gearType)) return shape;
+	return { belt: onDrive(partner, gear, [...seen, id]).belt, teeth: shape.gearType === 'pulley' ? partner.mateTeeth : shape.teeth };
+}
+
+/** The gear's module, mm: an inch gear's from its diametral pitch, a pulley's from its belt. */
 export function gearModule(shape: GearShape): number {
+	if (isBeltDrive(shape.gearType)) return beltProfile(shape.belt).pitch / Math.PI;
 	return shape.pitchType === 'diametral_pitch' ? 25.4 / shape.diametralPitch : shape.module;
 }
 
@@ -321,6 +390,20 @@ export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | 
 	if ('error' in resolved) return resolved;
 	const partner = resolved.shape;
 	const [a, b] = [partner.gearType, shape.gearType];
+	if (a === 'pulley' && b === 'belt') {
+		const fit = beltDistance(partner.belt, shape.teeth, [partner.teeth, shape.mateTeeth]);
+		if (shape.mateTeeth < 10) return { error: 'The second pulley needs at least 10 teeth.' };
+		if ('least' in fit) return { error: `The belt is too short for its pulleys: it needs at least ${fit.least} teeth.` };
+		if (partner.flanges !== 'none' && shape.width > partner.width + 1e-9) return { error: `The belt is wider than its pulley, ${Math.floor(partner.width * 100) / 100} mm beside the flanges.` };
+		return { shape: { ...shape, belt: partner.belt, module: partner.module }, partner };
+	}
+	if (a === 'belt' && b === 'pulley') {
+		if (shape.flanges !== 'none' && partner.width > shape.width + 1e-9) return { error: `The pulley is narrower than its belt, ${Math.ceil(partner.width * 100) / 100} mm wide.` };
+		return { shape: { ...shape, belt: partner.belt, module: partner.module, teeth: partner.mateTeeth }, partner };
+	}
+	if (b === 'belt') return { error: 'A belt goes on a belt pulley.' };
+	if (a === 'belt') return { error: 'Only a belt pulley goes in a belt.' };
+	if (a === 'pulley' || b === 'pulley') return { error: 'A belt pulley does not mesh with gears.' };
 	if ((a === 'bevel') !== (b === 'bevel')) return { error: 'A bevel gear meshes only with another bevel gear.' };
 	if (isWorm(a) || isWorm(b)) {
 		if (!isWorm(a) || !isWorm(b) || a === b) {
@@ -357,6 +440,10 @@ export function resolveGear(shape: GearShape, gear: (id: number) => GearShape | 
 
 /** Center distance, ratio and contact ratios of a resolved gear and its partner. */
 export function gearMesh(shape: GearShape, partner: GearShape): { distance: number; ratio?: number; transverse?: number; overlap?: number } {
+	if (shape.gearType === 'belt') {
+		const fit = beltDistance(partner.belt, shape.teeth, [partner.teeth, shape.mateTeeth]);
+		return { distance: 'distance' in fit ? fit.distance : NaN, ratio: shape.mateTeeth / partner.teeth };
+	}
 	if (shape.gearType === 'bevel') return { distance: bevelCone(shape).distance, ratio: shape.teeth / partner.teeth };
 	if (isWorm(shape.gearType)) {
 		const wheel = shape.gearType === 'worm_wheel' ? shape : partner;
@@ -406,8 +493,17 @@ function holeError(shape: GearShape): string | undefined {
  * checked as resolved ([`resolveGear`]). */
 export function gearError(shape: GearShape): string | undefined {
 	const { gearType, module: m, teeth } = shape;
+	if (gearType === 'belt') return shape.mate ? undefined : 'Choose the pulley that the belt goes on.';
 	const hole = holeError(shape);
 	if (hole) return hole;
+	if (gearType === 'pulley') {
+		if (teeth < 10) return 'A pulley needs at least 10 teeth.';
+		if (shape.groovePlay < 0) return 'Only a belt can have a negative backlash.';
+		const { root } = gearDiameters(shape);
+		const wall = gearModule(shape);
+		if (shape.bore > 0 && holeReach(shape) > root / 2 - wall) return `The bore must leave at least ${Math.ceil(wall * 100) / 100} mm of material under the grooves.`;
+		return;
+	}
 	if (gearType !== 'bevel' && gearType !== 'rack' && shape.chamfer > 0) {
 		if (shape.chamfer > shape.addendum * m + 1e-9) return `The chamfer must be at most the addendum, ${Math.floor(shape.addendum * m * 100) / 100} mm.`;
 		if (2 * shape.chamfer >= shape.width) return 'The chamfers must leave some face width between them.';
@@ -450,6 +546,7 @@ export function gearError(shape: GearShape): string | undefined {
 /** Whether the shape's fields are well formed: a meshing gear's own fields only. */
 function validGearFields(shape: GearShape): boolean {
 	return Object.hasOwn(gearTypes, shape.gearType) && Object.hasOwn(gearHands, shape.hand) && Object.hasOwn(boreTypes, shape.boreType) && Object.hasOwn(pitchTypes, shape.pitchType)
+		&& Object.hasOwn(beltProfiles, shape.belt) && Object.hasOwn(flangeEnds, shape.flanges)
 		&& (shape.mate === undefined || (Number.isInteger(shape.mate.gear) && Number.isFinite(shape.mate.position)))
 		&& (shape.mate !== undefined || !gearError(shape));
 }

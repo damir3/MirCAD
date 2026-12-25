@@ -265,3 +265,28 @@ test('a new document takes the place of the open one, and unsaved changes are th
 	bench.state.busy = undefined;
 	near(((await bench.edit([box(60)])) as never as { bodies: { added: { volume: number }[] } }).bodies.added[0].volume, 12_000);
 });
+
+test('a belt pulley is made, changed, written to STEP and STL, and comes back from the document', async () => {
+	const bench = setup();
+	const pulley = { op: 'add_feature', as: 'pulley', kind: 'primitive', shape: { type: 'gear', gearType: 'pulley', belt: 'gt2_2m', teeth: 20, width: 7, bore: 5, flanges: 'both' } } as never;
+	type Report = { bodies: { added: { volume: number; bounds: { min: number[]; max: number[] } }[]; changed: { volume: number; bounds: { min: number[]; max: number[] } }[] } };
+	const { bodies: { added: [made] } } = await bench.edit([pulley]) as never as Report;
+	// Flanges 1 mm thick at both ends of the rim, 1.5 mm out from an outside diameter of 12.22.
+	near(made.bounds.max[2] - made.bounds.min[2], 9, 1e-6);
+	near(made.bounds.max[0] - made.bounds.min[0], 15.22, 0.05);
+	const { id } = bench.documents.project.features[0];
+	const { bodies: { changed: [wider] } } = await bench.edit([{ op: 'edit_feature', id, set: { shape: { teeth: 36, belt: 'htd_3m', flanges: 'start' } } }] as never) as never as Report;
+	near(wider.bounds.max[2] - wider.bounds.min[2], 8, 1e-6);
+	near(wider.bounds.max[0] - wider.bounds.min[0], 36 * 3 / Math.PI - 0.762 + 3, 0.05);
+
+	near(stlVolume((await exported(bench, { format: 'stl' })).data), wider.volume, wider.volume * 0.005);
+	const again = setup();
+	await open(again, 'pulley.step', await stepOf(bench));
+	near(stlVolume((await exported(again, { format: 'stl' })).data), wider.volume, wider.volume * 0.005);
+
+	const saved = JSON.parse(JSON.stringify(bench.documents.project)) as typeof bench.documents.project;
+	const [feature] = saved.features;
+	assert.ok(feature.kind === 'primitive' && feature.shape.type === 'gear' && feature.shape.belt === 'htd_3m' && !('groove' in feature.shape));
+	await refused(bench, () => bench.edit([{ op: 'edit_feature', id, set: { shape: { belt: 'gt9' } } }] as never), 'invalid_operation', /Unknown belt/);
+	await refused(bench, () => bench.edit([{ op: 'edit_feature', id, set: { shape: { teeth: 6 } } }] as never), 'invalid_operation', /at least 10 teeth/);
+});

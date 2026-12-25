@@ -1,5 +1,5 @@
 //! Gear solids: spur, helical, herringbone and internal gears and racks, swept from exact
-//! transverse tooth outlines.
+//! transverse tooth outlines. Worms and belt pulleys have modules of their own.
 //!
 //! A gear is built about the origin with its axis along +z and its face from z = 0 to
 //! z = `width`; tooth 0 (for an internal gear, tooth space 0; for a rack, tooth 0 at x = 0)
@@ -17,8 +17,10 @@ use solidcore_ops::sweep::{Curve, DraftCorner, extrude};
 use solidcore_ops::{Body, BooleanOp, make_cone, make_cylinder};
 use solidcore_record::{Plane, Seg2, Vec2};
 
+use super::belt::Belt;
 use super::bspline::{BSpline2, fit_cubic};
 use super::involute::{ToothForm, inv, tooth_profile};
+use super::pulley::Pulley;
 
 /// What kind of toothed part to build.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +50,13 @@ pub enum GearKind {
         starts: u32,
         worm_diameter: f64,
     },
+    /// Pulley for a timing belt of `form.teeth` teeth (see [`super::pulley`]). Of its `form`
+    /// only these and the module, the belt's pitch over pi, count; its `width` is that of the
+    /// toothed rim between the flanges.
+    Pulley(Pulley),
+    /// Timing belt of `form.teeth` teeth around two pulleys (see [`super::belt`]): it has a tooth
+    /// at the angle `phase` about the first one.
+    Belt(Belt),
 }
 
 /// A bevel gear's pitch cone.
@@ -123,9 +132,13 @@ impl GearSpec {
     }
 
     /// How far the gear reaches along its axis, mm: a bevel gear's face width runs along its
-    /// pitch cone.
+    /// pitch cone, and a pulley's flanges add to its own.
     pub fn length(&self) -> f64 {
         match self.kind {
+            GearKind::Pulley(pulley) => {
+                let (start, end) = pulley.flange_widths();
+                start + self.width + end
+            }
             GearKind::Bevel {
                 mate_teeth,
                 shaft_angle,
@@ -224,10 +237,13 @@ pub fn build(spec: &GearSpec) -> Result<Body, String> {
 }
 
 /// The gear's solid, its bore (if it has one) shaped `hole`, and its teeth's tips chamfered
-/// `chamfer` mm at 45 degrees on both faces (none for 0; bevel gears and racks take none).
+/// `chamfer` mm at 45 degrees on both faces (none for 0; bevel gears, racks, pulleys and belts take none).
 pub fn build_with(spec: &GearSpec, hole: Hole, chamfer: f64) -> Result<Body, String> {
     let body = body_with(spec, hole)?;
-    if matches!(spec.kind, GearKind::Bevel { .. } | GearKind::Rack { .. }) {
+    if matches!(
+        spec.kind,
+        GearKind::Bevel { .. } | GearKind::Rack { .. } | GearKind::Pulley(_) | GearKind::Belt(_)
+    ) {
         return Ok(body);
     }
     if !chamfer.is_finite() || chamfer < 0.0 {
@@ -298,6 +314,12 @@ fn body_with(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
     }
     if let GearKind::Worm { .. } = spec.kind {
         return super::worm::body(spec, hole);
+    }
+    if let GearKind::Pulley(_) = spec.kind {
+        return super::pulley::body(spec, hole);
+    }
+    if let GearKind::Belt(_) = spec.kind {
+        return super::belt::body(spec);
     }
     let straight = spec.helix.abs() < 1e-12;
     if !straight && matches!(spec.kind, GearKind::Bevel { .. }) {
@@ -387,7 +409,9 @@ fn body_with(spec: &GearSpec, hole: Hole) -> Result<Body, String> {
             }
             bevel_body(&spec.form, &cone, spec.width, bore, hole, spec.phase)
         }
-        GearKind::Worm { .. } => unreachable!("a worm is built above"),
+        GearKind::Worm { .. } | GearKind::Pulley(_) | GearKind::Belt(_) => {
+            unreachable!("worms, pulleys and belts are built above")
+        }
         GearKind::Rack { base } => {
             let curves = rack_outline(&spec.form, base, spec.phase)?;
             if straight {
@@ -454,7 +478,7 @@ fn placed(body: Body, angle: f64, by: [f64; 3]) -> Result<Body, String> {
     Ok(body)
 }
 
-fn moved(body: Body, by: [f64; 3]) -> Result<Body, String> {
+pub(super) fn moved(body: Body, by: [f64; 3]) -> Result<Body, String> {
     body.transform(&[
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],

@@ -3,6 +3,7 @@ import type { VisibilityGroup } from './visibility';
 import { defaultPlane } from './modelInputs';
 import { constructionModes, type ConstructionKind } from './construction';
 import { mircadIcons } from './icons';
+import { toothedFace } from './primitives';
 import { planDeletion } from './project';
 import { type ContextMenuEntry } from './contextMenu';
 import { button, element } from './dom';
@@ -1051,23 +1052,25 @@ export class ProjectTreeController {
 			const gear = target.kind === 'feature' ? this.workspace.documents.project.features.find(feature => feature.id === target.id) : undefined;
 			if (gear?.kind === 'primitive' && gear.shape.type === 'gear') {
 				const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(gear.id);
+				const toothed = toothedFace(gear.shape);
+				const face = { feature: gear.id, role: toothed ?? 'start' };
 				items.push({
 					kind: 'action',
 					id: 'sketch-on-gear',
 					label: 'Sketch on Gear Face',
 					icon: mircadIcons.new,
 					disabled: rolledBack || gear.suppressed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch on the gear\'s start face, with its outline projected',
-					onSelect: () => this.workspace.sketchOnFace({ feature: gear.id, role: 'start' }),
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : `A sketch on the gear's ${face.role} face, with its outline projected`,
+					onSelect: () => this.workspace.sketchOnFace(face),
 				});
 				items.push({
 					kind: 'action',
 					id: 'copy-gear-profile',
 					label: 'Copy Gear Profile to Sketch',
 					icon: mircadIcons.new,
-					disabled: rolledBack || gear.suppressed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
-					onSelect: () => this.workspace.sketchOnFace({ feature: gear.id, role: 'start' }, true),
+					disabled: rolledBack || gear.suppressed || !toothed,
+					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : !toothed ? 'Flanges cover the teeth at both ends of this pulley' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+					onSelect: () => this.workspace.sketchOnFace(face, true),
 				});
 			}
 			if (target.kind === 'body') {

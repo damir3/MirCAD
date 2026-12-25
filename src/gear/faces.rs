@@ -11,7 +11,8 @@
 //! root fillet below that flank), `tooth{k}:chamfer:start` and
 //! `:end`, `space{k}:root` (the root land after tooth `k`, counter-clockwise), `bore`,
 //! `bore:key:ccw`, `:cw` and `:bottom`, `bore:flat` and `rim`. A double helical gear's
-//! tooth faces end in `:lower` or `:upper` when they lie in one half.
+//! tooth faces end in `:lower` or `:upper` when they lie in one half. A belt pulley's faces
+//! have names like these, told in [`super::pulley`], and so do a belt's ([`super::belt`]).
 
 use std::f64::consts::TAU;
 
@@ -52,18 +53,27 @@ pub fn face_role(
         _ => (low, high),
     };
 
+    if let GearKind::Belt(belt) = &spec.kind {
+        return super::belt::face_role(spec, belt, vertices, tol);
+    }
+
     let bore = match spec.kind {
         GearKind::Spur { bore }
         | GearKind::WormWheel { bore, .. }
         | GearKind::Bevel { bore, .. }
         | GearKind::Worm { bore, .. } => bore,
-        GearKind::Internal { .. } | GearKind::Rack { .. } => 0.0,
+        GearKind::Pulley(pulley) => pulley.bore,
+        GearKind::Internal { .. } | GearKind::Rack { .. } | GearKind::Belt(_) => 0.0,
     };
     if bore > 0.0 {
         let reach = hole_reach(bore, hole).ok()?;
         if high <= reach + tol {
             return bore_role(bore / 2.0, hole, kind, vertices, tol);
         }
+    }
+
+    if let GearKind::Pulley(pulley) = &spec.kind {
+        return super::pulley::face_role(spec, pulley, kind, vertices, tol);
     }
 
     let internal = match spec.kind {

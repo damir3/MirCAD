@@ -426,6 +426,12 @@ test('gears give motion link ratios, and animation sweeps limits back and forth 
 	assert.equal(gearRatio({ gear: gear(20), dof: 'rz' }, { gear: gear(60, 'internal'), dof: 'rz' }), 1 / 3);
 	near([gearRatio({ gear: gear(18), dof: 'rz' }, { gear: gear(40, 'rack'), dof: 'tx' })!], [Math.PI * 18 / 360]);
 	assert.equal(gearRatio({ gear: gear(20), dof: 'rz' }, { gear: { ...gear(40), module: 2 }, dof: 'rz' }), undefined);
+	// Two pulleys of one belt turn the same way.
+	const pulley = (teeth: number, belt: GearShape['belt'] = 'gt2_2m') => ({ ...gear(teeth, 'pulley'), belt });
+	assert.equal(gearRatio({ gear: pulley(20), dof: 'rz' }, { gear: pulley(60), dof: 'rz' }), 1 / 3);
+	assert.equal(gearRatio({ gear: pulley(20), dof: 'rz' }, { gear: pulley(60, 't5'), dof: 'rz' }), undefined);
+	assert.equal(gearRatio({ gear: pulley(20), dof: 'rz' }, { gear: gear(40), dof: 'rz' }), undefined);
+	assert.equal(gearRatio({ gear: pulley(20), dof: 'rz' }, { gear: gear(40, 'rack'), dof: 'tx' }), undefined);
 
 	assert.deepEqual(animationRange({ limits: { rz: { min: -30, max: 60 } } }, 'rz', 0), { from: -30, to: 60 });
 	assert.deepEqual(animationRange({}, 'rz', 15), { from: 15, to: 375 });

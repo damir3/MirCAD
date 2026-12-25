@@ -5,9 +5,11 @@ use solidcore_ops::sweep::{Affine, Curve, Ends, MAX_STATIONS, screw_sweep, sweep
 use solidcore_ops::{Body, Error, make_box, make_cone, make_cylinder, make_sphere, make_torus};
 use solidcore_record::{Loop2, Plane, Seg2, Vec2, Vec3};
 
+use crate::gear::belt::Belt;
 use crate::gear::build::{self as gear, GearKind, GearSpec, Hole};
 use crate::gear::involute::ToothForm;
 use crate::gear::mesh;
+use crate::gear::pulley::{FlangeEnds, Groove, Pulley};
 use crate::model::at;
 use crate::timeline::{BodyId, FaceKey, Operation, ProfilePlane, SweepPathItem, cross};
 
@@ -98,12 +100,13 @@ pub enum PrimitiveShape {
         clockwise: bool,
         reverse_direction: bool,
     },
-    /// An involute gear or rack.
+    /// An involute gear or rack, a belt pulley or a belt.
     Gear(GearShape),
 }
 
 /// An involute gear or rack: angles in degrees, lengths in mm. A helical gear's module,
-/// pressure angle and profile coefficients are normal to its teeth.
+/// pressure angle and profile coefficients are normal to its teeth. A belt pulley has its
+/// belt's groove instead of these.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GearShape {
@@ -164,6 +167,26 @@ pub struct GearShape {
     pub pitch_type: PitchType,
     #[serde(default = "diametral_pitch")]
     pub diametral_pitch: f64,
+    /// A belt pulley's: the groove of its belt, the backlash that makes each one wider and
+    /// deeper (mm; it makes a belt's teeth narrower and lower, and a negative one the whole belt
+    /// larger), and the flanges beside its toothed rim.
+    #[serde(default)]
+    pub groove: Option<Groove>,
+    #[serde(default)]
+    pub groove_play: f64,
+    #[serde(default)]
+    pub flanges: FlangeEnds,
+    #[serde(default)]
+    pub flange_height: f64,
+    #[serde(default)]
+    pub flange_thickness: f64,
+    /// A timing belt's: its tooth, told as the groove it would fill in a straight rack, and
+    /// its thickness with the teeth (mm). It goes around the pulley it meshes with and one of
+    /// `mate_teeth` teeth, which meshes with the belt in turn.
+    #[serde(default)]
+    pub belt_tooth: Option<Groove>,
+    #[serde(default)]
+    pub belt_thickness: f64,
 }
 
 fn diametral_pitch() -> f64 {
@@ -244,9 +267,11 @@ pub(crate) struct PlacedGear {
     pub chamfer: f64,
 }
 
+const NO_PULLEY: &str = "Choose the pulley that the belt goes on.";
+
 impl GearShape {
-    fn kind(&self) -> GearKind {
-        match self.gear_type {
+    fn kind(&self) -> Result<GearKind, String> {
+        Ok(match self.gear_type {
             GearType::Spur | GearType::Helical | GearType::Herringbone => {
                 GearKind::Spur { bore: self.bore }
             }
@@ -266,7 +291,21 @@ impl GearShape {
                 starts: self.starts,
                 worm_diameter: self.worm_diameter,
             },
-        }
+            GearType::Pulley => GearKind::Pulley(Pulley {
+                groove: self.belt_groove()?,
+                bore: self.bore,
+                play: self.groove_play,
+                flanges: self.flanges,
+                flange_height: self.flange_height,
+                flange_thickness: self.flange_thickness,
+            }),
+            GearType::Belt => return Err(NO_PULLEY.into()),
+        })
+    }
+
+    fn belt_groove(&self) -> Result<Groove, String> {
+        self.groove
+            .ok_or_else(|| "Choose the belt of the pulley.".into())
     }
 
     fn hole(&self) -> Hole {
@@ -282,8 +321,11 @@ impl GearShape {
         }
     }
 
-    /// The module, mm: an inch gear's from its diametral pitch.
+    /// The module, mm: an inch gear's from its diametral pitch, a pulley's from its belt's.
     fn module(&self) -> Result<f64, String> {
+        if self.gear_type == GearType::Pulley {
+            return Ok(self.belt_groove()?.pitch / std::f64::consts::PI);
+        }
         match self.pitch_type {
             PitchType::Module => Ok(self.module),
             PitchType::DiametralPitch => {
@@ -338,7 +380,13 @@ impl GearShape {
 
     /// The gear's spec from its normal `form` (a worm's and worm wheel's is axial and
     /// transverse already; a worm's teeth are its starts).
-    fn spec(&self, form: ToothForm, helix: f64, herringbone: bool, phase: f64) -> GearSpec {
+    fn spec(
+        &self,
+        form: ToothForm,
+        helix: f64,
+        herringbone: bool,
+        phase: f64,
+    ) -> Result<GearSpec, String> {
         let form = match self.gear_type {
             GearType::Worm => ToothForm {
                 teeth: self.starts,
@@ -347,20 +395,21 @@ impl GearShape {
             GearType::WormWheel => form,
             _ => form.transverse(helix),
         };
-        GearSpec {
-            kind: self.kind(),
+        Ok(GearSpec {
+            kind: self.kind()?,
             form,
             width: self.width,
             phase,
             helix,
             herringbone,
-        }
+        })
     }
 
     /// The gear standing on its own: its spec in its own frame.
     pub(crate) fn placed(&self, frame: Plane) -> Result<PlacedGear, String> {
         let helix = match self.gear_type {
-            GearType::Spur | GearType::Bevel => 0.0,
+            GearType::Belt => return Err(NO_PULLEY.into()),
+            GearType::Spur | GearType::Bevel | GearType::Pulley => 0.0,
             GearType::Worm | GearType::WormWheel => self.lead(self.module()?)?,
             _ => {
                 if !self.helix.is_finite() || !(0.0..=45.0).contains(&self.helix) {
@@ -379,7 +428,7 @@ impl GearShape {
         let form = self.normal_form(module, pressure_angle);
         Ok(PlacedGear {
             frame,
-            spec: self.spec(form, helix, herringbone, self.phase.to_radians()),
+            spec: self.spec(form, helix, herringbone, self.phase.to_radians())?,
             module,
             pressure_angle,
             hole: self.hole(),
@@ -389,6 +438,18 @@ impl GearShape {
 
     /// The gear placed to mesh with `partner`.
     pub(crate) fn meshed(&self, partner: &PlacedGear, position: f64) -> Result<PlacedGear, String> {
+        match (partner.spec.kind, self.gear_type) {
+            (GearKind::Pulley(pulley), GearType::Belt) => {
+                return self.on_pulley(partner, &pulley, position);
+            }
+            (GearKind::Belt(belt), GearType::Pulley) => return self.in_belt(partner, &belt),
+            (_, GearType::Belt) => return Err("A belt goes on a belt pulley.".into()),
+            (GearKind::Belt(_), _) => return Err("Only a belt pulley goes in a belt.".into()),
+            (GearKind::Pulley(_), _) | (_, GearType::Pulley) => {
+                return Err("A belt pulley does not mesh with gears.".into());
+            }
+            _ => {}
+        }
         if let GearKind::Bevel { shaft_angle, .. } = partner.spec.kind {
             // A bevel pair is made together: this gear has the teeth its partner was made for,
             // and is made for the partner's teeth at the partner's shaft angle.
@@ -408,7 +469,7 @@ impl GearShape {
                 return Err("A bevel gear meshes only with another bevel gear.".into());
             }
             let form = own.normal_form(partner.module, partner.pressure_angle);
-            let mut spec = own.spec(form, 0.0, false, 0.0);
+            let mut spec = own.spec(form, 0.0, false, 0.0)?;
             spec.kind = GearKind::Bevel {
                 bore: own.bore,
                 mate_teeth: partner.spec.form.teeth,
@@ -440,7 +501,7 @@ impl GearShape {
         {
             return self.meshed_worm(partner, position);
         }
-        let kind = self.kind();
+        let kind = self.kind()?;
         let external = matches!(kind, GearKind::Spur { .. });
         let herringbone = partner.spec.herringbone;
         if herringbone && !external {
@@ -448,7 +509,7 @@ impl GearShape {
         }
         let helix = mesh::mate_helix(partner.spec.kind, kind, partner.spec.helix);
         let form = self.normal_form(partner.module, partner.pressure_angle);
-        let mut spec = self.spec(form, helix, herringbone, 0.0);
+        let mut spec = self.spec(form, helix, herringbone, 0.0)?;
         let at = match partner.spec.kind {
             GearKind::Rack { .. } => position,
             _ => position.to_radians(),
@@ -473,6 +534,92 @@ impl GearShape {
 }
 
 impl GearShape {
+    /// A belt on its first pulley, in the middle of its toothed rim, with the second pulley
+    /// `position` degrees around the first.
+    fn on_pulley(
+        &self,
+        partner: &PlacedGear,
+        pulley: &Pulley,
+        position: f64,
+    ) -> Result<PlacedGear, String> {
+        let tooth = self.belt_tooth.ok_or("Choose the belt.")?;
+        if (tooth.pitch - pulley.groove.pitch).abs() > 1e-9 {
+            return Err("The belt and its pulley have different pitches.".into());
+        }
+        let rim = partner.spec.width;
+        if pulley.flanges != FlangeEnds::None && self.width > rim + 1e-9 {
+            return Err(format!(
+                "The belt is wider than its pulley, {rim:.2} mm beside the flanges."
+            ));
+        }
+        let belt = Belt {
+            tooth,
+            thickness: self.belt_thickness,
+            swell: 0.0,
+            pulleys: [partner.spec.form.teeth, self.mate_teeth],
+            direction: position.to_radians(),
+        };
+        let kind = GearKind::Belt(belt.loosened(self.groove_play)?);
+        let form = self.normal_form(partner.module, partner.pressure_angle);
+        // A tooth stands in the groove after the pulley's tooth 0.
+        let phase = partner.spec.phase + std::f64::consts::PI / f64::from(partner.spec.form.teeth);
+        Ok(PlacedGear {
+            frame: shifted(
+                partner.frame,
+                [
+                    0.0,
+                    0.0,
+                    pulley.flange_widths().0 + (rim - self.width) / 2.0,
+                ],
+            ),
+            spec: GearSpec {
+                kind,
+                form,
+                width: self.width,
+                phase,
+                helix: 0.0,
+                herringbone: false,
+            },
+            module: partner.module,
+            pressure_angle: partner.pressure_angle,
+            hole: self.hole(),
+            chamfer: 0.0,
+        })
+    }
+
+    /// The second pulley of a belt, its toothed rim in the middle of the belt: it has the teeth
+    /// the belt was made for.
+    fn in_belt(&self, partner: &PlacedGear, belt: &Belt) -> Result<PlacedGear, String> {
+        let own = GearShape {
+            teeth: belt.pulleys[1],
+            ..*self
+        };
+        let GearKind::Pulley(pulley) = own.kind()? else {
+            unreachable!("only a pulley goes in a belt")
+        };
+        if (belt.tooth.pitch - pulley.groove.pitch).abs() > 1e-9 {
+            return Err("The belt and its pulley have different pitches.".into());
+        }
+        if pulley.flanges != FlangeEnds::None && partner.spec.width > self.width + 1e-9 {
+            return Err(format!(
+                "The pulley is narrower than its belt, {:.2} mm wide.",
+                partner.spec.width
+            ));
+        }
+        let (distance, groove) = belt.second(partner.spec.form.teeth, partner.spec.phase)?;
+        let phase = groove - std::f64::consts::PI / f64::from(own.teeth);
+        let mut placed = own.placed(shifted(
+            partner.frame,
+            [
+                distance * belt.direction.cos(),
+                distance * belt.direction.sin(),
+                (partner.spec.width - self.width) / 2.0 - pulley.flange_widths().0,
+            ],
+        ))?;
+        placed.spec.phase = phase;
+        Ok(placed)
+    }
+
     /// A worm placed on its wheel, or a worm wheel on its worm: it takes the partner's module,
     /// pressure angle, starts, worm diameter and hand.
     fn meshed_worm(&self, partner: &PlacedGear, position: f64) -> Result<PlacedGear, String> {
@@ -509,7 +656,7 @@ impl GearShape {
         };
         let helix = own.lead(partner.module)?;
         let form = own.normal_form(partner.module, partner.pressure_angle);
-        let mut spec = own.spec(form, helix, false, 0.0);
+        let mut spec = own.spec(form, helix, false, 0.0)?;
         let at = position.to_radians();
         let place = match self.gear_type {
             GearType::Worm => mesh::place_worm(&partner.spec, &spec, at)?,
@@ -545,6 +692,8 @@ pub enum GearType {
     Bevel,
     Worm,
     WormWheel,
+    Pulley,
+    Belt,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -692,6 +841,15 @@ pub(crate) fn build(
         })
         .collect();
     Ok((body, faces))
+}
+
+/// `frame` moved `by` along its own axes.
+fn shifted(frame: Plane, by: [f64; 3]) -> Plane {
+    let normal = cross(frame.x, frame.y);
+    Plane {
+        origin: frame.origin + frame.x * by[0] + frame.y * by[1] + normal * by[2],
+        ..frame
+    }
 }
 
 /// A gear built in its frame.

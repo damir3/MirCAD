@@ -83,6 +83,61 @@ test('without a browser, a part is built, changed, undone, saved and opened agai
 	assert.equal((await again.call('open_file', { path: 'plate.mircad' })).value.error, 'not_allowed');
 });
 
+test('a belt pulley is made and changed, and its file opens again', options, async context => {
+	const folder = folderOf(context);
+	const { call, ok, edit, version } = await start(context, folder);
+	const { fields } = (await ok('describe_operations', { kinds: ['primitive'] })).kinds.primitive;
+	assert.match(fields.shape, /gearType pulley.*gt2_2m.*t5.*flanges/);
+	const { created: [{ id }], bodies: { added: [made] } } = await edit([{
+		op: 'add_feature', kind: 'primitive', shape: { type: 'gear', gearType: 'pulley', belt: 'gt2_2m', teeth: 20, width: 7, bore: 5, flanges: 'both' },
+	}]);
+	near(made.bounds.max[2] - made.bounds.min[2], 9);
+	const { bodies: { changed: [changed] } } = await edit([{ op: 'edit_feature', id, set: { shape: { belt: 't5', teeth: 15, flanges: 'none' } } }]);
+	near(changed.bounds.max[2] - changed.bounds.min[2], 7);
+	const unknown = await call('edit_part', { expectedVersion: await version(), label: 'Edit', operations: [{ op: 'edit_feature', id, set: { shape: { belt: 'gt9' } } }] });
+	assert.match(String(unknown.value.message), /Unknown belt.*gt2_2m/);
+
+	for (const name of ['pulley.mircad', 'pulley.step', 'pulley.stl']) await ok(name.endsWith('.mircad') ? 'save_copy' : 'export_model', { path: name });
+	const again = await start(context, folder, join(folder, 'pulley.mircad'));
+	const { part } = await again.ok('get_document', { items: [id] });
+	near((await again.ok('measure', { targets: [{ body: part.bodies[0].id }] })).items[0].volume, changed.volume, 0.01);
+	near((await again.edit([{ op: 'edit_feature', id, set: { shape: { flanges: 'start' } } }])).bodies.changed[0].bounds.max[2], 8);
+	const solid = await start(context, folder, join(folder, 'pulley.step'));
+	const [body] = (await solid.ok('get_document')).part.bodies;
+	near((await solid.ok('measure', { targets: [{ body: body.id }] })).items[0].volume, changed.volume, 0.01);
+});
+
+test('a timing belt joins two pulleys, and follows them when they change', options, async context => {
+	const folder = folderOf(context);
+	const { ok, call, edit, version } = await start(context, folder);
+	const { fields } = (await ok('describe_operations', { kinds: ['primitive'] })).kinds.primitive;
+	assert.match(fields.shape, /gearType belt.*mateTeeth.*second pulley.*boreType/);
+	const gear = (as: string, shape: object) => ({ op: 'add_feature', as, kind: 'primitive', shape: { type: 'gear', ...shape } });
+	const { created, bodies: { added } } = await edit([
+		gear('drive', { gearType: 'pulley', belt: 'htd_5m', teeth: 20, width: 10, bore: 8, flanges: 'both' }),
+		gear('loop', { gearType: 'belt', teeth: 70, width: 9, mateTeeth: 20, mate: { gear: '$drive', position: 0 } }),
+		gear('driven', { gearType: 'pulley', width: 10, bore: 8, mate: { gear: '$loop', position: 0 } }),
+	]);
+	assert.equal(added.length, 3);
+	const middle = ({ bounds: { min, max } }: { bounds: { min: number[]; max: number[] } }) => (min[0] + max[0]) / 2;
+	// 70 teeth less the 20 that are on the pulleys: 250 mm in two runs.
+	near(middle(added[2]) - middle(added[0]), 125, 0.02);
+	near(middle(added[1]), 62.5, 0.02);
+	const { bodies: { changed } } = await edit([{ op: 'edit_feature', id: created[1].id, set: { shape: { teeth: 80 } } }]);
+	near(Math.max(...changed.map(middle)), 150, 0.02);
+	const short = await call('edit_part', { expectedVersion: await version(), label: 'Edit', operations: [{ op: 'edit_feature', id: created[1].id, set: { shape: { teeth: 20 } } }] });
+	assert.match(String(short.value.message), /too short/);
+	// A pulley that outgrows its belt is told by the belt.
+	const large = await call('edit_part', { expectedVersion: await version(), label: 'Edit', operations: [{ op: 'edit_feature', id: created[0].id, set: { shape: { teeth: 90 } } }] });
+	assert.match(String(large.value.message), /too short/);
+
+	for (const name of ['drive.mircad', 'drive.step', 'drive.stl']) await ok(name.endsWith('.mircad') ? 'save_copy' : 'export_model', { path: name });
+	const again = await start(context, folder, join(folder, 'drive.mircad'));
+	assert.equal((await again.ok('get_document')).part.bodies.length, 3);
+	const solid = await start(context, folder, join(folder, 'drive.step'));
+	assert.equal((await solid.ok('get_document')).part.bodies.length, 3);
+});
+
 test('without a browser, a hinge is moved, checked and follows its parts', options, async context => {
 	const folder = folderOf(context);
 	const { ok, edit } = await start(context, folder);

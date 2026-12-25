@@ -45,6 +45,10 @@ pub fn center_distance(
     form: &ToothForm,
 ) -> Result<f64, String> {
     match (partner.kind, kind) {
+        (GearKind::Pulley(_) | GearKind::Belt(_), _)
+        | (_, GearKind::Pulley(_) | GearKind::Belt(_)) => {
+            Err("A belt pulley does not mesh with gears.".into())
+        }
         (GearKind::Bevel { .. }, _) | (_, GearKind::Bevel { .. }) => {
             Err("A bevel gear meshes only with another bevel gear.".into())
         }
@@ -343,7 +347,11 @@ mod tests {
         let f = &spec.form;
         let m = f.module;
         match spec.kind {
-            GearKind::Bevel { .. } | GearKind::Worm { .. } | GearKind::WormWheel { .. } => {
+            GearKind::Bevel { .. }
+            | GearKind::Worm { .. }
+            | GearKind::WormWheel { .. }
+            | GearKind::Pulley(_)
+            | GearKind::Belt(_) => {
                 unreachable!("bevel gears and worms are tested in 3D")
             }
             GearKind::Spur { .. } => {
@@ -408,7 +416,11 @@ mod tests {
             for k in 0..=steps {
                 let t = f64::from(k) / f64::from(steps);
                 match spec.kind {
-                    GearKind::Bevel { .. } | GearKind::Worm { .. } | GearKind::WormWheel { .. } => {
+                    GearKind::Bevel { .. }
+                    | GearKind::Worm { .. }
+                    | GearKind::WormWheel { .. }
+                    | GearKind::Pulley(_)
+                    | GearKind::Belt(_) => {
                         unreachable!("bevel gears and worms are tested in 3D")
                     }
                     GearKind::Spur { .. } => {

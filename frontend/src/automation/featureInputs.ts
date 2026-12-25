@@ -1,3 +1,4 @@
+import { beltProfiles } from '../beltCatalog';
 import { planeNormal } from '../construction';
 import { defaultHoleSettings, type HoleSettings } from '../holeParameters';
 import { datumFrame } from '../modelInputs';
@@ -130,7 +131,11 @@ const basicInputs: Record<string, OperationInput> = {
 		fields: {
 			shape: '{ "type": "box", "length": along X, "width": along Y, "height" }; cylinder: diameter, height; cone: diameter, topDiameter, height; sphere: radius; torus: majorRadius, minorRadius; '
 				+ 'coil: coilType (revolution_pitch, revolution_height, height_pitch, spiral), diameter, revolutions, pitch, height, coilAngle (degrees the coil widens by, negative narrows), sectionSize, section (circular, square), clockwise; '
-				+ 'gear: gearType (spur, helical, herringbone, internal, rack, bevel), module, teeth, width, bore, pressureAngle, helix.',
+				+ 'gear: gearType (spur, helical, herringbone, internal, rack, bevel), module, teeth, width, bore, pressureAngle, helix; or gearType pulley for a timing belt: '
+				+ `belt (${Object.keys(beltProfiles).join(', ')}), teeth, width of the toothed rim, bore, flanges (none, both, start, end) with flangeHeight and flangeThickness, groovePlay (backlash: extra groove width, half of it on each side of the belt\'s tooth and under it; 0 by default, 0.2 suits a printed pulley); or gearType belt for a timing belt around that pulley, with its profile: `
+				+ 'mate { gear: the operation of the pulley, position: degrees to the second pulley }, teeth of the belt, mateTeeth of the second pulley, width, groovePlay (makes its teeth narrower and lower in the same way, on top of that of the pulleys; a negative one makes the whole belt larger by half of it all around, to cut a slot that holds the belt: use it with operation cut); the distance between the axes follows from the teeth. '
+				+ 'The second pulley is gearType pulley with mate { gear: the operation of the belt, position: 0 }: it takes its place, belt and teeth from it. '
+				+ 'boreType is round, keyway (keyWidth, keyDepth) or d_flat (flatDepth).',
 			at: '[x, y, z] of the part: the middle of the base, or the center of a sphere or a torus. The origin by default. Takes expressions.',
 			plane: 'What it stands on: XY (default, up along +Z), XZ (along +Y) or YZ (along +X).',
 			face: 'Or the face it stands on: a ref or a filter. Then at is a point on it, in numbers.',
@@ -150,7 +155,7 @@ const basicInputs: Record<string, OperationInput> = {
 				shape: {
 					type, ...Object.fromEntries(dimensionKeys(tool).map(key => [key, defaultDimension(tool, key)])),
 					...(tool === 'coil' ? { coilType: 'revolution_pitch', section: 'circular', clockwise: false, reverseDirection: false } : {}),
-					...(tool === 'gear' ? { gearType: 'spur', hand: 'right', boreType: 'round', pitchType: 'module' } : {}),
+					...(tool === 'gear' ? { gearType: 'spur', hand: 'right', boreType: 'round', pitchType: 'module', belt: 'gt2_2m', flanges: 'none' } : {}),
 				},
 			};
 		},
