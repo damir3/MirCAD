@@ -82,7 +82,7 @@ npm run build
 python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```
 
-When **Available offline** appears, the browser has cached the app, the sketch editor, and both WebAssembly modules. You can reopen MirCAD at the same address while offline.
+On the first visit, the service worker caches the app, the sketch editor, and both WebAssembly modules in the background. Once browser DevTools show it as activated, you can reopen MirCAD at the same address while offline.
 
 ## Connect an AI agent
 

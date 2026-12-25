@@ -1697,7 +1697,5 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 		}
 	});
 	navigator.serviceWorker.register('./sw.js')
-		.then(() => navigator.serviceWorker.ready)
-		.then(() => { element('offline-status').hidden = false; })
 		.catch(error => console.warn('Offline cache could not be installed.', error));
 }
