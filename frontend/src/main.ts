@@ -280,6 +280,7 @@ const partBuilds = new PartBuildService({
 	solveProjection: async (snapshot, links, edges, constructionEdges, parameters) =>
 		(await sketchEditor.resolveProjection({ snapshot, links, edges, constructionEdges, parameters })).state,
 	worker: modelWorker,
+	progress: (key, percent) => assembly?.partProgressed(key, percent),
 });
 const fontAccess = new SystemFontAccess(fontBrowser(), confirmDialog, () => {
 	sketchEditor.send({ type: 'mircad:retry-fonts' });

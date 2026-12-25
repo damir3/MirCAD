@@ -15,7 +15,7 @@ import { projectBodyName, resolveFeature } from '../frontend/src/featureParamete
 import { ModelWorkerClient, type ModelWorkerEvent } from '../frontend/src/modelWorkerClient';
 import { PatternGhosts } from '../frontend/src/patternGhosts';
 import { dimensionId } from '../frontend/src/primitives';
-import { emptyProject, FeatureChain, featureSupports, planDeletion, readProject } from '../frontend/src/project';
+import { emptyProject, FeatureChain, featureSupports, planDeletion, readProject, type Feature } from '../frontend/src/project';
 import { projectFileType, readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
 import { adjustAnchorOffsetForAngles, computeSectionPlaneBounds, gizmoToSectionValues, normalizeSectionAngle, resolveSectionPlane, sectionClipPlane, sectionGizmoFrame } from '../frontend/src/section';
 import { deriveSectionColors, extractSectionCutPerimeter } from '../frontend/src/sectionRenderer';
@@ -414,6 +414,54 @@ test('opening STEP preserves the document on failure and saves imported bodies i
 	assert.deepEqual(reopened.bodyNames, { 1: 'Imported plate' });
 	assert.deepEqual(reopened.features.map(({ kind, id }) => ({ kind, id })), [{ kind: 'step_import', id: 1 }]);
 	assert.deepEqual(reopened.features[0].kind === 'step_import' && reopened.features[0].records, [record]);
+});
+
+test('a rebuild shows how much of the part is built, and the percent only rises', async () => {
+	const project = emptyProject();
+	const box = (id: number): Feature => ({
+		kind: 'primitive', id, support: null, point: [0, 0, 0], operation: 'new', target: null,
+		shape: { type: 'box', length: 2, width: 2, height: 2 },
+	});
+	project.features.push(box(1), { kind: 'step_import', id: 2, records: [new Uint8Array(1), new Uint8Array(1), new Uint8Array(1)] });
+	const shown: string[] = [];
+	const model = new ModelBuildCoordinator({
+		send: noop,
+		projectFace: async () => { throw new Error('Unexpected projection'); },
+		pointSource: async () => { throw new Error('Unexpected point source'); },
+		bodyIds: async (_steps, _validate, progress) => {
+			progress?.(1);
+			return [1];
+		},
+	}, () => project, () => new Map(), () => false, {
+		editingFeatureId: () => undefined, normalizeMarker: noop, activeCount: () => project.features.length, status: () => undefined,
+		blockedStatus: id => `Operation ${id} is blocked`, lostEdgesStatus: () => 'Part built.',
+	}, {
+		states: new Map(), setState: noop,
+		solveProjection: async () => { throw new Error('Unexpected solve'); }, updateDrafts: async () => {},
+	}, {
+		setExportEnabled: noop, buildTime: noop, show: message => shown.push(message), status: () => ({ message: '', error: false }),
+		clearSelection: noop, clearEdgeSelection: noop, pruneEdgeSelection: noop, clearScene: noop, showBodies: noop,
+		releasePreview: noop, clearPreview: noop, syncSketchVisibility: noop, revealUnusedSurfaces: noop, refresh: noop, refreshConstruction: noop,
+		downloadModel: noop,
+	});
+	await model.rebuild();
+	shown.length = 0;
+	const progress = (stage: 'operations' | 'meshes', done: number, total: number, revision = model.revision) =>
+		model.receive({ type: 'build-progress', revision, stage, done, total });
+	progress('operations', 2, 4);
+	progress('operations', 1, 4);
+	progress('operations', 4, 4, model.revision - 1);
+	progress('operations', 4, 4);
+	progress('meshes', 1, 2);
+	progress('meshes', 2, 2);
+	assert.deepEqual(shown, ['Rebuilding part… 40%', 'Rebuilding part… 80%', 'Rebuilding part… 90%', 'Rebuilding part… 100%']);
+
+	// What is built while the steps are prepared counts too: here one of two boxes and three imported bodies.
+	shown.length = 0;
+	project.features.unshift({ ...box(3), expressions: { [dimensionId('length')]: '2' } } as Feature);
+	await model.rebuild();
+	assert.ok(shown.includes('Rebuilding part… 16%'), shown.join(', '));
+	assert.equal(shown.at(-1), 'Rebuilding part… 16%');
 });
 
 test('completing an obsolete build plan leaves the latest geometry and worker revision intact', async () => {

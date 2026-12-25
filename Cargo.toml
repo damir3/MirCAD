@@ -20,3 +20,9 @@ solidcore-tess = { git = "https://github.com/tangency-labs/solidcore.git", rev =
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.82"
 wasm-bindgen = "=0.2.105"
+
+# The tests compute a lot of geometry: without optimization they run many times longer.
+# Debug assertions stay on.
+[profile.dev]
+opt-level = 2
+debug = 0

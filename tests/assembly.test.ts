@@ -163,6 +163,39 @@ test('a part builds to its timeline marker, once per content', async () => {
 	assert.equal(built.length, 2, 'An empty part needs no build');
 });
 
+test('a part build tells its percent, which only rises, by its key', async () => {
+	const { PartBuildService } = await import('../frontend/src/partBuildService');
+	const heard: [string, number][] = [];
+	const builds = new PartBuildService({
+		resolveSketches: async () => [],
+		solveProjection: async () => assert.fail(),
+		worker: {
+			buildPart: async (_steps, progress) => {
+				progress?.('operations', 1, 4);
+				progress?.('operations', 4, 4);
+				progress?.('operations', 2, 4);
+				progress?.('meshes', 1, 2);
+				progress?.('meshes', 2, 2);
+				return { bodies: [], records: [] };
+			},
+			pointSource: async () => assert.fail(), projectFace: async () => assert.fail(),
+			sheetPieces: async () => assert.fail(), stepSeams: async () => assert.fail(),
+			// Asked about the box while the steps are prepared: one operation of two.
+			bodyIds: async (_steps, _validate, progress) => {
+				progress?.(1);
+				return [1];
+			},
+		},
+		progress: (key, percent) => heard.push([key, percent]),
+	});
+	const project = { ...emptyProject(), features: [{ ...box(1), expressions: { 'primitive-height': '2 * 5' } }, box(2)] };
+	await builds.build(project, undefined);
+	const key = builds.key(project, undefined);
+	assert.deepEqual(heard, [[key, 40], [key, 80], [key, 90], [key, 100]]);
+	await builds.build(project, undefined);
+	assert.equal(heard.length, 4, 'A build that is kept tells nothing');
+});
+
 test('a part build depends only on the parameters the part uses', async () => {
 	const { PartBuildService } = await import('../frontend/src/partBuildService');
 	const { usedParameters } = await import('../frontend/src/parameters');

@@ -1,3 +1,4 @@
+import type { BuildStage } from './buildProgress';
 import type { Frame } from './assembly';
 import type { BodyPointReference, SurfacePoint } from './construction';
 import { Vector3 } from 'three';
@@ -1961,6 +1962,8 @@ export type ModelResult =
 	| { type: 'import-step-error'; request: number; message: string }
 	/** How far reading a STEP file has come, in percent; sent each time it rises. */
 	| { type: 'import-step-progress'; request: number; percent: number }
+	/** How many operations are built for a question about the model on the way, each body of an import as one. */
+	| { type: 'query-progress'; request: number; built: number }
 	| { type: 'measure'; request: number; report: MeasureReport }
 	| { type: 'measure-error'; request: number; message: string }
 	| { type: 'curved-mesh'; request: number; mesh: CurvedMesh }
@@ -1968,6 +1971,8 @@ export type ModelResult =
 	| { type: 'analysis-error'; request: number; message: string }
 	| { type: 'body-records'; request: number; records: Uint8Array[] }
 	| { type: 'body-records-error'; request: number; message: string }
+	/** As `build-progress`, for a part built apart from the active one. */
+	| { type: 'part-progress'; request: number; stage: BuildStage; done: number; total: number }
 	| { type: 'part-built'; request: number; bodies: DisplayBody[]; records: (Uint8Array | null)[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
 	| { type: 'interference-progress'; request: number; done: number }
 	| { type: 'interference'; request: number; results: InterferenceResult[] }
@@ -2013,5 +2018,7 @@ export type ModelResult =
 	| { type: 'primitive-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'edge-chain'; request: number; chain?: { body: number; indices: number[] }[]; failure?: string }
 	| { type: 'mesh'; revision: number; bodies: DisplayBody[]; placements: SketchPlacement[]; blockedFillets: number[]; lostEdges: LostEdges[]; failure?: string }
+	/** How far a rebuild has come: with its operations, each body of an import as one, and then with the meshes. */
+	| { type: 'build-progress'; revision: number; stage: BuildStage; done: number; total: number }
 	| ({ type: 'exported'; revision: number; format: ExportFormat } & ExportedModel)
 	| { type: 'error'; revision: number; operation: 'rebuild' | 'export'; message: string };

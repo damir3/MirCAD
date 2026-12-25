@@ -760,12 +760,17 @@ mod tests {
         let records = [box_record(10.0), box_record(2.0)]
             .map(|record| encode_record(record).unwrap())
             .to_vec();
-        let (part, failure) = Part::replay(vec![Step::NativeImport {
-            id: 3,
-            count: 2,
-            records,
-        }]);
+        let built = Cell::new(0);
+        let (part, failure) = Part::replay_reporting(
+            vec![Step::NativeImport {
+                id: 3,
+                count: 2,
+                records,
+            }],
+            &|| built.set(built.get() + 1),
+        );
         assert_eq!(failure, None);
+        assert_eq!(built.get(), 2);
         let part = part.unwrap();
         let ids = part.bodies.iter().map(|body| body.id).collect::<Vec<_>>();
         assert_eq!(ids, [3, (1 << 32) + 3 * (1 << 20)]);

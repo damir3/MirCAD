@@ -161,7 +161,9 @@ test('drilled STEP solids persist in MirCAD and export to STL and 3MF', async ()
 	} finally { appended.free(); }
 	// Both solids in one import: the second is the import's extra body, appended or replayed.
 	const both = steps.flatMap(step => step.kind === 'step_import' ? step.records : []);
-	const joined = rebuild_part(JSON.stringify([{ kind: 'native_import', id: 1, count: 2 }]), both);
+	const built: number[] = [];
+	const joined = rebuild_part(JSON.stringify([{ kind: 'native_import', id: 1, count: 2 }]), both, (count: number) => built.push(count));
+	assert.deepEqual(built, [1, 2], 'each body of an import is told of');
 	const single = rebuild(steps.slice(0, 1));
 	try {
 		assert.equal(joined.failure(), undefined);

@@ -246,6 +246,8 @@ export class AssemblyController {
 	private moving = false;
 	private drag: { start: Map<number, Pose>; pivot: Vec3; poses: Map<number, Pose> } | undefined;
 	private readonly partStates = new Map<number, PartState>();
+	/** How far the part being built has come, by the key of its build. */
+	private partProgress?: { key: string; percent: number };
 	private readonly keys = new WeakMap<PartRecord, { parameters: string; key: string }>();
 	private refreshQueued = false;
 	private renaming: { id: number; field: HTMLInputElement } | undefined;
@@ -837,6 +839,24 @@ export class AssemblyController {
 		return count;
 	}
 
+	/** A part being built has come this far. It may be one that the assembly does not wait for. */
+	partProgressed(key: string, percent: number): void {
+		this.partProgress = { key, percent };
+		if (!this.active || !this.buildingPercent()) return;
+		this.updateStatus();
+		this.updateBom();
+	}
+
+	private buildingPercent(): number | undefined {
+		const { partProgress } = this;
+		return partProgress && [...this.partStates.values()].some(({ key, done }) => !done && key === partProgress.key) ? partProgress.percent : undefined;
+	}
+
+	private buildingStatus(pending: number): string {
+		const percent = this.buildingPercent();
+		return `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}${percent ? ` (${percent}%)` : ''}`;
+	}
+
 	private updateStatus(): void {
 		if (!this.active) return;
 		const pending = this.pending();
@@ -845,7 +865,7 @@ export class AssemblyController {
 		let error = false;
 		const prompt = this.toolPrompt();
 		if (prompt) message = prompt;
-		else if (pending) message = `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`;
+		else if (pending) message = this.buildingStatus(pending);
 		else if (failure) {
 			const name = this.workspace.documents.parts.find(part => part.id === failure[0])?.name ?? 'A part';
 			message = `${name}: ${failure[1].build?.failure}`;
@@ -2858,7 +2878,7 @@ export class AssemblyController {
 		const total = rows.reduce((sum, row) => sum + row.quantity, 0);
 		const surfaces = rows.some(row => row.area !== undefined);
 		this.workspace.bomDialog.render({
-			status: pending ? `Building parts… ${this.partStates.size - pending} of ${this.partStates.size}`
+			status: pending ? this.buildingStatus(pending)
 				: `${rows.length} ${rows.length === 1 ? 'part' : 'parts'}, ${total} ${total === 1 ? 'component' : 'components'}${measuring ? '. Measuring…' : '.'}`,
 			columns: surfaces ? [...bomColumns, ...bomAreaColumns] : bomColumns,
 			rows: rows.map(row => {

@@ -63,7 +63,6 @@ pub(crate) use projection::edge_arc_center;
 pub(crate) use projection::{
     FaceProjection, ProjectedEdge, editable_segments, straight_edge_points,
 };
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use sheets::surface_parts;
 pub use steps::{
     ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, EmbossEffect,
@@ -180,24 +179,47 @@ impl Part {
     }
 
     pub(crate) fn replay(steps: Vec<Step>) -> (Option<Self>, Option<String>) {
+        Self::replay_reporting(steps, &|| {})
+    }
+
+    /// Calls `built` after each operation, and after each body of an import instead, as one
+    /// import may hold a whole file.
+    pub(crate) fn replay_reporting(
+        steps: Vec<Step>,
+        built: &dyn Fn(),
+    ) -> (Option<Self>, Option<String>) {
         crate::model::enable_kernel_fixes();
         let mut part = Self::default();
         let failure = steps
             .into_iter()
-            .find_map(|step| part.apply_step(step).err());
+            .find_map(|step| part.apply_step_reporting(step, built).err());
         ((!part.used_ids.is_empty()).then_some(part), failure)
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_step(&mut self, step: Step) -> Result<(), String> {
+        self.apply_step_reporting(step, &|| {})
+    }
+
+    /// As `replay_reporting`, for one operation.
+    pub(crate) fn apply_step_reporting(
+        &mut self,
+        step: Step,
+        built: &dyn Fn(),
+    ) -> Result<(), String> {
         crate::model::enable_kernel_fixes();
         let id = step.id();
         if self.used_ids.contains(&id) {
             return Err(format!("Duplicate operation {id}"));
         }
+        let import = matches!(step, Step::NativeImport { .. });
         self.check_solids(&step)
-            .and_then(|()| self.apply(step))
+            .and_then(|()| self.apply(step, built))
             .map_err(|message| format!("Operation {id}: {message}"))?;
         self.used_ids.insert(id);
+        if !import {
+            built();
+        }
         Ok(())
     }
 
@@ -254,7 +276,7 @@ impl Part {
         write_step(&bodies, "MirCAD part")
     }
 
-    fn apply(&mut self, step: Step) -> Result<(), String> {
+    fn apply(&mut self, step: Step, built: &dyn Fn()) -> Result<(), String> {
         let body = match step {
             Step::NativeImport { id, records, .. } => {
                 if records.is_empty() || records.len() as BodyId > SPLIT_BODY_STRIDE {
@@ -269,7 +291,9 @@ impl Part {
                         let saved = solidcore_record::native::decode(record)
                             .map_err(at("Read imported solid"))?;
                         let body_id = split_body_id(id.into(), id, index);
-                        ModelBody::import_as(body_id, id, &saved.solid, split)
+                        let body = ModelBody::import_as(body_id, id, &saved.solid, split)?;
+                        built();
+                        Ok(body)
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 for body in bodies {

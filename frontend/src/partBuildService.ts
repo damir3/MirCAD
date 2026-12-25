@@ -1,3 +1,4 @@
+import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { contentKey } from './contentKey';
 import type { ConstructionItem } from './construction';
 import type { DisplayBody, FaceProjection, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane } from './modelProtocol';
@@ -49,6 +50,8 @@ export interface PartBuildContext {
 	/** With the parameters of the project being built, which need not be those of the open document. */
 	solveProjection(snapshot: unknown, links: PointLink[], edges: ProjectedEdge[], constructionEdges: string[], parameters: Map<string, number>): Promise<SketchState>;
 	worker: Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'stepSeams'>;
+	/** Hears the percent of the part being built each time it rises, by the key of the build. */
+	progress?(key: string, percent: number): void;
 }
 
 /** A timeline marker as the scene stores it: undefined is the end, null is before the first item. */
@@ -123,8 +126,8 @@ export class PartBuildService {
 		return answer.then(value => structuredClone(value));
 	}
 
-	private projection(support: ProjectionSupport, steps: ModelStep[]): Promise<FaceProjection> {
-		return this.ask(support, steps, () => this.context.worker.projectFace(support, steps));
+	private projection(support: ProjectionSupport, steps: ModelStep[], building?: (built: number) => void): Promise<FaceProjection> {
+		return this.ask(support, steps, () => this.context.worker.projectFace(support, steps, building));
 	}
 
 	/**
@@ -148,7 +151,7 @@ export class PartBuildService {
 			return cached;
 		}
 		const copy = structuredClone({ ...project, ...buildInputs(project) });
-		const result = this.queue.then(() => this.run(copy, marker)).catch((error: unknown) => {
+		const result = this.queue.then(() => this.run(copy, marker, key)).catch((error: unknown) => {
 			this.cache.delete(key);
 			return { bodies: [], failure: error instanceof Error ? error.message : String(error) };
 		});
@@ -163,9 +166,13 @@ export class PartBuildService {
 		this.answers.clear();
 	}
 
-	private async run(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+	private async run(project: Project, marker: TimelineMarker, key: string): Promise<PartBuild> {
 		const references = partReferences(project, marker);
-		const built = await this.runBodies(project, marker);
+		let shown = 0;
+		const built = await this.runBodies(project, marker, (...done) => {
+			const percent = buildPercent(...done);
+			if (percent > shown) this.context.progress?.(key, shown = percent);
+		});
 		return { ...built, ...references };
 	}
 
@@ -228,7 +235,7 @@ export class PartBuildService {
 	}
 
 	/** `stop` looks at the steps before their bodies are asked for: when it says so, the last one is not built. */
-	private async prepare(project: Project, marker: TimelineMarker, stop?: (steps: readonly ModelStep[]) => boolean): Promise<PreparedPart> {
+	private async prepare(project: Project, marker: TimelineMarker, stop?: (steps: readonly ModelStep[]) => boolean, progress?: BuildProgress): Promise<PreparedPart> {
 		const count = activeFeatureCount(project, marker);
 		const parameters = parameterGraph(project.parameters).values;
 		const resolved = await this.context.resolveSketches(project.sketches, parameters);
@@ -237,16 +244,20 @@ export class PartBuildService {
 		const placements = new Map<number, Placement>();
 		const splitBodies = new Map<number, number[]>();
 		const { worker } = this.context;
+		const targetFeatures = project.features.slice(0, count);
+		const size = timelineSize(targetFeatures);
+		// The kernel builds the operations while it answers for the ones that depend on them.
+		const building = progress && ((built: number) => progress('operations', built, size));
 		const plan = await prepareModelSteps({
-			project, targetFeatures: project.features.slice(0, count), steps, splitBodies, applied: placements, reusableSteps: [],
+			project, targetFeatures, steps, splitBodies, applied: placements, reusableSteps: [],
 		}, {
 			parameters: () => parameters,
 			sketchStates: states,
 			setSketchState: (id, state) => { states.set(id, state); },
 			solveProjection: (...args) => this.context.solveProjection(...args, parameters),
-			pointSource: (source, built) => this.ask(source, built, () => worker.pointSource(source, built)),
-			projectFace: (support, built) => this.projection(support, built),
-			bodyIds: async (built, validate) => stop?.(built) ? [] : this.ask(['bodies', validate], built, () => worker.bodyIds(built, validate)),
+			pointSource: (source, built) => this.ask(source, built, () => worker.pointSource(source, built, building)),
+			projectFace: (support, built) => this.projection(support, built, building),
+			bodyIds: async (built, validate) => stop?.(built) ? [] : this.ask(['bodies', validate], built, () => worker.bodyIds(built, validate, building)),
 			isCurrent: () => true,
 			preparing: () => {},
 		});
@@ -254,12 +265,12 @@ export class PartBuildService {
 		return { steps, states, placements, splitBodies, failure: plan?.incomplete ?? blocked, problems: new Map([...sketchProblems(states), ...plan?.blocked ?? []]) };
 	}
 
-	private async runBodies(project: Project, marker: TimelineMarker): Promise<PartBuild> {
+	private async runBodies(project: Project, marker: TimelineMarker, progress: BuildProgress): Promise<PartBuild> {
 		if (!activeFeatureCount(project, marker) && !project.sketches.length) return { bodies: [] };
-		const { steps, splitBodies, failure: incomplete, problems } = await this.prepare(project, marker);
+		const { steps, splitBodies, failure: incomplete, problems } = await this.prepare(project, marker, undefined, progress);
 		const { worker } = this.context;
 		if (!steps.length) return { bodies: [], failure: incomplete, problems, splitBodies };
-		const built = await worker.buildPart(steps);
+		const built = await worker.buildPart(steps, progress);
 		const records = new Map<number, Uint8Array>();
 		built.bodies.forEach((body, index) => {
 			const record = built.records[index];

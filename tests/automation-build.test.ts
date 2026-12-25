@@ -4,7 +4,7 @@ import test from 'node:test';
 import initModel, { type Model } from '../web/pkg/mircad_kernel.js';
 import { describeOperations, guideKinds } from '../frontend/src/automation/operationGuide';
 import { operationKinds } from '../frontend/src/automation/featureInputs';
-import { ModelReplay } from '../frontend/src/modelReplay';
+import { ModelReplay, rebuildPart } from '../frontend/src/modelReplay';
 import type { PartOperation } from '../frontend/src/automation/protocol';
 import { near, refused, setup } from './automationBench';
 
@@ -192,6 +192,21 @@ test('a model that goes on from the last one is the same as one built from the s
 	assert.deepEqual(replay.run(steps.slice(0, 1), read), fresh(1));
 	replay.clear();
 	assert.equal(replay.reach(steps), undefined);
+
+	// A model built elsewhere is gone on from when it goes further, and only the rest is built.
+	const built = (count: number) => ({ part: rebuildPart(steps.slice(0, count)), steps: steps.slice(0, count) });
+	const other = { part: rebuildPart([steps[1]]), steps: [steps[1]] };
+	assert.equal(replay.adopt(other, steps), false, 'It does not begin these steps');
+	other.part.free();
+	assert.equal(replay.adopt(built(1), steps), true);
+	const counts: number[] = [];
+	assert.deepEqual(replay.run(steps.slice(0, 2), read, count => counts.push(count)), fresh(2));
+	assert.deepEqual(counts, [2]);
+	const shorter = built(1);
+	assert.equal(replay.adopt(shorter, steps), false, 'Its own goes further');
+	shorter.part.free();
+	assert.equal(replay.reach(steps), 2);
+	replay.clear();
 });
 
 test('patterns leave out the copies named in skip', async () => {

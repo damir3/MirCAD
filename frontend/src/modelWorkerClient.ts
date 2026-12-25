@@ -1,7 +1,8 @@
+import type { BuildProgress } from './buildProgress';
 import type { AssemblyExportFormat, AssemblyExportSpec, BodySize, CurvedMesh, DisplayBody, ExportedModel, FaceProjection, ImportedStep, InterferencePair, InterferenceResult, ModelRequest, ModelResult, ModelStep, PointSource, PointSourceResult, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, LostEdges } from './modelProtocol';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
 
-type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'sheet-pieces' | 'sheet-pieces-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'body-records' | 'body-records-error' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
+type QueryResult = Extract<ModelResult, { type: 'projection' | 'projection-error' | 'body-ids' | 'body-ids-error' | 'point-source' | 'point-source-error' | 'sheet-pieces' | 'sheet-pieces-error' | 'measure' | 'measure-error' | 'curved-mesh' | 'seams' | 'analysis-error' | 'import-step' | 'import-step-error' | 'import-step-progress' | 'query-progress' | 'body-records' | 'body-records-error' | 'part-progress' | 'part-built' | 'build-part-error' | 'interference' | 'interference-error' | 'interference-progress' | 'body-sizes' | 'assembly-exported' }>;
 
 export interface PartBodies {
 	bodies: DisplayBody[];
@@ -28,11 +29,14 @@ export class ModelWorkerClient {
 	private readonly curvedMeshes = new Map<number, { resolve(value: CurvedMesh): void; reject(error: Error): void }>();
 	private readonly seamQueries = new Map<number, { resolve(value: SeamReport): void; reject(error: Error): void }>();
 	private readonly bodyRecordQueries = new Map<number, { resolve(value: Uint8Array[]): void; reject(error: Error): void }>();
-	private readonly partBuilds = new Map<number, { resolve(value: PartBodies): void; reject(error: Error): void }>();
+	private readonly partBuilds = new Map<number, { resolve(value: PartBodies): void; reject(error: Error): void; progress?: BuildProgress }>();
 	private readonly interferenceQueries = new Map<number, InterferenceQuery>();
 	private readonly sizeQueries = new Map<number, (sizes: (BodySize | null)[]) => void>();
 	private readonly assemblyExports = new Map<number, { resolve(value: ExportedModel): void; reject(error: Error): void }>();
 	private readonly imports = new Map<number, { resolve(value: ImportedStep): void; reject(error: Error): void; progress?(percent: number): void }>();
+
+	/** Who hears how much is built for a question about the model on the way, until it is answered. */
+	private readonly buildListeners = new Map<number, (built: number) => void>();
 
 	constructor(private readonly worker: Worker, private readonly nextRequest: () => number) {}
 
@@ -41,6 +45,9 @@ export class ModelWorkerClient {
 			switch (data.type) {
 				case 'import-step-progress':
 					this.imports.get(data.request)?.progress?.(data.percent);
+					break;
+				case 'query-progress':
+					this.buildListeners.get(data.request)?.(data.built);
 					break;
 				case 'import-step':
 				case 'import-step-error': {
@@ -58,6 +65,9 @@ export class ModelWorkerClient {
 					else pending?.reject(new Error(data.message));
 					break;
 				}
+				case 'part-progress':
+					this.partBuilds.get(data.request)?.progress?.(data.stage, data.done, data.total);
+					break;
 				case 'part-built':
 				case 'build-part-error': {
 					const pending = this.partBuilds.get(data.request);
@@ -205,10 +215,10 @@ export class ModelWorkerClient {
 	}
 
 	/** Build a part from its steps, apart from the active part's model. */
-	buildPart(steps: ModelStep[]): Promise<PartBodies> {
+	buildPart(steps: ModelStep[], progress?: BuildProgress): Promise<PartBodies> {
 		return new Promise((resolve, reject) => {
 			const request = this.nextRequest();
-			this.partBuilds.set(request, { resolve, reject });
+			this.partBuilds.set(request, { resolve, reject, progress });
 			this.worker.postMessage({ type: 'build-part', request, steps } satisfies ModelRequest);
 		});
 	}
@@ -307,20 +317,28 @@ export class ModelWorkerClient {
 		});
 	}
 
-	projectFace(support: ProjectionSupport, steps: ModelStep[]): Promise<FaceProjection> {
-		return new Promise((resolve, reject) => {
-			const request = this.nextRequest();
-			this.worker.postMessage({ type: 'projection', request, support, steps } satisfies ModelRequest);
-			this.projections.set(request, { resolve, reject });
-		});
+	/** Calls `progress`, if given, until the question is answered. */
+	private hearing<T>(request: number, progress: ((built: number) => void) | undefined, answer: Promise<T>): Promise<T> {
+		if (!progress) return answer;
+		this.buildListeners.set(request, progress);
+		return answer.finally(() => this.buildListeners.delete(request));
 	}
 
-	pointSource(source: PointSource, steps: ModelStep[]): Promise<PointSourceResult> {
-		return new Promise((resolve, reject) => {
-			const request = this.nextRequest();
+	/** `progress` gets how many operations are built so far, each body of an import as one. So it does in `pointSource` and `bodyIds`. */
+	projectFace(support: ProjectionSupport, steps: ModelStep[], progress?: (built: number) => void): Promise<FaceProjection> {
+		const request = this.nextRequest();
+		return this.hearing(request, progress, new Promise((resolve, reject) => {
+			this.worker.postMessage({ type: 'projection', request, support, steps } satisfies ModelRequest);
+			this.projections.set(request, { resolve, reject });
+		}));
+	}
+
+	pointSource(source: PointSource, steps: ModelStep[], progress?: (built: number) => void): Promise<PointSourceResult> {
+		const request = this.nextRequest();
+		return this.hearing(request, progress, new Promise((resolve, reject) => {
 			this.pointQueries.set(request, { resolve, reject });
 			this.worker.postMessage({ type: 'point-source', request, source, steps } satisfies ModelRequest);
-		});
+		}));
 	}
 
 	/** The pieces that a Trim after these steps cuts its surface into, or the cells that a Boundary Fill finds. */
@@ -332,11 +350,11 @@ export class ModelWorkerClient {
 		});
 	}
 
-	bodyIds(steps: ModelStep[], validate?: number): Promise<number[]> {
-		return new Promise((resolve, reject) => {
-			const request = this.nextRequest();
+	bodyIds(steps: ModelStep[], validate?: number, progress?: (built: number) => void): Promise<number[]> {
+		const request = this.nextRequest();
+		return this.hearing(request, progress, new Promise((resolve, reject) => {
 			this.worker.postMessage({ type: 'body-ids', request, steps, validate } satisfies ModelRequest);
 			this.bodyQueries.set(request, { resolve, reject });
-		});
+		}));
 	}
 }

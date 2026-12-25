@@ -1,3 +1,4 @@
+import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import { exportStatus } from './modelProtocol';
@@ -60,6 +61,8 @@ export class ModelBuildCoordinator {
 	/** How many rebuilds are preparing their steps, and the revision the worker is building. */
 	private preparing = 0;
 	private pendingRevision: number | undefined;
+	/** The percent of the rebuild on its way that the status bar shows. */
+	private percent = 0;
 	private readonly settled: (() => void)[] = [];
 	private readonly meshes = new Map<number, ModelMesh>();
 	private exportingSequence: number | undefined;
@@ -178,8 +181,25 @@ export class ModelBuildCoordinator {
 		return id === undefined ? -1 : this.project().features.findIndex(feature => feature.id === id);
 	}
 
-	receive(data: Extract<ModelResult, { type: 'mesh' | 'error' | 'exported' }>): void {
+	private showRebuilding(): void {
+		this.display.show(this.percent ? `Rebuilding part… ${this.percent}%` : 'Rebuilding part…');
+	}
+
+	/** The percent only rises. Editing an operation shows none. */
+	private readonly progressed: BuildProgress = (stage, done, total) => {
+		const percent = buildPercent(stage, done, total);
+		if (percent <= this.percent || this.editingFeature !== undefined) return;
+		this.percent = percent;
+		this.showRebuilding();
+	};
+
+	receive(data: Extract<ModelResult, { type: 'mesh' | 'error' | 'exported' | 'build-progress' }>): void {
 		if (data.revision !== this.currentRevision) return;
+		if (data.type === 'build-progress') {
+			// A newer rebuild that prepares its steps shows its own progress.
+			if (this.prepared === this.sequence) this.progressed(data.stage, data.done, data.total);
+			return;
+		}
 		if (data.type === 'exported' || (data.type === 'error' && data.operation === 'export')) {
 			const current = this.exportingSequence === this.sequence && !this.isOpening();
 			this.exportingSequence = undefined;
@@ -315,6 +335,7 @@ export class ModelBuildCoordinator {
 		const editIndex = this.featureIndexById(editId);
 		const rollingBack = editIndex >= 0;
 		this.editingFeature = rollingBack ? editId : undefined;
+		this.percent = 0;
 		this.timeline.normalizeMarker();
 		const markerCount = this.timeline.activeCount();
 		const markerRolledBack = markerCount < this.project().features.length;
@@ -335,6 +356,11 @@ export class ModelBuildCoordinator {
 		const { message: priorStatus, error: priorError } = this.display.status();
 		const targetFeatures = append ? [append] : this.project().features.slice(0, targetCount);
 		const reusableSteps = this.completeRevision === this.currentRevision ? this.steps : [];
+		// The kernel builds the operations while it answers for the ones that depend on them.
+		const size = steps.length + timelineSize(targetFeatures);
+		const building = (built: number) => {
+			if (sequence === this.sequence) this.progressed('operations', built, size);
+		};
 		const plan = await prepareModelSteps({
 			project: this.project(), targetFeatures, steps, splitBodies, applied, reusableSteps,
 		}, {
@@ -342,15 +368,15 @@ export class ModelBuildCoordinator {
 			sketchStates: this.sketches.states,
 			setSketchState: (id, state) => this.sketches.setState(id, state),
 			solveProjection: (snapshot, links, edges, constructionEdges) => this.sketches.solveProjection(snapshot, links, edges, constructionEdges),
-			pointSource: (source, steps) => this.worker.pointSource(source, steps),
-			projectFace: (support, steps) => this.worker.projectFace(support, steps),
-			bodyIds: (steps, validate) => this.worker.bodyIds(steps, validate),
+			pointSource: (source, steps) => this.worker.pointSource(source, steps, building),
+			projectFace: (support, steps) => this.worker.projectFace(support, steps, building),
+			bodyIds: (steps, validate) => this.worker.bodyIds(steps, validate, building),
 			isCurrent: () => sequence === this.sequence,
 			reanchorRegions: true,
 			preparing: kind => {
 				this.display.setExportEnabled(false);
 				if (kind === 'projection') this.display.show('Updating projected edges…');
-				else if (!rollingBack) this.display.show('Rebuilding part…');
+				else if (!rollingBack) this.showRebuilding();
 			},
 		});
 		if (!plan || sequence !== this.sequence) return;
@@ -429,7 +455,7 @@ export class ModelBuildCoordinator {
 			if (!rollingBack && this.baseRevision === this.currentRevision) this.buildFailed = false;
 			this.display.clearPreview(true);
 			this.display.setExportEnabled(this.canExport);
-			if (resolvingProjection || resolvingSplitBodies) {
+			if (resolvingProjection || resolvingSplitBodies || this.percent) {
 				this.display.show(priorStatus, priorError);
 			} else if (!rollingBack) {
 				const markerStatus = this.timeline.status();
@@ -445,7 +471,7 @@ export class ModelBuildCoordinator {
 		this.startedAt = startedAt;
 		this.pendingRevision = this.currentRevision;
 		this.lastRequest = next;
-		if (!rollingBack) this.display.show('Rebuilding part…');
+		if (!rollingBack) this.showRebuilding();
 		this.worker.send({ type: 'rebuild', revision: this.currentRevision, baseRevision, steps, drafts, incomplete });
 	}
 }

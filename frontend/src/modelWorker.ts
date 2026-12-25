@@ -1,3 +1,4 @@
+import type { BuildStage } from './buildProgress';
 import { surfaceUsesBodies } from './surfaceCurves';
 import { bodySeams, pointSource, sheetPieces } from './modelQueries';
 import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelProtocol';
@@ -7,7 +8,7 @@ import { gunzipSync } from 'three/addons/libs/fflate.module.js';
 import initKernel, { AssemblyBodies, import_step_document, import_step_native } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
-import { appendStep, ModelReplay, rebuildPart, replaySteps, type BuiltTimeline } from './modelReplay';
+import { appendStep, buildSize, ModelReplay, rebuildPart, replaySteps, type BuildListener, type BuiltTimeline } from './modelReplay';
 import { readDisplayMesh, readMesh } from './readMesh';
 import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
@@ -57,10 +58,10 @@ function projectFace(part: Model, support: ProjectionSupport): FaceProjection {
 	return JSON.parse(part.projection(JSON.stringify(support))) as FaceProjection;
 }
 
-function replayFromProjection(steps: EncodedModelStep[]): { part: Model; failure?: string } {
+function replayFromProjection(steps: EncodedModelStep[], progress?: BuildListener): { part: Model; failure?: string } {
 	const base = projectionBase;
 	projectionBase = undefined;
-	return replaySteps(base, steps);
+	return replaySteps(base, steps, progress);
 }
 
 function readLostEdges(part: Model): LostEdges[] {
@@ -149,11 +150,19 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		try {
 			await (initialization ??= init());
-			partReplay.run(data.steps.map(encodeModelStep), (part, failure) => {
+			const steps = data.steps.map(encodeModelStep);
+			const reporter = (stage: BuildStage, total: number) => (done: number) => send({ type: 'part-progress', request, stage, done, total });
+			// Preparing the steps may have built most of the part already.
+			if (projectionBase && partReplay.adopt(projectionBase, steps)) projectionBase = undefined;
+			partReplay.run(steps, (part, failure) => {
 				const transfer: Transferable[] = [];
-				const bodies = part.has_part()
-					? (JSON.parse(part.bodies(undefined)) as BodySummary[]).map((body): DisplayBody => ({ ...body, mesh: readMesh(part, body.id, transfer) }))
-					: [];
+				const summaries = part.has_part() ? JSON.parse(part.bodies(undefined)) as BodySummary[] : [];
+				const meshed = reporter('meshes', summaries.length);
+				const bodies = summaries.map((body, index): DisplayBody => {
+					const mesh = readMesh(part, body.id, transfer);
+					meshed(index + 1);
+					return { ...body, mesh };
+				});
 				const records = bodies.map(body => {
 					try {
 						const record = part.body_record(BigInt(body.id));
@@ -164,7 +173,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 					}
 				});
 				send({ type: 'part-built', request, bodies, records, blockedFillets: Array.from(part.blocked_fillets()), lostEdges: readLostEdges(part), ...(failure ? { failure } : {}) }, transfer);
-			});
+			}, reporter('operations', buildSize(steps)));
 		} catch (error) {
 			send({ type: 'build-part-error', request, message: error instanceof Error ? error.message : String(error) });
 		}
@@ -331,12 +340,13 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				return;
 			}
 			// A part built apart asks about itself on the way.
+			const progress = (built: number) => send({ type: 'query-progress', request: data.request, built });
 			const projected = projectionBase && matchesStepPrefix(projectionBase.steps, steps) ? projectionBase.steps.length : -1;
 			if ((partReplay.reach(steps) ?? -1) > projected) {
-				partReplay.run(steps, answer);
+				partReplay.run(steps, answer, progress);
 				return;
 			}
-			const { part, failure } = replayFromProjection(steps);
+			const { part, failure } = replayFromProjection(steps, progress);
 			try {
 				// Consecutive face projections often need successively longer prefixes of the timeline.
 				if (!failure && part.has_part() && requested === generation) projectionBase = { part, steps };
@@ -809,14 +819,17 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			current?.part.free();
 			current = undefined;
 		}
+		const reporter = (stage: BuildStage, total: number) => (done: number) =>
+			send({ type: 'build-progress', revision: data.revision, stage, done, total });
 		const { part, failure: replayFailure } = previous
 			? { part: previous.part, failure: undefined }
-			: replayFromProjection(steps);
+			: replayFromProjection(steps, reporter('operations', buildSize(steps)));
 		current = undefined;
 		try {
 			clearProjectionBase();
 			const appended = previous && steps.length > previous.steps.length ? data.steps.at(-1) : undefined;
-			const operationFailure = appended ? appendStep(part, steps[steps.length - 1]) : replayFailure;
+			const operationFailure = appended
+				? appendStep(part, steps[steps.length - 1], reporter('operations', buildSize(steps.slice(-1)))) : replayFailure;
 			const blockedFillets = Array.from(part.blocked_fillets());
 			const lostEdges = readLostEdges(part);
 			const failure = operationFailure ?? data.incomplete;
@@ -843,9 +856,12 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				for (const body of updated) summaries.set(body.id, body);
 			}
 			const transfer: Transferable[] = [];
-			const bodies = [...summaries.values()].map((body): DisplayBody => {
+			const meshed = reporter('meshes', summaries.size);
+			const bodies = [...summaries.values()].map((body, index): DisplayBody => {
 				if (baseBodies && body.id !== changedId) return body;
-				return { ...body, mesh: readMesh(part, body.id, transfer) };
+				const mesh = readMesh(part, body.id, transfer);
+				meshed(index + 1);
+				return { ...body, mesh };
 			});
 			const cached = new Map<string, FaceProjection | null>();
 			const placements = data.drafts.map((draft): SketchPlacement => {

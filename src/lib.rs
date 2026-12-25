@@ -294,13 +294,14 @@ mod browser {
             let step = serde_json::from_str(step)
                 .map_err(model::at("Read operation"))
                 .map_err(js_error)?;
-            self.append_operation(step)
+            self.append_operation(step, &|| {})
         }
 
         pub fn append_native_step(
             &mut self,
             id: u32,
             records: Array,
+            progress: Option<js_sys::Function>,
         ) -> Result<Option<String>, JsError> {
             let records = records
                 .iter()
@@ -312,15 +313,22 @@ mod browser {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let count = records.len();
-            self.append_operation(Step::NativeImport { id, count, records })
+            self.append_operation(
+                Step::NativeImport { id, count, records },
+                &built_counter(progress),
+            )
         }
 
-        fn append_operation(&mut self, step: Step) -> Result<Option<String>, JsError> {
+        fn append_operation(
+            &mut self,
+            step: Step,
+            built: &dyn Fn(),
+        ) -> Result<Option<String>, JsError> {
             let part = self
                 .part
                 .as_mut()
                 .ok_or_else(|| JsError::new("No solid was built"))?;
-            Ok(part.apply_step(step).err())
+            Ok(part.apply_step_reporting(step, built).err())
         }
 
         pub fn projection(&self, reference: &str) -> Result<String, JsError> {
@@ -1096,8 +1104,26 @@ mod browser {
         }
     }
 
+    /// Tells `progress`, when given, how many times it was called.
+    fn built_counter(progress: Option<js_sys::Function>) -> impl Fn() {
+        let count = std::cell::Cell::new(0u32);
+        move || {
+            if let Some(callback) = &progress {
+                count.set(count.get() + 1);
+                // A failing listener must not stop the build.
+                let _ = callback.call1(&JsValue::NULL, &JsValue::from(count.get()));
+            }
+        }
+    }
+
+    /// `progress` gets how many operations are built after each one; every body of an import
+    /// counts as an operation.
     #[wasm_bindgen]
-    pub fn rebuild_part(steps: &str, native_records: Option<Array>) -> Result<Model, JsError> {
+    pub fn rebuild_part(
+        steps: &str,
+        native_records: Option<Array>,
+        progress: Option<js_sys::Function>,
+    ) -> Result<Model, JsError> {
         let mut steps: Vec<Step> = serde_json::from_str(steps)
             .map_err(model::at("Read operations"))
             .map_err(js_error)?;
@@ -1124,7 +1150,7 @@ mod browser {
         if records.next().is_some() {
             return Err(JsError::new("Unexpected binary imported solid"));
         }
-        let (part, failure) = Part::replay(steps);
+        let (part, failure) = Part::replay_reporting(steps, &built_counter(progress));
         Ok(Model {
             part,
             failure,
