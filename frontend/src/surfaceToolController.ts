@@ -1,14 +1,16 @@
-import { button, element, input, segmented, select } from './dom';
+import { button, element, iconOptions, input, segmented } from './dom';
+import { patchContinuityIcons } from './icons';
 import { modelPreviewKey } from './modelStepEncoding';
 import { bodyOwner, sameEdgePick, sketchCurves, sketchCurveWorldEndpoints, sketchPoint, validExtrudeDistances, validPatchWeight, validRuled, validSweepScale, validSweepTwist } from './modelProtocol';
 import type { ExtrudeDirection, ModelResult, ModelStep, PatchContinuity, Point3, RuledMode, SurfaceStep, SweepOrientation } from './modelProtocol';
 import { renderOrderedList } from './orderedList';
 import { patchSideSettings } from './project';
+import { revolveAxisSourceControl } from './revolveController';
 import type { AxisRef, ExtentType, Feature, PatchFeature, PatchSide, RevolveDirection, RuledFeature, SketchFeature, SurfaceExtrusionFeature, SurfaceFeature, SurfaceLoftFeature, SurfaceRevolutionFeature, SurfaceSweepFeature, SweepPathRef } from './project';
 import type { ExtrudeSide } from './extrudeGizmo';
 import type { Coordinates, Segment } from './sketchProtocol';
 import { curvesAnchor, isOneChain, joinedChain, joins, surfaceStep, surfaceSweepPath, type PlacedSketch } from './surfaceCurves';
-import type { AxisPick, AxisPickSource, SweepPathPick } from './viewport';
+import type { AxisPick, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -104,7 +106,7 @@ export class SurfaceToolController {
 	private readonly offset = input('surface-extrude-offset');
 	private readonly axisPicker = button('surface-revolve-pick-axis');
 	private readonly clearAxis = button('surface-revolve-clear-axis');
-	private readonly axisSource = select('surface-revolve-axis-source');
+	private readonly axisSource = revolveAxisSourceControl('surface-revolve-axis-source');
 	private readonly extent = segmented<ExtentType>('surface-revolve-extent');
 	private readonly turnDirection = segmented<RevolveDirection>('surface-revolve-direction');
 	private readonly angle = input('surface-revolve-angle');
@@ -169,7 +171,7 @@ export class SurfaceToolController {
 			this.pick('path');
 		};
 		this.axisSource.onchange = () => {
-			this.workspace.view?.setAxisPickSource(this.axisSource.value as AxisPickSource);
+			this.workspace.view?.setAxisPickSource(this.axisSource.value);
 			this.showHint();
 		};
 	}
@@ -644,17 +646,17 @@ export class SurfaceToolController {
 				Object.assign(side, patchSideSettings(continuity, weight));
 				this.refresh();
 			};
-			const continuity = document.createElement('select');
-			continuity.className = 'mircad-field';
-			continuity.title = 'Continuity';
-			continuity.setAttribute('aria-label', `Continuity with ${label}`);
-			continuity.append(...Object.entries(continuityNames).map(([value, name]) => new Option(name, value)));
+			const group = document.createElement('div');
+			group.className = 'mircad-segmented mircad-segmented-icons';
+			group.setAttribute('role', 'group');
+			group.setAttribute('aria-label', `Continuity with ${label}`);
+			const continuity = iconOptions(group, continuityNames, patchContinuityIcons);
 			continuity.value = side.continuity ?? 'g0';
 			continuity.onchange = () => {
-				change(continuity.value as PatchContinuity, side.weight ?? 1);
-				this.patchSides.children[row]?.querySelector('select')?.focus();
+				change(continuity.value, side.weight ?? 1);
+				this.patchSides.children[row]?.querySelector<HTMLButtonElement>('.mircad-seg-btn.active')?.focus();
 			};
-			const controls: HTMLElement[] = [continuity];
+			const controls: HTMLElement[] = [group];
 			if (side.continuity) {
 				const weight = document.createElement('input');
 				weight.type = 'number';
@@ -666,7 +668,8 @@ export class SurfaceToolController {
 				weight.title = 'Weight: how far the patch runs on before it turns';
 				weight.setAttribute('aria-label', `Weight at ${label}`);
 				weight.oninput = () => { if (validPatchWeight(weight.valueAsNumber)) change(side.continuity ?? 'g0', weight.valueAsNumber); };
-				weight.onblur = () => this.sync();
+				// Keep the button receiving the click mounted as focus leaves the weight.
+				weight.onblur = () => { weight.value = String(side.weight ?? 1); };
 				controls.push(weight);
 			}
 			// The kernel names sides by their places among all of them.

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <path d="M1.5 3Q12 13 22.5 3Q17 10 22.5 17Q12 26 1.5 17Q7 10 1.5 3Z" fill="var(--cad-icon-blue-light, #bce0fb)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M4.25 10Q12 19 19.75 10" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 8Q6 14.5 12 21.5" stroke="#df6241" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

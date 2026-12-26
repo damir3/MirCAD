@@ -14,8 +14,8 @@ export interface SegmentedControl<T extends string = string> {
 	onchange: (() => void) | null;
 }
 
-export function iconOptions<T extends string>(id: string, labels: Record<T, string>, icons: Record<T, string>) {
-	const group = element(id);
+export function iconOptions<T extends string>(target: string | HTMLElement, labels: Record<T, string>, icons: Record<T, string>) {
+	const group = typeof target === 'string' ? element(target) : target;
 	group.replaceChildren(...(Object.keys(labels) as T[]).map(value => {
 		const control = document.createElement('button');
 		control.type = 'button';
@@ -29,11 +29,11 @@ export function iconOptions<T extends string>(id: string, labels: Record<T, stri
 		control.append(graphic);
 		return control;
 	}));
-	return segmented<T>(id);
+	return segmented<T>(group);
 }
 
-export function segmented<T extends string = string>(id: string): SegmentedControl<T> {
-	const container = element<HTMLElement>(id);
+export function segmented<T extends string = string>(target: string | HTMLElement): SegmentedControl<T> {
+	const container = typeof target === 'string' ? element(target) : target;
 	const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.mircad-seg-btn'));
 	let current = (buttons.find(btn => btn.classList.contains('active')) ?? buttons[0])?.dataset.value as T;
 	let isDisabled = false;

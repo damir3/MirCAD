@@ -1960,6 +1960,26 @@
   cursor: default;
 }
 
+#patch-side-list .mircad-ordered-item {
+  flex: none;
+  gap: 4px;
+}
+
+#patch-side-list .mircad-seg-btn {
+  min-width: 30px;
+  padding: 0 2px;
+}
+
+#patch-side-list .mircad-icon-field {
+  width: 46px;
+  gap: 4px;
+  height: var(--inspector-control-height, 28px);
+}
+
+#patch-side-list .mircad-icon-field > span:last-child {
+  display: none;
+}
+
 .mircad-ordered-item .mircad-field {
   flex: none;
   width: 108px;

@@ -99,12 +99,19 @@ async function withPanel(part: Model, run: (panel: {
 		};
 		return node;
 	};
-	const types = ['zebra', 'curvature', 'continuity'].map(value => ({ ...made(), dataset: { value }, title: value, classList: { toggle: () => {}, contains: () => value === 'zebra' } } as Record<string, any>));
 	const control = (id: string) => {
-		if (!elements.has(id)) elements.set(id, Object.assign(made(), { querySelectorAll: () => types }));
+		if (!elements.has(id)) elements.set(id, made());
 		return elements.get(id)!;
 	};
-	for (const [id, value] of Object.entries({ 'analysis-stripes': '16', 'analysis-direction': 'vertical', 'analysis-measure': 'mean', 'analysis-gap': '0.01', 'analysis-angle': '0.1', 'analysis-jump': '0.001' })) control(id).value = value;
+	for (const [id, values] of Object.entries({
+		'analysis-type': ['zebra', 'curvature', 'continuity'],
+		'analysis-direction': ['vertical', 'horizontal'],
+		'analysis-measure': ['gaussian', 'mean', 'maximum', 'minimum'],
+	})) {
+		const options = values.map(value => Object.assign(made(), { dataset: { value } }));
+		control(id).querySelectorAll = () => options;
+	}
+	for (const [id, value] of Object.entries({ 'analysis-stripes': '16', 'analysis-gap': '0.01', 'analysis-angle': '0.1', 'analysis-jump': '0.001' })) control(id).value = value;
 	const before = globalThis.document;
 	Object.assign(globalThis, { document: { getElementById: control, createElement: made } });
 	try {
@@ -126,7 +133,7 @@ async function withPanel(part: Model, run: (panel: {
 		workspace.controller = controller;
 		await run({
 			control, workspace, views, asked,
-			choose: type => types.find(entry => entry.dataset.value === type)!.onclick(),
+			choose: type => control('analysis-type').querySelectorAll().find((entry: HTMLElement) => entry.dataset.value === type).onclick(),
 			settled: () => new Promise(resolve => { setTimeout(resolve, 20); }),
 		});
 	} finally {
@@ -144,8 +151,15 @@ test('the panel paints the visible bodies, or only those clicked, and asks for e
 			assert.deepEqual(asked, ['mesh 1 at 1', 'mesh 2 at 1']);
 			assert.deepEqual(views.at(-1)?.paint, { kind: 'zebra', stripes: 16, direction: 'vertical' });
 			assert.deepEqual(views.at(-1)?.bodies.map(body => body.id), [1, 2]);
+			control('analysis-direction').querySelectorAll()[1].onclick();
+			assert.deepEqual(views.at(-1)?.paint, { kind: 'zebra', stripes: 16, direction: 'horizontal' });
 
 			choose('curvature');
+			assert.equal(control('analysis-range-unit').textContent, '1/mm²');
+			control('analysis-range').value = '2';
+			control('analysis-measure').querySelectorAll()[1].onclick();
+			assert.equal(control('analysis-range').value, '');
+			assert.equal(control('analysis-range-unit').textContent, '1/mm');
 			workspace.controller.pickBody(2);
 			await settled();
 			assert.equal(asked.length, 2, 'the meshes serve both looks');

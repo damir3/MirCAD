@@ -1,5 +1,5 @@
 import type { AnalysisView } from './analysisLayer';
-import { button, element, input, segmented, select } from './dom';
+import { button, element, input, segmented } from './dom';
 import type { CurvedMesh, SeamReport } from './modelProtocol';
 import { VIEWPORT_STYLES } from './styles';
 import { curvatureRange, gradeSeams, seamClasses, seamFlaw, type CurvatureMeasure, type GradedSeam, type SeamClass, type SeamTolerances } from './surfaceAnalysis';
@@ -36,8 +36,8 @@ export class SurfaceAnalysisController {
 	readonly panel = element<HTMLFormElement>('analysis-panel');
 	private readonly type = segmented<AnalysisType>('analysis-type');
 	private readonly stripes = input('analysis-stripes');
-	private readonly direction = select('analysis-direction');
-	private readonly measure = select('analysis-measure');
+	private readonly direction = segmented<'vertical' | 'horizontal'>('analysis-direction');
+	private readonly measure = segmented<CurvatureMeasure>('analysis-measure');
 	private readonly range = input('analysis-range');
 	private readonly tolerances = { gap: input('analysis-gap'), angle: input('analysis-angle'), curvature: input('analysis-jump') };
 	private readonly limits: SeamTolerances = { gap: 0.01, angle: 0.1, curvature: 0.001 };
@@ -177,11 +177,11 @@ export class SurfaceAnalysisController {
 		];
 		if (this.type.value === 'zebra') {
 			return {
-				shown: { paint: { kind: 'zebra', stripes: Number(this.stripes.value), direction: this.direction.value as 'vertical' | 'horizontal' }, bodies: ready, seams: [] },
+				shown: { paint: { kind: 'zebra', stripes: Number(this.stripes.value), direction: this.direction.value }, bodies: ready, seams: [] },
 				message: messages.join(' '),
 			};
 		}
-		const measure = this.measure.value as CurvatureMeasure;
+		const measure = this.measure.value;
 		const automatic = curvatureRange(ready.map(body => body.mesh), measure);
 		const typed = Number(this.range.value.replace(',', '.'));
 		const range = typed > 0 ? typed : automatic;

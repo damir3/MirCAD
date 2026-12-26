@@ -13,6 +13,7 @@ import { sketchCurves, type BodySummary, type EdgeKey, type ModelRequest, type M
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { emptyProject, featureSketchIds, featureToolset, isSurfaceBody, planDeletion, readProject, type Feature, type PatchFeature, type Project, type RuledFeature, type SketchFeature, type SurfaceLoftFeature, type SurfaceSweepFeature, type SweepPathRef } from '../frontend/src/project';
 import type { SketchState } from '../frontend/src/sketchProtocol';
+import { RevolveController } from '../frontend/src/revolveController';
 import { SurfaceToolController } from '../frontend/src/surfaceToolController';
 
 let ready: Promise<void> | undefined;
@@ -193,7 +194,7 @@ test('a project file keeps free-form surfaces and refuses broken ones', async ()
 	assert.equal(turned.feature.kind === 'surface_sweep' && turned.feature.twist, 90);
 });
 
-interface Row { children: Row[]; textContent: string; value: string; onclick?: () => void; onchange?: () => void; querySelector: (selector: string) => Row | undefined; tag: string }
+interface Row { children: Row[]; textContent: string; value: string; dataset: { value?: string }; onclick?: () => void; onchange?: () => void; querySelector: (selector: string) => Row | undefined; tag: string }
 
 test('the panels collect profiles, a path and the sides of a patch', async () => {
 	await ensureKernels();
@@ -203,7 +204,8 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 	const make = (tag: string): Record<string, unknown> => {
 		const node: Record<string, unknown> = {
 			tag, children: [] as unknown[], textContent: '', value: '', checked: true, disabled: false, hidden: false, dataset: {}, classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => false },
-			setAttribute: () => {}, addEventListener: () => {}, contains: () => false, focus: () => {}, querySelectorAll: () => [],
+			setAttribute: () => {}, addEventListener: () => {}, contains: () => false, focus: () => {},
+			querySelectorAll: (selector: string) => selector === '.mircad-seg-btn' ? (node.children as Row[]).filter(child => child.dataset.value) : [],
 			append: (...items: unknown[]) => (node.children as unknown[]).push(...items),
 			replaceChildren: (...items: unknown[]) => { node.children = items; },
 		};
@@ -228,11 +230,11 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		const options = values.map(value => ({ dataset: { value }, classList: { toggle: () => {}, contains: () => false }, setAttribute: () => {} }));
 		control(id).querySelectorAll = (() => options) as never;
 	}
-	const names = ['document', 'window', 'Option', 'HTMLInputElement'] as const;
+	const names = ['document', 'window', 'HTMLInputElement'] as const;
 	const before = Object.fromEntries(names.map(name => [name, (globalThis as Record<string, unknown>)[name]]));
 	Object.assign(globalThis, {
 		document: { getElementById: control, createElement: make, activeElement: undefined }, window: globalThis,
-		Option: class { constructor(readonly text: string, readonly value: string) {} }, HTMLInputElement: class {},
+		HTMLInputElement: class {},
 	});
 	try {
 		const states = new Map([low, high, rail].map(({ state }, i) => [i + 1, state]));
@@ -240,6 +242,7 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		const sent: Extract<ModelRequest, { type: 'surface-preview' }>[] = [];
 		const border = (index: number): EdgeKey => ({ face: { feature: 7, role: 'patch' }, border: `patch ${index}` });
 		const corners: Point3[] = [[0, 0, 0], [10, 0, 0], [10, 8, 0], [0, 8, 0]];
+		const axisSources: string[] = [];
 		let shown = '';
 		const workspace = {
 			tool: 'select' as string, sceneSelection: [], selectedEdges: [], profileSelection: [], documents: { project: document, isOpening: false },
@@ -251,7 +254,8 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 			modelWorker: { send: (data: typeof sent[number]) => sent.push(data) }, checkpoint: () => ({}), history: { record: () => {} },
 			insertFeature: (feature: Feature) => document.features.push(feature), holdToolPreview: () => {}, chooseSketch: () => {},
 			view: {
-				setSweepSelection: () => {}, setSweepPreview: () => {}, setExtrudeGizmo: () => {}, setRevolveSelection: () => {}, setRevolveGizmo: () => {}, setAxisPickSource: () => {}, setPathEdgesFirst: () => {},
+				setSweepSelection: () => {}, setSweepPreview: () => {}, setExtrudeGizmo: () => {}, setRevolveSelection: () => {}, setRevolveGizmo: () => {}, setPathEdgesFirst: () => {},
+				setAxisPickSource: (source: string) => axisSources.push(source),
 				openEdges: () => corners.map((corner, i) => ({ edge: border(i), ends: [corner, corners[(i + 1) % 4]] })),
 				edgeSmoothChain: (pick: unknown) => [pick], edgeEndpoints: () => undefined,
 			},
@@ -266,6 +270,15 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		};
 		const submit = (id: string) => (control(id).onsubmit as unknown as (event: object) => void)({ preventDefault: () => {} });
 		const rows = (id: string) => control(id).children;
+
+		// Both Revolve panels send the same filters to the viewport, starting with Any.
+		new RevolveController({ ...workspace, showProfileHint: () => {} } as never);
+		for (const id of ['revolve-axis-source', 'surface-revolve-axis-source']) {
+			const options = rows(id);
+			assert.deepEqual(options.map(option => option.dataset.value), ['auto', 'line', 'edge', 'face', 'origin']);
+			for (const option of [...options, options[0]]) option.onclick!();
+			assert.deepEqual(axisSources.splice(0), ['line', 'edge', 'face', 'origin', 'auto']);
+		}
 
 		controller.begin('surfaceLoft');
 		assert.match(shown, /as profiles/);
@@ -306,12 +319,19 @@ test('the panels collect profiles, a path and the sides of a patch', async () =>
 		control('patch-chain').checked = true as never;
 		assert.ok(controller.pickCurve({ kind: 'edge', body: 7, edge: border(0) }));
 		assert.equal(rows('patch-side-list').length, 4);
-		const continuity = rows('patch-side-list')[1].querySelector('select')!;
-		continuity.value = 'g1';
-		continuity.onchange!();
+		const continuity = () => rows('patch-side-list')[1].querySelector('div')!.children;
+		assert.deepEqual(continuity().map(option => option.dataset.value), ['g0', 'g1', 'g2']);
+		continuity()[2].onclick!();
+		assert.ok(rows('patch-side-list')[1].querySelector('input'));
+		continuity()[0].onclick!();
+		assert.equal(rows('patch-side-list')[1].querySelector('input'), undefined);
+		continuity()[1].onclick!();
 		const weight = rows('patch-side-list')[1].querySelector('input') as unknown as { valueAsNumber: number; oninput: () => void };
 		weight.valueAsNumber = 2;
 		weight.oninput();
+		continuity()[2].onclick!();
+		assert.equal(rows('patch-side-list')[1].querySelector('input')!.value, '2');
+		continuity()[1].onclick!();
 		answer();
 		submit('patch-settings');
 		const patched = document.features.at(-1) as PatchFeature;

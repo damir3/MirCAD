@@ -976,24 +976,24 @@
                   <span class="inspector-param-label">Stripes</span>
                   <input id="analysis-stripes" class="mircad-range" type="range" min="4" max="48" step="1" value="16">
                 </label>
-                <label class="inspector-param-row" for="analysis-direction">
+                <div class="inspector-param-row">
                   <span class="inspector-param-label">Direction</span>
-                  <select id="analysis-direction" class="mircad-field">
-                    <option value="vertical">Vertical</option>
-                    <option value="horizontal">Horizontal</option>
-                  </select>
-                </label>
+                  <div id="analysis-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                    <button class="mircad-seg-btn active" type="button" data-value="vertical" title="Vertical" aria-label="Vertical" aria-pressed="true"><span class="mircad-icon" data-icon="zebraVertical"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="horizontal" title="Horizontal" aria-label="Horizontal" aria-pressed="false"><span class="mircad-icon" data-icon="zebraHorizontal"></span></button>
+                  </div>
+                </div>
               </div>
               <div id="analysis-curvature" hidden>
-                <label class="inspector-param-row" for="analysis-measure">
+                <div class="inspector-param-row">
                   <span class="inspector-param-label">Show</span>
-                  <select id="analysis-measure" class="mircad-field">
-                    <option value="gaussian">Gaussian</option>
-                    <option value="mean">Mean</option>
-                    <option value="maximum">Maximum</option>
-                    <option value="minimum">Minimum</option>
-                  </select>
-                </label>
+                  <div id="analysis-measure" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Show">
+                    <button class="mircad-seg-btn active" type="button" data-value="gaussian" title="Gaussian" aria-label="Gaussian" aria-pressed="true"><span class="mircad-icon" data-icon="curvatureGaussian"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="mean" title="Mean" aria-label="Mean" aria-pressed="false"><span class="mircad-icon" data-icon="curvatureMean"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="maximum" title="Maximum" aria-label="Maximum" aria-pressed="false"><span class="mircad-icon" data-icon="curvatureMaximum"></span></button>
+                    <button class="mircad-seg-btn" type="button" data-value="minimum" title="Minimum" aria-label="Minimum" aria-pressed="false"><span class="mircad-icon" data-icon="curvatureMinimum"></span></button>
+                  </div>
+                </div>
                 <div class="inspector-param-row">
                   <label class="inspector-param-label" for="analysis-range">Range ±</label>
                   <span class="inspector-value-group mircad-unit-input">
@@ -1243,16 +1243,10 @@
                     title="Clear axis" aria-label="Clear axis" hidden>&times;</button>
                 </span>
               </div>
-              <label id="revolve-axis-source-row" class="inspector-param-row" for="revolve-axis-source" hidden>
+              <div id="revolve-axis-source-row" class="inspector-param-row" hidden>
                 <span class="inspector-param-label">Pick From</span>
-                <select id="revolve-axis-source" class="mircad-field">
-                  <option value="auto">Any</option>
-                  <option value="line">Sketch Line</option>
-                  <option value="edge">Body Edge</option>
-                  <option value="face">Body Face</option>
-                  <option value="origin">Origin Axis</option>
-                </select>
-              </label>
+                <div id="revolve-axis-source" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Pick From"></div>
+              </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Extent Type</span>
                 <div id="revolve-extent" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Extent Type">
@@ -1411,9 +1405,9 @@
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
                 <div id="surface-extrude-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
-                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="extrudeOne"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeTwo"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeSymmetric"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="surfaceExtrudeOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceExtrudeTwo"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceExtrudeSymmetric"></span></button>
                 </div>
               </div>
               <div class="inspector-param-row">
@@ -1466,29 +1460,23 @@
                     title="Clear axis" aria-label="Clear axis" hidden>&times;</button>
                 </span>
               </div>
-              <label id="surface-revolve-axis-source-row" class="inspector-param-row" for="surface-revolve-axis-source" hidden>
+              <div id="surface-revolve-axis-source-row" class="inspector-param-row" hidden>
                 <span class="inspector-param-label">Pick From</span>
-                <select id="surface-revolve-axis-source" class="mircad-field">
-                  <option value="auto">Any</option>
-                  <option value="line">Sketch Line</option>
-                  <option value="edge">Body Edge</option>
-                  <option value="face">Body Face</option>
-                  <option value="origin">Origin Axis</option>
-                </select>
-              </label>
+                <div id="surface-revolve-axis-source" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Pick From"></div>
+              </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Extent Type</span>
                 <div id="surface-revolve-extent" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Extent Type">
-                  <button class="mircad-seg-btn active" type="button" data-value="partial" title="Partial" aria-label="Partial" aria-pressed="true"><span class="mircad-icon" data-icon="revolvePartial"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="full" title="Full" aria-label="Full" aria-pressed="false"><span class="mircad-icon" data-icon="revolveFull"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="partial" title="Partial" aria-label="Partial" aria-pressed="true"><span class="mircad-icon" data-icon="surfaceRevolvePartial"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="full" title="Full" aria-label="Full" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceRevolveFull"></span></button>
                 </div>
               </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
                 <div id="surface-revolve-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
-                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="revolveOne"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="revolveTwo"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="revolveSymmetric"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="surfaceRevolveOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="two" title="Two Sides" aria-label="Two Sides" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceRevolveTwo"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceRevolveSymmetric"></span></button>
                 </div>
               </div>
               <div id="surface-revolve-angle-row" class="inspector-param-row">
@@ -1560,8 +1548,8 @@
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Orientation</span>
                 <div id="surface-sweep-orientation" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Orientation">
-                  <button class="mircad-seg-btn active" type="button" data-value="parallel" title="Parallel" aria-label="Parallel" aria-pressed="true"><span class="mircad-icon" data-icon="sweepParallel"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="perpendicular" title="Perpendicular" aria-label="Perpendicular" aria-pressed="false"><span class="mircad-icon" data-icon="sweepPerpendicular"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="parallel" title="Parallel" aria-label="Parallel" aria-pressed="true"><span class="mircad-icon" data-icon="surfaceSweepParallel"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="perpendicular" title="Perpendicular" aria-label="Perpendicular" aria-pressed="false"><span class="mircad-icon" data-icon="surfaceSweepPerpendicular"></span></button>
                 </div>
               </div>
               <div class="inspector-param-row">
@@ -1741,8 +1729,18 @@
               <div class="inspector-param-row">
                 <span class="inspector-param-label">Direction</span>
                 <div id="thicken-direction" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
-                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="extrudeOne"></span></button>
-                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="extrudeSymmetric"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true">
+                    <span class="mircad-icon">
+                      <span class="mircad-icon solid-only" data-icon="extrudeOne"></span>
+                      <span class="mircad-icon surface-only" data-icon="surfaceThickenOne"></span>
+                    </span>
+                  </button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false">
+                    <span class="mircad-icon">
+                      <span class="mircad-icon solid-only" data-icon="extrudeSymmetric"></span>
+                      <span class="mircad-icon surface-only" data-icon="surfaceThickenSymmetric"></span>
+                    </span>
+                  </button>
                 </div>
               </div>
               <div class="inspector-param-row">

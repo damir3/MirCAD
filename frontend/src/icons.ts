@@ -1,6 +1,7 @@
 import type { ConstructionMode } from './construction';
-import type { PatternObjectType } from './modelProtocol';
+import type { PatchContinuity, PatternObjectType } from './modelProtocol';
 import type { BoreType, CoilSection, GearType } from './primitives';
+import type { AxisPickSource } from './viewport';
 import box from './assets/icons/box.svg?raw';
 import cylinder from './assets/icons/cylinder.svg?raw';
 import cone from './assets/icons/cone.svg?raw';
@@ -168,6 +169,10 @@ import revolveFull from './assets/icons/revolve-full.svg?raw';
 import revolveOne from './assets/icons/revolve-one.svg?raw';
 import revolveTwo from './assets/icons/revolve-two.svg?raw';
 import revolveSymmetric from './assets/icons/revolve-symmetric.svg?raw';
+import pickAny from './assets/icons/pick-any.svg?raw';
+import pickSketchLine from './assets/icons/pick-sketch-line.svg?raw';
+import pickBodyEdge from './assets/icons/pick-body-edge.svg?raw';
+import pickOriginAxis from './assets/icons/pick-origin-axis.svg?raw';
 import save from './assets/icons/save.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
@@ -190,23 +195,43 @@ import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import surface from './assets/icons/surface.svg?raw';
 import surfaceExtrude from './assets/icons/surface-extrude.svg?raw';
+import surfaceExtrudeOne from './assets/icons/surface-extrude-one.svg?raw';
+import surfaceExtrudeTwo from './assets/icons/surface-extrude-two.svg?raw';
+import surfaceExtrudeSymmetric from './assets/icons/surface-extrude-symmetric.svg?raw';
 import surfaceRevolve from './assets/icons/surface-revolve.svg?raw';
+import surfaceRevolvePartial from './assets/icons/surface-revolve-partial.svg?raw';
+import surfaceRevolveFull from './assets/icons/surface-revolve-full.svg?raw';
+import surfaceRevolveOne from './assets/icons/surface-revolve-one.svg?raw';
+import surfaceRevolveTwo from './assets/icons/surface-revolve-two.svg?raw';
+import surfaceRevolveSymmetric from './assets/icons/surface-revolve-symmetric.svg?raw';
 import surfaceLoft from './assets/icons/surface-loft.svg?raw';
 import surfaceSweep from './assets/icons/surface-sweep.svg?raw';
+import surfaceSweepParallel from './assets/icons/surface-sweep-parallel.svg?raw';
+import surfaceSweepPerpendicular from './assets/icons/surface-sweep-perpendicular.svg?raw';
 import ruled from './assets/icons/ruled.svg?raw';
 import ruledNormal from './assets/icons/ruled-normal.svg?raw';
 import ruledTangent from './assets/icons/ruled-tangent.svg?raw';
 import ruledDirection from './assets/icons/ruled-direction.svg?raw';
 import patch from './assets/icons/patch.svg?raw';
+import patchTouch from './assets/icons/patch-touch.svg?raw';
+import patchTangent from './assets/icons/patch-tangent.svg?raw';
+import patchCurvature from './assets/icons/patch-curvature.svg?raw';
 import stitch from './assets/icons/stitch.svg?raw';
 import unstitch from './assets/icons/unstitch.svg?raw';
 import reverseNormal from './assets/icons/reverse-normal.svg?raw';
 import thicken from './assets/icons/thicken.svg?raw';
+import surfaceThickenOne from './assets/icons/surface-thicken-one.svg?raw';
+import surfaceThickenSymmetric from './assets/icons/surface-thicken-symmetric.svg?raw';
 import boundaryFill from './assets/icons/boundary-fill.svg?raw';
 import surfaceAnalysis from './assets/icons/surface-analysis.svg?raw';
 import analysisZebra from './assets/icons/analysis-zebra.svg?raw';
 import analysisCurvature from './assets/icons/analysis-curvature.svg?raw';
 import analysisContinuity from './assets/icons/analysis-continuity.svg?raw';
+import zebraVertical from './assets/icons/zebra-vertical.svg?raw';
+import curvatureGaussian from './assets/icons/curvature-gaussian.svg?raw';
+import curvatureMean from './assets/icons/curvature-mean.svg?raw';
+import curvatureMaximum from './assets/icons/curvature-maximum.svg?raw';
+import curvatureMinimum from './assets/icons/curvature-minimum.svg?raw';
 import trim from './assets/icons/trim.svg?raw';
 import extend from './assets/icons/extend.svg?raw';
 import untrim from './assets/icons/untrim.svg?raw';
@@ -257,6 +282,14 @@ export const constructionModeIcons: Record<ConstructionMode, string> = {
 	vertexPoint,
 };
 
+export const axisPickSourceIcons: Record<AxisPickSource, string> = {
+	auto: pickAny,
+	line: pickSketchLine,
+	edge: pickBodyEdge,
+	face: moveFaces,
+	origin: pickOriginAxis,
+};
+
 export const patternObjectIcons: Record<PatternObjectType, string> = {
 	bodies: box,
 	faces: moveFaces,
@@ -290,6 +323,12 @@ export const boreTypeIcons: Record<BoreType, string> = {
 	d_flat: boreDFlat,
 };
 
+export const patchContinuityIcons: Record<PatchContinuity, string> = {
+	g0: patchTouch,
+	g1: patchTangent,
+	g2: patchCurvature,
+};
+
 export const mircadIcons = {
 	plane,
 	axis,
@@ -300,9 +339,19 @@ export const mircadIcons = {
 	body,
 	surface,
 	surfaceExtrude,
+	surfaceExtrudeOne,
+	surfaceExtrudeTwo,
+	surfaceExtrudeSymmetric,
 	surfaceRevolve,
+	surfaceRevolvePartial,
+	surfaceRevolveFull,
+	surfaceRevolveOne,
+	surfaceRevolveTwo,
+	surfaceRevolveSymmetric,
 	surfaceLoft,
 	surfaceSweep,
+	surfaceSweepParallel,
+	surfaceSweepPerpendicular,
 	ruled,
 	ruledNormal,
 	ruledTangent,
@@ -312,11 +361,19 @@ export const mircadIcons = {
 	unstitch,
 	reverseNormal,
 	thicken,
+	surfaceThickenOne,
+	surfaceThickenSymmetric,
 	boundaryFill,
 	surfaceAnalysis,
 	analysisZebra,
 	analysisCurvature,
 	analysisContinuity,
+	zebraVertical,
+	zebraHorizontal: analysisZebra,
+	curvatureGaussian,
+	curvatureMean,
+	curvatureMaximum,
+	curvatureMinimum,
 	trim,
 	extend,
 	untrim,

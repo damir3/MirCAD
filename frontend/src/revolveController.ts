@@ -1,5 +1,6 @@
 import { modelPreviewKey } from './modelStepEncoding';
-import { button, input, segmented, select, element } from './dom';
+import { button, iconOptions, input, segmented, select, element } from './dom';
+import { axisPickSourceIcons } from './icons';
 import { faceIndices } from './modelInputs';
 import { controlExpression } from './featureParameters';
 import type { ModelResult, ModelStep, Point3, RevolutionStep, RevolveAxis, RevolveOperation, SketchPlane } from './modelProtocol';
@@ -23,13 +24,23 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'view'
 >;
 
+export function revolveAxisSourceControl(id: string) {
+	return iconOptions<AxisPickSource>(id, {
+		auto: 'Any',
+		line: 'Sketch Line',
+		edge: 'Body Edge',
+		face: 'Body Face',
+		origin: 'Origin Axis',
+	}, axisPickSourceIcons);
+}
+
 export class RevolveController {
 	readonly revolveTool = button('revolve-tool');
 	readonly revolutionSettings = element<HTMLFormElement>('revolution');
 	readonly revolve = button('revolve');
 	private readonly revolveProfiles = button('revolve-pick-profiles');
 	private readonly revolveAxisPicker = button('revolve-pick-axis');
-	readonly revolveAxisSource = select('revolve-axis-source');
+	readonly revolveAxisSource = revolveAxisSourceControl('revolve-axis-source');
 	private readonly revolveAxisSourceRow = element('revolve-axis-source-row');
 	private readonly revolveClearProfiles = button('revolve-clear-profiles');
 	private readonly revolveClearAxis = button('revolve-clear-axis');
@@ -66,7 +77,7 @@ export class RevolveController {
 			this.workspace.showProfileHint();
 		};
 		this.revolveAxisSource.onchange = () => {
-			this.workspace.view?.setAxisPickSource(this.revolveAxisSource.value as AxisPickSource);
+			this.workspace.view?.setAxisPickSource(this.revolveAxisSource.value);
 			this.workspace.showProfileHint();
 		};
 		this.revolveClearProfiles.onclick = () => {

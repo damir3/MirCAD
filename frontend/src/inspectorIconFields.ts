@@ -89,4 +89,37 @@ export function installInspectorIconFields(root: HTMLElement, menu: ContextMenu)
 		});
 		resize.observe(row);
 	}
+	const patchSides = root.querySelector<HTMLElement>('#patch-side-list');
+	if (patchSides) installContinuityFields(patchSides, menu);
+}
+
+/** Patch rebuilds the rows when a side changes. Only G1 and G2 need space for a weight. */
+function installContinuityFields(list: HTMLElement, menu: ContextMenu): void {
+	const fields = new Map<HTMLElement, () => void>();
+	const fit = () => {
+		if (!list.clientWidth) return;
+		for (const group of Array.from(list.querySelectorAll<HTMLElement>('.mircad-segmented-icons'))) {
+			const row = group.parentElement!;
+			const field = row.querySelector<HTMLButtonElement>('.mircad-icon-field');
+			const focused = group.contains(document.activeElement) || document.activeElement === field;
+			if (field) field.hidden = true;
+			group.hidden = false;
+			const overflow = row.querySelector<HTMLElement>('.mircad-ordered-label')!.clientWidth < 32;
+			group.hidden = overflow;
+			if (field) field.hidden = false;
+			if (overflow && !field) {
+				fields.set(group, createField(group, menu));
+			} else if (!overflow && field) {
+				fields.get(group)?.();
+				fields.delete(group);
+			}
+			if (focused) row.querySelector<HTMLButtonElement>(overflow ? '.mircad-icon-field' : '.mircad-seg-btn.active')?.focus();
+		}
+	};
+	new ResizeObserver(fit).observe(list);
+	new MutationObserver(() => {
+		for (const remove of fields.values()) remove();
+		fields.clear();
+		fit();
+	}).observe(list, { childList: true });
 }

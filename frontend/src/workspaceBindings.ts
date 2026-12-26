@@ -50,7 +50,7 @@ import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, FaceProjection
 import type { AxisRef, CellGridFeature, DeletionPlan, EmbossFeature, ExtrusionFeature, Feature, LoftFeature, ProfileSourceRef, ProjectItem, RevolutionFeature, SketchFeature, SweepFeature, SweepPathRef, UnionFeature } from './project';
 import type { HistoryEntry, ProjectHistory } from './projectHistory';
 import type { ConfirmDialog } from './confirmDialog';
-import type { ConstructionViewportInput, SketchPickTarget, SketchRegionSelection, ToolPreviewKind, createViewport } from './viewport';
+import type { AxisPickSource, ConstructionViewportInput, SketchPickTarget, SketchRegionSelection, ToolPreviewKind, createViewport } from './viewport';
 import type { SketchEditorClient } from './sketchEditorClient';
 import type { ContextMenu } from './contextMenu';
 import type { ConstructionDefinition, ConstructionInput, ConstructionItem, ConstructionPreview } from './construction';
@@ -173,7 +173,7 @@ export interface WorkspaceBindings {
 	readonly restoreFeatureExpressions: (feature: Feature | undefined) => void;
 	readonly revolution: RevolveController;
 	readonly revolveAxis: AxisRef | undefined;
-	readonly revolveAxisSource: HTMLSelectElement;
+	readonly revolveAxisSource: SegmentedControl<AxisPickSource>;
 	readonly revolveExtent: SegmentedControl;
 	readonly revolveFeatureId: number | undefined;
 	readonly revolveOperationManual: boolean;
