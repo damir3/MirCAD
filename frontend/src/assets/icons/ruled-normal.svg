@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M1.6 21L6 13.6H15L10.6 21Z" fill="var(--cad-icon-base-light, #e8edf2)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linejoin="round"/>
-  <path d="M10.6 21L15 13.6V3L10.6 10.4Z" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linejoin="round"/>
-  <path d="M19.6 15V5M17.4 7.4L19.6 4.8L21.8 7.4" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1.5 13.5H9L15 21.6H7.5Z" fill="var(--cad-icon-base-mid, #bcc5cf)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M9 13.5V2L15 10.1V21.6Z" fill="var(--cad-icon-blue-light, #bce0fb)"/>
+  <path d="M12 17.55V6.05" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 13.5V2L15 10.1V21.6Z" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 13.5L15 21.6" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M19.8 16.7V4.4M17.1 7.1L19.8 4.4L22.5 7.1" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

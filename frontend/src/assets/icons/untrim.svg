@@ -1,5 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M1.8 17.6L5.8 6.4H22.2L18.2 17.6Z" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
-  <path d="M12 9.2C14.8 9.2 16 10.4 15.6 12C15.2 13.8 13.6 14.8 11.6 14.8C9.2 14.8 8 13.6 8.4 12C8.8 10.4 10 9.2 12 9.2Z" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.1" stroke-linejoin="round" stroke-dasharray="2 1.8"/>
-  <path d="M12 10.4V13.6M10.4 12H13.6" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M5.5 10.3Q9 9 13.8 10.3T22.5 10.3L18.5 21.3Q14.8 22.6 9.8 21.3T1.5 21.3Z" fill="var(--cad-icon-base-light, #e8edf2)"
+    stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M9 9.75Q11.4 9.65 13.8 10.3Q16.1 10.9 18 10.95L16.9 14C15.1 19.6 6.1 19.6 7.9 14Z" fill="var(--cad-icon-blue-mid, #2e8ad6)"
+    stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.25" stroke-linejoin="round"/>
+  <path d="M19.8 6.8C17.6 2.2 12 2 6.7 6.3M7.2 2L6.7 6.3L11.2 6.6" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

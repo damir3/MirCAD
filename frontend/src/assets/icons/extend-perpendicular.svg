@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-  <path d="M2.4 17H14.4" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M14.4 17V5" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2.6 2.8"/>
-  <path d="M10.8 17V13.4H14.4" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1.6 21L9.6 14H21L13 21Z" fill="var(--cad-icon-base-mid, #bcc5cf)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M13 21V9L21 2V14Z" fill="var(--cad-icon-blue-light, #bce0fb)" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M9 21V17H13" stroke="var(--cad-icon-stroke, #2f4054)" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M13 9V21" stroke="var(--cad-icon-arrow, #1e6bb0)" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>
