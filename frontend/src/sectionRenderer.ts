@@ -7,8 +7,10 @@ import {
 	Color,
 	DecrementWrapStencilOp,
 	DoubleSide,
+	EqualStencilFunc,
 	FrontSide,
 	IncrementWrapStencilOp,
+	LessDepth,
 	LineBasicMaterial,
 	LineLoop,
 	Matrix4,
@@ -18,13 +20,13 @@ import {
 	PerspectiveCamera,
 	Plane,
 	PlaneGeometry,
+	ReplaceStencilOp,
 	Scene,
 	ShaderMaterial,
 	SRGBColorSpace,
 	Vector3,
 	Vector4,
 	WebGLRenderer,
-	ZeroStencilOp,
 } from 'three';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
@@ -32,10 +34,14 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import type { ViewportCamera } from './camera';
 import type { BodyMaterial, BodyTextureId } from './materials';
-import { computeSectionPlaneBounds, sectionClipPlane, type ResolvedSection } from './section';
+import { computeSectionPlaneBounds, sectionClipPlane, sectionViewClipPlane, type ResolvedSection } from './section';
 import { resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 
 const MAX_OTHER_CLIP_PLANES = 16;
+
+// Keep visible cuts across bodies and planes while counting each solid's winding independently.
+const CUT_MASK = 0x80;
+const WINDING_MASK = 0x7f;
 
 const TEXTURE_BASE_COLORS: Record<BodyTextureId, string> = {
 	'oak-wood': '#b6895b',
@@ -434,6 +440,7 @@ export class SectionRenderer {
 			depthTest: false,
 			side: BackSide,
 			stencilWrite: true,
+			stencilWriteMask: WINDING_MASK,
 			stencilFunc: AlwaysStencilFunc,
 			stencilFail: IncrementWrapStencilOp,
 			stencilZFail: IncrementWrapStencilOp,
@@ -445,6 +452,7 @@ export class SectionRenderer {
 			depthTest: false,
 			side: FrontSide,
 			stencilWrite: true,
+			stencilWriteMask: WINDING_MASK,
 			stencilFunc: AlwaysStencilFunc,
 			stencilFail: DecrementWrapStencilOp,
 			stencilZFail: DecrementWrapStencilOp,
@@ -478,11 +486,11 @@ export class SectionRenderer {
 			polygonOffsetFactor: 0.5,
 			polygonOffsetUnits: 0.5,
 			stencilWrite: true,
-			stencilRef: 0,
+			stencilRef: CUT_MASK,
+			stencilFuncMask: WINDING_MASK,
+			stencilWriteMask: CUT_MASK,
 			stencilFunc: NotEqualStencilFunc,
-			stencilFail: ZeroStencilOp,
-			stencilZFail: ZeroStencilOp,
-			stencilZPass: ZeroStencilOp,
+			stencilZPass: ReplaceStencilOp,
 		});
 		this.capOpaqueMat = makeCapMaterial(false);
 		this.capTransparentMat = makeCapMaterial(true);
@@ -501,6 +509,10 @@ export class SectionRenderer {
 			polygonOffset: true,
 			polygonOffsetFactor: -2,
 			polygonOffsetUnits: -2,
+			stencilWrite: true,
+			stencilRef: CUT_MASK,
+			stencilWriteMask: CUT_MASK,
+			stencilZPass: ReplaceStencilOp,
 		});
 		this.perimeterLines = new LineSegments2(this.perimeterDummyGeometry, this.perimeterMat);
 		this.perimeterLines.frustumCulled = false;
@@ -514,18 +526,27 @@ export class SectionRenderer {
 			-0.5, 0.5, 0,
 		]), 3));
 
+		const outsideCut = {
+			stencilWrite: true,
+			stencilWriteMask: 0,
+			stencilFunc: EqualStencilFunc,
+			stencilFuncMask: CUT_MASK,
+		};
 		this.planeFillMat = new MeshBasicMaterial({
+			...outsideCut,
 			color: 0xf59e0b,
 			transparent: true,
 			opacity: 0.12,
 			side: DoubleSide,
 			depthTest: true,
+			depthFunc: LessDepth,
 			depthWrite: false,
 			polygonOffset: true,
 			polygonOffsetFactor: 1,
-			polygonOffsetUnits: 1,
+			polygonOffsetUnits: 4,
 		});
 		this.planeBorderMat = new LineBasicMaterial({
+			...outsideCut,
 			color: 0xd97706,
 			transparent: true,
 			opacity: 0.85,
@@ -629,6 +650,8 @@ export class SectionRenderer {
 
 		try {
 			renderer.autoClear = false;
+			renderer.clearStencil();
+			let hasWinding = false;
 			const hatchStyle = VIEWPORT_STYLES.sectionHatch;
 			const hatchColor = new Color(resolveColor(hatchStyle.color, theme));
 			const hatchSrgb = { r: 0, g: 0, b: 0 };
@@ -657,7 +680,7 @@ export class SectionRenderer {
 						});
 						this.positionQuad(this.capMesh, section, capBounds, true);
 
-						const singleClip = [plane];
+						const singleClip = [sectionViewClipPlane(section)];
 						this.stencilBackMat.clippingPlanes = singleClip;
 						this.stencilFrontMat.clippingPlanes = singleClip;
 
@@ -690,7 +713,13 @@ export class SectionRenderer {
 						if (bbox && !boxIntersectsPlane(bbox, plane, body.mesh.matrixWorld)) continue;
 
 						if (showCap && !body.surface) {
-							renderer.clearStencil();
+							if (hasWinding) {
+								// Three's clearStencil resets the write mask, which would erase earlier cuts.
+								const gl = renderer.getContext();
+								renderer.state.buffers.stencil.setMask(WINDING_MASK);
+								gl.clear(gl.STENCIL_BUFFER_BIT);
+							}
+							hasWinding = true;
 
 							this.stencilMesh.geometry = geom;
 							this.stencilMesh.matrix.copy(body.mesh.matrixWorld);
@@ -744,6 +773,7 @@ export class SectionRenderer {
 				renderer.render(this.planeScene, camera);
 			}
 		} finally {
+			renderer.clearStencil();
 			renderer.autoClear = prevAutoClear;
 			this.prunePerimeterCache();
 		}

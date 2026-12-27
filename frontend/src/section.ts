@@ -286,6 +286,14 @@ export function sectionClipPlane(section: Pick<ResolvedSection, 'origin' | 'cutN
 	return target.setFromNormalAndCoplanarPoint(normal, origin);
 }
 
+/** Keep coplanar faces on the retained side despite float32 rounding in the
+ * view-space clip test. The solid and its stencil must use the same tolerance. */
+export function sectionViewClipPlane(section: Pick<ResolvedSection, 'origin' | 'cutNormal'>): Plane {
+	const plane = sectionClipPlane(section);
+	plane.constant += 1e-4;
+	return plane;
+}
+
 /**
  * Computes the 2D extents (in the section plane's local xDir/yDir frame relative to section.origin)
  * needed to cover the bounding box of all visible bodies at the section plane's current orientation.

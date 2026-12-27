@@ -7,7 +7,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
-import { sectionClipPlane, type ResolvedSection } from './section';
+import { sectionClipPlane, sectionViewClipPlane, type ResolvedSection } from './section';
 import type { SectionRenderBody } from './sectionRenderer';
 import { poseMatrix, transformFrame, type Frame, type JointSnap, type Occurrence, type Pose, type Vec3 } from './assembly';
 import { dragTiming } from './dragTiming';
@@ -478,11 +478,12 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 
 	// Section Analysis.
 	let section: ResolvedSection | undefined;
+	let pickPlane: Plane | undefined;
 	let clipPlanes: Plane[] | null = null;
 
 	/** Whether a point is on the side of the section the view keeps. */
 	function kept(point: Vector3): boolean {
-		return !clipPlanes || clipPlanes.every(plane => plane.distanceToPoint(point) >= -1e-6);
+		return !pickPlane || pickPlane.distanceToPoint(point) >= -1e-6;
 	}
 
 	/** Cut everything the view draws by the section's plane, and nothing once it is gone. */
@@ -510,7 +511,8 @@ export function createAssemblyView(context: AssemblyViewContext, callbacks: Asse
 		}
 		pickSection = pick;
 		section = next;
-		clipPlanes = next ? [sectionClipPlane(next)] : null;
+		pickPlane = next && sectionClipPlane(next);
+		clipPlanes = next ? [sectionViewClipPlane(next)] : null;
 		syncClipping();
 		context.render();
 	}

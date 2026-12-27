@@ -43,7 +43,7 @@ import { createPatternGizmo, type PatternCheckboxItem } from './patternGizmo';
 import { createPullGizmo, type PullGizmoState } from './pullGizmo';
 import { createRevolveGizmo, type RevolveGizmoState } from './revolveGizmo';
 import { createTransformGizmo, type TransformGizmoState } from './transformGizmo';
-import { sectionClipPlane, type ResolvedSection } from './section';
+import { sectionClipPlane, sectionViewClipPlane, type ResolvedSection } from './section';
 import { SectionRenderer, type SectionRenderBody } from './sectionRenderer';
 import { GtaoPipeline } from './gtao';
 import type { BodyMaterial } from './materials';
@@ -432,6 +432,7 @@ export function createViewport(
 	const sectionRenderer = new SectionRenderer();
 	let activeSections: readonly ResolvedSection[] = [];
 	let activeClipPlanes: Plane[] = [];
+	let viewClipPlanes: Plane[] = [];
 	const tempClipPoint = new Vector3();
 
 	function isPointClipped(point: Vector3): boolean {
@@ -612,7 +613,7 @@ export function createViewport(
 				for (const variant of highlights.values()) variant.dispose();
 			});
 			entry = { ...base, custom: Boolean(spec), highlights, ...(hasThreads ? { threadNormals: attachThreadNormals(base.material) } : {}) };
-			entry.material.clippingPlanes = activeClipPlanes.length ? activeClipPlanes : null;
+			entry.material.clippingPlanes = viewClipPlanes.length ? viewClipPlanes : null;
 			bodyMaterials.set(id, entry);
 		}
 		if (spec) {
@@ -2603,7 +2604,7 @@ export function createViewport(
 	/** While Alt is held, mark every snap of the body under the pointer, also while a sketch point or the origin in front of it is nearer. */
 	function showAlignPoints(pick: BodyPick | undefined): boolean {
 		if (!altHeld || !pick || pick.face === undefined || !alignState || alignState.exclude.has(pick.body)) return alignPoints.set(undefined);
-		alignPoints.setClipping(activeClipPlanes.length ? activeClipPlanes : null);
+		alignPoints.setClipping(viewClipPlanes.length ? viewClipPlanes : null);
 		return alignPoints.set({ build: { bodies: snapBodies }, bodies: [pick.body], face: { body: pick.body, face: pick.face } });
 	}
 
@@ -3931,7 +3932,7 @@ export function createViewport(
 		references.root.visible = comparison.paint === undefined;
 		const overlaid: Object3D[] = [];
 		const overlayCut = overlay?.sections?.();
-		gtao.setClippingPlanes(overlay ? overlayCut?.sections.map(section => sectionClipPlane(section)) ?? [] : activeClipPlanes);
+		gtao.setClippingPlanes(overlay ? overlayCut?.sections.map(sectionViewClipPlane) ?? [] : viewClipPlanes);
 		if (overlay) {
 			overlay.beforeRender?.();
 			for (const child of scene.children) {
@@ -4060,8 +4061,9 @@ export function createViewport(
 
 	function syncSectionClipping(): void {
 		activeClipPlanes = activeSections.map(section => sectionClipPlane(section));
-		const planes = activeClipPlanes.length ? activeClipPlanes : null;
-		gtao.setClippingPlanes(activeClipPlanes);
+		viewClipPlanes = activeSections.map(sectionViewClipPlane);
+		const planes = viewClipPlanes.length ? viewClipPlanes : null;
+		gtao.setClippingPlanes(viewClipPlanes);
 		const targets: { clippingPlanes: Plane[] | null }[] = [
 			material,
 			edgeMaterial,
