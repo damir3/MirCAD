@@ -46,13 +46,13 @@ An AI agent on your computer can build parts and assemblies in the document you 
 1. Add the server to your agent. In Claude Code:
 
    ```bash
-   claude mcp add mircad -- npx -y mircad-mcp@0.2.0
+   claude mcp add mircad -- npx -y mircad-mcp@0.2.1
    ```
 
    In Codex:
 
    ```bash
-   codex mcp add mircad -- npx -y mircad-mcp@0.2.0
+   codex mcp add mircad -- npx -y mircad-mcp@0.2.1
    ```
 
 2. Ask the agent for a MirCAD connection link. Open it in Chrome and click **Connect**.

@@ -22,7 +22,7 @@ Add the following server to your MCP client.
   "mcpServers": {
     "mircad": {
       "command": "npx",
-      "args": ["-y", "mircad-mcp@0.2.0"]
+      "args": ["-y", "mircad-mcp@0.2.1"]
     }
   }
 }
@@ -31,17 +31,14 @@ Add the following server to your MCP client.
 For Claude Code or Codex, run one of these commands instead.
 
 ```bash
-claude mcp add mircad -- npx -y mircad-mcp@0.2.0
+claude mcp add mircad -- npx -y mircad-mcp@0.2.1
 ```
 
 ```bash
-codex mcp add mircad -- npx -y mircad-mcp@0.2.0
+codex mcp add mircad -- npx -y mircad-mcp@0.2.1
 ```
 
 To work on files without a browser, append `--headless` to the command or to `args`.
-
-> [!NOTE]
-> Version 0.2.0 cannot work with STL and 3MF references: it has no `read_reference`, and its `open_file` takes no meshes. Until the next release, [run the server from source](#run-from-source) for that.
 
 ## Connection
 
@@ -111,7 +108,7 @@ The agent replaces a file only if it asks for that explicitly. If your document 
 With `--headless`, the server keeps the document itself, and no MirCAD tab is needed. Name a `.mircad` or STEP file to start with, or none for an empty document:
 
 ```bash
-npx -y mircad-mcp@0.2.0 --headless part.mircad --root models
+npx -y mircad-mcp@0.2.1 --headless part.mircad --root models
 ```
 
 The agent has the same tools, except `screenshot`. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder.
@@ -142,7 +139,7 @@ npm --prefix mcp test
 npm --prefix mcp run test:package
 ```
 
-The package test runs the npm archive with `npx` offline in a temporary folder and checks the example from the skill. To make an archive to try in your client, run `(cd mcp && npm pack --pack-destination dist)` and replace `mircad-mcp@0.2.0` with `file:` and the absolute path of the archive.
+The package test runs the npm archive with `npx` offline in a temporary folder and checks the example from the skill. To make an archive to try in your client, run `(cd mcp && npm pack --pack-destination dist)` and replace `mircad-mcp@0.2.1` with `file:` and the absolute path of the archive.
 
 ## Release the MCP server
 
