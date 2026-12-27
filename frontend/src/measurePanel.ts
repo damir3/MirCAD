@@ -1,3 +1,4 @@
+import { setBlocked } from './blocked';
 import { button, element, input, select } from './dom';
 import type { MeasureAnnotation, MeasureDistance, MeasureFilter, MeasureReport, MeasureUnit } from './measureProtocol';
 import { measureMass, measureValue } from './measureProtocol';
@@ -190,7 +191,7 @@ export class MeasurePanel {
 		for (const slot of measureSlots) this.renderRows(this.selections[slot].metrics, items[slot], active);
 		if (focused) this.panel.querySelector<HTMLElement>(`[data-measure-metric="${focused}"]`)?.focus({ preventScroll: true });
 		const targets = state.slots.filter(Boolean);
-		this.clearButton.disabled = !targets.length;
+		setBlocked(this.clearButton, targets.length ? undefined : 'Nothing is selected yet.');
 		this.status.textContent = state.message || (!targets.length
 			? state.emptyHint
 			: targets.length === 1 && !targets.some(target => target?.body) ? 'Select a second object to compare.'

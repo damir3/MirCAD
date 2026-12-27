@@ -1,3 +1,4 @@
+import { ICONS } from '../../../vendor/svg-sketcher/src/ui/icons';
 import type { ContextMenuEntry } from '../contextMenu';
 import { button, element, input } from '../dom';
 import type { AgentConnection, AgentConnectionState } from './agentConnection';
@@ -48,13 +49,13 @@ export class AgentPanel {
 	/** The item of the File menu, and of the indicator's. */
 	menuItem(): ContextMenuEntry {
 		return this.connection.state === 'off'
-			? { kind: 'action', id: 'connect-agent', label: 'Connect Agent…', onSelect: () => this.ask() }
-			: { kind: 'action', id: 'disconnect-agent', label: 'Disconnect Agent', onSelect: () => this.connection.disconnect() };
+			? { kind: 'action', id: 'connect-agent', label: 'Connect Agent…', icon: ICONS.agent, onSelect: () => this.ask() }
+			: { kind: 'action', id: 'disconnect-agent', label: 'Disconnect Agent', icon: ICONS.agent, onSelect: () => this.connection.disconnect() };
 	}
 
 	private recentEdits(): ContextMenuEntry[] {
 		return this.edits().slice(0, shownEdits)
-			.map((label, index) => ({ kind: 'action', id: `agent-edit-${index}`, label, disabled: true, title: 'A change the agent made. Undo takes changes back in order.', onSelect: () => {} }));
+			.map((label, index) => ({ kind: 'action', id: `agent-edit-${index}`, label, blocked: 'A change the agent made. Undo takes changes back in order.', onSelect: () => {} }));
 	}
 
 	/** Takes the code of a connection link off the address, and asks whether to use it. */

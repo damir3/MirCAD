@@ -1,3 +1,4 @@
+import { needsTarget, setBlocked, waitFor } from './blocked';
 import { featureToolset, isSheetFeature, isSurfaceFeature, solidIdsBefore } from './project';
 import type { Feature } from './project';
 import { button, select, element } from './dom';
@@ -225,7 +226,8 @@ export class FeatureEditingController {
 	}
 
 	updateUnionButton(): void {
-		this.unionButton.disabled = Boolean(this.workspace.documents.isOpening) || !this.workspace.currentUnion
-			|| this.unionTarget.value === '' || this.unionSource.value === '' || this.unionTarget.value === this.unionSource.value;
+		setBlocked(this.unionButton, this.workspace.documents.isOpening || !this.workspace.currentUnion ? waitFor.document
+			: this.unionTarget.value === '' ? needsTarget
+			: this.unionSource.value === '' || this.unionTarget.value === this.unionSource.value ? 'Choose another body to merge.' : undefined);
 	}
 }

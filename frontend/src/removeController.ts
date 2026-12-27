@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { removeStep } from './modelInputs';
 import type { BodyPick, RemovePick } from './modelProtocol';
 import { sameRemovePick } from './modelProtocol';
@@ -93,8 +94,11 @@ export class RemoveController {
 		this.removeSelection.textContent = missing ? 'Selection unavailable' : this.removeSelectionLabel(edit.selection) || 'Select faces or bodies';
 		this.removeSelection.classList.toggle('empty', !edit.selection.length);
 		this.removeClearSelection.hidden = !edit.selection.length;
-		this.removeClearSelection.disabled = edit.applying;
-		this.removeApply.disabled = !ready || missing || !picks.length || edit.applying;
+		const checking = edit.applying ? 'Wait until the selection is checked.' : undefined;
+		setBlocked(this.removeClearSelection, checking, 'Clear selection');
+		setBlocked(this.removeApply, checking ?? (!ready ? waitFor.model
+			: missing ? 'The selection is unavailable. Select the faces or bodies again.'
+			: !picks.length ? 'Select faces or bodies to remove.' : undefined));
 		this.removeStatus.hidden = !edit.applying;
 		return picks;
 	}

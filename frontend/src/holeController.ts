@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { planeNormal } from './construction';
 import { resolveSketchPoint } from './constructionSnap';
 import { button, element, input, segmented, select } from './dom';
@@ -388,20 +389,20 @@ export class HoleController {
 		const center = frame && !multiple ? this.singleCenter(frame, edit) : undefined;
 		const count = multiple ? edit.points.length : Number(Boolean(edit.center));
 		const rows = [
-			{ id: 'face', mode: 'face', label: edit.entry ? this.workspace.bodyName(edit.entry.target) : 'Select in 3D', selected: Boolean(edit.entry), available: ready, shown: true },
-			{ id: 'points', mode: 'points', label: count ? `${count} selected` : 'Select in 3D', selected: count > 0, available: Boolean(face), shown: Boolean(edit.entry) || multiple },
+			{ id: 'face', mode: 'face', label: edit.entry ? this.workspace.bodyName(edit.entry.target) : 'Select in 3D', selected: Boolean(edit.entry), blocked: ready ? undefined : waitFor.model, shown: true },
+			{ id: 'points', mode: 'points', label: count ? `${count} selected` : 'Select in 3D', selected: count > 0, blocked: face ? undefined : !ready ? waitFor.model : 'Select the entry face first.', shown: Boolean(edit.entry) || multiple },
 			...this.referenceFields.map((field, index) => {
 				const shown = Boolean(face && !multiple && edit.center && (index === 0 || edit.references[0]));
 				const selected = Boolean(edit.references[index]);
 				field.disabled = !shown || !selected;
 				element(`${field.id}-row`).hidden = field.disabled;
-				return { id: `reference-${index + 1}`, mode: index, label: selected ? 'Edge selected' : 'Select edge', selected, available: Boolean(frame), shown };
+				return { id: `reference-${index + 1}`, mode: index, label: selected ? 'Edge selected' : 'Select edge', selected, blocked: frame ? undefined : waitFor.model, shown };
 			}),
 		];
 		for (const row of rows) {
 			const pick = button(`hole-pick-${row.id}`);
 			pick.textContent = row.label;
-			pick.disabled = !row.available;
+			setBlocked(pick, row.blocked);
 			pick.classList.toggle('empty', !row.selected);
 			pick.setAttribute('aria-pressed', String(edit.picking === row.mode));
 			button(`hole-clear-${row.id}`).hidden = !row.selected;
@@ -497,10 +498,11 @@ export class HoleController {
 		const error = this.pickError ?? (entry && ready && !face ? this.missingReference : undefined) ?? invalid
 			?? (invalidReferences ? 'Enter a nonnegative reference distance.' : undefined)
 			?? (face && feature && !step ? this.missingReference : undefined) ?? this.preview?.failure;
-		this.status.textContent = error ?? (!ready ? 'Preparing model…' : this.preview?.ready ? (typeof picking === 'number' ? prompt : 'Select OK to keep the preview.')
+		const message = error ?? (!ready ? 'Preparing model…' : this.preview?.ready ? (typeof picking === 'number' ? prompt : 'Select OK to keep the preview.')
 			: step ? 'Updating Hole preview…' : prompt);
+		this.status.textContent = message;
 		this.status.classList.toggle('error', Boolean(error));
-		this.applyButton.disabled = !ready || !this.preview?.ready;
+		setBlocked(this.applyButton, !ready || !this.preview?.ready ? message : undefined);
 	}
 
 	receive(data: Extract<ModelResult, { type: 'hole-preview' }>): void {

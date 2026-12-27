@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { button, element, input, segmented } from './dom';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import type { BodyPick, CombineOperation, CombineStep, ModelResult } from './modelProtocol';
@@ -206,7 +207,15 @@ export class CombineController {
 		this.syncPreview(ready && needsPreview && draft.target !== undefined ? {
 			kind: 'combine', id: draft.feature?.id ?? this.workspace.newId(), target: draft.target, tools: draft.tools, operation, offset, keepTools: false,
 		} : undefined);
-		this.applyControl.disabled = !ready || (needsPreview && this.preview?.ready !== true);
+		const canApply = ready && (!needsPreview || this.preview?.ready === true);
+		setBlocked(this.applyControl, canApply ? undefined
+			: this.workspace.isOpening() || !this.baseReady() ? waitFor.model
+			: draft.target === undefined || draft.picking === 'target' ? 'Select the target body.'
+			: !available.has(draft.target) ? 'The target body is unavailable. Select it again.'
+			: !draft.tools.length ? 'Select the bodies to combine with the target.'
+			: !draft.tools.every(id => available.has(id)) ? 'A tool body is unavailable. Select the tools again.'
+			: !Number.isFinite(offset) ? 'Enter a valid offset.'
+			: this.preview?.failure ?? waitFor.preview);
 		const message = draft.picking === 'target' ? 'Select the target in the viewport or tree.'
 			: this.preview?.failure ?? (this.preview && this.preview.ready === undefined ? 'Calculating preview…' : '');
 		this.status.textContent = message;

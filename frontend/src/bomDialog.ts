@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { button, element } from './dom';
 import { measureValue } from './measureProtocol';
 
@@ -112,6 +113,6 @@ export class BomDialog {
 			row.append(last);
 			return row;
 		}));
-		this.csv.disabled = !ready;
+		setBlocked(this.csv, ready ? undefined : waitFor.model);
 	}
 }

@@ -26,14 +26,14 @@ function createField(group: HTMLElement, menu: ContextMenu) {
 			value.textContent = name;
 			field.replaceChildren(active.querySelector('.mircad-icon')!.cloneNode(true), value);
 			field.setAttribute('aria-label', `${label}: ${name}`);
-			field.title = name;
 		}
+		if (field.title !== active.title) field.title = active.title;
 		const disabled = buttons.every(btn => btn.disabled);
 		if (field.disabled !== disabled) field.disabled = disabled;
 	};
 	sync();
 	const changes = new MutationObserver(sync);
-	changes.observe(group, { subtree: true, attributeFilter: ['aria-pressed', 'disabled'] });
+	changes.observe(group, { subtree: true, attributeFilter: ['aria-pressed', 'disabled', 'title'] });
 	field.onkeydown = event => {
 		if (event.key === 'Enter') event.stopPropagation();
 		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -53,7 +53,7 @@ function createField(group: HTMLElement, menu: ContextMenu) {
 				label: optionName(btn),
 				title: btn.title,
 				icon: btn.querySelector('.mircad-icon')!.innerHTML,
-				disabled: btn.disabled,
+				blocked: btn.disabled && btn.title,
 				onSelect: () => {
 					field.focus({ preventScroll: true });
 					btn.click();

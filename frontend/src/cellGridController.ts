@@ -1,3 +1,4 @@
+import { setBlocked } from './blocked';
 import { button, element, input, segmented, select } from './dom';
 import {
 	cellGridPresetList, cellGridPresetNamed, cellGridPresetOf, cellGridPresetStorageKey, deleteCellGridPreset, loadCellGridPresets,
@@ -530,9 +531,8 @@ export class CellGridController {
 		// Custom as soon as one of a preset's values is changed.
 		const preset = cellGridPresetOf(settings, cellGridPresetList(this.presets));
 		this.preset.value = preset?.id ?? '';
-		this.presetDelete.disabled = !preset;
-		this.presetSave.disabled = settings.shape === 'sketch';
-		this.presetSave.title = settings.shape === 'sketch' ? 'Sketch cells cannot be saved as a preset' : 'Save as Preset';
+		setBlocked(this.presetDelete, preset ? undefined : 'Choose a preset to delete.', 'Delete Preset');
+		setBlocked(this.presetSave, settings.shape === 'sketch' ? 'Sketch cells cannot be saved as a preset: choose another shape.' : undefined, 'Save as Preset');
 		element('cell-grid-sides-row').hidden = settings.shape !== 'polygon';
 		element('cell-grid-corner-row').hidden = !cellGridHasCorners(settings.shape);
 		const sketchCells = settings.shape === 'sketch';
@@ -551,9 +551,7 @@ export class CellGridController {
 		const snaps = cellGridSnaps(settings.shape);
 		for (const control of [this.clip, this.keepOutClip]) {
 			// Never chosen for these; an older grid that has it still shows it, and its error.
-			control.setDisabledOptions(value => value === 'snap' && !snaps);
-			const snap = control.element.querySelector<HTMLButtonElement>('[data-value="snap"]')!;
-			snap.title = snaps ? 'Snap' : 'Snap is not available for Voronoi or sketch cells';
+			control.blockOptions(value => value === 'snap' && !snaps ? 'Not available for Voronoi or sketch cells: choose another shape.' : undefined);
 		}
 		const explicitAnchor = Boolean(this.anchorPoint || this.anchorReference);
 		const anchor = this.anchor();
@@ -596,15 +594,16 @@ export class CellGridController {
 		const done = !raised ? 'Select a cell to leave it uncut, or OK to cut the cells.'
 			: targets.length ? 'Select OK to raise the cells on the body.'
 				: 'The cells touch no body: select OK to make them a body of their own.';
-		this.status.textContent = error ?? (this.pickingCell ? cellPrompt
+		const message = error ?? (this.pickingCell ? cellPrompt
 			: sketchCells && !this.cellSource ? 'Select Cell Profile, then a closed sketch profile to repeat as the cell.'
 			: this.pickingAnchor ? 'Click a vertex, sketch point, construction point or the origin to anchor the grid.'
 			: !sources ? prompt
 			: !ready ? 'Preparing model…'
 				: result ? (result.large ? largeGridWarning(result.count, result.cost) : done)
 					: 'Planning cells…');
+		this.status.textContent = message;
 		this.status.classList.toggle('error', Boolean(error));
-		this.applyButton.disabled = !ready || !result || Boolean(error) || (!targets.length && !raised);
+		setBlocked(this.applyButton, !ready || !result || error || (!targets.length && !raised) ? message : undefined);
 	}
 
 	private targets(): number[] {

@@ -1,3 +1,5 @@
+import { setBlocked } from './blocked';
+
 export type ConfirmDialogButtonTone = 'default' | 'primary' | 'danger';
 
 export interface ConfirmDialogButton<T extends string = string> {
@@ -6,7 +8,8 @@ export interface ConfirmDialogButton<T extends string = string> {
 	tone?: ConfirmDialogButtonTone;
 	align?: 'start' | 'end';
 	autofocus?: boolean;
-	disabled?: boolean;
+	/** Why it cannot be chosen now: it shows disabled, with this as its tooltip. */
+	blocked?: string;
 }
 
 export interface ConfirmDialogDetails {
@@ -126,12 +129,12 @@ export class ConfirmDialog {
 			button.type = 'submit';
 			button.value = spec.id;
 			button.textContent = spec.label;
-			button.disabled = Boolean(spec.disabled);
+			setBlocked(button, spec.blocked);
 			button.className = 'btn-header';
 			if (spec.tone === 'primary') button.classList.add('primary');
 			else if (spec.tone === 'danger') button.classList.add('danger');
 			if (spec.align === 'start') button.classList.add('mircad-dialog-action-start');
-			if (spec.autofocus && !spec.disabled) {
+			if (spec.autofocus && !spec.blocked) {
 				button.autofocus = true;
 				focusTarget = button;
 			}

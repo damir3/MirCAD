@@ -1,3 +1,4 @@
+import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { CuttingTools } from './cuttingTool';
 import { button, element, input, segmented, select } from './dom';
 import { boundaryFillStep } from './modelInputs';
@@ -210,7 +211,7 @@ export class BoundaryFillController {
 	private syncTarget(edit: FillEdit, ready: boolean): void {
 		const solids = ready ? this.workspace.modelBuild.bodies.filter(body => body.kind !== 'surface').map(body => body.id)
 			: Array.from(this.target.options, option => Number(option.value)).filter(Boolean);
-		this.operation.setDisabledOptions(operation => operation !== 'new' && !solids.length);
+		this.operation.blockOptions(operation => operation !== 'new' && !solids.length ? needsSolid : undefined);
 		const chosen = Number(this.target.value) || undefined;
 		this.workspace.bodyOptions(this.target, solids, chosen ?? (solids.length === 1 ? solids[0] : undefined), 'Choose a target');
 		this.targetRow.hidden = this.target.disabled = this.operation.value === 'new';
@@ -250,19 +251,21 @@ export class BoundaryFillController {
 		this.syncSlot('tools', edit.tools.length ? `${edit.tools.length} selected` : undefined, 'Select tools');
 		this.slots.tools.pick.title = edit.tools.map(tool => this.planes.label(tool)).join(', ');
 		this.syncSlot('cells', filled ? `${filled} to fill` : undefined, 'Select cells');
-		this.slots.cells.pick.disabled = !cells && edit.picking !== 'cells';
 
 		const lost = edit.lost ? 'A cell to fill is missing. Select the cells again.' : undefined;
 		// While the tools are being chosen, those so far need not enclose anything.
 		const open = edit.picking === 'tools' && !edit.feature ? preview?.failure : undefined;
 		const error = missing ? 'A tool is unavailable. Clear the tools and select them again.' : open ? undefined : preview?.failure ?? lost;
 		const target = this.chosenTarget;
+		const noCells = !ready ? waitFor.model : error ?? (!edit.tools.length ? 'Select tools that enclose a space first.' : open ?? waitFor.preview);
+		setBlocked(this.slots.cells.pick, cells || edit.picking === 'cells' ? undefined : noCells);
 		const message = error ?? open ?? (!preview ? '' : !cells ? 'Calculating preview…'
 			: filled ? `Fills ${filled} of ${plural(cells.length, 'cell')}.` : `The tools enclose ${plural(cells.length, 'cell')}.`);
 		this.status.textContent = message;
 		this.status.hidden = !message;
 		this.status.toggleAttribute('data-error', Boolean(error));
-		this.ok.disabled = !ready || !cells || !filled || edit.lost || target === undefined;
+		setBlocked(this.ok, !ready || !cells ? noCells : edit.lost ? lost
+			: !filled ? 'Select the cells to fill.' : target === undefined ? needsTarget : undefined);
 
 		if (error) workspace.show(error, true);
 		else if (!ready) return;

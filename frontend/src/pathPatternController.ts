@@ -1,4 +1,5 @@
 import { Matrix4, Vector3 } from 'three';
+import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
 import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
 import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
@@ -339,7 +340,7 @@ export class PathPatternController {
 		this.workspace.tool = 'pathPattern';
 		this.pathPatternSettings.reset();
 		this.objectSelect.value = selection.object;
-		this.objectSelect.disabled = Boolean(feature);
+		this.objectSelect.blocked = feature && savedObjectType;
 		this.tangentChainInput.checked = feature?.tangentChain ?? true;
 		this.quantityInput.value = String(feature?.quantity ?? 4);
 		this.spacingInput.value = String(feature?.spacing ?? 10);
@@ -1020,7 +1021,13 @@ export class PathPatternController {
 			this.workspace.show('Select OK to keep the preview.');
 		}
 
-		this.applyButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
+		const canApply = canBuild && !error && (!needsKernelPreview || this.preview?.ready === true);
+		setBlocked(this.applyButton, canApply ? undefined
+			: !ready ? waitFor.model
+			: !hasObjects ? `${emptyLabel} to pattern.`
+			: !edit.path.length ? 'Select a path curve or edge.'
+			: error ? error
+			: showTarget && target === null ? needsTarget : waitFor.preview);
 	}
 
 	applyPathPattern(): void {

@@ -1,5 +1,6 @@
 import type { Box3 } from 'three';
 import './style.css';
+import { waitFor } from './blocked';
 import { createInspectorPopup } from './inspectorPopup';
 import { datumFrame, roundCoord } from './modelInputs';
 import { bindWorkspaceKeyboard, cancelModelTool } from './workspaceKeyboard';
@@ -72,6 +73,7 @@ import { controlExpression, featureInputIds, projectBodyName, projectDefaultBody
 import { lostEdgesMessage } from './featurePresentation';
 import { type Expressions } from './parameters';
 import { createFeatureValueControls } from './featureValueControls';
+import { canAskWhereToSave } from '../../vendor/svg-sketcher/src/ui/fileSave';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import { UNRESOLVED_REFERENCE, type ImportedStepBody, type ModelStep, type Point3 } from './modelProtocol';
@@ -182,7 +184,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		buttons: [
 			{ id: 'discard', label: 'Don’t Save', tone: 'danger', align: 'start' },
 			{ id: 'cancel', label: 'Cancel', autofocus: !canSave },
-			{ id: 'save', label: 'Save', tone: 'primary', autofocus: canSave, disabled: !canSave },
+			{ id: 'save', label: 'Save', tone: 'primary', autofocus: canSave, blocked: canSave ? undefined : waitFor.document },
 		],
 		cancelValue: 'cancel',
 	}),
@@ -475,18 +477,27 @@ function checkpoint(): HistoryEntry {
 function updateHistoryButtons(): void {
 	partsHeader.refresh();
 	assembly?.scheduleRefresh();
-	treeContextMenu.setActionDisabled(editMenu, 'undo', !canRestore('undo'));
-	treeContextMenu.setActionDisabled(editMenu, 'redo', !canRestore('redo'));
-	treeContextMenu.setActionDisabled(fileMenu, 'save', !canSave());
-	treeContextMenu.setActionDisabled(fileMenu, 'save-as', !canSave());
+	treeContextMenu.setActionBlocked(editMenu, 'undo', restoreBlocked('undo'));
+	treeContextMenu.setActionBlocked(editMenu, 'redo', restoreBlocked('redo'));
+	treeContextMenu.setActionBlocked(fileMenu, 'save', saveBlocked());
+	treeContextMenu.setActionBlocked(fileMenu, 'save-as', saveBlocked());
 }
 
 function canSave(): boolean {
 	return sketchSession.isReady && !documents.isOpening && documents.project.sketches.every(sketch => sketch.snapshot !== undefined);
 }
 
+function saveBlocked(): string | undefined {
+	return canSave() ? undefined : waitFor.document;
+}
+
 function canRestore(direction: HistoryDirection): boolean {
-	return canSave() && !sketchSession.hasEdit && Boolean(history.peek(direction));
+	return restoreBlocked(direction) === undefined;
+}
+
+/** Why Undo or Redo has nothing to do now. */
+function restoreBlocked(direction: HistoryDirection): string | undefined {
+	return saveBlocked() ?? (sketchSession.hasEdit ? 'Finish the sketch first.' : history.peek(direction) ? undefined : `Nothing to ${direction}.`);
 }
 
 function restoreHistory(direction: HistoryDirection): void {
@@ -538,6 +549,7 @@ const workspaceViewport = new WorkspaceViewport(
 		? selection.currentUnion ?? documents.project.features.find(feature => feature.id === selection.selectedFeatureId)
 		: undefined,
 	themeId => sketchEditor.send({ type: 'mircad:theme', themeId }),
+	visible => sketchEditor.send({ type: 'mircad:grid', visible }),
 	() => bodyMaterials.syncBodyMaterialPanel(),
 );
 
@@ -1290,7 +1302,7 @@ const documentCommands = {
 	open: () => fileInput.click(),
 	import: () => { if (canImport()) importInput.click(); },
 	save: () => void documents.save(),
-	saveAs: () => void documents.save(true),
+	saveAs: () => { if (canAskWhereToSave()) void documents.save(true); },
 	export: showExportFormats,
 	parameters: () => projectParameters.showParameters(),
 	materials: () => bodyMaterials.openDialog(),
@@ -1315,6 +1327,8 @@ const surfaceShortcuts = new Map<string, HTMLButtonElement>([
 bindWorkspaceKeyboard({
 	documentCommands,
 	documentBlocked: () => keyboardBlocked() || fileMenu.disabled,
+	viewToggles: workspaceViewport.toggles,
+	viewBlocked: keyboardBlocked,
 	tool: () => selection.tool,
 	showHint,
 	blocked: () => keyboardBlocked() || shownMode === 'assembly',
@@ -1351,7 +1365,12 @@ importInput.onchange = () => {
 	if (file) void importFile(file);
 };
 
-const canImport = () => shownMode === 'assembly' ? assembly?.canInsertFile === true : documents.canEdit && sketchSession.phase === 'model';
+/** Why a file cannot be imported now. */
+function importBlocked(): string | undefined {
+	if (shownMode === 'assembly') return assembly ? assembly.insertFileBlocked : waitFor.document;
+	return sketchSession.phase !== 'model' ? 'Finish the sketch first.' : documents.canEdit ? undefined : waitFor.document;
+}
+const canImport = () => importBlocked() === undefined;
 
 /**
  * Add a STEP file to the document without closing what is open: in Model, its bodies join the
@@ -1391,34 +1410,38 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const shortcut = (key: string, shift = false) => mac
 	? (shift ? '⇧⌘' : '⌘') + key
 	: (shift ? 'Ctrl+Shift+' : 'Ctrl+') + key;
+const shiftKey = (key: string) => (mac ? '⇧' : 'Shift+') + key;
 
 fileMenu.onclick = () => {
-	const saveDisabled = !canSave();
 	showHeaderMenu(fileMenu, 'File', [
 		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
 		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
-		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'), disabled: !canImport(), onSelect: documentCommands.import },
+		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'), blocked: importBlocked(), onSelect: documentCommands.import },
 		{ kind: 'separator' },
-		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), disabled: saveDisabled, onSelect: documentCommands.save },
-		{ kind: 'action', id: 'save-as', label: 'Save As…', shortcut: shortcut('S', true), disabled: saveDisabled, onSelect: documentCommands.saveAs },
+		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), blocked: saveBlocked(), onSelect: documentCommands.save },
+		// Without a file to write to again, every save is a new download, and Save As would be the same command.
+		...(canAskWhereToSave() ? [{
+			kind: 'action' as const, id: 'save-as', label: 'Save As…', icon: mircadIcons.saveAs, shortcut: shortcut('S', true),
+			blocked: saveBlocked(), onSelect: documentCommands.saveAs,
+		}] : []),
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'export', label: shownMode === 'assembly' ? 'Export Assembly…' : 'Export Model…',
-			icon: mircadIcons.export, shortcut: shortcut('E'), disabled: !canExport(), onSelect: documentCommands.export },
+			icon: mircadIcons.export, shortcut: shortcut('E'), blocked: exportBlocked(), onSelect: documentCommands.export },
 		{ kind: 'separator' },
 		agentPanel.menuItem(),
 	]);
 };
 
 editMenu.onclick = () => showHeaderMenu(editMenu, 'Edit', [
-	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), disabled: !canRestore('undo'), onSelect: () => restoreHistory('undo') },
-	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), disabled: !canRestore('redo'), onSelect: () => restoreHistory('redo') },
+	{ kind: 'action', id: 'undo', label: 'Undo', icon: mircadIcons.undo, shortcut: shortcut('Z'), blocked: restoreBlocked('undo'), onSelect: () => restoreHistory('undo') },
+	{ kind: 'action', id: 'redo', label: 'Redo', icon: mircadIcons.redo, shortcut: shortcut('Z', true), blocked: restoreBlocked('redo'), onSelect: () => restoreHistory('redo') },
 	{ kind: 'separator' },
 	hideSelectionItem(),
 	{ kind: 'separator' },
 	{ kind: 'action', id: 'parameters', label: 'Parameters…', icon: ICONS.parameters, shortcut: shortcut('P'), onSelect: documentCommands.parameters },
 	{
-		kind: 'action', id: 'materials', label: 'Materials…', icon: mircadIcons.body, disabled: shownMode === 'assembly',
-		title: shownMode === 'assembly' ? 'Materials are edited in Model' : undefined, onSelect: documentCommands.materials,
+		kind: 'action', id: 'materials', label: 'Materials…', icon: mircadIcons.body,
+		blocked: shownMode === 'assembly' && 'Materials are edited in Model: switch the workspace', onSelect: documentCommands.materials,
 	},
 ]);
 
@@ -1427,22 +1450,25 @@ function hideSelectionItem(): ContextMenuEntry {
 	const hidden = shownMode === 'assembly' ? assembly?.selectionHidden : projectTree.selectionHidden();
 	return {
 		kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff,
-		shortcut: 'H', disabled: hidden === undefined || documents.isOpening,
-		title: hidden === undefined ? 'Select items to hide or show' : undefined,
+		shortcut: 'H', blocked: hidden === undefined ? 'Select items to hide or show' : documents.isOpening && waitFor.document,
 		onSelect: () => shownMode === 'assembly' ? assembly?.toggleSelectionHidden() : projectTree.toggleSelectionHidden(),
 	};
 }
 
-viewMenu.onclick = () => showHeaderMenu(viewMenu, 'View', workspaceViewport.viewItems(
-	visible => sketchEditor.send({ type: 'mircad:grid', visible }),
-));
+viewMenu.onclick = () => showHeaderMenu(viewMenu, 'View', workspaceViewport.viewItems(shiftKey));
 
 function canExport(): boolean {
-	return shownMode === 'assembly' ? Boolean(assembly?.canExport) : modelExportEnabled;
+	return exportBlocked() === undefined;
+}
+
+/** Why there is nothing to export now. */
+function exportBlocked(): string | undefined {
+	if (shownMode === 'assembly') return assembly ? assembly.exportBlocked : waitFor.document;
+	return modelExportEnabled ? undefined : modelBuild.exportBlocked ?? waitFor.model;
 }
 
 function syncExportAction(): void {
-	treeContextMenu.setActionDisabled(fileMenu, 'export', !canExport());
+	treeContextMenu.setActionBlocked(fileMenu, 'export', exportBlocked());
 }
 
 function showExportFormats(): void {

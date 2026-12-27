@@ -1,3 +1,4 @@
+import { needsPartialExtent, needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, iconOptions, input, segmented, select, element } from './dom';
 import { axisPickSourceIcons } from './icons';
@@ -61,6 +62,7 @@ export class RevolveController {
 	private previewInFlight = false;
 	private pendingPreview: { request: number; steps: ModelStep[]; step: RevolutionStep } | undefined;
 	private revolvePreviewReady = false;
+	private revolvePreviewFailure: string | undefined;
 	private revolvePreviewFailed = false;
 
 	constructor(private readonly workspace: Workspace) {
@@ -137,7 +139,7 @@ export class RevolveController {
 	setRevolveTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.revolveFeatureId);
 		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
-		this.revolveOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
+		this.revolveOperation.blockOptions(op => op !== 'new' && !candidates.length ? needsSolid : undefined);
 		if (!candidates.length) this.revolveOperation.value = 'new';
 		this.workspace.bodyOptions(this.revolveTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}
@@ -274,7 +276,11 @@ export class RevolveController {
 	private updateRevolveButton(): void {
 		const targetRequired = this.revolveOperation.value !== 'new';
 		element('revolve-target-row').hidden = !targetRequired;
-		this.revolve.disabled = Boolean(this.workspace.documents.isOpening) || !this.revolvePreviewReady || (targetRequired && !this.revolveTarget.value);
+		setBlocked(this.revolve, this.workspace.documents.isOpening ? waitFor.document
+			: !this.workspace.profileSelection.length ? 'Select one or more sketch profiles or planar faces.'
+			: !this.revolveAxis ? 'Select the axis of rotation.'
+			: !this.revolvePreviewReady ? this.revolvePreviewFailure ?? waitFor.preview
+			: targetRequired && !this.revolveTarget.value ? needsTarget : undefined);
 	}
 
 	private dispatchRevolvePreview(payload: { request: number; steps: ModelStep[]; step: RevolutionStep }): void {
@@ -296,6 +302,7 @@ export class RevolveController {
 			this.pendingPreview = undefined;
 			this.previewKey = '';
 			this.revolvePreviewReady = false;
+			this.revolvePreviewFailure = undefined;
 			this.revolvePreviewFailed = false;
 			this.revolveAxis = undefined;
 			this.revolveFeatureId = undefined;
@@ -323,7 +330,7 @@ export class RevolveController {
 		this.revolveAngle2.max = '360';
 		const parameters = this.revolveParameters();
 		element('revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
-		this.revolveDirection.disabled = !partial;
+		this.revolveDirection.blocked = partial ? undefined : needsPartialExtent;
 
 		const size = Math.max(10, ...this.workspace.profileSelection.map(item => item.kind === 'profile' ? Math.sqrt(item.region.area) : 0));
 		const { axis, points: axisPoints } = this.revolveAxis ? this.axisGeometry(this.revolveAxis, this.workspace.profileSelection[0]?.plane, size) : {};
@@ -354,6 +361,7 @@ export class RevolveController {
 			const request = ++this.previewRequest;
 			this.previewKey = key;
 			this.revolvePreviewReady = false;
+			this.revolvePreviewFailure = undefined;
 			this.revolvePreviewFailed = false;
 			window.clearTimeout(this.previewTimer);
 			this.previewTimer = undefined;
@@ -442,6 +450,7 @@ export class RevolveController {
 		if (this.workspace.tool !== 'revolve' || data.request !== this.previewRequest || this.workspace.documents.isOpening) return;
 		this.revolvePreviewReady = Boolean(data.mesh);
 		this.revolvePreviewFailed = Boolean(data.failure);
+		this.revolvePreviewFailure = data.failure;
 		this.workspace.view?.setRevolvePreview(data.mesh, this.revolveOperation.value as RevolveOperation);
 		if (this.revolvePreviewFailed) this.syncRevolve();
 		this.updateRevolveButton();

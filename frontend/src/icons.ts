@@ -174,6 +174,7 @@ import pickSketchLine from './assets/icons/pick-sketch-line.svg?raw';
 import pickBodyEdge from './assets/icons/pick-body-edge.svg?raw';
 import pickOriginAxis from './assets/icons/pick-origin-axis.svg?raw';
 import save from './assets/icons/save.svg?raw';
+import saveAs from './assets/icons/save-as.svg?raw';
 import draft from './assets/icons/draft.svg?raw';
 import move from './assets/icons/move.svg?raw';
 import moveFaces from './assets/icons/move-faces.svg?raw';
@@ -520,6 +521,7 @@ export const mircadIcons = {
 	shellOutside,
 	shellBoth,
 	save,
+	saveAs,
 	open,
 	undo,
 	redo,

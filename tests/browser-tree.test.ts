@@ -124,12 +124,12 @@ test('the context menu of several items acts on all of them', () => {
 	const menu = selectionMenu(items, host);
 	assert.equal(selectionNoun(items), '3 Bodies');
 	assert.equal(action(menu, 'show').label, 'Show 3 Bodies');
-	assert.equal(action(menu, 'show').disabled, false);
-	assert.equal(action(menu, 'hide').disabled, false);
+	assert.ok(!action(menu, 'show').blocked);
+	assert.ok(!action(menu, 'hide').blocked);
 	assert.equal(action(menu, 'copy-to-new-part').label, 'Copy 3 Bodies to New Parts');
-	assert.equal(action(menu, 'copy-to-new-part').disabled, false);
-	assert.equal(action(menu, 'edit').disabled, true);
-	assert.equal(action(menu, 'rename').disabled, true);
+	assert.ok(!action(menu, 'copy-to-new-part').blocked);
+	assert.ok(action(menu, 'edit').blocked);
+	assert.ok(action(menu, 'rename').blocked);
 	for (const id of ['hide', 'show', 'copy-to-new-part', 'move-to-new-part', 'delete']) action(menu, id).onSelect();
 	assert.deepEqual(calls, [
 		'hide body:1 body:2 body:3',
@@ -146,21 +146,21 @@ test('the context menu disables what cannot apply to a mixed or unready selectio
 	const menu = selectionMenu(mixed, host);
 	assert.equal(selectionNoun(mixed), '3 Items');
 	// Nothing is hidden, so only Hide applies.
-	assert.equal(action(menu, 'show').disabled, true);
-	assert.equal(action(menu, 'hide').disabled, false);
-	assert.equal(action(menu, 'copy-to-new-part').disabled, true);
-	assert.match(action(menu, 'copy-to-new-part').title ?? '', /bodies alone/);
-	assert.equal(action(menu, 'move-to-new-part').disabled, true);
+	assert.ok(action(menu, 'show').blocked);
+	assert.ok(!action(menu, 'hide').blocked);
+	assert.ok(action(menu, 'copy-to-new-part').blocked);
+	assert.match(action(menu, 'copy-to-new-part').blocked || '', /bodies alone/);
+	assert.ok(action(menu, 'move-to-new-part').blocked);
 	assert.equal(action(menu, 'delete').label, 'Delete 3 Items');
 	action(menu, 'delete').onSelect();
 	assert.deepEqual(calls, ['delete body:1 sketch:10 construction:20']);
 
 	const hiddenSketches = selectionMenu([sketch(10), sketch(11)], menuHost(new Set(['sketch:10', 'sketch:11'])).host);
-	assert.equal(action(hiddenSketches, 'show').disabled, false);
-	assert.equal(action(hiddenSketches, 'hide').disabled, true);
+	assert.ok(!action(hiddenSketches, 'show').blocked);
+	assert.ok(action(hiddenSketches, 'hide').blocked);
 	const unready = selectionMenu([body(1), body(2)], menuHost(new Set(), false).host);
-	assert.equal(action(unready, 'copy-to-new-part').disabled, true);
-	assert.match(action(unready, 'copy-to-new-part').title ?? '', /built/);
+	assert.ok(action(unready, 'copy-to-new-part').blocked);
+	assert.match(action(unready, 'copy-to-new-part').blocked || '', /built/);
 });
 
 test('groups sit in their section where their first item is, and leave out absent items', () => {
@@ -225,7 +225,7 @@ test('a group\'s menu dissolves it, and several bodies can be grouped from their
 	let renamed = false;
 	const groupMenu = selectionMenu([body(1), body(2)], host, { ungroup: () => { ungrouped = true; }, rename: () => { renamed = true; } });
 	assert.equal(groupMenu.some(entry => entry.kind === 'action' && (entry.id === 'edit' || entry.id === 'group')), false);
-	assert.equal(action(groupMenu, 'rename').disabled, undefined);
+	assert.ok(!action(groupMenu, 'rename').blocked);
 	action(groupMenu, 'rename').onSelect();
 	assert.equal(renamed, true);
 	action(groupMenu, 'ungroup').onSelect();

@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { CuttingTools, isEndlessTool } from './cuttingTool';
 import { button, element, input } from './dom';
 import { trimStep } from './modelInputs';
@@ -237,7 +238,7 @@ export class TrimToolController {
 		this.syncSlot('tool', tool && this.tools.label(tool), 'Select tool');
 		this.syncSlot('target', target === undefined ? undefined : workspace.bodyName(target), 'Select surface');
 		this.syncSlot('pieces', removed ? `${removed} to remove` : undefined, 'Select pieces');
-		this.slots.pieces.pick.disabled = !tool || target === undefined;
+		setBlocked(this.slots.pieces.pick, !tool ? 'Select the tool to trim with first.' : target === undefined ? 'Select the surface to trim first.' : undefined);
 		this.extendRow.hidden = isEndlessTool(tool);
 		this.extend.checked = edit.extendTool;
 
@@ -250,7 +251,13 @@ export class TrimToolController {
 		this.status.textContent = message;
 		this.status.hidden = !message;
 		this.status.toggleAttribute('data-error', Boolean(error ?? none));
-		this.ok.disabled = !ready || !pieces || !removed || none || edit.lost;
+		setBlocked(this.ok, !ready ? waitFor.model
+			: error ? error
+			: !tool ? 'Select the tool to trim with.'
+			: target === undefined ? 'Select the surface to trim.'
+			: !pieces ? waitFor.preview
+			: !removed ? 'Select the pieces to remove.'
+			: none ? 'Leave at least one piece.' : undefined);
 
 		if (error) workspace.show(error, true);
 		else if (!ready) return;

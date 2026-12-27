@@ -1,4 +1,5 @@
 import { Matrix4, Vector3 } from 'three';
+import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
 import { applyPointMatrix, constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
 import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
@@ -201,7 +202,7 @@ export class CircularPatternController {
 		this.workspace.tool = 'circularPattern';
 		this.circularPatternSettings.reset();
 		this.objectSelect.value = selection.object;
-		this.objectSelect.disabled = Boolean(feature);
+		this.objectSelect.blocked = feature && savedObjectType;
 		this.angleInput.value = String(feature?.totalAngle ?? 180);
 		this.quantityInput.value = String(feature?.quantity ?? 3);
 		this.suppressionInput.checked = feature?.suppression ?? false;
@@ -740,7 +741,13 @@ export class CircularPatternController {
 			this.workspace.show('Select OK to keep the preview.');
 		}
 
-		this.applyButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
+		const canApply = canBuild && !error && (!needsKernelPreview || this.preview?.ready === true);
+		setBlocked(this.applyButton, canApply ? undefined
+			: !ready ? waitFor.model
+			: !hasObjects ? `${emptyLabel} to pattern.`
+			: !edit.axis ? 'Select a rotation axis.'
+			: error ? error
+			: showTarget && target === null ? needsTarget : waitFor.preview);
 	}
 
 	applyCircularPattern(): void {

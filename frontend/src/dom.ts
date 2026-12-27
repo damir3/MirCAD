@@ -1,3 +1,5 @@
+import { setBlocked } from './blocked';
+
 export function element<T extends HTMLElement>(id: string): T {
 	return document.getElementById(id) as T;
 }
@@ -9,8 +11,10 @@ export const select = (id: string) => element<HTMLSelectElement>(id);
 export interface SegmentedControl<T extends string = string> {
 	readonly element: HTMLElement;
 	value: T;
-	disabled: boolean;
-	setDisabledOptions(predicate: (value: T) => boolean): void;
+	/** Why none of the options can be chosen now. */
+	blocked: string | undefined;
+	/** Disable the options that have a reason, and tell it in their tooltips. */
+	blockOptions(reason: (value: T) => string | undefined): void;
 	onchange: (() => void) | null;
 }
 
@@ -36,8 +40,9 @@ export function segmented<T extends string = string>(target: string | HTMLElemen
 	const container = typeof target === 'string' ? element(target) : target;
 	const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.mircad-seg-btn'));
 	let current = (buttons.find(btn => btn.classList.contains('active')) ?? buttons[0])?.dataset.value as T;
-	let isDisabled = false;
-	const optionDisabled = new Map<T, boolean>();
+	const names = new Map(buttons.map(btn => [btn, btn.title]));
+	let blocked: string | undefined;
+	const optionBlocked = new Map<T, string | undefined>();
 	const sync = () => {
 		for (const btn of buttons) {
 			const active = btn.dataset.value === current;
@@ -46,11 +51,8 @@ export function segmented<T extends string = string>(target: string | HTMLElemen
 		}
 	};
 	sync();
-	const syncDisabled = () => {
-		for (const btn of buttons) {
-			const value = btn.dataset.value as T;
-			btn.disabled = isDisabled || Boolean(optionDisabled.get(value));
-		}
+	const syncBlocked = () => {
+		for (const btn of buttons) setBlocked(btn, blocked ?? optionBlocked.get(btn.dataset.value as T), names.get(btn));
 	};
 	const control: SegmentedControl<T> = {
 		element: container,
@@ -60,17 +62,17 @@ export function segmented<T extends string = string>(target: string | HTMLElemen
 			current = next;
 			sync();
 		},
-		get disabled(): boolean { return isDisabled; },
-		set disabled(next: boolean) {
-			isDisabled = next;
-			syncDisabled();
+		get blocked(): string | undefined { return blocked; },
+		set blocked(next: string | undefined) {
+			blocked = next;
+			syncBlocked();
 		},
-		setDisabledOptions(predicate: (value: T) => boolean) {
+		blockOptions(reason: (value: T) => string | undefined) {
 			for (const btn of buttons) {
 				const value = btn.dataset.value as T;
-				optionDisabled.set(value, predicate(value));
+				optionBlocked.set(value, reason(value));
 			}
-			syncDisabled();
+			syncBlocked();
 		},
 		onchange: null,
 	};

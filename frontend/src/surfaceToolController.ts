@@ -1,3 +1,4 @@
+import { needsPartialExtent, setBlocked, waitFor } from './blocked';
 import { button, element, iconOptions, input, segmented } from './dom';
 import { patchContinuityIcons } from './icons';
 import { modelPreviewKey } from './modelStepEncoding';
@@ -132,6 +133,9 @@ export class SurfaceToolController {
 	private previewInFlight = false;
 	private pendingPreview: { request: number; steps: ModelStep[]; step: SurfaceStep } | undefined;
 	private previewReady = false;
+	private previewFailure: string | undefined;
+	/** What the open tool still needs before it can have a preview. */
+	private lacks: string | undefined;
 
 	constructor(private readonly workspace: Workspace) {
 		for (const panel of Object.values(this.panels)) {
@@ -523,6 +527,7 @@ export class SurfaceToolController {
 		this.previewRequest++;
 		this.previewKey = '';
 		this.previewReady = false;
+		this.previewFailure = undefined;
 		this.edit = undefined;
 		this.shown = false;
 	}
@@ -559,6 +564,7 @@ export class SurfaceToolController {
 
 		const draft = this.draft(edit);
 		const step = typeof draft === 'string' ? undefined : surfaceStep(draft, this.placedById);
+		this.lacks = typeof draft === 'string' ? draft : typeof step === 'string' ? step : undefined;
 		if (typeof step === 'string') workspace.show(step, true);
 		this.preview(typeof step === 'string' ? undefined : step, immediate);
 		this.updateButton();
@@ -719,7 +725,7 @@ export class SurfaceToolController {
 		element('surface-revolve-angle-label').textContent = twoSides ? 'Angle 1' : 'Angle';
 		element('surface-revolve-angle-row').hidden = this.angle.disabled = !partial;
 		element('surface-revolve-angle-2-row').hidden = this.angle2.disabled = !partial || !twoSides;
-		this.turnDirection.disabled = !partial;
+		this.turnDirection.blocked = partial ? undefined : needsPartialExtent;
 		this.angle.min = symmetric ? '0' : '-360';
 		const axis = edit.axis && this.workspace.revolution.axisGeometry(edit.axis, plane);
 		this.workspace.view?.setRevolveSelection([], [], axis?.points, plane);
@@ -732,7 +738,9 @@ export class SurfaceToolController {
 	}
 
 	private updateButton(): void {
-		if (this.edit) this.panels[this.edit.tool].ok.disabled = !this.previewReady || Boolean(this.workspace.documents.isOpening);
+		if (!this.edit) return;
+		setBlocked(this.panels[this.edit.tool].ok, this.workspace.documents.isOpening ? waitFor.document
+			: this.previewReady ? undefined : this.lacks ?? this.previewFailure ?? waitFor.preview);
 	}
 
 	private preview(step: SurfaceStep | undefined, immediate: boolean): void {
@@ -744,6 +752,7 @@ export class SurfaceToolController {
 		}
 		this.previewKey = key;
 		this.previewReady = false;
+		this.previewFailure = undefined;
 		window.clearTimeout(this.previewTimer);
 		this.previewTimer = undefined;
 		this.pendingPreview = undefined;
@@ -778,6 +787,7 @@ export class SurfaceToolController {
 			return;
 		}
 		this.previewReady = Boolean(data.mesh);
+		this.previewFailure = data.mesh ? undefined : data.failure ?? 'Click more curves or edges until they close a loop.';
 		this.workspace.view?.setSweepPreview(data.mesh);
 		this.updateButton();
 		if (data.failure) this.workspace.show(data.failure, true);

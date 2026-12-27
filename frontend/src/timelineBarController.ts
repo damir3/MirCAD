@@ -1,3 +1,4 @@
+import { needsWebGL, setBlocked, waitFor } from './blocked';
 import { constructionModes } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
 import type { ContextMenuEntry } from './contextMenu';
@@ -525,8 +526,7 @@ export class TimelineBarController {
 				label: 'Edit',
 				icon: mircadIcons.edit,
 				shortcut: 'Enter',
-				disabled: rolledBack,
-				title: rolledBack ? 'Roll timeline marker past this feature to edit' : undefined,
+				blocked: rolledBack && 'Roll timeline marker past this feature to edit',
 				onSelect: () => this.editEntry(entry),
 			});
 			items.push(
@@ -554,16 +554,16 @@ export class TimelineBarController {
 					id: 'sketch-on-gear',
 					label: 'Sketch on Gear Face',
 					icon: mircadIcons.new,
-					disabled: rolledBack || feature.suppressed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : `A sketch on the gear's ${face.role} face, with its outline projected`,
+					blocked: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : feature.suppressed && 'Unsuppress this gear to sketch on it',
+					title: `A sketch on the gear's ${face.role} face, with its outline projected`,
 					onSelect: () => this.workspace.sketchOnFace(face),
 				}, {
 					kind: 'action',
 					id: 'copy-gear-profile',
 					label: 'Copy Gear Profile to Sketch',
 					icon: mircadIcons.new,
-					disabled: rolledBack || feature.suppressed || !toothed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : !toothed ? 'Flanges cover the teeth at both ends of this pulley' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+					blocked: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : feature.suppressed ? 'Unsuppress this gear to sketch on it' : !toothed && 'Flanges cover the teeth at both ends of this pulley',
+					title: 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
 					onSelect: () => this.workspace.sketchOnFace(face, true),
 				});
 			}
@@ -578,8 +578,7 @@ export class TimelineBarController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
-					disabled: rolledBack || sketch.snapshot === undefined,
-					title: rolledBack ? 'Roll timeline marker past this sketch to edit' : undefined,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
 					onSelect: () => this.editEntry(entry),
 				},
 				{
@@ -587,8 +586,7 @@ export class TimelineBarController {
 					id: 'change-sketch-plane',
 					label: 'Change Sketch Plane',
 					icon: mircadIcons.plane,
-					disabled: rolledBack || sketch.snapshot === undefined || !this.workspace.view,
-					title: rolledBack ? 'Roll timeline marker past this sketch to change its plane' : undefined,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to change its plane' : sketch.snapshot === undefined ? 'Wait until the sketch is loaded.' : !this.workspace.view && needsWebGL,
 					onSelect: () => this.workspace.beginNewSketch(sketch),
 				},
 				{
@@ -618,8 +616,7 @@ export class TimelineBarController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
-					disabled: rolledBack,
-					title: rolledBack ? 'Roll timeline marker past this construction item to edit' : undefined,
+					blocked: rolledBack && 'Roll timeline marker past this construction item to edit',
 					onSelect: () => this.editEntry(entry),
 				},
 				{
@@ -647,8 +644,7 @@ export class TimelineBarController {
 				id: 'roll-timeline-marker',
 				label: 'Roll timeline marker here',
 				icon: mircadIcons.timelineMarker,
-				disabled: alreadyAfter,
-				title: alreadyAfter ? 'Timeline marker is already here' : undefined,
+				blocked: alreadyAfter && 'Timeline marker is already here',
 				onSelect: () => this.workspace.timeline.rollTimelineMarkerAfter(entry.id),
 			},
 			{
@@ -656,8 +652,7 @@ export class TimelineBarController {
 				id: 'roll-timeline-before',
 				label: 'Roll timeline marker before',
 				icon: mircadIcons.timelineStart,
-				disabled: alreadyBefore,
-				title: alreadyBefore ? 'Timeline marker is already before this item' : undefined,
+				blocked: alreadyBefore && 'Timeline marker is already before this item',
 				onSelect: () => this.workspace.timeline.rollTimelineMarkerBefore(entry.id),
 			},
 			{ kind: 'separator' },
@@ -902,30 +897,35 @@ export class TimelineBarController {
 		const entries = this.workspace.timeline.entries();
 		const total = entries.length;
 		const markerSlot = this.workspace.timeline.timelineSlotCount();
-		const ready = this.workspace.sketchSession.isReady && !this.workspace.documents.isOpening && this.workspace.sketchSession.phase === 'model';
 		const playing = this.workspace.timeline.isPlaying;
 		const rolledBack = markerSlot < total;
 
-		this.startBtn.disabled = !ready || total === 0 || markerSlot <= 0;
-		this.prevBtn.disabled = !ready || total === 0 || markerSlot <= 0;
-		this.playBtn.disabled = !ready || total === 0;
-		this.nextBtn.disabled = !ready || total === 0 || markerSlot >= total;
-		this.endBtn.disabled = !ready || total === 0 || markerSlot >= total;
+		const blocked = !this.workspace.sketchSession.isReady || this.workspace.documents.isOpening ? waitFor.document
+			: this.workspace.sketchSession.phase !== 'model' ? 'Finish the sketch first.'
+			: total === 0 ? 'Add a sketch or an operation first.' : undefined;
+		const atStart = blocked ?? (markerSlot <= 0 ? 'The timeline is at its start.' : undefined);
+		const atEnd = blocked ?? (rolledBack ? undefined : 'The timeline is at its end.');
+		setBlocked(this.startBtn, atStart, 'Move to start');
+		setBlocked(this.prevBtn, atStart, 'Previous step');
+		setBlocked(this.playBtn, blocked, playing ? 'Pause timeline playback' : 'Play construction history');
+		setBlocked(this.nextBtn, atEnd, 'Next step');
+		setBlocked(this.endBtn, atEnd, 'Move to end');
 		this.endBtn.classList.toggle('is-rolled-back', rolledBack);
 
 		this.playBtn.innerHTML = playing ? mircadIcons.pause : mircadIcons.resume;
 		this.playBtn.classList.toggle('active', playing);
 		this.playBtn.setAttribute('aria-pressed', String(playing));
-		this.playBtn.title = playing ? 'Pause timeline playback' : 'Play construction history';
 		this.playBtn.setAttribute('aria-label', playing ? 'Pause timeline playback' : 'Play construction history');
 
 		this.counter.hidden = total === 0;
 		this.counter.textContent = rolledBack ? `${markerSlot} / ${total}` : `${total}`;
 		this.counter.classList.toggle('is-rolled-back', rolledBack);
-		this.counter.disabled = !ready || !rolledBack;
-		this.counter.title = rolledBack
-			? `Timeline rolled back (${markerSlot} of ${total}) · Click to roll to end`
-			: `${total} construction history ${total === 1 ? 'item' : 'items'}`;
+		if (rolledBack) setBlocked(this.counter, blocked, `Timeline rolled back (${markerSlot} of ${total})${blocked ? '' : ' · Click to roll to end'}`);
+		else {
+			// A plain count: there is nothing to roll.
+			this.counter.disabled = true;
+			this.counter.title = `${total} construction history ${total === 1 ? 'item' : 'items'}`;
+		}
 	}
 
 	private syncOverflowIndicators(): void {

@@ -1,3 +1,4 @@
+import { needsWebGL, setBlocked, waitFor } from './blocked';
 import { constructionModes } from './construction';
 import { bodyIdsBefore, isSurfaceBody } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -10,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
  *    geometry does not count: the tool opens and asks to pick.
  * 3. A model that is still building counts as what it will be: the tools wait for it themselves.
  * 4. The button of the open tool stays enabled, so that it can be closed.
- * 5. A disabled button says why in its title.
+ * 5. A disabled button says why in its title, also while it only has to wait.
  * 6. Tools that work on material need solids: they start without surfaces and refuse them. Those that
  *    work on surfaces alone refuse solids.
  *
@@ -192,12 +193,10 @@ export interface ToolButtonState {
 	blocked?: string;
 }
 
-/** Enable or disable a toolbar button. The reason goes on the title's second line. */
+/** Enable or disable a toolbar button. The reason goes below its name in the title. */
 export function setToolButton(button: Pick<HTMLButtonElement, 'disabled' | 'title'>, { ready, active, blocked }: ToolButtonState): void {
-	const reason = active ? undefined : blocked;
-	const [name] = button.title.split('\n');
-	button.disabled = !ready || reason !== undefined;
-	button.title = reason === undefined ? name : `${name}\n${reason}`;
+	const reason = !ready ? waitFor.document : active ? undefined : blocked;
+	setBlocked(button, reason, button.title.split('\n')[0]);
 }
 
 /** The reason `setToolButton` disabled a button for, if there is one. */
@@ -242,7 +241,7 @@ export class ModelTools {
 	/** Why a tool cannot start, or undefined when it can. Pass `contents` to ask about many tools. */
 	blocked(tool: ModelTool, contents = this.contents()): string | undefined {
 		// Without the 3D view there is nothing to pick from. A sketch can be drawn all the same.
-		if (!this.workspace.view && tool !== 'sketch' && tool !== 'bom') return 'Needs WebGL 2.';
+		if (!this.workspace.view && tool !== 'sketch' && tool !== 'bom') return needsWebGL;
 		return modelToolBlock(tool, contents);
 	}
 

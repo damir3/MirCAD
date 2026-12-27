@@ -1,4 +1,5 @@
 import { Matrix4, Vector3 } from 'three';
+import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
 import { constructionGeometryCenter, transformConstructionGeometry, createTransformedConstructionItem } from './patternConstruction';
 import { initialPatternSelection, patternObjectControl, toggleFace, toggleId, type PatternSelection } from './patternObjects';
 import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
@@ -206,7 +207,7 @@ export class RectangularPatternController {
 		this.workspace.tool = 'pattern';
 		this.patternSettings.reset();
 		this.patternObject.value = selection.object;
-		this.patternObject.disabled = Boolean(feature);
+		this.patternObject.blocked = feature && savedObjectType;
 		this.patternDirection1.value = feature?.direction1 ?? 'one_direction';
 		this.patternQuantity1.value = String(feature?.quantity1 ?? 3);
 		this.patternSpacing1.value = String(feature?.spacing1 ?? 0);
@@ -707,7 +708,13 @@ export class RectangularPatternController {
 			this.workspace.show('Select OK to keep the preview.');
 		}
 
-		this.patternButton.disabled = !canBuild || Boolean(error) || (needsKernelPreview && this.preview?.ready !== true);
+		const canApply = canBuild && !error && (!needsKernelPreview || this.preview?.ready === true);
+		setBlocked(this.patternButton, canApply ? undefined
+			: !ready ? waitFor.model
+			: !hasObjects ? `${emptyLabel} to pattern.`
+			: error ? error
+			: !instances.length ? 'Drag a spacing arrow or enter a non-zero spacing.'
+			: showTarget && target === null ? needsTarget : waitFor.preview);
 	}
 
 	applyPattern(): void {

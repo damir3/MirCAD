@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { addPointDelta, movePointDelta, moveReferenceTransform } from './modelInputs';
 import type { PointAnchor, PointReference } from './construction';
 import { Euler, Matrix4, Vector3 } from 'three';
@@ -65,7 +66,7 @@ export class MoveController {
 		targetAnchor?: PointAnchor;
 		pickSlot: MovePickSlot;
 	} | undefined;
-	private movePreviewWanted: { request: number; key: string; step: MoveStep } | undefined;
+	private movePreviewWanted: { request: number; key: string; failure?: string; step: MoveStep } | undefined;
 	private movePreviewReady: MoveStep | undefined;
 	private movePreviewInFlight = false;
 	private movePreviewTimer: number | undefined;
@@ -597,7 +598,17 @@ export class MoveController {
 		const canSubmit = object === 'bodies'
 			? ready && !missingBodies && hasSelection && valid && pointsReady && (moving || createCopy)
 			: Boolean(this.movePreviewReady);
-		this.moveButton.disabled = !canSubmit;
+		setBlocked(this.moveButton, canSubmit ? undefined
+			: !ready ? waitFor.model
+			: missingFaces ? this.missingMoveFace
+			: missingBodies ? 'A selected body is unavailable. Select bodies again.'
+			: !hasSelection ? `Select ${object} to move.`
+			: moveType.startsWith('point') && !edit.originPoint ? 'Select an origin point.'
+			: moveType === 'point_to_point' && !edit.targetPoint ? 'Select a target point.'
+			: !transform ? 'A selected point is unavailable. Select it again.'
+			: !valid ? 'Enter finite move distances and angles.'
+			: !moving ? 'Drag an arrow or a ring, or enter a distance or an angle.'
+			: this.movePreviewWanted?.failure ?? waitFor.preview);
 
 		if (missingFaces) this.workspace.show(this.missingMoveFace, true);
 		else if (missingBodies) this.workspace.show('A selected body is unavailable.', true);
@@ -620,6 +631,7 @@ export class MoveController {
 			return;
 		}
 		const { step } = this.movePreviewWanted;
+		this.movePreviewWanted.failure = data.failure;
 		this.movePreviewReady = data.bodies?.length ? step : undefined;
 		this.workspace.view?.setFaceToolPreview('moveFace', data.bodies ?? []);
 		this.syncMove();

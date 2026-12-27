@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { scaleStep } from './modelInputs';
 import type { PointReference } from './construction';
 import { controlExpression } from './featureParameters';
@@ -273,7 +274,12 @@ export class ScaleController {
 		this.workspace.view?.setMovePointOverlay(resolvedPoint);
 
 		const canSubmit = ready && !missingBody && !missingPoint && hasSelection && valid && (!identity || hasExpression);
-		this.scaleButton.disabled = !canSubmit;
+		setBlocked(this.scaleButton, canSubmit ? undefined
+			: !ready ? waitFor.model
+			: missingBody ? 'A selected body is unavailable. Select bodies again.'
+			: missingPoint ? 'The selected point is unavailable. Select a point again.'
+			: !hasSelection ? 'Select bodies to scale.'
+			: !valid ? 'Enter positive finite scale factors.' : 'Enter a scale factor different from 1.');
 
 		if (missingBody) this.workspace.show('A selected body is unavailable. Select bodies again.', true);
 		else if (missingPoint && edit.pickSlot !== 'point') this.workspace.show('The selected point is unavailable. Select a point again.', true);

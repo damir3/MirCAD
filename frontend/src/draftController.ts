@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { datumFrame, draftStep, sameFace } from './modelInputs';
 import type { BodyPick, DraftFrame, DraftNeutralPlane, DraftStep, FaceKey, ModelResult } from './modelProtocol';
 import { validDraftAngle } from './modelProtocol';
@@ -35,7 +36,7 @@ export class DraftController {
 	private draftSelectionKey = '';
 	private draftFrame: DraftFrame | undefined;
 	private draftTangentFaces: number[] | undefined;
-	private draftWanted: { request: number; key: string; step: DraftStep } | undefined;
+	private draftWanted: { request: number; key: string; failure?: string; step: DraftStep } | undefined;
 	private draftReady: DraftStep | undefined;
 	private draftPreviewInFlight = false;
 	private draftPreviewTimer: number | undefined;
@@ -226,7 +227,14 @@ export class DraftController {
 		this.draftPickPlane.setAttribute('aria-pressed', String(edit.pickingPlane));
 		this.draftClearFaces.hidden = !refs.length;
 		this.draftClearPlane.hidden = !neutral;
-		this.draftButton.disabled = !this.draftReady;
+		setBlocked(this.draftButton, this.draftReady ? undefined
+			: !ready ? waitFor.model
+			: missing ? this.missingDraftFace
+			: !refs.length ? 'Select faces to draft.'
+			: !neutral ? 'Select the neutral plane.'
+			: !valid ? 'Enter an angle between −89.9° and 89.9°.'
+			: !this.draftWanted ? waitFor.preview
+			: this.draftWanted.failure ?? waitFor.preview);
 	}
 
 	handleDraftAngle(angle: number, commit: boolean): void {
@@ -248,8 +256,9 @@ export class DraftController {
 		this.draftReady = preview?.mesh ? step : undefined;
 		this.workspace.view?.setFaceToolPreview('draft', preview?.mesh
 			? [{ id: step.target, mesh: preview.mesh, faceMap: preview.faceMap }] : []);
+		const failure = data.failure ?? preview?.failure ?? undefined;
+		this.draftWanted.failure = failure;
 		this.syncDraft();
-		const failure = data.failure ?? preview?.failure;
 		if (failure) this.workspace.show(failure, true);
 		else if (validDraftAngle(this.workspace.fieldNumber(this.draftAngle)) && !this.draftEdit?.pickingPlane) {
 			this.workspace.show(this.draftReady ? 'Select OK to keep the preview.' : 'Drag the angle gizmo or enter an angle.');

@@ -1,4 +1,5 @@
 import { type Box3, Vector3 } from 'three';
+import { setBlocked } from './blocked';
 import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import { datumFrame, faceIndices, roundCoord } from './modelInputs';
@@ -484,7 +485,7 @@ export class SectionController {
 		else if (!valid) error = 'Enter valid numeric values or parameter expressions.';
 		this.sectionError.textContent = error;
 		this.sectionError.hidden = !error;
-		this.sectionApply.disabled = !this.assembly && (!draft.plane || !resolved || !valid);
+		setBlocked(this.sectionApply, this.assembly ? undefined : !draft.plane ? 'Select a plane to cut with.' : error || undefined);
 	}
 
 	private nextSectionName(list: readonly SectionItem[]): string {

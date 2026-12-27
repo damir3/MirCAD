@@ -1,4 +1,5 @@
 import { beltGroups, beltProfile, type BeltId } from './beltCatalog';
+import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { createToolPopup } from './toolPopup';
 import { modelPreviewKey } from './modelStepEncoding';
 import { roundCoord } from './modelInputs';
@@ -449,7 +450,7 @@ export class PrimitiveController {
 	private setPrimitiveTargets(preferred?: number): void {
 		const index = this.workspace.featureIndexById(this.primitiveDraft?.feature?.id);
 		const ids = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
-		this.primitiveOperation.setDisabledOptions(op => op !== 'new' && !ids.length);
+		this.primitiveOperation.blockOptions(op => op !== 'new' && !ids.length ? needsSolid : undefined);
 		this.workspace.bodyOptions(this.primitiveTarget, ids, preferred ?? (ids.length === 1 ? ids[0] : undefined), 'Choose a target');
 	}
 
@@ -794,6 +795,7 @@ export class PrimitiveController {
 		}
 		this.loadPrimitiveFaceFrame(draft);
 		const plane = this.primitiveProfileFrame(draft);
+		const checking = draft.pending ? 'Wait until the geometry is checked.' : undefined;
 		const isPipe = draft.kind === 'pipe';
 		const isCoil = draft.kind === 'coil';
 		const isGear = draft.kind === 'gear';
@@ -802,7 +804,7 @@ export class PrimitiveController {
 			const active = draft.kind === mode;
 			control.classList.toggle('active', active);
 			control.setAttribute('aria-pressed', String(active));
-			control.disabled = draft.pending;
+			setBlocked(control, checking, control.title.split('\n')[0]);
 		}
 		const isPulley = isGear && this.primitiveGearType.value === 'pulley';
 		const isBelt = isGear && this.primitiveGearType.value === 'belt';
@@ -872,7 +874,7 @@ export class PrimitiveController {
 			: draft.profile ? 'Construction plane' : 'Select');
 		profile.setAttribute('aria-pressed', String(draft.pickingProfile && !isPipe));
 		profile.classList.toggle('empty', !draft.profile);
-		profile.disabled = draft.pending;
+		setBlocked(profile, checking);
 		const point = button('primitive-point');
 		const isPlanePoint = draft.point?.kind === 'plane';
 		const reference = draft.point?.kind === 'reference' ? this.referencePosition(draft.point) : undefined;
@@ -881,7 +883,7 @@ export class PrimitiveController {
 			: missingPoint ? 'Point unavailable' : isPlanePoint ? 'Free point' : 'Select';
 		point.setAttribute('aria-pressed', String(draft.pickingPoint && !draft.pickingProfile));
 		point.classList.toggle('empty', !draft.point);
-		point.disabled = !plane || draft.pickingProfile || draft.pending;
+		setBlocked(point, checking ?? (draft.pickingProfile || !draft.profile ? 'Select the plane first.' : !plane ? 'Wait until the plane is loaded.' : undefined));
 		element('primitive-point-coordinates').hidden = !isPlanePoint || draft.pickingProfile || mated;
 		element('primitive-point-offset-row').hidden = draft.point?.kind !== 'reference' || draft.pickingProfile || mated;
 		let pathSteps: SweepPathStep[] | undefined;
@@ -902,7 +904,7 @@ export class PrimitiveController {
 			path.textContent = count ? `${count} selected` : 'Select in 3D';
 			path.classList.toggle('empty', !count);
 			button('primitive-clear-path').hidden = !draft.path.length;
-			button('primitive-clear-path').disabled = draft.pending;
+			setBlocked(button('primitive-clear-path'), checking);
 			this.workspace.view?.setSweepSelection([], [], curves.map(curve => curve.points3D), edgePicks, this.pipeChain);
 			this.pipeSelectionActive = true;
 		} else if (this.pipeSelectionActive) {
@@ -945,7 +947,9 @@ export class PrimitiveController {
 			: missingPoint ? hint.textContent : gearProblem ?? draft.previewError);
 		hint.toggleAttribute('data-error', Boolean(problem) && hint.textContent === problem);
 		const missingTarget = step && step.operation !== 'new' && step.target === null;
-		this.primitiveApply.disabled = draft.pending || draft.pickingPoint || !step || !this.primitivePreviewReady || Boolean(missingTarget);
+		const canApply = !draft.pending && !draft.pickingPoint && step && this.primitivePreviewReady && !missingTarget;
+		setBlocked(this.primitiveApply, canApply ? undefined
+			: hint.textContent || (missingTarget ? needsTarget : !step ? 'Enter valid dimensions.' : waitFor.preview));
 	}
 
 	private async applyPrimitive(): Promise<void> {

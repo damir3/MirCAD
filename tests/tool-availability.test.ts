@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { setBlocked } from '../frontend/src/blocked';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { BodySummary } from '../frontend/src/modelProtocol';
 import { emptyProject, type Project } from '../frontend/src/project';
@@ -75,8 +76,27 @@ test('a toolbar button tells why it is disabled, and the open tool can always be
 	setToolButton(button, { ready: true, active: true, blocked: 'Needs a body.' });
 	assert.deepEqual(button, { disabled: false, title: 'Fillet (F)' });
 	setToolButton(button, { ready: false, active: true });
-	assert.deepEqual(button, { disabled: true, title: 'Fillet (F)' });
-	assert.equal(toolButtonReason(button), undefined);
+	assert.deepEqual(button, { disabled: true, title: 'Fillet (F)\nWait until the document is ready.' });
+	assert.equal(toolButtonReason(button), 'Wait until the document is ready.');
+});
+
+test('a button that is blocked tells why, below its name if it has one', () => {
+	const button = { disabled: false, title: '' };
+	setBlocked(button, 'Select edges to fillet.');
+	assert.deepEqual(button, { disabled: true, title: 'Select edges to fillet.' });
+	setBlocked(button, undefined);
+	assert.deepEqual(button, { disabled: false, title: '' });
+	setBlocked(button, 'The timeline is at its end.', 'Next step');
+	assert.deepEqual(button, { disabled: true, title: 'Next step\nThe timeline is at its end.' });
+	setBlocked(button, undefined, 'Next step');
+	assert.deepEqual(button, { disabled: false, title: 'Next step' });
+});
+
+test('disabled buttons keep the pointer and a plain cursor, so that their tooltips show', () => {
+	const css = readFileSync('frontend/src/style.css', 'utf8');
+	for (const [, selector, body] of css.matchAll(/([^{}]*:disabled[^{}]*)\{([^{}]*)\}/g)) {
+		assert.doesNotMatch(body, /not-allowed|pointer-events:\s*none/, selector.trim());
+	}
 });
 
 test('every toolbar button starts disabled', () => {

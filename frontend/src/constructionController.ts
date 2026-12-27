@@ -1,3 +1,4 @@
+import { setBlocked } from './blocked';
 import { roundCoord } from './modelInputs';
 import { button, input, element } from './dom';
 import { datumFrame, faceIndices } from './modelInputs';
@@ -268,7 +269,8 @@ export class ConstructionController {
 		const spec = draft && constructionModes[draft.mode];
 		const pickMode = draft?.mode === 'vertexPoint' && this.pointModeExplicit ? 'point' : draft && constructionDraftPick(draft);
 		if (draft && spec) {
-			element('construction-hint').textContent = this.constructionHint(draft);
+			const hint = this.constructionHint(draft);
+			element('construction-hint').textContent = hint;
 			const caption = this.constructionCaption(draft);
 			this.syncConstructionFields(draft);
 			const refs = element('construction-inputs');
@@ -277,7 +279,6 @@ export class ConstructionController {
 			refs.classList.toggle('empty', !caption);
 			this.constructionValues.hidden = spec.kind === 'point' && !draft.inputs.length;
 			this.constructionClear.hidden = !draft.inputs.length;
-			this.constructionApply.disabled = !result;
 			const error = element('construction-error');
 			const waiting = draft.mode === 'planeAlongPath' && draft.values[0] === pathExtent.toObject && !pathInputs(draft.inputs).reference;
 			error.hidden = draft.inputs.length < ('minCount' in spec ? spec.minCount : spec.count) || waiting || Boolean(result);
@@ -291,7 +292,9 @@ export class ConstructionController {
 				twoPlanes: 'Select intersecting planes.',
 				twoPoints: 'Select two distinct points.',
 			};
-			error.textContent = errors[draft.mode] ?? 'Check the reference and parameter values.';
+			const problem = errors[draft.mode] ?? 'Check the reference and parameter values.';
+			error.textContent = problem;
+			setBlocked(this.constructionApply, result ? undefined : error.hidden ? hint : problem);
 		}
 		this.workspace.view?.setConstruction(items, result,
 			primitivePickingPoint ? 'primitivePoint' : draft?.mode === 'midplane' ? 'midplane' : pickMode,

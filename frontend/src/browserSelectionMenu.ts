@@ -44,8 +44,9 @@ export function selectionMenu(
 	const states = items.map(item => host.hidden(item)).filter((state): state is boolean => state !== undefined);
 	const bodies = items.every(item => item.kind === 'body') ? items.map(item => item.id) : undefined;
 	const canCopy = bodies !== undefined && host.canCopyBodies(bodies);
-	const copyTitle = !bodies ? 'Only bodies can go to new parts: select bodies alone'
+	const copyBlocked = !bodies ? 'Only bodies can go to new parts: select bodies alone'
 		: canCopy ? undefined : 'Available once the part is built and no operation is being edited';
+	const cannotHide = 'These items cannot be hidden';
 	const one = 'Works on one item: select it alone';
 	const grouping: ContextMenuEntry[] = options.ungroup
 		? [
@@ -59,8 +60,8 @@ export function selectionMenu(
 				kind: 'action', id: 'group', label: `Group ${noun}`, icon: mircadIcons.folder,
 				title: 'A folder in the browser that selects and hides them together', onSelect: options.group,
 			} satisfies ContextMenuEntry] : []),
-			{ kind: 'action', id: 'edit', label: 'Edit', icon: mircadIcons.edit, disabled: true, title: one, onSelect: () => {} },
-			{ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, disabled: true, title: one, onSelect: () => {} },
+			{ kind: 'action', id: 'edit', label: 'Edit', icon: mircadIcons.edit, blocked: one, onSelect: () => {} },
+			{ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, blocked: one, onSelect: () => {} },
 		];
 	return [
 		{
@@ -68,7 +69,7 @@ export function selectionMenu(
 			id: 'show',
 			label: `Show ${noun}`,
 			icon: mircadIcons.eye,
-			disabled: !states.includes(true),
+			blocked: !states.includes(true) && (states.length ? 'Nothing here is hidden' : cannotHide),
 			onSelect: () => host.setHidden(items, false),
 		},
 		{
@@ -77,7 +78,7 @@ export function selectionMenu(
 			label: `Hide ${noun}`,
 			icon: mircadIcons.eyeOff,
 			shortcut: 'H',
-			disabled: !states.includes(false),
+			blocked: !states.includes(false) && (states.length ? 'Everything here is hidden already' : cannotHide),
 			onSelect: () => host.setHidden(items, true),
 		},
 		{ kind: 'separator' },
@@ -86,8 +87,8 @@ export function selectionMenu(
 			id: 'copy-to-new-part',
 			label: bodies ? `Copy ${noun} to New Parts` : 'Copy to New Parts',
 			icon: mircadIcons.duplicate,
-			disabled: !canCopy,
-			title: copyTitle ?? 'New parts that start from fixed copies of the bodies',
+			blocked: copyBlocked,
+			title: 'New parts that start from fixed copies of the bodies',
 			onSelect: () => { if (bodies) host.copyBodiesToNewParts(bodies, false); },
 		},
 		{
@@ -95,8 +96,8 @@ export function selectionMenu(
 			id: 'move-to-new-part',
 			label: bodies ? `Move ${noun} to New Parts` : 'Move to New Parts',
 			icon: mircadIcons.body,
-			disabled: !canCopy,
-			title: copyTitle ?? 'Copy the bodies into new parts and remove them from this one',
+			blocked: copyBlocked,
+			title: 'Copy the bodies into new parts and remove them from this one',
 			onSelect: () => { if (bodies) host.copyBodiesToNewParts(bodies, true); },
 		},
 		{ kind: 'separator' },

@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import type { ChamferCornerType, ChamferFrame, ChamferParameters, EdgePick, FilletCornerType, FilletParameters, ModelResult } from './modelProtocol';
 import { sameEdgePick, validChamferParameters, validFilletParameters } from './modelProtocol';
 import type { ChamferFeature, FilletFeature } from './project';
@@ -51,7 +52,7 @@ export class EdgeToolController {
 	/** Edges of the edited operation that the model no longer has, taken out of its selection. */
 	private droppedEdges = 0;
 	filletEdges: EdgePick[] = [];
-	private filletPreviewWanted: { request: number; key: string; feature: FilletFeature } | undefined;
+	private filletPreviewWanted: { request: number; key: string; failure?: string; feature: FilletFeature } | undefined;
 	private filletPreviewTimer: number | undefined;
 	private filletPreviewInFlight = false;
 	private filletPreviewReady: FilletFeature | undefined;
@@ -61,7 +62,7 @@ export class EdgeToolController {
 	private filletFrameRequest = 0;
 	chamferFeature: ChamferFeature | undefined;
 	chamferEdges: EdgePick[] = [];
-	private chamferPreviewWanted: { request: number; key: string; feature: ChamferFeature } | undefined;
+	private chamferPreviewWanted: { request: number; key: string; failure?: string; feature: ChamferFeature } | undefined;
 	private chamferPreviewTimer: number | undefined;
 	private chamferPreviewInFlight = false;
 	private chamferPreviewReady: ChamferFeature | undefined;
@@ -238,7 +239,7 @@ export class EdgeToolController {
 		}
 		const count = this.filletEdges.length;
 		if (active) {
-			this.filletRadiusType.setDisabledOptions(type => type === 'variable' && count !== 1);
+			this.filletRadiusType.blockOptions(type => type === 'variable' && count !== 1 ? 'Select a single edge to vary its radius.' : undefined);
 			if (count !== 1 && this.filletRadiusType.value === 'variable') this.filletRadiusType.value = 'constant';
 			for (const row of this.filletParameterRows) row.hidden = row.dataset.filletRadiusType !== this.filletRadiusType.value;
 		}
@@ -294,7 +295,12 @@ export class EdgeToolController {
 			this.dispatchFilletPreview();
 		}
 		if (!active) return;
-		this.fillet.disabled = !this.filletPreviewReady;
+		setBlocked(this.fillet, this.filletPreviewReady ? undefined
+			: !ready ? waitFor.model
+			: !count ? 'Select edges to fillet.'
+			: !usable ? this.missingFilletEdge
+			: !this.filletPreviewWanted ? 'Enter valid fillet dimensions.'
+			: this.filletPreviewWanted.failure ?? waitFor.preview);
 		this.filletEdgeStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Edge unavailable'
 				: this.filletTangentCount ? `${count} selected · ${this.filletTangentCount} tangent` : `${count} selected`;
@@ -314,6 +320,7 @@ export class EdgeToolController {
 			this.dispatchFilletPreview();
 			return;
 		}
+		this.filletPreviewWanted.failure = data.failure;
 		this.filletPreviewReady = data.bodies ? this.filletPreviewWanted.feature : undefined;
 		this.filletTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);
@@ -476,7 +483,12 @@ export class EdgeToolController {
 			this.chamferFeature = undefined;
 			return;
 		}
-		this.chamfer.disabled = !this.chamferPreviewReady;
+		setBlocked(this.chamfer, this.chamferPreviewReady ? undefined
+			: !ready ? waitFor.model
+			: !count ? 'Select edges to chamfer.'
+			: !usable ? this.missingChamferEdge
+			: !this.chamferPreviewWanted ? 'Enter valid chamfer dimensions.'
+			: this.chamferPreviewWanted.failure ?? waitFor.preview);
 		this.chamferEdgeStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Edge unavailable'
 				: this.chamferTangentCount ? `${count} selected · ${this.chamferTangentCount} tangent` : `${count} selected`;
@@ -496,6 +508,7 @@ export class EdgeToolController {
 			this.dispatchChamferPreview();
 			return;
 		}
+		this.chamferPreviewWanted.failure = data.failure;
 		this.chamferPreviewReady = data.bodies ? this.chamferPreviewWanted.feature : undefined;
 		this.chamferTangentCount = data.chain?.reduce((count, body) => count + body.indices.length, 0) ?? 0;
 		this.workspace.view?.setFilletPreview(data.bodies, data.chain);

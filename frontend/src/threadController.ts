@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { setBlocked, waitFor } from './blocked';
 import { button, element, input, segmented, select } from './dom';
 import { sameEdge, sameFacePick, type BodyPick, type FacePick, type LocatedThreadGuide, type ModelRequest, type ModelResult, type Point3, type ThreadFaceInfo, type ThreadReference, type ThreadStep } from './modelProtocol';
 import type { Feature } from './project';
@@ -373,7 +374,7 @@ export class ThreadController {
 		this.pickButton.textContent = count ? `${count} selected` : 'Select in 3D';
 		this.pickButton.setAttribute('aria-label', count ? `${count} thread ${count === 1 ? 'wall' : 'walls'} selected` : 'Select thread walls');
 		this.pickButton.classList.toggle('empty', !count);
-		this.pickButton.disabled = !ready;
+		setBlocked(this.pickButton, ready ? undefined : waitFor.model);
 		this.clearButton.hidden = !count;
 		this.designation.disabled = !draft.faces.some(face => face.support);
 		const custom = this.fit.value === 'custom';
@@ -401,11 +402,12 @@ export class ThreadController {
 			if (step) this.timer = window.setTimeout(() => this.dispatch(), 100);
 		}
 		const error = referenceError ?? (feature && threadError(feature.settings, feature.faces)) ?? this.preview?.result?.failure;
-		this.status.textContent = error ?? this.selectionError ?? (!ready ? 'Preparing model…' : !count ? 'Select round walls on shafts or holes.'
+		const message = error ?? this.selectionError ?? (!ready ? 'Preparing model…' : !count ? 'Select round walls on shafts or holes.'
 			: !feature ? 'Measuring the walls…' : !this.preview?.result ? (feature.settings.modeled ? 'Building modeled thread preview…' : 'Updating preview…')
 				: 'Click a selected wall to remove it. Shift-click adds walls.');
+		this.status.textContent = message;
 		this.status.classList.toggle('error', Boolean(error || this.selectionError));
-		this.applyButton.disabled = !ready || this.preview?.result?.guides?.length !== count || Boolean(error);
+		setBlocked(this.applyButton, !ready || this.preview?.result?.guides?.length !== count || error ? message : undefined);
 	}
 
 	receive(data: ThreadResult): void {

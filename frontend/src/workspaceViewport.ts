@@ -1,5 +1,6 @@
 import type { Vector3 } from 'three';
 import { cycleTheme, getNextTheme, getTheme, onThemeChange } from '../../vendor/svg-sketcher/src/theme/themeController';
+import { needsWebGL } from './blocked';
 import type { ContextMenuEntry } from './contextMenu';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
@@ -11,6 +12,7 @@ import type { Feature, SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
 import type { SketchSession } from './sketchSession';
 import type { createViewport } from './viewport';
+import type { ViewToggle } from './workspaceKeyboard';
 
 const gridStorageKey = 'mircad:grid';
 const aoStorageKey = 'mircad:ao';
@@ -46,6 +48,7 @@ export class WorkspaceViewport {
 		private readonly getSketches: () => readonly SketchFeature[],
 		private readonly selectedFeature: () => Feature | undefined,
 		private readonly sendTheme: (themeId: string) => void,
+		private readonly sendGrid: (visible: boolean) => void,
 		private readonly refreshMaterials: () => void,
 	) {}
 
@@ -107,32 +110,47 @@ export class WorkspaceViewport {
 		saveViewSetting(gridStorageKey, visible);
 	}
 
-	viewItems(sendGrid: (visible: boolean) => void): ContextMenuEntry[] {
+	/** The View settings that have shortcuts. */
+	readonly toggles: Record<ViewToggle, () => void> = {
+		grid: () => {
+			this.setGridVisible(!this.gridVisible);
+			this.sendGrid(this.gridVisible);
+		},
+		navigationCube: () => {
+			const view = this.viewport();
+			if (!view) return;
+			const visible = !view.isNavigationCubeVisible();
+			view.setNavigationCubeVisible(visible);
+			saveViewSetting(navigationCubeStorageKey, visible);
+		},
+		projection: () => {
+			const view = this.viewport();
+			if (!view) return;
+			const next = view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic';
+			view.setProjection(next);
+			if (view.getProjection() === next) saveViewSetting(perspectiveStorageKey, next === 'perspective');
+		},
+	};
+
+	/** `shiftKey` writes a shortcut with Shift as the platform does. */
+	viewItems(shiftKey: (key: string) => string): ContextMenuEntry[] {
 		const view = this.viewport();
 		const next = getNextTheme();
 		return [
-			{ kind: 'action', id: 'home-view', label: 'Home View', icon: mircadIcons.home, disabled: !view, onSelect: () => view?.homeView() },
-			{ kind: 'action', id: 'fit-view', label: 'Fit to View', shortcut: 'Z', icon: ICONS.fitView, disabled: !view, onSelect: () => this.fit() },
+			{ kind: 'action', id: 'home-view', label: 'Home View', icon: mircadIcons.home, blocked: !view && needsWebGL, onSelect: () => view?.homeView() },
+			{ kind: 'action', id: 'fit-view', label: 'Fit to View', shortcut: 'Z', icon: ICONS.fitView, blocked: !view && needsWebGL, onSelect: () => this.fit() },
 			{ kind: 'separator' },
 			{
-				kind: 'action', id: 'navigation-cube-toggle', label: 'Navigation Cube', disabled: !view,
+				kind: 'action', id: 'navigation-cube-toggle', label: 'Navigation Cube', shortcut: shiftKey('N'), blocked: !view && needsWebGL,
 				checked: () => view?.isNavigationCubeVisible() ?? false,
-				onSelect: () => {
-					if (!view) return;
-					const visible = !view.isNavigationCubeVisible();
-					view.setNavigationCubeVisible(visible);
-					saveViewSetting(navigationCubeStorageKey, visible);
-				},
+				onSelect: this.toggles.navigationCube,
 			},
 			{
-				kind: 'action', id: 'grid-toggle', label: 'Grid', checked: () => this.gridVisible,
-				onSelect: () => {
-					this.setGridVisible(!this.gridVisible);
-					sendGrid(this.gridVisible);
-				},
+				kind: 'action', id: 'grid-toggle', label: 'Grid', shortcut: shiftKey('G'), checked: () => this.gridVisible,
+				onSelect: this.toggles.grid,
 			},
 			{
-				kind: 'action', id: 'ambient-occlusion', label: 'Ambient Occlusion', disabled: !view,
+				kind: 'action', id: 'ambient-occlusion', label: 'Ambient Occlusion', blocked: !view && needsWebGL,
 				checked: () => view?.getAmbientOcclusion() ?? false,
 				onSelect: () => {
 					if (!view) return;
@@ -142,14 +160,9 @@ export class WorkspaceViewport {
 				},
 			},
 			{
-				kind: 'action', id: 'projection', label: 'Perspective Camera', disabled: !view,
+				kind: 'action', id: 'projection', label: 'Perspective Camera', shortcut: shiftKey('P'), blocked: !view && needsWebGL,
 				checked: () => view?.getProjection() === 'perspective',
-				onSelect: () => {
-					if (!view) return;
-					const next = view.getProjection() === 'orthographic' ? 'perspective' : 'orthographic';
-					view.setProjection(next);
-					if (view.getProjection() === next) saveViewSetting(perspectiveStorageKey, next === 'perspective');
-				},
+				onSelect: this.toggles.projection,
 			},
 			{ kind: 'separator' },
 			{

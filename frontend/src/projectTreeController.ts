@@ -1,3 +1,4 @@
+import { needsWebGL } from './blocked';
 import type { ProjectItem } from './project';
 import type { VisibilityGroup } from './visibility';
 import { defaultPlane } from './modelInputs';
@@ -984,8 +985,7 @@ export class ProjectTreeController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
-					disabled: rolledBack || sketch.snapshot === undefined,
-					title: rolledBack ? 'Roll timeline marker past this sketch to edit' : undefined,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
 					onSelect: () => this.editTreeTarget(target),
 				},
 				{
@@ -993,8 +993,7 @@ export class ProjectTreeController {
 					id: 'change-sketch-plane',
 					label: 'Change Sketch Plane',
 					icon: mircadIcons.plane,
-					disabled: rolledBack || sketch.snapshot === undefined || !this.workspace.view,
-					title: rolledBack ? 'Roll timeline marker past this sketch to change its plane' : undefined,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to change its plane' : sketch.snapshot === undefined ? 'Wait until the sketch is loaded.' : !this.workspace.view && needsWebGL,
 					onSelect: () => this.workspace.beginNewSketch(sketch),
 				},
 				{
@@ -1025,8 +1024,7 @@ export class ProjectTreeController {
 					label: 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
-					disabled: rolledBack,
-					title: rolledBack ? 'Roll timeline marker past this construction item to edit' : undefined,
+					blocked: rolledBack && 'Roll timeline marker past this construction item to edit',
 					onSelect: () => this.editTreeTarget(target),
 				},
 				{
@@ -1059,8 +1057,8 @@ export class ProjectTreeController {
 					id: 'sketch-on-gear',
 					label: 'Sketch on Gear Face',
 					icon: mircadIcons.new,
-					disabled: rolledBack || gear.suppressed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : `A sketch on the gear's ${face.role} face, with its outline projected`,
+					blocked: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : gear.suppressed && 'Unsuppress this gear to sketch on it',
+					title: `A sketch on the gear's ${face.role} face, with its outline projected`,
 					onSelect: () => this.workspace.sketchOnFace(face),
 				});
 				items.push({
@@ -1068,8 +1066,8 @@ export class ProjectTreeController {
 					id: 'copy-gear-profile',
 					label: 'Copy Gear Profile to Sketch',
 					icon: mircadIcons.new,
-					disabled: rolledBack || gear.suppressed || !toothed,
-					title: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : !toothed ? 'Flanges cover the teeth at both ends of this pulley' : 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
+					blocked: rolledBack ? 'Roll timeline marker past this gear to sketch on it' : gear.suppressed ? 'Unsuppress this gear to sketch on it' : !toothed && 'Flanges cover the teeth at both ends of this pulley',
+					title: 'A sketch with a fixed copy of the gear\'s outline, which does not follow later changes to the gear',
 					onSelect: () => this.workspace.sketchOnFace(face, true),
 				});
 			}
@@ -1078,7 +1076,6 @@ export class ProjectTreeController {
 				const selected = this.workspace.sceneSelection.some(pick => pick.body === target.id);
 				const ids = selected ? this.workspace.selectedBodyIds() : [target.id];
 				const enabled = this.workspace.bodyPartCommands.canCopy(ids);
-				const title = enabled ? undefined : 'Available once the part is built and no operation is being edited';
 				const several = ids.length > 1;
 				items.push(
 					{
@@ -1086,8 +1083,8 @@ export class ProjectTreeController {
 						id: 'copy-to-new-part',
 						label: several ? `Copy ${ids.length} Bodies to New Parts` : 'Copy to New Part',
 						icon: mircadIcons.duplicate,
-						disabled: !enabled,
-						title: title ?? 'A new part that starts from a fixed copy of the body',
+						blocked: !enabled && 'Available once the part is built and no operation is being edited',
+						title: 'A new part that starts from a fixed copy of the body',
 						onSelect: () => void this.workspace.bodyPartCommands.copyToNewParts(ids, false),
 					},
 					{
@@ -1095,8 +1092,8 @@ export class ProjectTreeController {
 						id: 'move-to-new-part',
 						label: several ? `Move ${ids.length} Bodies to New Parts` : 'Move to New Part',
 						icon: mircadIcons.body,
-						disabled: !enabled,
-						title: title ?? 'Copy the body into a new part and remove it from this one',
+						blocked: !enabled && 'Available once the part is built and no operation is being edited',
+						title: 'Copy the body into a new part and remove it from this one',
 						onSelect: () => void this.workspace.bodyPartCommands.copyToNewParts(ids, true),
 					},
 					{ kind: 'separator' },

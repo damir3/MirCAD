@@ -1,3 +1,5 @@
+import { setBlocked } from './blocked';
+
 export interface OrderedItem {
 	label: string;
 	/** Its number, unless it is its place in the list. */
@@ -16,12 +18,12 @@ export interface OrderedListActions {
 	remove: (index: number) => void;
 }
 
-function action(text: string, title: string, label: string, run: () => void): HTMLButtonElement {
+function action(text: string, title: string, label: string, run: () => void, blocked?: string): HTMLButtonElement {
 	const control = document.createElement('button');
 	control.type = 'button';
 	control.className = 'mircad-ordered-btn';
 	control.textContent = text;
-	control.title = title;
+	setBlocked(control, blocked, title);
 	control.setAttribute('aria-label', label);
 	control.onclick = run;
 	return control;
@@ -79,10 +81,10 @@ export function renderOrderedList(list: HTMLOListElement, items: readonly Ordere
 		const actions = document.createElement('span');
 		actions.className = 'mircad-ordered-actions';
 		if (move) {
-			const up = action('↑', `Move ${noun} up`, `Move ${text} up`, () => move(index, index - 1));
-			up.disabled = index === 0;
-			const down = action('↓', `Move ${noun} down`, `Move ${text} down`, () => move(index, index + 1));
-			down.disabled = index === items.length - 1;
+			const up = action('↑', `Move ${noun} up`, `Move ${text} up`, () => move(index, index - 1),
+				index === 0 ? 'It is already the first.' : undefined);
+			const down = action('↓', `Move ${noun} down`, `Move ${text} down`, () => move(index, index + 1),
+				index === items.length - 1 ? 'It is already the last.' : undefined);
 			actions.append(up, down);
 		}
 		actions.append(action('×', `Remove ${noun}`, `Remove ${text}`, () => remove(index)));

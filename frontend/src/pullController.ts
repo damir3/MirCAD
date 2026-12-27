@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import type { BodyPick, FacePick, ModelResult, PullFrame } from './modelProtocol';
 import { sameFacePick, validPullDistance } from './modelProtocol';
 import type { PullFeature } from './project';
@@ -22,7 +23,7 @@ export class PullController {
 	readonly missingPullFace = 'The pull face is missing or ambiguous. Select a face again.';
 	pullFeature: PullFeature | undefined;
 	private pullFaces: FacePick[] = [];
-	private pullPreviewWanted: { request: number; key: string; feature: PullFeature } | undefined;
+	private pullPreviewWanted: { request: number; key: string; failure?: string; feature: PullFeature } | undefined;
 	private pullPreviewTimer: number | undefined;
 	private pullPreviewInFlight = false;
 	private pullPreviewReady: PullFeature | undefined;
@@ -154,7 +155,12 @@ export class PullController {
 			if (!this.workspace.previewHold) this.workspace.view?.setFaceToolPreview('pull');
 			return;
 		}
-		this.pullButton.disabled = !this.pullPreviewReady;
+		setBlocked(this.pullButton, this.pullPreviewReady ? undefined
+			: !ready ? waitFor.model
+			: !count ? 'Select faces to pull.'
+			: !usable ? this.missingPullFace
+			: !this.pullPreviewWanted ? (distance === 0 ? 'Drag the 3D arrow or enter a pull distance.' : 'Enter a valid pull distance.')
+			: this.pullPreviewWanted.failure ?? waitFor.preview);
 		this.pullFaceStatus.textContent = !count ? 'Select in 3D'
 			: ready && !usable ? 'Face unavailable'
 				: `${count} selected`;
@@ -174,6 +180,7 @@ export class PullController {
 			this.dispatchPullPreview();
 			return;
 		}
+		this.pullPreviewWanted.failure = data.failure;
 		this.pullPreviewReady = data.bodies ? this.pullPreviewWanted.feature : undefined;
 		this.workspace.view?.setFaceToolPreview('pull', data.bodies);
 		this.syncPull();

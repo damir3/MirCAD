@@ -80,7 +80,7 @@
   padding-inline: 9px;
 }
 
-.btn-header.header-menu:hover,
+.btn-header.header-menu:hover:not(:disabled),
 .btn-header.header-menu[aria-expanded="true"] {
   background: var(--bg-surface-hover);
   border-color: var(--border-color);
@@ -325,14 +325,15 @@
 #model-shell .tool-btn:disabled,
 #model-shell .tree-item:has(.tree-item-button:disabled) {
   opacity: 0.35;
-  cursor: not-allowed;
 }
 
-#model-shell .tree-item:has(.tree-item-button:disabled) {
-  pointer-events: none;
+/* A disabled button keeps the pointer: its title says why it is disabled. A plain cursor leaves the title readable. */
+#model-shell button:disabled,
+#model-shell .tree-item:has(.tree-item-button:disabled),
+dialog button:disabled {
+  cursor: default;
 }
 
-/* A disabled tool keeps the pointer: its title says why it is disabled. */
 #model-shell .tool-btn:disabled:hover {
   background-color: transparent;
   color: var(--text-secondary);
@@ -348,7 +349,7 @@
   font: inherit;
 }
 
-#model-shell .tree-item:hover {
+#model-shell .tree-item:hover:not(:has(.tree-item-button:disabled)) {
   background-color: var(--bg-surface-hover);
 }
 
@@ -663,8 +664,7 @@
 
 .timeline-transport-btn:disabled {
   opacity: 0.32;
-  cursor: not-allowed;
-  pointer-events: none;
+  cursor: default;
 }
 
 .timeline-divider {
@@ -1195,7 +1195,7 @@
 
 .mircad-context-menu-item:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .mircad-context-menu-item.danger {
@@ -2015,7 +2015,7 @@
 
 .mircad-ordered-btn:disabled {
   opacity: 0.3;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .mircad-inspector-actions {

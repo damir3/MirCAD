@@ -1,3 +1,4 @@
+import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, segmented, select, element } from './dom';
 import { renderOrderedList } from './orderedList';
@@ -35,6 +36,7 @@ export class LoftController {
 	private loftPreviewInFlight = false;
 	private pendingLoftPreview: { request: number; steps: ModelStep[]; step: LoftStep } | undefined;
 	private loftPreviewReady = false;
+	private loftPreviewFailure: string | undefined;
 	private loftSelectionActive = false;
 	private loftPreviewMesh: ModelMesh | undefined;
 
@@ -63,7 +65,7 @@ export class LoftController {
 	setLoftTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.loftFeatureId);
 		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
-		this.loftOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
+		this.loftOperation.blockOptions(op => op !== 'new' && !candidates.length ? needsSolid : undefined);
 		if (!candidates.length) this.loftOperation.value = 'new';
 		this.workspace.bodyOptions(this.loftTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}
@@ -143,7 +145,10 @@ export class LoftController {
 	private updateLoftButton(): void {
 		const targetRequired = this.loftOperation.value !== 'new';
 		this.loftTargetRow.hidden = !targetRequired;
-		this.loftButton.disabled = Boolean(this.workspace.documents.isOpening) || !this.loftPreviewReady || (targetRequired && !this.loftTarget.value);
+		setBlocked(this.loftButton, this.workspace.documents.isOpening ? waitFor.document
+			: this.workspace.profileSelection.length < 2 ? 'Select two or more profiles.'
+			: !this.loftPreviewReady ? this.loftPreviewFailure ?? waitFor.preview
+			: targetRequired && !this.loftTarget.value ? needsTarget : undefined);
 	}
 
 	private dispatchLoftPreview(payload: { request: number; steps: ModelStep[]; step: LoftStep }): void {
@@ -167,6 +172,7 @@ export class LoftController {
 			this.pendingLoftPreview = undefined;
 			this.loftPreviewKey = '';
 			this.loftPreviewReady = false;
+			this.loftPreviewFailure = undefined;
 			this.loftPreviewMesh = undefined;
 			this.loftFeatureId = undefined;
 			return;
@@ -224,6 +230,7 @@ export class LoftController {
 			const request = ++this.loftPreviewRequest;
 			this.loftPreviewKey = key;
 			this.loftPreviewReady = false;
+			this.loftPreviewFailure = undefined;
 			this.loftPreviewMesh = undefined;
 			window.clearTimeout(this.loftPreviewTimer);
 			this.loftPreviewTimer = undefined;
@@ -291,6 +298,7 @@ export class LoftController {
 		}
 		if (this.workspace.tool !== 'loft' || data.request !== this.loftPreviewRequest || this.workspace.documents.isOpening) return;
 		this.loftPreviewReady = Boolean(data.mesh);
+		this.loftPreviewFailure = data.failure;
 		this.loftPreviewMesh = data.mesh;
 		this.workspace.view?.setLoftPreview(data.mesh, this.loftOperation.value as RevolveOperation);
 		this.updateLoftButton();

@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { sameFace, shellStep } from './modelInputs';
 import type { BodyPick, FaceKey, ModelResult, ShellDirection, ShellPreviewBody, ShellSide, ShellStep } from './modelProtocol';
 import { defaultShellThickness, maxShellThickness, validShellThickness } from './modelProtocol';
@@ -31,7 +32,7 @@ export class ShellController {
 	shellTarget: number | undefined;
 	shellFaces: FaceKey[] = [];
 	private shellSelectionKey = '';
-	private shellWanted: { request: number; key: string; step: ShellStep } | undefined;
+	private shellWanted: { request: number; key: string; failure?: string; step: ShellStep } | undefined;
 	private shellReady: ShellStep | undefined;
 	private shellPreview: { step: ShellStep; preview: ShellPreviewBody } | undefined;
 	private shellPreviewInFlight = false;
@@ -179,7 +180,13 @@ export class ShellController {
 		this.shellOutsideRow.hidden = !useOutside;
 		this.shellInside.disabled = !useInside;
 		this.shellOutside.disabled = !useOutside;
-		this.shellButton.disabled = !this.shellReady;
+		setBlocked(this.shellButton, this.shellReady ? undefined
+			: !ready ? waitFor.model
+			: target === undefined ? 'Select faces in 3D or a body in the tree.'
+			: !available ? `Target ${this.workspace.bodyName(target)} is unavailable.`
+			: !usable ? this.missingShellFace
+			: !this.shellWanted ? 'Enter valid shell thicknesses.'
+			: this.shellWanted.failure ?? waitFor.preview);
 		const tangentCount = (this.shellPreview?.preview.openedFaces.length ?? refs.length) - refs.length;
 		this.shellTargetStatus.textContent = target === undefined ? 'Select in 3D or tree'
 			: !refs.length ? this.workspace.bodyName(target)
@@ -202,6 +209,7 @@ export class ShellController {
 			return;
 		}
 		const preview = data.body;
+		this.shellWanted.failure = data.failure;
 		if (preview) {
 			this.shellReady = this.shellWanted.step;
 			this.shellPreview = { step: this.shellReady, preview };

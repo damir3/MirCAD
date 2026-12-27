@@ -1,3 +1,4 @@
+import { needsTarget, savedObjectType, setBlocked, waitFor } from './blocked';
 import { planeFromNormal } from './construction';
 import type { ConstructionDisplay } from './constructionGizmo';
 import { reflectionMatrix, transformConstructionGeometry, constructionItemFromGeometry } from './patternConstruction';
@@ -120,7 +121,7 @@ export class MirrorController {
 		this.workspace.tool = 'mirror';
 		this.mirrorSettings.reset();
 		this.mirrorObject.value = selection.object;
-		this.mirrorObject.disabled = Boolean(feature);
+		this.mirrorObject.blocked = feature && savedObjectType;
 		this.mirrorOperation.value = feature?.operation ?? 'new';
 		this.workspace.updateInspector();
 	}
@@ -368,7 +369,13 @@ export class MirrorController {
 		else if (ready && !plane) this.workspace.show('Select a mirror plane.');
 		else if (ready && (isConstruction || this.mirrorPreview?.ready)) this.workspace.show('Select OK to keep the preview.');
 
-		this.mirrorButton.disabled = !canPreview || Boolean(error) || (!isConstruction && this.mirrorPreview?.ready !== true);
+		const canApply = canPreview && !error && (isConstruction || this.mirrorPreview?.ready === true);
+		setBlocked(this.mirrorButton, canApply ? undefined
+			: !ready ? waitFor.model
+			: error ? error
+			: !count ? `Select ${isConstruction ? 'construction planes, axes or points' : edit.object} to mirror.`
+			: !plane ? 'Select a mirror plane.'
+			: showTarget && target === null ? needsTarget : waitFor.preview);
 	}
 
 	applyMirror(): void {

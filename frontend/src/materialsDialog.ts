@@ -1,3 +1,4 @@
+import { setBlocked } from './blocked';
 import { draggableDialog } from './dialogDrag';
 import { mircadIcons } from './icons';
 import {
@@ -359,8 +360,9 @@ export class MaterialsDialog {
 		const material = this.current();
 		this.empty.hidden = Boolean(this.draft.length);
 		this.editor.hidden = !material;
-		this.duplicateButton.disabled = !material;
-		this.deleteButton.disabled = !material;
+		const blocked = material ? undefined : 'Select a material first.';
+		setBlocked(this.duplicateButton, blocked);
+		setBlocked(this.deleteButton, blocked);
 		if (!material) return;
 		this.name.value = material.name;
 		this.name.setCustomValidity('');

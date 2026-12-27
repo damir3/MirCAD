@@ -1,3 +1,4 @@
+import { waitFor } from './blocked';
 import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
@@ -165,9 +166,18 @@ export class ModelBuildCoordinator {
 		this.showBuildTime(startedAt);
 	}
 
+	/** Why the part cannot be exported now. */
+	get exportBlocked(): string | undefined {
+		if (this.editingFeature !== undefined) return 'Finish the operation being edited first.';
+		if (this.exportingSequence !== undefined) return 'Wait until the export is done.';
+		if (this.completeRevision === undefined || this.prepared !== this.sequence) {
+			return this.project().features.length ? waitFor.model : 'Nothing to export: make a body first.';
+		}
+		return this.currentBodies.length ? undefined : 'Nothing to export: make a body first.';
+	}
+
 	private get canExport(): boolean {
-		return this.completeRevision !== undefined && this.prepared === this.sequence && this.currentBodies.length > 0
-			&& this.editingFeature === undefined && this.exportingSequence === undefined;
+		return this.exportBlocked === undefined;
 	}
 
 	exportModel(format: ExportFormat, names?: Record<number, string>): void {

@@ -1,3 +1,4 @@
+import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { modelPreviewKey } from './modelStepEncoding';
 import { button, input, segmented, select, element } from './dom';
 import { resolveSweepPath } from './modelInputs';
@@ -46,6 +47,7 @@ export class SweepController {
 	private sweepPreviewInFlight = false;
 	private pendingSweepPreview: { request: number; steps: ModelStep[]; step: SweepStep } | undefined;
 	private sweepPreviewReady = false;
+	private sweepPreviewFailure: string | undefined;
 	private sweepPreviewMesh: ModelMesh | undefined;
 	private sweepSelectionActive = false;
 	private sweepEdgeChainRequest = 0;
@@ -101,7 +103,7 @@ export class SweepController {
 	setSweepTargets(preferred?: number | null): void {
 		const index = this.workspace.featureIndexById(this.sweepFeatureId);
 		const candidates = solidIdsBefore(this.workspace.documents.project, index < 0 ? this.workspace.timelineActiveCount() : index, this.workspace.modelBuild);
-		this.sweepOperation.setDisabledOptions(op => op !== 'new' && !candidates.length);
+		this.sweepOperation.blockOptions(op => op !== 'new' && !candidates.length ? needsSolid : undefined);
 		if (!candidates.length) this.sweepOperation.value = 'new';
 		this.workspace.bodyOptions(this.sweepTarget, candidates, preferred ?? (candidates.length === 1 ? candidates[0] : undefined), 'Choose a target');
 	}
@@ -201,9 +203,15 @@ export class SweepController {
 		this.sweepTargetRow.hidden = !targetRequired;
 		const twist = this.workspace.fieldNumber(this.sweepTwist);
 		const endScale = this.workspace.fieldNumber(this.sweepEndScale);
-		const paramsOk = Number.isFinite(twist) && Math.abs(twist) <= 1440
-			&& Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
-		this.sweepButton.disabled = Boolean(this.workspace.documents.isOpening) || !this.sweepPreviewReady || !paramsOk || (targetRequired && !this.sweepTarget.value);
+		const twistValid = Number.isFinite(twist) && Math.abs(twist) <= 1440;
+		const scaleValid = Number.isFinite(endScale) && endScale >= 0.01 && endScale <= 100;
+		setBlocked(this.sweepButton, this.workspace.documents.isOpening ? waitFor.document
+			: !this.workspace.profileSelection.length ? 'Select one or more sketch profiles or planar faces.'
+			: !this.sweepPath.length ? 'Select sketch curves or edges as the path.'
+			: !twistValid ? 'Twist must be between -1440° and +1440°.'
+			: !scaleValid ? 'End Scale must be between 0.01 and 100.'
+			: !this.sweepPreviewReady ? this.sweepPreviewFailure ?? waitFor.preview
+			: targetRequired && !this.sweepTarget.value ? needsTarget : undefined);
 	}
 
 	private dispatchSweepPreview(payload: { request: number; steps: ModelStep[]; step: SweepStep }): void {
@@ -230,6 +238,7 @@ export class SweepController {
 			this.sweepEdgeChainKey = '';
 			this.sweepEdgeChain = [];
 			this.sweepPreviewReady = false;
+			this.sweepPreviewFailure = undefined;
 			this.sweepPreviewMesh = undefined;
 			this.sweepPath = [];
 			this.pickingSweepPath = false;
@@ -306,6 +315,7 @@ export class SweepController {
 			const request = ++this.sweepPreviewRequest;
 			this.sweepPreviewKey = key;
 			this.sweepPreviewReady = false;
+			this.sweepPreviewFailure = undefined;
 			this.sweepPreviewMesh = undefined;
 			window.clearTimeout(this.sweepPreviewTimer);
 			this.sweepPreviewTimer = undefined;
@@ -383,6 +393,7 @@ export class SweepController {
 		}
 		if (this.workspace.tool !== 'sweep' || data.request !== this.sweepPreviewRequest || this.workspace.documents.isOpening) return;
 		this.sweepPreviewReady = Boolean(data.mesh);
+		this.sweepPreviewFailure = data.failure;
 		this.sweepPreviewMesh = data.mesh;
 		this.workspace.view?.setSweepPreview(data.mesh, this.sweepOperation.value as Operation);
 		this.updateSweepButton();

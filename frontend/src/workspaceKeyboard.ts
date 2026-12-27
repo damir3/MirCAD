@@ -50,9 +50,27 @@ export function documentShortcut(event: KeyboardEvent): DocumentCommand | undefi
 	}
 }
 
+export type ViewToggle = 'grid' | 'navigationCube' | 'projection';
+
+/** The View setting that a key with Shift switches. Shift+G is the same in the sketcher. */
+export function viewShortcut(event: KeyboardEvent): ViewToggle | undefined {
+	if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+	switch (event.code) {
+		case 'KeyG': return 'grid';
+		case 'KeyN': return 'navigationCube';
+		case 'KeyP': return 'projection';
+	}
+}
+
+const inField = (event: KeyboardEvent) => event.target instanceof Element
+	&& Boolean(event.target.closest('input, select, textarea, [contenteditable]'));
+
 interface KeyboardActions {
 	documentCommands: Record<DocumentCommand, () => void>;
 	documentBlocked(): boolean;
+	viewToggles: Record<ViewToggle, () => void>;
+	/** Whether a dialog, a menu or the sketcher has the keyboard, in Model and Assembly alike. */
+	viewBlocked(): boolean;
 	tool(): Tool;
 	/** Shows why a shortcut did nothing. */
 	showHint(message: string): void;
@@ -79,6 +97,13 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			if (!event.repeat && !actions.documentBlocked()) actions.documentCommands[command]();
 			return;
 		}
+		const toggle = viewShortcut(event);
+		if (toggle && !inField(event)) {
+			if (actions.viewBlocked()) return;
+			event.preventDefault();
+			if (!event.repeat) actions.viewToggles[toggle]();
+			return;
+		}
 		if (actions.blocked() || handleToolKey(event, 'model')) return;
 		if (event.altKey) {
 			if (!actions.opening() && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -87,7 +112,7 @@ export function bindWorkspaceKeyboard(actions: KeyboardActions): void {
 			}
 			return;
 		}
-		if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return;
+		if (inField(event)) return;
 		if (event.ctrlKey || event.metaKey) {
 			if (event.code === 'KeyZ' || (event.ctrlKey && event.code === 'KeyY')) {
 				event.preventDefault();

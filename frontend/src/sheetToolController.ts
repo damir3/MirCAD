@@ -1,3 +1,4 @@
+import { needsSolid, setBlocked, waitFor } from './blocked';
 import { button, element, input, segmented, select } from './dom';
 import { sheetStep } from './modelInputs';
 import { defaultStitchTolerance, maxStitchTolerance, sameEdgePick, sameFacePick, validExtendDistance, validOffsetDistance, validStitchTolerance, validThickness } from './modelProtocol';
@@ -289,7 +290,7 @@ export class SheetToolController {
 	private syncTarget(edit: SheetEdit): void {
 		const solids = this.baseReady(edit) ? this.workspace.modelBuild.bodies.filter(body => body.kind !== 'surface').map(body => body.id)
 			: Array.from(this.target.options, option => Number(option.value)).filter(Boolean);
-		this.operation.setDisabledOptions(operation => operation !== 'new' && !solids.length);
+		this.operation.blockOptions(operation => operation !== 'new' && !solids.length ? needsSolid : undefined);
 		const chosen = Number(this.target.value) || undefined;
 		const owner = edit.faces.find(pick => solids.includes(pick.body))?.body;
 		this.workspace.bodyOptions(this.target, solids, chosen ?? owner ?? (solids.length === 1 ? solids[0] : undefined), 'Choose a target');
@@ -388,7 +389,7 @@ export class SheetToolController {
 		panel.status.textContent = message;
 		panel.status.hidden = !message;
 		panel.status.toggleAttribute('data-error', Boolean(failure));
-		panel.ok.disabled = !ready || !preview?.bodies;
+		setBlocked(panel.ok, !ready ? waitFor.model : preview?.bodies ? undefined : failure ?? (typeof draft === 'string' ? draft : waitFor.preview));
 		if (failure) workspace.show(failure, true);
 		else if (typeof draft === 'string') workspace.show(draft);
 		else if (preview?.bodies) workspace.show(edit.tool === 'thicken' && this.direction.value === 'one'

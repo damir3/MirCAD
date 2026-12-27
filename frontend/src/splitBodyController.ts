@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { CuttingTools, isEndlessTool } from './cuttingTool';
 import type { BodyPick, ModelResult, SplitBodyPreviewBody, SplitBodyStep } from './modelProtocol';
 import type { SplitBodyFeature, SplitBodyFeatureTool } from './project';
@@ -267,7 +268,11 @@ export class SplitBodyController {
 		else if (ready && !tool) this.workspace.show('Select a splitting tool.');
 		else if (ready && this.preview?.ready) this.workspace.show(`Select OK to create ${previewCount} bodies.`);
 
-		this.applyButton.disabled = !step || this.preview?.ready !== true;
+		setBlocked(this.applyButton, step && this.preview?.ready ? undefined
+			: !ready ? waitFor.model
+			: error ? error
+			: !edit.bodies.length ? 'Select bodies to split.'
+			: !tool ? 'Select a splitting tool.' : waitFor.preview);
 	}
 
 	applySplitBody(): void {

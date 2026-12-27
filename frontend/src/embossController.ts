@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { setBlocked } from './blocked';
 import { button, element, input, segmented } from './dom';
 import { faceIndices } from './modelInputs';
 import {
@@ -265,15 +266,16 @@ export class EmbossController {
 		);
 		this.syncArrows(settings);
 		const error = invalid ?? missing ?? failure;
-		this.status.textContent = error ?? (this.pickingFace ? facePrompt
+		const message = error ?? (this.pickingFace ? facePrompt
 			: !profiles.length ? embossPrompt
 				: !this.faces.length ? facePrompt
 					: !ready ? 'Preparing model…'
 						: !result ? 'Laying the profiles on the face…'
 							: result.pastEdge ? 'Part of the profiles hangs past the edge of the face.'
 								: `Select OK to ${embossRaises(settings) ? 'raise the profiles from' : 'sink the profiles into'} the face.`);
+		this.status.textContent = message;
 		this.status.classList.toggle('error', Boolean(error));
-		this.applyButton.disabled = !ready || !result || Boolean(error);
+		setBlocked(this.applyButton, !ready || !result || error ? message : undefined);
 	}
 
 	/** The arrows that shift the profiles along the face and set the depth, and the ring that turns them. */

@@ -2,6 +2,7 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { alignMatrix, alignSnapFrame, alignSnapLabel, maxAlignAngle, maxAlignOffset, type AlignFrameSources, type AlignSide, type AlignSnap, type Alignment } from './align';
 import { snapOnBodies, type AlignCandidate } from './alignSnapPicker';
 import type { Frame, Vec3 } from './assembly';
+import { setBlocked, waitFor } from './blocked';
 import { button, element, input } from './dom';
 import { controlExpression } from './featureParameters';
 import type { FrameMarker } from './frameMarkers';
@@ -283,7 +284,16 @@ export class AlignController {
 		}
 
 		const canSubmit = ready && Boolean(target) && !lostFrom && !lostTo;
-		this.alignButton.disabled = !canSubmit;
+		setBlocked(this.alignButton, canSubmit ? undefined
+			: !ready ? waitFor.model
+			: missingBody ? 'A selected body is unavailable. Select bodies again.'
+			: lostFrom ? 'The Align From geometry is unavailable. Select it again.'
+			: lostTo ? 'The Align To geometry is unavailable. Select it again.'
+			: !edit.bodies.length ? 'Select bodies to align.'
+			: !edit.from ? 'Select the snap to align from.'
+			: !edit.to ? 'Select the snap to align to.'
+			: toMoves ? 'The To snap is on a body being aligned. Pick a target that does not move.'
+			: 'Enter a valid angle and offsets.');
 		if (this.settle) return;
 		if (!ready) return;
 		if (missingBody) this.workspace.show('A selected body is unavailable. Select bodies again.', true);

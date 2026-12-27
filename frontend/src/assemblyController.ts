@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { handleToolKey } from './workspaceKeyboard';
 import { Box3, Quaternion, type Ray, Vector3 } from 'three';
 import {
@@ -92,6 +93,8 @@ interface PartState {
 }
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+/** Why another file cannot be inserted while one is. */
+const fileInsertion = 'Wait until the file is inserted.';
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 const bomColumns: readonly BomColumn[] = [
 	{ title: 'Item', numeric: true }, { title: 'Part' }, { title: 'Qty', numeric: true }, { title: 'Bodies', numeric: true },
@@ -669,14 +672,19 @@ export class AssemblyController {
 		return this.selected.size === 1 ? this.occurrence(this.selected.values().next().value!) : undefined;
 	}
 
-	/** Whether a file can be inserted now. */
-	get canInsertFile(): boolean {
-		return this.available && !this.insertingFile;
+	/** Why a file cannot be inserted now. */
+	get insertFileBlocked(): string | undefined {
+		return this.insertingFile ? fileInsertion : this.editBlocked;
 	}
 
 	private get available(): boolean {
 		const { documents } = this.workspace;
 		return this.active && documents.canEdit && !this.workspace.view()?.isDragging();
+	}
+
+	/** Why the assembly cannot be changed now. */
+	private get editBlocked(): string | undefined {
+		return this.available ? undefined : waitFor.document;
 	}
 
 	/** The part as the assembly builds it, with the document's parameters. */
@@ -1393,9 +1401,11 @@ export class AssemblyController {
 		}
 		this.animateJoint.value = keys.includes(current) ? current : keys[0] ?? '';
 		const playing = Boolean(this.animation);
-		this.animatePlay.disabled = !options.length || (!playing && (!this.workspace.documents.canEdit || this.exploded));
 		this.animatePlay.setAttribute('aria-pressed', String(playing));
-		this.animatePlay.title = playing ? 'Stop' : this.exploded ? `Animate\n${explodedReason}` : 'Animate';
+		setBlocked(this.animatePlay, !options.length ? 'Add a joint that can move first.'
+			: playing ? undefined
+			: !this.workspace.documents.canEdit ? waitFor.document
+			: this.exploded ? explodedReason : undefined, playing ? 'Stop' : 'Animate');
 		this.animatePlay.setAttribute('aria-label', playing ? 'Stop' : 'Animate');
 		this.animatePlay.innerHTML = playing ? mircadIcons.pause : mircadIcons.resume;
 	}
@@ -1500,7 +1510,7 @@ export class AssemblyController {
 		update('insert', this.insertButton);
 		update('newPart', this.newPartButton);
 		update('insertFile', this.insertFileButton);
-		if (this.insertingFile) this.insertFileButton.disabled = true;
+		if (this.insertingFile) setBlocked(this.insertFileButton, fileInsertion, this.insertFileButton.title.split('\n')[0]);
 		this.moveButton.title = this.exploded ? 'Move: change the explode step shown (M)' : 'Move (M)';
 		toggle('move', this.moveButton, this.moving);
 		toggle('align', this.alignButton, this.tool?.kind === 'align');
@@ -1810,6 +1820,8 @@ export class AssemblyController {
 		for (const [key, field] of Object.entries(this.poseFields)) {
 			if (document.activeElement !== field) field.value = String(Math.round(values[key as keyof typeof values] * 1e6) / 1e6);
 			field.disabled = !editable;
+			field.title = editable ? '' : !this.workspace.documents.canEdit ? waitFor.document
+				: occurrence.grounded ? 'Turn off Grounded to move the component.' : 'Joints place this component: edit them to move it.';
 		}
 		this.grounded.checked = Boolean(occurrence.grounded);
 		this.grounded.disabled = !this.workspace.documents.canEdit;
@@ -1838,8 +1850,8 @@ export class AssemblyController {
 			row.toggleAttribute('data-blocked', state === 'lost' || state === 'conflict');
 			row.toggleAttribute('data-suppressed', Boolean(joint.suppressed) || state === 'suppressed');
 			const warning = jointWarning(joint, state);
-			main.title = `Edit ${jointName(joint)} with ${otherName}${warning ? `\n${warning}` : ''}`;
-			main.disabled = !this.workspace.documents.canEdit;
+			setBlocked(main, this.workspace.documents.canEdit ? undefined : waitFor.document,
+				`Edit ${jointName(joint)} with ${otherName}${warning ? `\n${warning}` : ''}`);
 			main.onclick = () => this.editJoint(joint.id);
 			return row;
 		}));
@@ -1889,7 +1901,7 @@ export class AssemblyController {
 					onSelect: () => void this.insert(part.id),
 				})),
 				{ kind: 'separator' as const },
-				{ kind: 'action' as const, id: 'insert-file', label: 'From File…', icon: mircadIcons.insertFile, disabled: this.insertingFile, onSelect: () => this.insertFileInput.click() },
+				{ kind: 'action' as const, id: 'insert-file', label: 'From File…', icon: mircadIcons.insertFile, blocked: this.insertingFile && fileInsertion, onSelect: () => this.insertFileInput.click() },
 			],
 		});
 	}
@@ -2078,27 +2090,27 @@ export class AssemblyController {
 		const grounded = ids.every(id => this.occurrence(id)?.grounded);
 		const hidden = ids.every(id => this.occurrence(id)?.hidden);
 		const suppressed = ids.every(id => this.occurrence(id)?.suppressed);
-		const editable = this.available;
+		const blocked = this.editBlocked;
 		const items: ContextMenuEntry[] = [];
 		if (occurrence) {
 			items.push(
-				{ kind: 'action', id: 'edit-part', label: 'Edit Part', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.workspace.editPart(occurrence.part) },
+				{ kind: 'action', id: 'edit-part', label: 'Edit Part', icon: mircadIcons.edit, blocked, onSelect: () => this.workspace.editPart(occurrence.part) },
 				{ kind: 'separator' },
 			);
 		}
 		items.push(
-			{ kind: 'action', id: 'move', label: 'Move', icon: mircadIcons.move, shortcut: 'M', disabled: !editable, onSelect: () => this.setMoving(true) },
-			{ kind: 'action', id: 'ground', label: grounded ? 'Unground' : 'Ground', icon: mircadIcons.ground, shortcut: 'G', disabled: !editable, onSelect: () => this.toggleGround() },
-			{ kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff, shortcut: 'H', disabled: !editable, onSelect: () => this.setHidden(ids, !hidden) },
+			{ kind: 'action', id: 'move', label: 'Move', icon: mircadIcons.move, shortcut: 'M', blocked, onSelect: () => this.setMoving(true) },
+			{ kind: 'action', id: 'ground', label: grounded ? 'Unground' : 'Ground', icon: mircadIcons.ground, shortcut: 'G', blocked, onSelect: () => this.toggleGround() },
+			{ kind: 'action', id: 'hide', label: hidden ? 'Show' : 'Hide', icon: hidden ? mircadIcons.eye : mircadIcons.eyeOff, shortcut: 'H', blocked, onSelect: () => this.setHidden(ids, !hidden) },
 			{ kind: 'action', id: 'isolate', label: this.isolated ? 'Show All' : 'Isolate', icon: mircadIcons.eye, onSelect: () => this.toggleIsolate(ids) },
 			{
 				kind: 'action', id: 'suppress', label: suppressed ? 'Unsuppress' : 'Suppress', icon: suppressed ? mircadIcons.eye : mircadIcons.eyeOff,
 				title: suppressed ? undefined : 'Leave out of the assembly: not built, solved, checked, listed or exported',
-				disabled: !editable, onSelect: () => this.setComponentsSuppressed(ids, !suppressed),
+				blocked, onSelect: () => this.setComponentsSuppressed(ids, !suppressed),
 			},
 		);
 		if (occurrence) {
-			items.push({ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, shortcut: 'F2', disabled: !editable, onSelect: () => this.startRename(occurrence.id) });
+			items.push({ kind: 'action', id: 'rename', label: 'Rename', icon: mircadIcons.rename, shortcut: 'F2', blocked, onSelect: () => this.startRename(occurrence.id) });
 		}
 		const partsOf = new Set(ids.flatMap(id => this.occurrence(id)?.part ?? []));
 		const [only] = partsOf.size === 1 ? partsOf : [];
@@ -2106,24 +2118,24 @@ export class AssemblyController {
 		const otherParts = this.workspace.documents.parts.length > 1;
 		const anchor = row.querySelector<HTMLElement>('.tree-item-button') ?? undefined;
 		items.push({
-			kind: 'action', id: 'replace-part', label: 'Replace Part…', icon: mircadIcons.insertPart, disabled: !editable || !otherParts,
-			title: otherParts ? undefined : 'The document has no other part', onSelect: () => this.openReplaceMenu(ids, x, y, row, anchor),
+			kind: 'action', id: 'replace-part', label: 'Replace Part…', icon: mircadIcons.insertPart, blocked: blocked ?? (!otherParts && 'The document has no other part: add one first'),
+			onSelect: () => this.openReplaceMenu(ids, x, y, row, anchor),
 		});
 		if (only !== undefined && copies > ids.length) {
 			const all = this.occurrences.filter(entry => entry.part === only).map(entry => entry.id);
 			items.push({
-				kind: 'action', id: 'replace-all', label: `Replace All ${copies} Copies…`, icon: mircadIcons.insertPart, disabled: !editable,
+				kind: 'action', id: 'replace-all', label: `Replace All ${copies} Copies…`, icon: mircadIcons.insertPart, blocked,
 				onSelect: () => this.openReplaceMenu(all, x, y, row, anchor),
 			});
 		}
 		items.push(
-			{ kind: 'action', id: 'duplicate', label: several ? `Duplicate ${ids.length} Components` : 'Duplicate', icon: mircadIcons.duplicate, disabled: !editable, onSelect: () => this.duplicate(ids) },
+			{ kind: 'action', id: 'duplicate', label: several ? `Duplicate ${ids.length} Components` : 'Duplicate', icon: mircadIcons.duplicate, blocked, onSelect: () => this.duplicate(ids) },
 			...(several ? [{
-				kind: 'action' as const, id: 'rigid-group', label: 'Rigid Group', icon: mircadIcons.rigidGroup, disabled: !editable || this.exploded,
-				title: this.exploded ? explodedReason : undefined, onSelect: () => this.createRigidGroup(ids),
+				kind: 'action' as const, id: 'rigid-group', label: 'Rigid Group', icon: mircadIcons.rigidGroup, blocked: blocked ?? (this.exploded && explodedReason),
+				onSelect: () => this.createRigidGroup(ids),
 			}] : []),
 			{ kind: 'separator' },
-			{ kind: 'action', id: 'delete', label: several ? `Delete ${ids.length} Components` : 'Delete', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger', disabled: !editable, onSelect: () => this.remove(ids) },
+			{ kind: 'action', id: 'delete', label: several ? `Delete ${ids.length} Components` : 'Delete', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger', blocked, onSelect: () => this.remove(ids) },
 		);
 		this.workspace.menu.open({ x, y, items, label: 'Component', anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined, highlightEl: row });
 	}
@@ -2137,7 +2149,7 @@ export class AssemblyController {
 			x, y, label: ids.length === 1 ? 'Replace Part' : `Replace Part of ${ids.length} Components`, focusFirst: true, highlightEl: row, anchorEl: anchor,
 			items: this.workspace.documents.parts.map(part => ({
 				kind: 'action' as const, id: `replace-${part.id}`, label: part.name,
-				icon: part.id === only ? mircadIcons.check : mircadIcons.body, disabled: part.id === only,
+				icon: part.id === only ? mircadIcons.check : mircadIcons.body, blocked: part.id === only && 'This is the part now: choose another one',
 				onSelect: () => void this.replaceParts(ids, part.id),
 			})),
 		});
@@ -2170,17 +2182,16 @@ export class AssemblyController {
 	}
 
 	private openPartMenu(part: number, x: number, y: number, row: HTMLElement): void {
-		const editable = this.available;
-		const blocked = partDeletionBlocked(this.workspace.documents);
+		const blocked = this.editBlocked;
 		this.workspace.menu.open({
 			x, y, label: 'Part', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'insert', label: 'Insert', icon: mircadIcons.insertPart, disabled: !editable, onSelect: () => void this.insert(part) },
-				{ kind: 'action', id: 'edit-part', label: 'Edit Part', icon: mircadIcons.edit, disabled: !editable, onSelect: () => this.workspace.editPart(part) },
+				{ kind: 'action', id: 'insert', label: 'Insert', icon: mircadIcons.insertPart, blocked, onSelect: () => void this.insert(part) },
+				{ kind: 'action', id: 'edit-part', label: 'Edit Part', icon: mircadIcons.edit, blocked, onSelect: () => this.workspace.editPart(part) },
 				{ kind: 'separator' },
 				{
 					kind: 'action', id: 'delete-part', label: 'Delete Part', icon: mircadIcons.remove, shortcut: 'Del', tone: 'danger',
-					disabled: !editable || blocked !== undefined, title: blocked, onSelect: () => void this.deletePart(part),
+					blocked: blocked ?? partDeletionBlocked(this.workspace.documents), onSelect: () => void this.deletePart(part),
 				},
 			],
 		});
@@ -2550,7 +2561,8 @@ export class AssemblyController {
 		this.jointStatus.hidden = !warning;
 		this.jointStatus.textContent = warning ?? '';
 		this.jointStatus.toggleAttribute('data-error', state === 'conflict');
-		this.jointOk.disabled = !draft || !this.workspace.documents.canEdit;
+		setBlocked(this.jointOk, !this.workspace.documents.canEdit ? waitFor.document
+			: draft ? undefined : `Pick the ${tool.stage === 'child' ? 'first' : 'second'} point.`);
 		this.updateJointComponents(tool);
 		this.workspace.refreshFields();
 	}
@@ -2903,9 +2915,12 @@ export class AssemblyController {
 		this.lastStatus = '';
 	}
 
-	/** Whether the assembly can be exported now. */
-	get canExport(): boolean {
-		return this.active && this.included.some(entry => !entry.hidden) && !this.pending() && !this.exporting;
+	/** Why the assembly cannot be exported now. */
+	get exportBlocked(): string | undefined {
+		if (!this.active) return waitFor.document;
+		if (!this.included.some(entry => !entry.hidden)) return 'Nothing to export: insert or show a component first.';
+		if (this.pending()) return 'Wait until the parts are built.';
+		return this.exporting ? 'Wait until the export is done.' : undefined;
 	}
 
 	exportItems(): ContextMenuEntry[] {
@@ -2934,7 +2949,7 @@ export class AssemblyController {
 	}
 
 	private async exportAs(format: AssemblyExportFormat): Promise<void> {
-		if (!this.canExport) return;
+		if (this.exportBlocked) return;
 		const spec = this.exportSpec();
 		if (!spec) {
 			this.workspace.show('Nothing to export: no shown component has a body.', true);
@@ -3244,11 +3259,10 @@ export class AssemblyController {
 		this.explodeValue.textContent = `${Math.round(factor * 100)}%`;
 		this.explodeFactor.disabled = !steps.length;
 		const done = factor * steps.length;
-		this.explodePrevButton.disabled = done < 1e-6;
-		this.explodeNextButton.disabled = done > steps.length - 1e-6;
-		this.explodePlayButton.disabled = !steps.length;
+		const noSteps = steps.length ? undefined : 'Add an explode step first.';
+		const atStart = done < 1e-6, atEnd = done > steps.length - 1e-6;
 		this.explodePlayButton.setAttribute('aria-pressed', String(this.explodePlaying));
-		this.explodePlayButton.title = this.explodePlaying ? 'Pause' : done > steps.length - 1e-6 ? 'Play from the start' : 'Play';
+		setBlocked(this.explodePlayButton, noSteps, this.explodePlaying ? 'Pause' : atEnd && !noSteps ? 'Play from the start' : 'Play');
 		this.explodePlayButton.setAttribute('aria-label', this.explodePlaying ? 'Pause' : 'Play');
 		const state = this.explodePlaying ? 'pause' : 'resume';
 		if (this.explodePlayButton.dataset.state !== state) {
@@ -3256,18 +3270,19 @@ export class AssemblyController {
 			this.explodePlayButton.dataset.state = state;
 		}
 		const named = (frame: number) => frame ? explodeStepName(steps[frame - 1]) : 'the assembled view';
-		this.explodePrevButton.title = `Previous step: ${named(Math.max(0, Math.ceil(done - 1e-6) - 1))}`;
-		this.explodeNextButton.title = `Next step: ${steps.length ? named(Math.min(steps.length, Math.floor(done + 1e-6) + 1)) : ''}`;
+		const previousBlocked = noSteps ?? (atStart ? 'This is the assembled view.' : undefined);
+		const nextBlocked = noSteps ?? (atEnd ? 'This is the last step.' : undefined);
+		setBlocked(this.explodePrevButton, previousBlocked, previousBlocked ? 'Previous step' : `Previous step: ${named(Math.max(0, Math.ceil(done - 1e-6) - 1))}`);
+		setBlocked(this.explodeNextButton, nextBlocked, nextBlocked ? 'Next step' : `Next step: ${named(Math.min(steps.length, Math.floor(done + 1e-6) + 1))}`);
 		const ticks = steps.map((_, index) => String(stepEndFactor(explode, index)));
 		if (Array.from(this.explodeFrames.children, option => (option as HTMLOptionElement).value).join() !== ['0', ...ticks].join()) {
 			this.explodeFrames.replaceChildren(...['0', ...ticks].map(value => new Option('', value)));
 		}
 		const frame = explodeKeyframe(explode, factor);
 		this.explodeAddButton.hidden = !steps.length;
-		this.explodeAddButton.disabled = !this.available;
 		this.explodeAddButton.setAttribute('aria-pressed', String(this.explodeNewStep));
 		const after = frame ?? Math.ceil(factor * steps.length);
-		this.explodeAddButton.title = after === 0 ? 'Add a step before the others' : `Add a step after ${explodeStepName(steps[after - 1])}`;
+		setBlocked(this.explodeAddButton, this.editBlocked, after === 0 ? 'Add a step before the others' : `Add a step after ${explodeStepName(steps[after - 1])}`);
 		this.explodeHint.textContent = !steps.length ? 'Select components, press M and drag the arrows to add a step, or use Auto Explode.'
 			: this.explodePlaying ? `Playing ${explodeStepName(steps[Math.min(steps.length - 1, Math.floor(done))])}…`
 			: this.explodeNewStep ? `Move components (M) to add a step ${frame ? `after ${explodeStepName(steps[frame - 1])}` : 'before the others'}.`
@@ -3335,24 +3350,23 @@ export class AssemblyController {
 			const distance = Math.hypot(...move.translation);
 			const { row, main } = treeRow(label, mircadIcons.body, false, mixed ? `${number.format(distance)} mm` : undefined);
 			row.setAttribute('role', 'listitem');
-			main.title = occurrence ? `Select ${label}` : label;
-			main.disabled = !occurrence;
+			setBlocked(main, occurrence ? undefined : 'The component was deleted: take it out of the step.', occurrence ? `Select ${label}` : label);
 			main.onclick = () => this.select(move.occurrence, 'replace');
 			const remove = document.createElement('button');
 			remove.type = 'button';
 			remove.className = 'tree-eye';
 			remove.innerHTML = mircadIcons.remove;
-			remove.title = remove.ariaLabel = `Take ${label} out of ${explodeStepName(step)}`;
-			remove.disabled = !editable;
+			remove.ariaLabel = `Take ${label} out of ${explodeStepName(step)}`;
+			setBlocked(remove, editable ? undefined : waitFor.document, remove.ariaLabel);
 			remove.onclick = () => this.edit(assembly => dropExplodeMoves(assembly, [move.occurrence], step.id));
 			row.append(remove);
 			return row;
 		}));
 		const shown = this.liveFactor ?? this.assembly?.explode?.factor ?? 0;
 		const end = (position + 1) / steps.length;
-		this.stepShowButton.disabled = Math.abs(shown - end) < 1e-9;
-		this.stepShowButton.title = `Show the exploded view up to the end of ${explodeStepName(step)}`;
-		this.stepDeleteButton.disabled = !editable;
+		setBlocked(this.stepShowButton, Math.abs(shown - end) < 1e-9 ? 'The view already shows this step.' : undefined);
+		if (!this.stepShowButton.disabled) this.stepShowButton.title = `Show the exploded view up to the end of ${explodeStepName(step)}`;
+		setBlocked(this.stepDeleteButton, editable ? undefined : waitFor.document);
 		this.workspace.refreshFields();
 	}
 
@@ -3421,13 +3435,13 @@ export class AssemblyController {
 	}
 
 	private openStepMenu(id: number, x: number, y: number, row: HTMLElement): void {
-		const editable = this.available;
+		const blocked = this.editBlocked;
 		const all = this.assembly?.explode?.steps.map(step => step.id) ?? [];
 		this.workspace.menu.open({
 			x, y, label: 'Explode Step', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => this.deleteSteps([id]) },
-				{ kind: 'action', id: 'delete-all', label: 'Delete All Steps', icon: mircadIcons.remove, tone: 'danger', disabled: !editable || all.length < 2, onSelect: () => this.deleteSteps(all) },
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', blocked, onSelect: () => this.deleteSteps([id]) },
+				{ kind: 'action', id: 'delete-all', label: 'Delete All Steps', icon: mircadIcons.remove, tone: 'danger', blocked: blocked ?? (all.length < 2 && 'There is only one step: use Delete'), onSelect: () => this.deleteSteps(all) },
 			],
 		});
 	}
@@ -3689,7 +3703,7 @@ export class AssemblyController {
 		const unit = (dof: Dof) => isRotation(dof) ? '°' : ' mm';
 		this.linkStatus.textContent = problem ?? `${tool.geared ? 'From the gears\' teeth: ' : ''}${number.format(tool.draft.ratio)}${unit(tool.draft.driven.dof)} for each ${isRotation(tool.draft.driver.dof) ? 'degree' : 'millimetre'}.`;
 		this.linkStatus.toggleAttribute('data-error', Boolean(problem));
-		this.linkOk.disabled = Boolean(problem) || !this.workspace.documents.canEdit;
+		setBlocked(this.linkOk, this.workspace.documents.canEdit ? problem : waitFor.document);
 		this.linkDelete.hidden = tool.editing === undefined;
 		this.workspace.refreshFields();
 	}
@@ -3721,13 +3735,13 @@ export class AssemblyController {
 	}
 
 	private openLinkMenu(id: number, x: number, y: number, row: HTMLElement): void {
-		const editable = this.available;
+		const blocked = this.editBlocked;
 		this.workspace.menu.open({
 			x, y, label: 'Motion Link', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'edit-link', label: 'Edit Motion Link', icon: mircadIcons.edit, disabled: !editable || this.exploded, title: this.exploded ? explodedReason : undefined, onSelect: () => this.editLink(id) },
+				{ kind: 'action', id: 'edit-link', label: 'Edit Motion Link', icon: mircadIcons.edit, blocked: blocked ?? (this.exploded && explodedReason), onSelect: () => this.editLink(id) },
 				{ kind: 'separator' },
-				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => {
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', blocked, onSelect: () => {
 					if (this.linkTool?.editing === id) this.closeLinkTool(false);
 					this.deleteLink(id);
 				} },
@@ -3738,14 +3752,14 @@ export class AssemblyController {
 	private openJointMenu(id: number, x: number, y: number, row: HTMLElement): void {
 		const joint = this.assembly?.joints.find(entry => entry.id === id);
 		if (!joint) return;
-		const editable = this.available;
+		const blocked = this.editBlocked;
 		this.workspace.menu.open({
 			x, y, label: 'Joint', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'edit-joint', label: 'Edit Joint', icon: mircadIcons.edit, disabled: !editable || this.exploded, title: this.exploded ? explodedReason : undefined, onSelect: () => this.editJoint(id) },
-				{ kind: 'action', id: 'suppress', label: joint.suppressed ? 'Unsuppress' : 'Suppress', icon: joint.suppressed ? mircadIcons.eye : mircadIcons.eyeOff, disabled: !editable, onSelect: () => this.setSuppressed(id, !joint.suppressed) },
+				{ kind: 'action', id: 'edit-joint', label: 'Edit Joint', icon: mircadIcons.edit, blocked: blocked ?? (this.exploded && explodedReason), onSelect: () => this.editJoint(id) },
+				{ kind: 'action', id: 'suppress', label: joint.suppressed ? 'Unsuppress' : 'Suppress', icon: joint.suppressed ? mircadIcons.eye : mircadIcons.eyeOff, blocked, onSelect: () => this.setSuppressed(id, !joint.suppressed) },
 				{ kind: 'separator' },
-				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !editable, onSelect: () => {
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', blocked, onSelect: () => {
 					if (this.tool?.editing === id) this.closeTool(false);
 					this.deleteJoint(id);
 				} },
@@ -3757,7 +3771,7 @@ export class AssemblyController {
 		this.workspace.menu.open({
 			x, y, label: 'Rigid Group', highlightEl: row, anchorEl: row.querySelector<HTMLElement>('.tree-item-button') ?? undefined,
 			items: [
-				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', disabled: !this.available, onSelect: () => this.deleteGroup(id) },
+				{ kind: 'action', id: 'delete', label: 'Delete', icon: mircadIcons.remove, tone: 'danger', blocked: this.editBlocked, onSelect: () => this.deleteGroup(id) },
 			],
 		});
 	}

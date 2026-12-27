@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import type { ConfirmDialog } from './confirmDialog';
 import type { ContextMenu, ContextMenuEntry } from './contextMenu';
 import type { DocumentController } from './documentController';
@@ -50,14 +51,14 @@ export class PartsHeaderController {
 
 	refresh(): void {
 		const available = this.workspace.available();
+		const blocked = available ? undefined : waitFor.document;
 		const name = this.workspace.documents.activePartName;
-		this.elements.mode.disabled = !available;
-		this.elements.picker.disabled = !available;
+		setBlocked(this.elements.mode, blocked, 'Workspace');
+		setBlocked(this.elements.picker, blocked, `Part: ${name}`);
 		const label = workspaceLabels[this.workspace.mode()];
 		this.elements.mode.querySelector('.mircad-header-select-label')!.textContent = label;
 		this.elements.mode.setAttribute('aria-label', `Workspace: ${label}`);
 		this.elements.name.textContent = name;
-		this.elements.picker.title = `Part: ${name}`;
 		this.elements.picker.setAttribute('aria-label', `Part: ${name}`);
 		if (!available && this.renaming) this.finishRename(false, false);
 	}
@@ -104,8 +105,7 @@ export class PartsHeaderController {
 			{ kind: 'separator' },
 			{
 				kind: 'action', id: 'delete-part', label: 'Delete Part', icon: mircadIcons.remove, tone: 'danger',
-				disabled: blocked !== undefined,
-				title: blocked,
+				blocked,
 				onSelect: () => void this.deletePart(),
 			},
 		);

@@ -280,7 +280,7 @@ export function createTimelineMarker(
 					id: 'roll-to-start',
 					label: 'Roll timeline marker to start',
 					icon: mircadIcons.timelineStart,
-					disabled: markerCount <= 0,
+					blocked: markerCount <= 0 && 'Timeline marker is already at the start',
 					onSelect: () => actions.setCount(0),
 				},
 				{
@@ -288,7 +288,7 @@ export function createTimelineMarker(
 					id: 'roll-to-end',
 					label: 'Roll timeline marker to end',
 					icon: mircadIcons.timelineEnd,
-					disabled: !actions.isRolledBack(),
+					blocked: !actions.isRolledBack() && 'Timeline marker is already at the end',
 					onSelect: () => actions.setCount(actions.totalCount()),
 				},
 			],

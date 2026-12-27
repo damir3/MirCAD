@@ -1,3 +1,4 @@
+import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { button, input, segmented, select, element } from './dom';
 import type { ProfileSelectionItem } from './profileSelection';
 import type { FaceKey, ModelResult, Operation } from './modelProtocol';
@@ -197,8 +198,8 @@ export class ExtrusionController {
 	}
 
 	updateExtrudeButton(): void {
-		const needsTarget = this.operation.value !== 'new';
-		this.extrusionTargetRow.hidden = !needsTarget;
+		const targetRequired = this.operation.value !== 'new';
+		this.extrusionTargetRow.hidden = !targetRequired;
 		const twoSides = this.extrudeDirection.value === 'two';
 		element('extrude-distance-label').textContent = twoSides ? 'Distance 1' : 'Distance';
 		element('extrude-taper-label').textContent = twoSides ? 'Taper Angle 1' : 'Taper Angle';
@@ -209,9 +210,11 @@ export class ExtrusionController {
 		this.extrudeOperationStatus.textContent = checking ? 'Checking for intersecting bodies…'
 			: this.extrusionCheck?.failed ? 'Could not choose an operation automatically. Choose an operation.' : '';
 		this.extrudeOperationStatus.hidden = !this.extrudeOperationStatus.textContent;
-		this.extrude.disabled = Boolean(this.workspace.documents.isOpening) || !this.workspace.profileSelection.length
-			|| !this.extrudeInputsValid() || checking
-			|| (needsTarget && this.extrusionTarget.value === '');
+		setBlocked(this.extrude, this.workspace.documents.isOpening ? waitFor.document
+			: !this.workspace.profileSelection.length ? 'Select one or more sketch profiles or planar faces.'
+			: !this.extrudeInputsValid() ? 'Enter a distance other than zero, and valid angles and offset.'
+			: checking ? 'Wait for the check for intersecting bodies.'
+			: targetRequired && this.extrusionTarget.value === '' ? needsTarget : undefined);
 	}
 
 	extrusionTargets(): number[] {
@@ -220,7 +223,7 @@ export class ExtrusionController {
 	}
 
 	setExtrusionTargets(candidates: number[], target: number | null | undefined): void {
-		this.operation.setDisabledOptions(op => op !== 'new' && !candidates.length);
+		this.operation.blockOptions(op => op !== 'new' && !candidates.length ? needsSolid : undefined);
 		if (!candidates.length) this.operation.value = 'new';
 		this.workspace.bodyOptions(this.extrusionTarget, candidates, target, 'Choose a target');
 	}

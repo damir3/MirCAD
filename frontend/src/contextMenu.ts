@@ -1,3 +1,5 @@
+import { setBlocked } from './blocked';
+
 export type ContextMenuTone = 'default' | 'danger';
 
 export interface ContextMenuAction {
@@ -9,7 +11,8 @@ export interface ContextMenuAction {
 	/** Keep a toggle open and read its live state after each selection. */
 	checked?: () => boolean;
 	tone?: ContextMenuTone;
-	disabled?: boolean;
+	/** Why it cannot be chosen now: it shows disabled, with this as its tooltip. */
+	blocked?: string | false;
 	title?: string;
 	onSelect: () => void;
 }
@@ -61,10 +64,10 @@ export class ContextMenu {
 		return this.openState;
 	}
 
-	setActionDisabled(anchor: HTMLElement, id: string, disabled: boolean): void {
+	setActionBlocked(anchor: HTMLElement, id: string, reason: string | undefined): void {
 		if (this.anchorEl !== anchor) return;
 		const item = this.itemButtons.find(button => button.dataset.action === id);
-		if (item) item.disabled = disabled;
+		if (item) setBlocked(item, reason);
 	}
 
 	open(options: ContextMenuOpenOptions): void {
@@ -110,8 +113,8 @@ export class ContextMenu {
 				if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
 			}
 			btn.dataset.action = entry.id;
-			btn.disabled = Boolean(entry.disabled);
-			if (entry.title) btn.title = entry.title;
+			setBlocked(btn, entry.blocked || undefined);
+			if (entry.title && !entry.blocked) btn.title = entry.title;
 
 			const iconWrap = document.createElement('span');
 			iconWrap.className = 'mircad-context-menu-icon';

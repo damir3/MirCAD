@@ -1,3 +1,4 @@
+import { setBlocked, waitFor } from './blocked';
 import { setToolButton } from './toolAvailability';
 
 interface ToolShortcut {
@@ -35,7 +36,11 @@ interface InspectorState {
 }
 
 export class InspectorView {
-	constructor(private readonly controls: InspectorControls) {}
+	private readonly actionNames: ReadonlyMap<HTMLButtonElement, string>;
+
+	constructor(private readonly controls: InspectorControls) {
+		this.actionNames = new Map(controls.documentActions.map(button => [button, button.title]));
+	}
 
 	render(state: InspectorState): void {
 		for (const tool of state.tools) {
@@ -45,8 +50,10 @@ export class InspectorView {
 		for (const tool of state.shortcuts) this.updateButton(tool, state.documentAvailable);
 
 		const controls = this.controls;
-		for (const button of controls.documentActions) button.disabled = !state.documentAvailable;
-		controls.reattach.disabled = !state.canReattach;
+		for (const button of controls.documentActions) {
+			setBlocked(button, state.documentAvailable ? undefined : waitFor.document, this.actionNames.get(button));
+		}
+		setBlocked(controls.reattach, state.canReattach ? undefined : waitFor.document);
 		controls.reattach.hidden = !state.reattachVisible;
 		controls.sketchPlaneTitle.textContent = state.sketchPlaneName === undefined ? 'New Sketch' : `Change Plane of ${state.sketchPlaneName}`;
 		controls.profileCount.textContent = state.profiles ? `${state.profiles} selected` : 'Select';

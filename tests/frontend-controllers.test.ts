@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, BoxGeometry, BufferGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, Plane, Quaternion, Scene, Vector3 } from 'three';
 import type { ModelCameraState } from '../frontend/src/camera';
-import { documentShortcut } from '../frontend/src/workspaceKeyboard';
+import { documentShortcut, viewShortcut } from '../frontend/src/workspaceKeyboard';
 import { DocumentController } from '../frontend/src/documentController';
 import { ModelBuildCoordinator } from '../frontend/src/modelBuildCoordinator';
 import type { ModelRequest, ModelResult } from '../frontend/src/modelProtocol';
@@ -252,6 +252,17 @@ test('document shortcuts use Ctrl or Cmd and reserve Shift for Save As', () => {
 		assert.equal(shortcut('KeyE', { isComposing: true }), undefined);
 	}
 	assert.equal(documentShortcut({ code: 'KeyS' } as KeyboardEvent), undefined);
+});
+
+test('view shortcuts are Shift alone with a letter', () => {
+	const shortcut = (code: string, options = {}) => viewShortcut({ code, shiftKey: true, ...options } as KeyboardEvent);
+	assert.equal(shortcut('KeyG'), 'grid');
+	assert.equal(shortcut('KeyN'), 'navigationCube');
+	assert.equal(shortcut('KeyP'), 'projection');
+	assert.equal(shortcut('KeyJ'), undefined);
+	for (const other of ['shiftKey', 'ctrlKey', 'metaKey', 'altKey', 'isComposing']) {
+		assert.equal(shortcut('KeyG', { [other]: other !== 'shiftKey' }), undefined, other);
+	}
 });
 
 test('Save reuses the last successful destination until a different document is opened or created', async () => {
