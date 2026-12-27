@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { existsSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
@@ -10,12 +11,13 @@ import type { CommandHost } from './host';
 import { defaultPairingFile, newToken, readPairing, savePairing } from './pairing';
 import { createMirCadServer, type ServerOptions } from './server';
 
+const defaultApp = 'https://damir3.github.io/MirCAD/';
 const help = `mircad-mcp: lets an MCP client work with the document open in MirCAD.
 
   mircad-mcp [options]                     Works with a MirCAD tab in the browser
   mircad-mcp --headless [file] [options]   Works without a browser, on a .mircad or STEP file or an empty document
 
-  --app <url>       Where MirCAD is served (default: http://127.0.0.1:5174/)
+  --app <url>       Where MirCAD is served (default: ${defaultApp})
   --root <folder>   A folder whose models may be read and written; give it again for more
                     (default: the folder the server is started in, unless that is the home folder or above it)
   --pairing <file>  Where the port and token are kept (default: ${defaultPairingFile})
@@ -32,7 +34,7 @@ const log = (message: string) => console.error(`[mircad-mcp] ${message}`);
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
-		app: { type: 'string', default: 'http://127.0.0.1:5174/' },
+		app: { type: 'string', default: defaultApp },
 		headless: { type: 'boolean', default: false },
 		root: { type: 'string', multiple: true },
 		pairing: { type: 'string', default: defaultPairingFile },

@@ -25,6 +25,7 @@ test('a client connects a tab with the link and sees the document', async contex
 	const before = await call('get_status');
 	assert.equal(before.isError, false);
 	assert.equal(before.value.connected, false);
+	assert.ok(String(before.value.link).startsWith('https://damir3.github.io/MirCAD/'));
 	const code = readConnectionCode(String(before.value.link));
 	assert.ok(code);
 	assert.deepEqual(readPairing(file), code);

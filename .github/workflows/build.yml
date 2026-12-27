@@ -1,0 +1,84 @@
+name: Build MirCAD
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out MirCAD and SVG Sketcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check the MCP release tag
+        if: inputs.release
+        run: |
+          version=$(node -p "require('./mcp/package.json').version")
+          test "$GITHUB_REF" = "refs/tags/mcp-v$version"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Install the WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen CLI 0.2.105
+        run: |
+          archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          bin_dir="$RUNNER_TEMP/wasm-bindgen"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.105/wasm-bindgen-0.2.105-x86_64-unknown-linux-musl.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a "$archive" | sha256sum --check
+          mkdir -p "$bin_dir"
+          tar -xzf "$archive" -C "$bin_dir" --strip-components=1
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Build MirCAD
+        run: npm run build
+
+      - name: Install MCP dependencies
+        run: npm --prefix mcp ci
+
+      - name: Test MirCAD and the MCP server
+        if: inputs.release
+        run: |
+          npm test
+          npm --prefix mcp test
+
+      - name: Test the packed MCP server with npx
+        env:
+          MCP_PACKAGE_OUTPUT: ${{ inputs.release && 'mircad-mcp.tgz' || '' }}
+        run: npm --prefix mcp run test:package
+
+      - name: Keep the tested npm archive
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mircad-mcp
+          path: mcp/mircad-mcp.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the Pages artifact
+        if: ${{ !inputs.release }}
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist

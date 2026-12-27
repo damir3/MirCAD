@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { integrationPlugin } from '../scripts/integration.mjs';
 
+const packing = process.argv.includes('--pack');
 const root = fileURLToPath(new URL('./', import.meta.url));
 const options = {
 	absWorkingDir: root,
@@ -48,6 +49,7 @@ const headlessPlugin = {
 async function buildHeadless(folder) {
 	const missing = Object.values(assets).filter(path => !existsSync(path));
 	if (missing.length) {
+		if (packing) throw new Error('The npm package needs both geometry kernels. Run "npm run build" at the repository root first.');
 		console.warn(`Built without --headless: ${missing.join(', ')} not found. Run "npm run build" in the MirCAD folder first.`);
 		return false;
 	}
@@ -55,7 +57,7 @@ async function buildHeadless(folder) {
 	mkdirSync(outdir, { recursive: true });
 	await build({ ...options, entryPoints: ['headless/host.ts', 'headless/modelWorker.ts'], outdir, plugins: [headlessPlugin, integrationPlugin] });
 	for (const [name, path] of Object.entries(assets)) copyFileSync(path, join(outdir, name));
-	cpSync(join(app, 'vendor/svg-sketcher/public/fonts'), join(outdir, 'fonts'), { recursive: true });
+	if (!packing) cpSync(join(app, 'vendor/svg-sketcher/public/fonts'), join(outdir, 'fonts'), { recursive: true });
 	return true;
 }
 
@@ -75,4 +77,5 @@ if (process.argv.includes('--test')) {
 } else {
 	await build({ ...options, ...program, outdir: 'dist' });
 	await buildHeadless(join(root, 'dist'));
+	if (packing) await import('./package-files.mjs');
 }

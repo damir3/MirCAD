@@ -2,7 +2,7 @@
   "mcpServers": {
     "mircad": {
       "command": "node",
-      "args": ["mcp/dist/mircad-mcp.mjs"]
+      "args": ["mcp/dist/mircad-mcp.mjs", "--app", "http://127.0.0.1:5174/"]
     }
   }
 }

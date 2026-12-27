@@ -1,8 +1,14 @@
 /** The sketcher's fonts, in place of its module that loads them for a page: here they are files. */
 import { parse, type Font } from 'opentype.js';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
-const files: Readonly<Record<string, string>> = { arial: 'Arial', 'times new roman': 'TimesNewRoman', 'courier new': 'CourierNew' };
+// The npm package ships the Liberation families. Local builds use the sketcher's fonts.
+const files = new Map([
+	['arial', ['Arial', 'LiberationSans']],
+	['times new roman', ['TimesNewRoman', 'LiberationSerif']],
+	['courier new', ['CourierNew', 'LiberationMono']],
+]);
 const loaded = new Map<string, Font>();
 const key = (family: string, bold: boolean, italic: boolean) => `${family}_${bold}_${italic}`;
 
@@ -19,10 +25,13 @@ export function getFontSync(family = 'Arial', bold = false, italic = false): Fon
 /** Null if this very font cannot be had: only those that come with MirCAD can. */
 export async function loadFontAsync(family = 'Arial', bold = false, italic = false): Promise<Font | null> {
 	const known = getLoadedFont(family, bold, italic);
-	const name = files[family.toLowerCase()];
-	if (known || !name) return known;
+	const names = files.get(family.toLowerCase());
+	if (known || !names) return known;
+	const [name, liberation] = names;
 	const style = `${bold ? 'Bold' : ''}${italic ? 'Italic' : ''}`;
-	const { buffer, byteOffset, byteLength } = await readFile(new URL(`./fonts/${name}${style && `-${style}`}.ttf`, import.meta.url));
+	const original = new URL(`./fonts/${name}${style && `-${style}`}.ttf`, import.meta.url);
+	const alternate = new URL(`./fonts/${liberation}-${style || 'Regular'}.ttf`, import.meta.url);
+	const { buffer, byteOffset, byteLength } = await readFile(existsSync(original) ? original : alternate);
 	const font = parse(buffer.slice(byteOffset, byteOffset + byteLength) as ArrayBuffer);
 	loaded.set(key(family, bold, italic), font);
 	return font;

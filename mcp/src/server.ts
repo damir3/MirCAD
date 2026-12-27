@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server';
+import { version } from '../package.json';
 import * as z from 'zod/v4';
 import {
 	AgentError, connectionCode, connectionLink, documentSections, dofNames, edgeTypes, faceTypes, fileUnits, fileUses, isAgentError, itemKinds, jointAxisNames, jointTypeNames, meshSurfaceTypes,
@@ -207,7 +208,7 @@ const text = (value: unknown) => ({ type: 'text' as const, text: typeof value ==
 
 /** The only file that knows the MCP SDK. The commands themselves run in the tab. */
 export function createMirCadServer({ host, files, tab }: ServerOptions): McpServer {
-	const server = new McpServer({ name: 'mircad', version: '0.1.0' }, { instructions: instructions(Boolean(tab)) });
+	const server = new McpServer({ name: 'mircad', version }, { instructions: instructions(Boolean(tab)) });
 
 	const folders = files.folders.length ? files.folders : 'None yet. To work with files, the user adds --root and a folder to the arguments of this server.';
 

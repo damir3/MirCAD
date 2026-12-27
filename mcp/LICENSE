@@ -1,0 +1,286 @@
+MirCAD Agent Tools License
+Version 1.0 — December 2026
+
+Copyright © 2026 Damir Sagidullin
+All rights reserved except as expressly granted under this License.
+
+1. Definitions
+
+"Licensor" means the copyright holder identified above.
+
+"Software" means the software, source code, executable code, AI agent skills,
+instructions, documentation, templates, scripts, and associated materials
+expressly distributed under this License.
+
+"You" means any individual or legal entity exercising rights under this License.
+
+"Modified Version" means any modification, adaptation, translation, extension,
+or derivative work of the Software, in whole or in part.
+
+"Commercial Distribution" means making the Software or a Modified Version
+available to third parties in exchange for direct or indirect financial
+compensation, whether separately or as part of another product or service.
+
+"Commercial Service" means a service offered to third parties for compensation
+that provides access to the Software or makes its functionality available as a
+material feature of that service.
+
+"Commercial Integration" means any software, AI agent skill, plugin, extension,
+application, automation workflow, or other digital product that is specifically
+designed, configured, or marketed to interact with the Software and is offered
+to third parties for direct or indirect financial compensation.
+
+A Commercial Integration may communicate with the Software through the Model
+Context Protocol (MCP), an API, a command-line interface, an intermediary
+application, or any other means of programmatic interaction.
+
+"Output" means designs, drawings, models, assemblies, engineering documents,
+manufacturing files, and other results created through the use of the Software,
+excluding copies of the Software itself.
+
+2. Scope
+
+This License applies to the components expressly identified as being licensed
+under it, including the MCP servers and AI agent skills distributed as part of
+the MirCAD and SVG Sketcher projects.
+
+The underlying MirCAD and SVG Sketcher editors, geometry kernels, and
+third-party components retain their respective licenses.
+
+Nothing in this License limits or modifies any rights granted under those
+separate licenses.
+
+3. Grant of License
+
+Subject to the terms of this License, the Licensor grants You a worldwide,
+non-exclusive, royalty-free license to:
+
+a. Access, download, install, execute, and use the Software.
+
+b. Inspect, study, and modify the Software.
+
+c. Use the Software for personal, educational, academic, research, and
+   non-commercial purposes.
+
+d. Use the Software internally within a commercial organization, including for
+   the development, design, manufacture, and sale of commercial products.
+
+e. Use the Software to perform professional engineering, design, consulting,
+   and manufacturing work for clients, provided that the client receives the
+   resulting work and is not provided access to the Software as a Commercial
+   Service.
+
+f. Create, use, reproduce, distribute, and commercially exploit Outputs without
+   payment of royalties to the Licensor.
+
+g. Redistribute the Software and Modified Versions without charge, subject to
+   Section 6.
+
+4. Commercial Restrictions
+
+Without a separate written commercial license from the Licensor, You may not:
+
+a. Sell, resell, rent, lease, or commercially sublicense the Software or any
+   Modified Version.
+
+b. Distribute the Software or any Modified Version as part of a paid product,
+   subscription, software bundle, plugin, extension, or commercial AI agent skill.
+
+c. Offer the Software or any Modified Version through a marketplace, application
+   store, skill directory, or similar distribution platform in exchange for
+   payment, subscription revenue, commissions, usage fees, credits, or other
+   financial compensation.
+
+d. Provide the Software or its functionality as a Commercial Service, including
+   through hosted applications, cloud services, APIs, remote MCP servers, AI
+   agents, or automated workflows.
+
+e. Incorporate the Software or any Modified Version into a commercial product
+   or service that is distributed or made available to third parties for
+   compensation.
+
+f. Circumvent these restrictions by repackaging, renaming, rebranding,
+   modifying, translating, or placing an intermediary interface, wrapper, or
+   abstraction layer around the Software.
+
+For clarity, charging for professional work performed using the Software, or
+selling products designed or manufactured using the Software, is permitted
+under Section 3.
+
+5. Commercial Integrations
+
+A separate written commercial license from the Licensor is required to use
+the Software in connection with the development, testing, distribution, sale,
+operation, or maintenance of a Commercial Integration.
+
+This requirement applies regardless of whether:
+
+a. The Commercial Integration contains, incorporates, modifies, or redistributes
+   any portion of the Software.
+
+b. The Software is installed, downloaded, or executed separately by the end user.
+
+c. The Software runs locally on the end user's device, on a remote server, or
+   in a cloud environment.
+
+d. The Commercial Integration communicates with the Software directly or
+   indirectly through another application, protocol, service, or intermediary.
+
+e. The Software is a required or optional dependency of the Commercial
+   Integration.
+
+f. The Commercial Integration is independently developed and contains no
+   source code or other materials copied from the Software.
+
+g. Financial compensation is received through a one-time purchase, subscription,
+   marketplace sale, licensing fee, usage-based charge, paid membership,
+   bundled offering, or any other commercial arrangement.
+
+Without a separate written commercial license, You may not use the Software to
+develop, test, operate, maintain, or commercially offer an AI agent skill or
+other Commercial Integration that enables third parties to access or utilize
+the functionality of the Software.
+
+This restriction applies equally to Commercial Integrations distributed through
+AI agent marketplaces, skill directories, plugin stores, and similar platforms.
+
+The responsibility for obtaining a commercial license rests with the developer,
+publisher, or commercial provider of the Commercial Integration. End users do
+not require a separate commercial license solely because they use such an
+integration for purposes otherwise permitted under Section 3.
+
+This section does not restrict:
+
+- The development and use of integrations exclusively for internal purposes
+  within an organization.
+- The development and distribution of genuinely free integrations that are
+  not conditional upon the purchase of another product or service.
+- The use of general-purpose AI agents, MCP clients, development environments,
+  or operating systems that support the Software through standard,
+  non-product-specific functionality.
+- The provision of professional services where clients receive the resulting
+  Outputs without receiving access to the Software as a Commercial Service.
+- The independent implementation of compatible software without using,
+  copying, or modifying the Software, to the extent permitted by applicable law.
+
+6. Redistribution
+
+You may redistribute the Software or Modified Versions without charge,
+provided that:
+
+a. You include a complete copy of this License.
+
+b. You preserve all applicable copyright, attribution, and license notices.
+
+c. You clearly identify any modifications You have made.
+
+d. You distribute the Software and Modified Versions under this License.
+
+e. You do not impose additional restrictions that prevent recipients from
+   exercising the rights granted by this License.
+
+f. You do not represent Your distribution or Modified Version as an official
+   release of the Licensor without prior written permission.
+
+Ordinary hosting and distribution of the Software through public source-code
+repositories and package registries is permitted, provided that access to the
+Software itself is available without charge.
+
+7. Ownership of Outputs
+
+The Licensor claims no ownership of Outputs created through the use of the
+Software solely by reason of such use.
+
+You may use Outputs for any lawful purpose, including commercial design,
+engineering, manufacturing, publication, and sale.
+
+No royalties, attribution, or licensing fees are required for Outputs under
+this License.
+
+This section does not affect any rights held by third parties in materials used
+to create those Outputs.
+
+8. Intellectual Property
+
+The Software remains the intellectual property of the Licensor and its
+respective contributors.
+
+Except for the rights expressly granted by this License, all rights are reserved.
+
+This License does not grant permission to use the names, trademarks, logos,
+or branding of MirCAD, SVG Sketcher, or the Licensor, except for reasonable
+and customary use in identifying the Software and describing its origin or
+compatibility.
+
+You may not imply endorsement, sponsorship, certification, or official
+affiliation without prior written permission.
+
+9. Commercial Licensing
+
+Commercial licenses may be obtained separately from the Licensor for uses that
+fall outside the permissions granted by this License.
+
+Such licenses may include rights for commercial redistribution, marketplace
+distribution, hosted services, OEM integration, white-label products, and other
+commercial arrangements.
+
+For commercial licensing inquiries, contact the Licensor at damir3@gmail.com.
+
+10. Termination
+
+This License remains in effect for as long as You comply with its terms.
+
+Your rights under this License terminate automatically upon violation of
+its terms.
+
+If the violation is remedied within thirty (30) days after You become aware of
+it, Your rights are automatically reinstated, provided that this is Your first
+violation of this License.
+
+Upon termination, You must cease all use and distribution of the Software
+except to the extent permitted by a separate license or applicable law.
+
+Termination does not affect Your rights to Outputs lawfully created before
+termination or the rights of recipients who received the Software in compliance
+with this License.
+
+11. Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE, ACCURACY, RELIABILITY, AND NON-INFRINGEMENT.
+
+THE LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE OR THAT
+ANY GENERATED DESIGN, DRAWING, MODEL, CALCULATION, OR MANUFACTURING FILE WILL
+BE ACCURATE, SAFE, OR SUITABLE FOR ITS INTENDED PURPOSE.
+
+YOU ARE RESPONSIBLE FOR INDEPENDENTLY VERIFYING ALL OUTPUTS BEFORE RELYING ON
+THEM FOR ENGINEERING, MANUFACTURING, CONSTRUCTION, OR OTHER APPLICATIONS.
+
+12. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR AND
+CONTRIBUTORS SHALL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES ARISING FROM THE USE OF OR INABILITY TO
+USE THE SOFTWARE.
+
+THIS INCLUDES LOSS OF DATA, LOSS OF PROFITS, BUSINESS INTERRUPTION, DESIGN
+ERRORS, MANUFACTURING DEFECTS, MATERIAL WASTE, EQUIPMENT DAMAGE, AND OTHER
+LOSSES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+13. General Provisions
+
+If any provision of this License is found to be unenforceable, the remaining
+provisions shall remain in full force and effect.
+
+No failure by the Licensor to enforce any provision of this License constitutes
+a waiver of that provision.
+
+The Licensor may publish revised versions of this License. Each version of
+the Software remains subject to the license terms under which it was originally
+distributed, unless the Licensor expressly offers alternative terms.
+
+Nothing in this License limits rights that cannot be restricted under
+applicable law.
+
+END OF TERMS AND CONDITIONS
