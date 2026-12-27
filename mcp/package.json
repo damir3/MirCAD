@@ -1,6 +1,6 @@
 {
   "name": "mircad-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Build and check parametric 3D parts and assemblies with MirCAD over MCP. Save editable models and export STEP, STL and 3MF.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
