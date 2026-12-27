@@ -132,8 +132,9 @@ export function planarFace(build: SnapBodies, body: number, face: number) {
 }
 
 /** Construction inputs from the build's bodies; sketch lines and points and faces' sketches are not available here. */
-export function bodySources(build: Pick<PartBuild, 'bodies' | 'sketchPlanes'>): ConstructionSources {
+export function bodySources(build: Pick<PartBuild, 'bodies' | 'sketchPlanes' | 'meshes'>): ConstructionSources {
 	return {
+		mesh: id => build.meshes?.get(id),
 		datum: axis => datumFrame({ axis, offset: 0 }),
 		sketch: id => build.sketchPlanes?.[id],
 		face: key => {

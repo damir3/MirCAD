@@ -1,5 +1,6 @@
 import { Box3, Vector3 } from 'three';
 import { emptyAssembly, nextJointIndex, nextOccurrenceIndex, poseMatrix, type Assembly, type Joint, type Occurrence, type Vec3 } from './assembly';
+import type { MeshData } from './meshData';
 import { nextMaterialId, sameMaterial, uniqueMaterialName, type DocumentMaterial } from './materials';
 import { copyPartName, nextPartId, partName, partRecord, type MircadDocument, type PartRecord } from './mircadDocument';
 import { mapSketchExpressions, renameExpression, usedParameters, type Expressions, type ProjectParameter } from './parameters';
@@ -35,6 +36,8 @@ export interface Insertion {
 	reused: PartState[];
 	/** The new components' ids. */
 	components: number[];
+	/** The file's meshes, for its parts to refer to. */
+	meshes?: ReadonlyMap<string, MeshData>;
 	/** The file's parameters that came in under another name, as `[from, to]`. */
 	renamed: [string, string][];
 	/** The file's parameters that were added, under their names here. */
@@ -268,6 +271,7 @@ export function insertDocument(target: InsertTarget, source: MircadDocument, opt
 		components: [...occurrenceIds.values()],
 		renamed: [...renames],
 		added: added.map(parameter => parameter.name),
+		...(source.meshes?.size ? { meshes: source.meshes } : {}),
 	};
 }
 

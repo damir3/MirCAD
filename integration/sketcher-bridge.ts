@@ -688,7 +688,63 @@ export function connectMirCAD({
 		redraw();
 	};
 	missingNotice.append(missingText, removeMissing);
-	svg.parentElement!.append(missingNotice);
+
+	const sectionNotice = missingNotice.cloneNode() as HTMLDivElement;
+	const sectionText = document.createElement('span');
+	const noticeButton = (label: string, title: string, onclick: () => void) => {
+		const button = document.createElement('button');
+		Object.assign(button, { type: 'button', textContent: label, title, onclick });
+		return button;
+	};
+	let lostCurves: string[] = [];
+	const updateSection = noticeButton('Update', 'Cut the mesh again and keep the dimensions', () => {
+		if (session !== undefined) send({ type: 'sketcher:update-section', session, keep: false });
+	});
+	const keepCurves = noticeButton('Keep', 'Leave the curves as they are', () => {
+		if (session !== undefined) send({ type: 'sketcher:update-section', session, keep: true });
+	});
+	const removeCurves = noticeButton('Remove', 'Remove the curves and the constraints on them', () => {
+		sketch.beginTransaction();
+		for (const id of lostCurves) sketch.removeExternalReference(id);
+		sketch.commitTransaction(false);
+		redraw();
+	});
+	sectionNotice.append(sectionText, updateSection, keepCurves, removeCurves);
+
+	const notices = document.createElement('div');
+	notices.className = 'mircad-notices';
+	notices.append(missingNotice, sectionNotice);
+	svg.parentElement!.append(notices);
+
+	const sliceButton = document.createElement('button');
+	Object.assign(sliceButton, { id: 'mircad-slice', type: 'button', className: 'btn-header btn-icon', hidden: true });
+	sliceButton.setAttribute('aria-label', 'Slice Mesh');
+	sliceButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13v5l8 4 8-4v-5"/><path d="m4 13 8-4 8 4-8 4z" fill="currentColor" fill-opacity=".25"/><path d="M12 17v5"/><path d="m4 7 8-4 8 4" stroke-dasharray="2 3"/></svg>';
+	function showSlice(slice: boolean): void {
+		sliceButton.classList.toggle('active', slice);
+		sliceButton.setAttribute('aria-pressed', String(slice));
+		sliceButton.title = slice ? 'Show the whole mesh' : 'Slice Mesh: hide what is above the sketch';
+	}
+	sliceButton.onclick = () => {
+		const slice = !sliceButton.classList.contains('active');
+		showSlice(slice);
+		send({ type: 'sketcher:slice', slice });
+	};
+	showSlice(false);
+	document.getElementById('btn-snap-header')!.before(sliceButton);
+
+	function showSectionState({ available, slice, outdated, lost }: Extract<EditorRequest, { type: 'mircad:section' }>): void {
+		sliceButton.hidden = !available;
+		showSlice(slice);
+		lostCurves = lost;
+		// What an update did not find is asked about; anything else that is old can still be updated.
+		const missing = lost.length > 0 && lost.length === outdated;
+		sectionNotice.hidden = !outdated;
+		sectionText.textContent = !missing ? 'Section is out of date.'
+			: lost.length === 1 ? '1 curve is not in the new section.' : `${lost.length} curves are not in the new section.`;
+		updateSection.hidden = missing;
+		keepCurves.hidden = removeCurves.hidden = !missing;
+	}
 	let projected = false;
 	function updateMissingNotice(): void {
 		const count = projected ? missingExternalReferences(sketch).length : 0;
@@ -793,13 +849,35 @@ export function connectMirCAD({
 			showToast(request.message);
 			return;
 		}
-		if (request?.type === 'mircad:add-reference') {
+		if (request?.type === 'mircad:add-references') {
 			if (session !== request.session) return;
-			const key = sourceKey(request.source);
-			if ([...sketch.externalReferences.values()].some(({ source }) => sourceKey(source) === key)) return;
-			referenceEdges.set(key, request.edge);
-			sketch.addExternalReference(request.source, request.construction);
+			const known = new Set([...sketch.externalReferences.values()].map(({ source }) => sourceKey(source)));
+			const added = request.references.filter(({ source }) => !known.has(sourceKey(source)));
+			if (!added.length) return;
+			for (const { source, edge } of added) referenceEdges.set(sourceKey(source), edge);
+			sketch.beginTransaction();
+			for (const { source } of added) sketch.addExternalReference(source, request.construction);
+			sketch.commitTransaction(false);
 			redraw();
+			return;
+		}
+		if (request?.type === 'mircad:replace-references') {
+			if (session !== request.session) return;
+			sketch.beginTransaction();
+			for (const { id, source, edge } of request.references) {
+				const reference = sketch.externalReferences.get(id);
+				if (!reference) continue;
+				referenceEdges.set(sourceKey(source), edge);
+				sketch.externalReferences.set(id, { ...reference, source });
+			}
+			applyGeometry();
+			sketch.solve();
+			sketch.commitTransaction(false);
+			redraw();
+			return;
+		}
+		if (request?.type === 'mircad:section') {
+			if (session === request.session) showSectionState(request);
 			return;
 		}
 		if (request?.type === 'mircad:resolve-projection') {

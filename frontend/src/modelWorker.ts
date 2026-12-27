@@ -4,19 +4,18 @@ import { bodySeams, pointSource, sheetPieces } from './modelQueries';
 import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelProtocol';
 import { exportBodies } from './modelExport';
 import { export3mf, exportStl } from './printExport';
-import { gunzipSync } from 'three/addons/libs/fflate.module.js';
-import initKernel, { AssemblyBodies, import_step_document, import_step_native } from '../../web/pkg/mircad_kernel.js';
+import { loadKernel } from './kernelLoader';
+import { AssemblyBodies, import_step_document, import_step_native } from '../../web/pkg/mircad_kernel.js';
 import { encodeModelStep, matchesStepPrefix, type EncodedModelStep } from './modelStepEncoding';
 import type { Model } from '../../web/pkg/mircad_kernel.js';
 import { appendStep, buildSize, ModelReplay, rebuildPart, replaySteps, type BuildListener, type BuiltTimeline } from './modelReplay';
 import { readDisplayMesh, readMesh } from './readMesh';
-import kernelUrl from '../../web/pkg/mircad_kernel_bg.wasm.gz?url';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
 import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
-let initialization: ReturnType<typeof init> | undefined;
+let initialization: ReturnType<typeof loadKernel> | undefined;
 let generation = 0;
 let current: (BuiltTimeline & { revision: number; bodies: BodySummary[] }) | undefined;
 let projectionBase: BuiltTimeline | undefined;
@@ -24,19 +23,6 @@ let projectionBase: BuiltTimeline | undefined;
 const partReplay = new ModelReplay();
 /** Interference checks asked to stop; each check looks between pairs. */
 const cancelledChecks = new Set<number>();
-
-async function init(): ReturnType<typeof initKernel> {
-	const response = await fetch(kernelUrl);
-	if (!response.ok) throw new Error(`Could not load the modeling kernel (${response.status}).`);
-	if (response.headers.get('Content-Type') === 'application/wasm' && response.headers.get('Content-Encoding') === 'gzip') {
-		return initKernel({ module_or_path: response });
-	}
-	if (response.body && typeof DecompressionStream === 'function') {
-		const wasm = response.body.pipeThrough(new DecompressionStream('gzip'));
-		return initKernel({ module_or_path: new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } }) });
-	}
-	return initKernel({ module_or_path: gunzipSync(new Uint8Array(await response.arrayBuffer())) });
-}
 
 function clearProjectionBase(): void {
 	projectionBase?.part.free();
@@ -80,7 +66,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'import-step') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const progress = (percent: number) => send({ type: 'import-step-progress', request, percent });
 			if (data.flat) {
 				const native = import_step_native(data.contents, progress);
@@ -149,7 +135,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		// Another part of the document, built on its own so the active part's model stays.
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const reporter = (stage: BuildStage, total: number) => (done: number) => send({ type: 'part-progress', request, stage, done, total });
 			// Preparing the steps may have built most of the part already.
@@ -187,7 +173,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		let checker: AssemblyBodies | undefined;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			checker = new AssemblyBodies();
 			const bodies = new Map<number, number>();
 			const failures = new Map<number, string>();
@@ -241,7 +227,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request } = data;
 		let bodies: AssemblyBodies | undefined;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			bodies = new AssemblyBodies();
 			const sizes = data.records.map((record): BodySize | null => {
 				try {
@@ -263,7 +249,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		const { request, format, spec } = data;
 		let bodies: AssemblyBodies | undefined;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			bodies = new AssemblyBodies();
 			const exported = exportBodies(bodies, format, spec);
 			send({ type: 'assembly-exported', request, exported }, typeof exported.contents === 'string' ? [] : [exported.contents]);
@@ -277,7 +263,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'assembly-measure') {
 		let bodies: AssemblyBodies | undefined;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			bodies = new AssemblyBodies();
 			for (const record of data.records) bodies.add(record);
 			const report = JSON.parse(bodies.measure(JSON.stringify(data.placements), JSON.stringify(data.picks))) as MeasureReport;
@@ -292,7 +278,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'measure') {
 		let empty: Model | undefined;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const part = current?.revision === data.revision ? current.part : undefined;
 			if (!part && data.picks.some(pick => pick.kind !== 'point')) {
 				throw new Error('The current model is unavailable for measurement.');
@@ -310,7 +296,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'projection' || data.type === 'body-ids' || data.type === 'point-source' || data.type === 'sheet-pieces' || data.type === 'step-seams') {
 		const requested = generation;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const answer = (part: Model, failure?: string) => {
 				const needsBody = data.type !== 'projection' || !('plane' in data.support);
@@ -367,7 +353,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = [current, projectionBase].find(entry =>
 				entry && entry.steps.length === steps.length && matchesStepPrefix(entry.steps, steps))?.part;
@@ -505,7 +491,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'fillet-preview') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -531,7 +517,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'chamfer-preview') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -557,7 +543,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'chamfer-frame') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -577,7 +563,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'shell-preview' || data.type === 'draft-preview') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -611,7 +597,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'pull-preview' || data.type === 'move-preview') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -643,7 +629,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'pull-frame') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -663,7 +649,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'revolve-preview') {
 		const { request, steps, step } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const needsBody = step.support || step.faces.length || step.axis.kind !== 'line';
 			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {
@@ -683,7 +669,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'loft-preview') {
 		const { request, steps, step } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const needsBody = step.profiles.some(profile => profile.kind === 'face' || profile.support !== null);
 			const part = rebuildPart([...(needsBody ? steps.map(encodeModelStep) : []), encodeModelStep({ ...step, operation: 'new', target: null })]);
 			try {
@@ -703,7 +689,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'sweep-preview' || data.type === 'primitive-preview') {
 		const { request, steps, step, type } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const needsPath = step.kind !== 'primitive'
 				&& step.path.some(item => item.kind === 'edge' || item.support !== null);
 			const needsBody = (step.kind !== 'pipe' && Boolean(step.support))
@@ -727,7 +713,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'surface-preview') {
 		const { request, steps, step, type } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const part = rebuildPart([...(surfaceUsesBodies(step) ? steps.map(encodeModelStep) : []), encodeModelStep(step)]);
 			try {
 				const failure = part.failure();
@@ -746,7 +732,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'sample-path') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = [current, projectionBase].find(entry =>
 				entry && entry.steps.length === steps.length && matchesStepPrefix(entry.steps, steps))?.part;
@@ -769,7 +755,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	if (data.type === 'edge-chain') {
 		const { request } = data;
 		try {
-			await (initialization ??= init());
+			await (initialization ??= loadKernel());
 			const steps = data.steps.map(encodeModelStep);
 			const cached = current && steps.length === current.steps.length && matchesStepPrefix(current.steps, steps)
 				? current.part : undefined;
@@ -809,7 +795,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			return;
 		}
 		const requested = ++generation;
-		await (initialization ??= init());
+		await (initialization ??= loadKernel());
 		if (requested !== generation) return;
 		const steps = data.steps.map(encodeModelStep);
 		const hasPreparedPart = projectionBase?.steps.length === steps.length && matchesStepPrefix(projectionBase.steps, steps);

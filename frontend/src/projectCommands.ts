@@ -4,7 +4,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'sketchVisibilityOverrides' | 'bodyMaterials' | 'bodyName' | 'checkpoint' | 'chooseSketch' | 'construction' | 'currentSketch' | 'defaultBodyName' | 'defaultFeatureName'
-	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'sections' | 'show'
+	| 'documents' | 'featureIndexById' | 'featureName' | 'history' | 'modelBuild' | 'projectTree' | 'references' | 'sections' | 'show'
 	| 'sidebarTreePane' | 'sketchSession' | 'timeline' | 'timelineBar' | 'updateHistoryButtons' | 'visibility'
 >;
 
@@ -23,6 +23,17 @@ export class ProjectCommands {
 			item.name = next;
 			this.workspace.history.record(before);
 			this.workspace.sections.refreshSections();
+			this.workspace.updateHistoryButtons();
+			return;
+		}
+		if (target.kind === 'reference') {
+			const item = this.workspace.references.entry(target.id);
+			if (!item || next === item.name) return;
+			const before = this.workspace.checkpoint();
+			item.name = next;
+			this.workspace.history.record(before);
+			this.workspace.references.refresh();
+			this.workspace.projectTree.updateTree(true);
 			this.workspace.updateHistoryButtons();
 			return;
 		}
@@ -92,6 +103,7 @@ export class ProjectCommands {
 			this.workspace.visibility.sections.hidden.delete(id);
 			if (this.workspace.sections.selectedSectionId === id) this.workspace.sections.selectedSectionId = undefined;
 		}
+		for (const id of deletion.references) this.workspace.visibility.references.hidden.delete(id);
 		for (const id of deletion.sketches) {
 			this.workspace.sketchSession.states.delete(id);
 			this.workspace.modelBuild.removePlacement(id);
@@ -112,7 +124,7 @@ export class ProjectCommands {
 			this.workspace.modelBuild.discardResults();
 		}
 		const deletedFromTimeline = this.workspace.timelineBar.contains(document.activeElement)
-			|| (deletion.features.size > 0 && !deletion.bodies.size && !deletion.sections.size);
+			|| (deletion.features.size > 0 && !deletion.bodies.size && !deletion.sections.size && !deletion.references.size);
 		if (deletedFromTimeline) this.workspace.timelineBar.focusTrack();
 		else this.workspace.sidebarTreePane.focus({ preventScroll: true });
 		this.workspace.show(`Deleted “${name}”.`);

@@ -20,7 +20,7 @@ export interface BrowserLeaf {
 	readonly item: ProjectItem;
 }
 
-const itemKinds: readonly ProjectItem['kind'][] = ['body', 'sketch', 'feature', 'construction', 'section'];
+const itemKinds: readonly ProjectItem['kind'][] = ['body', 'sketch', 'feature', 'construction', 'section', 'reference'];
 
 export const folderKey = (name: string): string => `folder:${name}`;
 export const itemKey = (item: ProjectItem): string => `${item.kind}:${item.id}`;
@@ -215,5 +215,6 @@ export function mergeDeletionPlans(plans: readonly (DeletionPlan | undefined)[])
 		bodies: union(plan => plan.bodies),
 		construction: union(plan => plan.construction),
 		sections: union(plan => plan.sections),
+		references: union(plan => plan.references),
 	};
 }

@@ -5,6 +5,7 @@ import type { ModelWorkerClient } from './modelWorkerClient';
 import type { SketchFeature } from './project';
 import type { SketchResolver } from './sketchResolver';
 import { dependentSketches, isAlreadyProjected, isPlacedBy, needsProjection, projectionSupport, sketchPrecedes, sketchReferences, sketchResolver } from './sketchReferences';
+import type { SketchSections } from './sketchSections';
 import { placeAfterReferences } from './timelineModel';
 import type { HistoryEntry } from './projectHistory';
 import type { ProjectionInput, SketchEditorClient, SketchEditorEvent } from './sketchEditorClient';
@@ -57,6 +58,7 @@ export class SketchSession {
 		private readonly viewport: () => ReturnType<typeof createViewport> | undefined,
 		private readonly nextRequest: () => number,
 		private readonly workspace: SketchWorkspace,
+		private readonly sections?: SketchSections,
 	) {}
 
 	get phase(): 'model' | 'preparing' | 'sketch' { return this.currentPhase; }
@@ -249,6 +251,10 @@ export class SketchSession {
 			this.workspace.finishRename();
 		}
 		const wasEditing = this.phase === 'sketch';
+		if (!editing) {
+			this.sections?.clear();
+			this.lost.clear();
+		}
 		this.pendingEntry = undefined;
 		this.currentPhase = value;
 		this.elements.modelShell.inert = false;
@@ -300,6 +306,7 @@ export class SketchSession {
 		if (!support) {
 			this.editor.send({ type: 'mircad:projection', session, supported: false, constructionEdges: [], edges: [] });
 			this.requestEntryFit(session, sketch.id);
+			this.showSection(sketch);
 			return;
 		}
 		let edges: ProjectedEdge[] = [];
@@ -336,6 +343,54 @@ export class SketchSession {
 			this.editor.send({ type: 'mircad:projection', session, supported: true, constructionEdges: sketch.constructionEdges, edges, error: failure,
 				...(copy ? { copy: true as const } : {}), ...(references.length && !failure ? { references } : {}), ...(keepView ? { keepView: true as const } : {}) });
 			this.requestEntryFit(session, sketch.id);
+			this.showSection(sketch);
+		}
+	}
+
+	/** Curves of older sections that the new one does not have. */
+	private readonly lost = new Set<string>();
+
+	/** Show what the sketch cuts out of meshes, and whether its curves are still from there. */
+	private showSection(sketch: SketchFeature): void {
+		const { sections } = this;
+		const plane = this.workspace.planeFrame(sketch);
+		if (!sections || !plane) return;
+		void sections.show(plane);
+		const outdated = sections.outdated(sketchReferences(sketch), plane);
+		for (const id of this.lost) if (!outdated.some(entry => entry.id === id)) this.lost.delete(id);
+		this.editor.send({ type: 'mircad:section', session: this.session, available: sections.available, slice: sections.slice,
+			outdated: outdated.length, lost: [...this.lost] });
+	}
+
+	setSlice(slice: boolean): void {
+		if (this.sections && this.phase === 'sketch') this.sections.slice = slice;
+	}
+
+	/** Cut the sections that have changed anew and put their curves in place of the old ones, or keep those. */
+	async updateSection(session: number, keep: boolean): Promise<void> {
+		const { sections } = this;
+		const sketch = this.documents.project.sketches.find(entry => entry.id === this.loadedId);
+		const plane = sketch && this.workspace.planeFrame(sketch);
+		if (!sections || !sketch || !plane || !this.isActive(session)) return;
+		const references = sketchReferences(sketch);
+		const outdated = sections.outdated(references, plane);
+		try {
+			const found = keep ? sections.kept(outdated, plane) : await sections.recut(outdated, plane);
+			const support = this.support({ support: sketch.support, plane: sketch.plane,
+				snapshot: { externalReferences: references.map(reference => ({ ...reference, source: found.get(reference.id) ?? reference.source })) } });
+			if (!support) return;
+			const { edges } = await this.worker.projectFace(support, this.workspace.projectionSteps(sketch.id, this.model.builtSteps));
+			if (!this.isActive(session)) return;
+			this.lost.clear();
+			for (const { id } of outdated) if (!found.has(id)) this.lost.add(id);
+			const replaced = [...found].flatMap(([id, source]) => {
+				const edge = edges.find(entry => entry.key === id);
+				return edge ? [{ id, source, edge }] : [];
+			});
+			if (replaced.length) this.editor.send({ type: 'mircad:replace-references', session, references: replaced });
+			else this.showSection(sketch);
+		} catch (error) {
+			if (this.isActive(session)) this.editor.send({ type: 'mircad:reference-rejected', message: error instanceof Error ? error.message : String(error) });
 		}
 	}
 
@@ -355,16 +410,25 @@ export class SketchSession {
 		this.editor.send({ type: 'mircad:reference-hover', points });
 	}
 
-	/** Projects what is under the pointer into the open sketch, as a reference that follows the model. */
+	private lastPick: { loop: string; time: number } | undefined;
+
+	/**
+	 * Projects what is under the pointer into the open sketch, as a reference that follows the model.
+	 * A second click on a curve of a section takes the rest of its outline.
+	 */
 	async pickReference(client: Coordinates, construction: boolean): Promise<void> {
-		const source = this.referenceAt(client)?.source;
+		const { source, loop } = this.referenceAt(client) ?? {};
+		const twice = loop !== undefined && this.lastPick?.loop === loop && performance.now() - this.lastPick.time < 500;
+		this.lastPick = loop === undefined || twice ? undefined : { loop, time: performance.now() };
 		const { project } = this.documents;
 		const sketch = project.sketches.find(entry => entry.id === this.loadedId);
 		if (!source || !sketch) return;
 		const session = this.session;
 		const reject = (message: string) => this.editor.send({ type: 'mircad:reference-rejected', message });
 		const references = sketchReferences(sketch);
-		if (references.some(reference => JSON.stringify(reference.source) === JSON.stringify(source))) return reject('Already projected.');
+		const known = new Set(references.map(reference => JSON.stringify(reference.source)));
+		const sources = (twice ? this.sections?.outline(loop) ?? [] : [source]).filter(entry => !known.has(JSON.stringify(entry)));
+		if (!sources.length) return reject('Already projected.');
 		const steps = this.workspace.projectionSteps(sketch.id, this.model.builtSteps);
 		if ('sketch' in source) {
 			const other = project.sketches.find(entry => entry.id === source.sketch);
@@ -372,17 +436,19 @@ export class SketchSession {
 				return reject(`${other?.name ?? 'That sketch'} depends on this sketch or on later operations.`);
 			}
 		}
-		const id = 'candidate';
-		const support = this.support({ support: sketch.support, plane: sketch.plane,
-			snapshot: { externalReferences: [...references, { id, source, ...(construction ? { construction } : {}) }] } });
+		const candidates = sources.map((entry, index) => ({ id: `candidate-${index}`, source: entry, ...(construction ? { construction } : {}) }));
+		const support = this.support({ support: sketch.support, plane: sketch.plane, snapshot: { externalReferences: [...references, ...candidates] } });
 		if (!support) return;
 		try {
 			const { edges } = await this.worker.projectFace(support, steps);
 			if (session !== this.session || this.phase !== 'sketch') return;
-			const edge = edges.find(entry => entry.key === id);
-			if (!edge) reject('That geometry comes after this sketch in the timeline.');
-			else if (isAlreadyProjected(edges, edge)) reject('Already projected.');
-			else this.editor.send({ type: 'mircad:add-reference', session, source, construction, edge });
+			const found = candidates.flatMap(({ id, source: from }) => {
+				const edge = edges.find(entry => entry.key === id);
+				return edge ? [{ source: from, edge }] : [];
+			});
+			const added = found.filter(({ edge }) => !isAlreadyProjected(edges, edge));
+			if (added.length) this.editor.send({ type: 'mircad:add-references', session, construction, references: added });
+			else reject(found.length ? 'Already projected.' : 'That geometry comes after this sketch in the timeline.');
 		} catch (error) {
 			if (session === this.session) reject(error instanceof Error ? error.message : String(error));
 		}

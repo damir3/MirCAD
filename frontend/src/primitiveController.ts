@@ -19,6 +19,7 @@ import { activeDimensions, beltThickness, bevelCone, coilFollower, coilReach, co
 	canMesh, gearHands, gearMesh, gearTypes, primitiveDimensions, primitiveNames, primitiveStepShape, pulleyLength, resolveGear, validPipe, validShape, type CoilType, type FlangeEnds,
 	type GearHand, type GearShape, type PipeType, type PrimitiveDimension, type PrimitiveShape,
 	type PrimitiveTool } from './primitives';
+import { meshSketchPlane } from './meshInputs';
 import { type ConstructionViewportInput, type SketchPickTarget } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -498,6 +499,11 @@ export class PrimitiveController {
 			if (geometry?.kind !== 'plane') return;
 			draft.profile = { support: null, plane: uprightPlane(geometry.plane) };
 			draft.profileName = this.workspace.constructionEntry(target.id)?.name;
+		} else if (target.kind === 'mesh') {
+			const placement = this.workspace.documents.project.references?.find(entry => entry.id === target.plane.reference);
+			if (!placement) return;
+			draft.profile = { support: null, plane: uprightPlane(meshSketchPlane(target.plane, placement)) };
+			draft.profileName = 'Mesh face';
 		} else {
 			const { body, face } = target.pick;
 			const source = this.workspace.modelBuild.bodies.find(candidate => candidate.id === body);
@@ -580,7 +586,7 @@ export class PrimitiveController {
 			this.primitivePointY.value = String(y);
 			this.primitivePointZ.value = '0';
 			draft.point = { kind: 'plane' };
-		} else if (reference.kind === 'construction' || reference.kind === 'sketchPoint'
+		} else if (reference.kind === 'construction' || reference.kind === 'sketchPoint' || reference.kind === 'meshPoint'
 			|| reference.kind === 'edgePoint' || reference.kind === 'faceCenter' || reference.kind === 'faceAxisCenter' || reference.kind === 'facePoint'
 			|| (reference.kind === 'position' && reference.plane)) {
 			const resolved = this.workspace.constructionResolver().resolvePoint(reference);

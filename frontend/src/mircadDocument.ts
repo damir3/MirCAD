@@ -1,4 +1,5 @@
 import { readAssembly, type Assembly, type WorkspaceMode } from './assembly';
+import type { MeshData } from './meshData';
 import { readMaterials, type DocumentMaterial } from './materials';
 import { readParameters, type ProjectParameter } from './parameters';
 import { emptyProject, readProjectData, readSceneCamera, type Project, type ProjectFile, type ProjectScene } from './project';
@@ -30,6 +31,8 @@ export interface MircadDocument {
 	mode?: WorkspaceMode;
 	/** The tools it was saved with; those for solids when it does not say. */
 	toolset?: Toolset;
+	/** The meshes the parts refer to, by their hashes. */
+	meshes?: ReadonlyMap<string, MeshData>;
 }
 
 /** Which tools the Model workspace shows: those for solids, or those of Surface. */
@@ -41,6 +44,8 @@ export interface MircadDocumentFile extends MircadDocument {
 }
 
 export const documentVersion = 6;
+/** The version of a document with meshes, which earlier builds cannot read. */
+export const meshDocumentVersion = 7;
 export const partNameLimit = 120;
 
 export function partName(value: unknown): string {
@@ -97,7 +102,7 @@ export function emptyDocument(name = 'Part 1'): MircadDocument {
 }
 
 /** Wrap a single-part project, as read from a STEP file. */
-export function singlePartDocument(project: ProjectFile, name = 'Part 1'): MircadDocumentFile {
+export function singlePartDocument(project: ProjectFile, name = 'Part 1', meshes?: ReadonlyMap<string, MeshData>): MircadDocumentFile {
 	const { scene, parameters, materials, ...data } = project;
 	return {
 		parameters,
@@ -105,6 +110,7 @@ export function singlePartDocument(project: ProjectFile, name = 'Part 1'): Mirca
 		parts: [partRecord(1, partName(name), { ...data, parameters: [] }, scene)],
 		activePart: 1,
 		nameFromFile: true,
+		...(meshes?.size ? { meshes } : {}),
 	};
 }
 
@@ -133,13 +139,13 @@ function partId(value: unknown): number {
 }
 
 /**
- * Validate version 6 document metadata. Each imported solid's record sits in its own file
+ * Validate the metadata of a document. Each imported solid's record sits in its own file
  * block, and its feature names that block in `recordBlock`, or its blocks in order in
- * `recordBlocks` where it holds several solids.
+ * `recordBlocks` where it holds several solids. `meshes` are those of the file.
  */
-export function readDocumentData(value: unknown, records: ReadonlyMap<number, Uint8Array>): MircadDocument {
+export function readDocumentData(value: unknown, records: ReadonlyMap<number, Uint8Array>, meshes: ReadonlyMap<string, MeshData> = new Map()): MircadDocument {
 	const data = object(value);
-	if (data.format !== 'mircad' || data.version !== documentVersion) throw new Error('Unsupported MirCAD file version.');
+	if (data.format !== 'mircad' || (data.version !== documentVersion && data.version !== meshDocumentVersion)) throw new Error('Unsupported MirCAD file version.');
 	if (!Array.isArray(data.parts) || !data.parts.length) throw new Error('A MirCAD document needs at least one part.');
 	const parameters = readParameters(data.parameters);
 	const materials = readMaterials(data.materials);
@@ -183,6 +189,10 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 		return { id, name: partName(entry.name), project: read, ...(scene ? { scene } : {}) };
 	});
 	if (used.size !== records.size) throw new Error('Unexpected imported STEP solid in the MirCAD document.');
+	const meshesUsed = usedMeshes(parts);
+	if (meshesUsed.size && data.version !== meshDocumentVersion) throw new Error('Unsupported MirCAD file version.');
+	for (const hash of meshesUsed) if (!meshes.has(hash)) throw new Error('A mesh is missing in the MirCAD document.');
+	if (meshes.size !== meshesUsed.size) throw new Error('Unexpected mesh in the MirCAD document.');
 	const activePart = partId(data.activePart);
 	if (!ids.has(activePart)) throw new Error('The active part is missing.');
 	if (data.mode !== undefined && data.mode !== 'model' && data.mode !== 'assembly') throw new Error('Invalid workspace mode.');
@@ -194,17 +204,23 @@ export function readDocumentData(value: unknown, records: ReadonlyMap<number, Ui
 		...(data.assemblyCamera === undefined ? {} : { assemblyCamera: readSceneCamera(data.assemblyCamera) }),
 		...(data.mode === 'assembly' ? { mode: 'assembly' as const } : {}),
 		...(data.toolset === 'surface' ? { toolset: 'surface' as const } : {}),
+		...(meshes.size ? { meshes } : {}),
 	};
 }
 
+/** The hashes of the meshes that the parts refer to. */
+export function usedMeshes(parts: readonly Pick<PartRecord, 'project'>[]): Set<string> {
+	return new Set(parts.flatMap(({ project }) => (project.references ?? []).map(({ mesh }) => mesh)));
+}
+
 /**
- * Metadata for a version 6 file. Imported solid records leave the metadata: `addRecord` stores
+ * Metadata for a file. Imported solid records leave the metadata: `addRecord` stores
  * each one and returns the block that holds it.
  */
 export function documentMetadata(document: MircadDocument, addRecord: (record: string | Uint8Array) => number): Record<string, unknown> {
 	return {
 		format: 'mircad',
-		version: documentVersion,
+		version: usedMeshes(document.parts).size ? meshDocumentVersion : documentVersion,
 		parameters: document.parameters,
 		...(document.materials?.length ? { materials: document.materials } : {}),
 		activePart: document.activePart,

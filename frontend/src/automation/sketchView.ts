@@ -1,7 +1,8 @@
-import { planeNormal } from '../construction';
 import { profileToWorldGeometry } from '../extrudeGizmo';
 import type { SketchPlane } from '../modelProtocol';
 import type { Coordinates, Region, SketchState } from '../sketchProtocol';
+import { sketchReferences } from '../sketchReferences';
+import { curveReport } from './referenceQuery';
 
 type Fields = Record<string, unknown>;
 type Primitive = { id: string } & Fields;
@@ -55,11 +56,6 @@ export function regionsReport({ regions }: Pick<SketchState, 'regions'>, limit =
 	return regions.slice(0, limit).map((region, index) => ({ region: index + 1, approxArea: round(region.area), at: pointInside(region), ...(region.text ? { text: true } : {}) }));
 }
 
-export function planeReport(plane: SketchPlane) {
-	const list = (values: readonly number[]) => values.map(round);
-	return { origin: list(plane.origin), x: list(plane.x_dir), y: list(plane.y_dir), normal: list(planeNormal(plane).toArray()) };
-}
-
 function primitives(snapshot: unknown, list: string): Primitive[] {
 	const entries = isFields(snapshot) ? snapshot[list] : undefined;
 	return Array.isArray(entries) ? entries.filter((entry): entry is Primitive => isFields(entry) && typeof entry.id === 'string') : [];
@@ -103,6 +99,9 @@ export function sketchView(snapshot: unknown): Fields {
 	const used = new Set(curves.flatMap(curve => Object.values(curve).flat().flatMap(value => isFields(value) && typeof value.id === 'string' ? [value.id] : [])));
 	const all = primitives(snapshot, 'constraints').filter(({ type, entityIds }) => !ownConstraints.has(String(type))
 		&& !(Array.isArray(entityIds) && entityIds.some(id => handles.has(id as string))));
+	/** Fixed ones, that the sketch took from a mesh. */
+	const cut = sketchReferences({ snapshot }).flatMap(({ id, source, construction: guide }) => source.kind === 'meshCurve'
+		? [{ id: `projection:${id}:0`, reference: source.reference, ...curveReport(source.segments), ...(guide ? { construction: true } : {}) }] : []);
 	const of = ({ entityIds }: Fields) => Array.isArray(entityIds) ? entityIds : [];
 	return {
 		curves,
@@ -116,6 +115,7 @@ export function sketchView(snapshot: unknown): Fields {
 			};
 		}),
 		constraints: all.filter(({ isDimensional }) => isDimensional !== true).map(entry => ({ id: entry.id, type: entry.type, of: of(entry) })),
+		...(cut.length ? { meshCurves: cut } : {}),
 		...(primitives(snapshot, 'texts').length ? { texts: primitives(snapshot, 'texts').map(({ id, text }) => ({ id, text })) } : {}),
 	};
 }

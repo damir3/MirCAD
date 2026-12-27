@@ -1,7 +1,7 @@
 import { readBodyId, splitBodyId } from './modelProtocol';
 
 /** The kinds of browser items a group can hold. A group holds items of one kind, in one section. */
-export type GroupKind = 'body' | 'sketch' | 'construction' | 'section';
+export type GroupKind = 'body' | 'sketch' | 'construction' | 'section' | 'reference';
 
 /**
  * A user's folder in the model browser: it holds items of one section, and selecting or hiding it
@@ -14,7 +14,7 @@ export interface ItemGroup {
 	items: number[];
 }
 
-const groupKinds: readonly GroupKind[] = ['body', 'sketch', 'construction', 'section'];
+const groupKinds: readonly GroupKind[] = ['body', 'sketch', 'construction', 'section', 'reference'];
 export const groupNameLimit = 120;
 
 export const groupKey = (id: number): string => `group:${id}`;

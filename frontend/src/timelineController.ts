@@ -130,7 +130,7 @@ export class TimelineController {
 			: clamped <= 0
 				? null
 				: list[clamped - 1].id;
-		const inspecting = this.workspace.tool === 'select' || this.workspace.tool === 'measure' || this.workspace.tool === 'interference' || this.workspace.tool === 'analysis';
+		const inspecting = this.workspace.tool === 'select' || this.workspace.tool === 'measure' || this.workspace.tool === 'interference' || this.workspace.tool === 'analysis' || this.workspace.tool === 'compare';
 		if (nextAfterId === this.timelineMarkerAfterId && inspecting && !this.workspace.currentUnion) return;
 		const previousFeatureCount = this.timelineActiveCount();
 		const wasRolledBackForEdit = this.workspace.modelBuild.rolledBackFeatureId !== undefined;

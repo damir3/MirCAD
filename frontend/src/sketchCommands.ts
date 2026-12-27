@@ -1,5 +1,6 @@
 import { defaultPlane, sameFace, sketchPlaneFacingCamera } from './modelInputs';
 import { inReferenceOrder, isPlacedBy, needsProjection, projectionSupport, sketchReferences, sketchResolver } from './sketchReferences';
+import { meshSketchPlane } from './meshInputs';
 import type { FaceKey, FaceProjection, ProfilePlane, ProjectionSupport } from './modelProtocol';
 import type { SketchFeature } from './project';
 import type { SketchState } from './sketchProtocol';
@@ -10,7 +11,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'chooseSketch' | 'confirmDialog' | 'construction' | 'currentId' | 'currentSketch'
 	| 'currentUnion' | 'documents' | 'extrusion' | 'history' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'newSketch'
-	| 'pickedFace' | 'planarFaceKey' | 'primitives' | 'profiles' | 'reattach' | 'sceneSelection' | 'selectedEdges'
+	| 'pickedFace' | 'planarFaceKey' | 'primitives' | 'profiles' | 'reattach' | 'references' | 'sceneSelection' | 'selectedEdges'
 	| 'selectedFeatureId' | 'show' | 'sketchFeatureIndex' | 'sketchProjectionSteps' | 'sketchSession' | 'timeline' | 'tool'
 	| 'updateInspector' | 'updateSketchViewport' | 'view'
 >;
@@ -63,6 +64,12 @@ export class SketchCommands {
 			const geometry = this.workspace.construction.constructionResolver().item(target.id)?.geometry;
 			if (geometry?.kind === 'plane') place(null, geometry.plane);
 			else this.workspace.show('The construction plane is unavailable.', true);
+			return;
+		}
+		if (target.kind === 'mesh') {
+			const placement = this.workspace.references.entry(target.plane.reference);
+			// The sketch keeps its plane: it does not go with the mesh.
+			if (placement) place(null, meshSketchPlane(target.plane, placement));
 			return;
 		}
 		const body = this.workspace.modelBuild.bodies.find(entry => entry.id === target.pick.body);

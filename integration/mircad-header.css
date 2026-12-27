@@ -58,10 +58,18 @@
   }
 }
 
-.mircad-missing-references {
+.mircad-notices {
   position: absolute;
   top: 12px;
   left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+}
+
+.mircad-missing-references {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -71,7 +79,6 @@
   background: var(--bg-surface-elevated);
   color: var(--text-primary);
   font-size: 12px;
-  transform: translateX(-50%);
 }
 
 .mircad-missing-references[hidden] {

@@ -1,6 +1,7 @@
 import { assemblyGuide } from './assemblyEdit';
 import { constructionExample, constructionGuide } from './constructionInputs';
 import { featureInputs, operationKinds } from './featureInputs';
+import { meshAxisForms, meshPlaneForms, meshPointForms } from './meshPlaces';
 import { AgentError, type PartOperation } from './protocol';
 
 const place = '[x, y], or the name of a point that is there, such as "base.start"';
@@ -9,8 +10,9 @@ const place = '[x, y], or the name of a point that is there, such as "base.start
 const sketchGuide = {
 	summary: 'Curves with constraints and dimensions on a plane or a planar face: { "op": "add_sketch", "as", "name", "plane", "geometry", "constraints" }.',
 	fields: {
-		plane: 'XY (default), XZ or YZ; { "axis": "XY", "offset": 10 }; { "face": ref or filter } for a planar face, whose edges are then in the sketch and bound its areas; { "construction": id } for a construction plane; { "origin": [x, y, z], "normal": "Z" }. '
+		plane: 'XY (default), XZ or YZ; { "axis": "XY", "offset": 10 }; { "face": ref or filter } for a planar face, whose edges are then in the sketch and bound its areas; { "construction": id } for a construction plane; { "origin": [x, y, z], "normal": "Z" }; { "reference": id, "surface": number } for a flat surface of a mesh. '
 			+ 'On XY x and y are the part\'s; on XZ they are X and Z; on YZ they are Y and Z. On a face, take points of the part, [x, y, z]: they work in place of [x, y] everywhere.',
+		mesh: 'Curves that the plane cuts out of a mesh, fixed in the sketch: { "reference": id, "curves": ["1", "2.3"], "as": name, "construction": true }, or a list of these. See kinds ["reference"].',
 		geometry: 'A list of curves, each { one of the shapes below, "as": name, "construction": true for a helper line }. Points given at one place are one point, so that lines meet there, and [0, 0] is held on the origin.',
 		constraints: 'A list of relations between names, each { one of the constraints below, "as": name }; a dimension also has an "expression": a number, or text with parameters. Draw things where they belong first: constraints move them as little as they can.',
 	},
@@ -47,6 +49,43 @@ const sketchGuide = {
 	] satisfies PartOperation[],
 };
 
+/** How to draw a part after a mesh: `open_file` as a reference, `read_reference`, and what `edit_part` takes of it. */
+const referenceGuide = {
+	summary: 'A mesh of an STL or 3MF file that a part is drawn after: read its surfaces and sections, sketch on it, and put planes, axes and points on it.',
+	steps: [
+		'open_file with as: "reference" adds the file to the active part. It is no body and has no place in the timeline: nothing can be joined to it or cut from it. Compare its bounds with the size that the part should have, and correct units with scale.',
+		'If it stands askew, put it in place before you draw: edit_reference with place. Sketches keep what they took from the mesh where it was.',
+		'read_reference with kind "surfaces" lists planes, cylinders, cones and spheres with their sizes: holes are cylinders with side "inside" and turn 360, roundings have a smaller turn. kind "section" gives the outlines that a plane cuts out, as lines, circles, arcs and splines in the coordinates of a sketch on that plane.',
+		'Build the part anew with sketches, operations and parameters. Take sizes from what you read and round them to what the designer would have meant: 11.98 is 12. Draw simple shapes yourself with dimensions, and take curves of the mesh only for outlines that have no simple description.',
+		'Compare the result with the mesh: bounds and volume, sections at the same planes, and screenshot, which shows both.',
+	],
+	places: {
+		plane: meshPlaneForms, axis: meshAxisForms, point: meshPointForms,
+		use: 'Where the fields of a construction mode, the plane of add_sketch, or an end of align ask for a plane, an axis or a point. Construction made on a mesh moves with it, and so do the operations that use that construction. Numbers of surfaces stay the same when the mesh moves; a new tolerance or scale can change where a surface ends.',
+	},
+	mesh_curves: {
+		take: 'add_sketch and edit_sketch take "mesh": { "reference": id, "curves": ["1", "2.3"], "as": "cut" }: an outline or single curves, by the names that read_reference gives for a section with the same plane; all of them without curves. They are fixed, bound areas like other curves, and with construction: true they only guide.',
+		names: 'With as, curve 2.1 is cut.2.1, with cut.2.1.start, .end and .center. Otherwise the answer gives an ID for each under meshCurves. Constraints and dimensions can hold on to them: { "distance": ["pin.center", "cut.1.3"], "expression": 12 }.',
+		update: 'edit_sketch with "update_mesh": true cuts them anew where the mesh is now, and what holds on to them follows. remove takes them away.',
+	},
+	edit_reference: {
+		form: '{ "op": "edit_reference", "id", and some of the fields below }. They are made in this order: scale, then position and rotation or place, then move and turn.',
+		scale: 'Millimeters in a unit of the file: 25.4 for inches. The middle of the mesh stays where it is.',
+		position: 'Where the origin of the file is.', rotation: 'Degrees about the axes of the part: X first, then Y, then Z.',
+		place: '{ "plane": "XY", "surface", "along", "origin", "flip", "angle" } puts it on an origin plane by its own geometry. surface goes onto the plane, with the mesh on its positive side; of a round surface, the axis stands square to the plane. along, a surface or { "edge": [x, y, z] }, turns to the first axis of the plane. origin, { "snap": [x, y, z] } or a surface, goes over the origin. '
+			+ 'These are places on this mesh where it is before the edit, without its id: { "surface": number } or { "near": [x, y, z] }.',
+		move: '[x, y, z] in mm.', turn: 'Degrees about X, then Y, then Z, through its middle or pivot: [x, y, z].',
+		opacity: 'From 0.1 to 1.', tolerance: 'How near to a surface the mesh is to be on it, in mm. null for what its noise says: 0.01 for a mesh without any.',
+	},
+	scans: 'A scan has noise, which get_document tells. Its surfaces are averages, near to the real ones by much less than the noise. Edges and corners are ragged and are not found: take where planes meet, and centers of holes. rename and delete take kind "reference".',
+	example: [
+		{ op: 'edit_reference', id: 1, place: { plane: 'XY', surface: { near: [0, 0, 0] } } },
+		{ op: 'add_construction', as: 'bore', mode: 'surfaceAxis', face: { reference: 1, near: [16, 5, 5] } },
+		{ op: 'add_sketch', as: 'base', plane: 'XY', mesh: { reference: 1, as: 'cut' } },
+		{ op: 'add_feature', kind: 'extrusion', profile: { sketch: '$base', at: [-25, -15] }, depth: 10 },
+	] satisfies PartOperation[],
+};
+
 const common = {
 	add_feature: '{ "op": "add_feature", "kind", "as": a name for later operations of this edit, "name": what the timeline shows, and the fields of the kind }. A new body has the id of the operation that made it.',
 	names: '"$name" stands for the id of what an operation before it in the same edit made with "as": "name", and for its body.',
@@ -64,7 +103,7 @@ export const guideKinds = ['sketch', 'construction', ...operationKinds];
 export function describeOperations(kinds: readonly string[] = []): Record<string, unknown> {
 	if (!kinds.length) {
 		return {
-			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, assembly: assemblyGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
+			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, reference: referenceGuide.summary, assembly: assemblyGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
 			...common, next: 'Call again with kinds for their fields and examples.',
 		};
 	}
@@ -72,9 +111,10 @@ export function describeOperations(kinds: readonly string[] = []): Record<string
 		shared: 'The rules for names, expressions, faces and edges come without kinds.',
 		kinds: Object.fromEntries(kinds.map(kind => {
 			if (kind === 'sketch') return [kind, sketchGuide];
+			if (kind === 'reference') return [kind, referenceGuide];
 			if (kind === 'assembly') return [kind, assemblyGuide];
 			if (kind === 'construction') return [kind, { ...constructionGuide, example: constructionExample() }];
-			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, assembly.`);
+			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, reference, assembly.`);
 			const { summary, fields, needed, notes, example } = featureInputs[kind];
 			return [kind, { summary, needs: needed.map(group => group.filter(key => key in fields).join(' or ')), fields, ...(notes ? { notes } : {}), example }];
 		})),

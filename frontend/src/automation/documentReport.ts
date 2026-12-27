@@ -21,6 +21,8 @@ export interface PartSource {
 	marker: TimelineMarker;
 	/** Hidden in the Model workspace; known for the active part. */
 	hiddenBodies?: ReadonlySet<number>;
+	/** The same of the meshes that the part is drawn after. */
+	hiddenReferences?: ReadonlySet<number>;
 	/** What is wrong with an operation, by its id; known for the active part. */
 	problems?: ReadonlyMap<number, string>;
 	/** The bodies that operations such as Split leave besides their own; known for the active part. */
@@ -168,7 +170,9 @@ function assemblyReport({ assembly, parts }: DocumentSource, { poses, values: so
 /** The document, or the parts of it asked for. `geometry` is needed for the bodies only. */
 export function documentReport(source: DocumentSource, part: PartSource, geometry: PartGeometry | undefined, include: ReadonlySet<DocumentSection>, items: readonly number[],
 	/** Where the components stand, for the assembly. */
-	settled: SettledAssembly = { poses: new Map(), values: new Map() }): Record<string, unknown> {
+	settled: SettledAssembly = { poses: new Map(), values: new Map() },
+	/** The meshes that the part is drawn after. */
+	references: readonly Record<string, unknown>[] = []): Record<string, unknown> {
 	const { project } = part;
 	const { values, errors } = parameterGraph(project.parameters);
 	return {
@@ -189,6 +193,7 @@ export function documentReport(source: DocumentSource, part: PartSource, geometr
 			...(geometry ? bodies(part, geometry) : {}),
 			...(include.has('construction') && project.construction.length ? { construction: brief(project.construction) } : {}),
 			...(include.has('sections') && project.sections?.length ? { sections: brief(project.sections) } : {}),
+			...(references.length ? { references } : {}),
 			...(items.length ? { items: details(part, items) } : {}),
 		},
 		...(include.has('assembly') ? { assembly: assemblyReport(source, settled) } : {}),

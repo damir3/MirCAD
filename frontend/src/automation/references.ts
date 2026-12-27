@@ -1,10 +1,11 @@
 import { holeLocalPoint } from '../holeParameters';
-import type { DisplayBody, EdgeKey, EdgePick, FaceKey, FacePick, FaceProjection, Point3, PatternAxis, CircularAxis, SheetPiece, SketchPlane } from '../modelProtocol';
+import type { DisplayBody, EdgeKey, EdgePick, FaceKey, FacePick, FaceProjection, Point3, PatternAxis, CircularAxis, ProjectionSupport, SheetPiece, SketchPlane } from '../modelProtocol';
 import type { PlacedSketch } from '../partBuildService';
 import { regionReference, type Feature, type MirrorFeature, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef } from '../project';
 import type { Coordinates } from '../sketchProtocol';
 import type { PartGeometry } from './documentReport';
 import { findGeometry } from './geometryQuery';
+import type { MeshReader } from './meshReader';
 import { Places } from './places';
 import { edgeTypes, faceTypes, sectionPlanes, type EdgeName, type FaceName, type GeometryQuery, type GeometryRef, type Triple } from './protocol';
 import { regionAt, regionsReport, sketchPointId } from './sketchView';
@@ -17,7 +18,9 @@ export interface ModelBefore {
 	project: Project;
 	geometry(): Promise<PartGeometry>;
 	sketch(id: number): Promise<PlacedSketch>;
-	projectFace(face: FaceKey): Promise<FaceProjection>;
+	projectFace(face: ProjectionSupport): Promise<FaceProjection>;
+	/** The meshes that the part is drawn after. */
+	mesh: MeshReader;
 	/** What a Trim or a Boundary Fill in this place could take away or fill. */
 	pieces(feature: Feature): Promise<SheetPiece[]>;
 	/** The curves, points and constraints of a sketch that this edit gave a name. */

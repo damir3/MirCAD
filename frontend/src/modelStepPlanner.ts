@@ -228,6 +228,7 @@ export async function prepareModelSteps(
 				const line = sketchAxis(context.sketchStates.get(input.id), input.line, sketch?.projection);
 				if (sketch && line) return [sketchPoint(sketch.plane, line[0]), sketchPoint(sketch.plane, line[1])];
 			},
+			mesh: id => project.references?.find(entry => entry.id === id),
 			round: face => bodySources.get(JSON.stringify({ kind: 'faceAxis', face }))?.round,
 			curve: input => {
 				if (input.kind === 'edge') {
@@ -353,6 +354,7 @@ export async function prepareModelSteps(
 				const frame = (snap: AlignSnap) => alignSnapFrame(snap, {
 					body: reference => resolver?.bodySnap(reference),
 					construction: id => resolver?.item(id)?.geometry,
+					mesh: id => project.references?.find(entry => entry.id === id),
 					sketchPoint: ({ id, sample }) => {
 						const plane = resolver?.sketchPlane(id);
 						const point = resolver?.resolvePoint({ kind: 'sketchPoint', id, sample })?.point;

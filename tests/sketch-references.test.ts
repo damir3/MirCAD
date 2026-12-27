@@ -231,7 +231,7 @@ test('a picked edge is projected before it is added, and the boundary of the fac
 	const source: SketchReferenceSource = { kind: 'edge', body: 1, edge };
 	const run = async (support: SketchFeature['support']) => {
 		const picked: SketchFeature = { ...sketch(2, []), support };
-		const sent: { type: string; message?: string; edge?: ProjectedEdge }[] = [];
+		const sent: { type: string; message?: string; references?: { edge: ProjectedEdge }[] }[] = [];
 		const noop = () => {};
 		const classList = { add: noop, remove: noop };
 		const asked: [number, number][] = [];
@@ -263,9 +263,9 @@ test('a picked edge is projected before it is added, and the boundary of the fac
 		return sent;
 	};
 	const [added] = await run(null);
-	assert.equal(added.type, 'mircad:add-reference');
-	assert.equal(added.edge?.segments[0].type, 'line');
+	assert.equal(added.type, 'mircad:add-references');
+	assert.equal(added.references?.[0].edge.segments[0].type, 'line');
 	const [refused] = await run({ feature: 1, role: 'end', z_up: true });
 	assert.deepEqual([refused.type, refused.message], ['mircad:reference-rejected', 'Already projected.']);
-	assert.equal(isAlreadyProjected([], added.edge!), false);
+	assert.equal(isAlreadyProjected([], added.references![0].edge), false);
 });

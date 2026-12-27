@@ -17,6 +17,7 @@ const plurals: Record<ProjectItem['kind'], string> = {
 	sketch: 'Sketches',
 	construction: 'Construction Items',
 	section: 'Sections',
+	reference: 'References',
 	feature: 'Features',
 };
 

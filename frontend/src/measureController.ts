@@ -1,4 +1,5 @@
 import { button } from './dom';
+import { placedPoint } from './meshReference';
 import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtocol';
 import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
 import { sameEdge, type BodyPick } from './modelProtocol';
@@ -7,7 +8,7 @@ import { resolveBodyMaterials } from './materials';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	'bodyName' | 'construction' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'sceneSelection' | 'selectedEdges'
+	'bodyName' | 'construction' | 'currentUnion' | 'documents' | 'finishInlineRename' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'references' | 'sceneSelection' | 'selectedEdges'
 	| 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
@@ -15,6 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 function sameTarget(a: MeasureTarget | undefined, b: MeasureTarget | undefined): boolean {
 	if (!a || !b || a.kind !== b.kind) return a === b;
 	if (a.kind === 'construction' && b.kind === 'construction') return a.id === b.id;
+	if (a.kind === 'meshPoint' && b.kind === 'meshPoint') return a.reference === b.reference && a.point.every((value, axis) => value === b.point[axis]);
 	if (!('body' in a) || !('body' in b) || a.body !== b.body) return false;
 	if (a.kind === 'center' && b.kind === 'center') return a.key && b.key ? sameEdge(a.key, b.key) : a.index === b.index;
 	if (a.kind === 'face' && b.kind === 'face') return sameFace(a.face, b.face);
@@ -123,6 +125,11 @@ export class MeasureController {
 			const point = this.workspace.view?.measureConstructionPoint(target.id);
 			return point ? { kind: 'point', point } : undefined;
 		}
+		if (target.kind === 'meshPoint') {
+			const { references } = this.workspace.visibility;
+			const item = references.group && !references.hidden.has(target.reference) ? this.workspace.references.entry(target.reference) : undefined;
+			return item && { kind: 'point', point: placedPoint(target.point, item) };
+		}
 		const visibility = this.workspace.visibility.bodies;
 		const body = this.workspace.modelBuild.bodies.find(candidate => candidate.id === target.body);
 		if (!body || !visibility.group || visibility.hidden.has(target.body)) return;
@@ -161,7 +168,7 @@ export class MeasureController {
 			if (pick) {
 				picks.push(pick);
 				awaitingModel ||= pick.kind !== 'point' && !ready;
-			} else if (ready || !model.bodies.length || target.kind === 'construction'
+			} else if (ready || !model.bodies.length || target.kind === 'construction' || target.kind === 'meshPoint'
 				|| !this.workspace.visibility.bodies.group || this.workspace.visibility.bodies.hidden.has(target.body)) {
 				this.targets[slot] = undefined;
 				this.activeSlot = slot;
@@ -198,6 +205,7 @@ export class MeasureController {
 
 	private name(target: MeasureTarget): string {
 		if (target.kind === 'construction') return this.workspace.construction.constructionEntry(target.id)?.name ?? 'Construction point';
+		if (target.kind === 'meshPoint') return `Point · ${this.workspace.references.entry(target.reference)?.name ?? 'Reference'}`;
 		const name = this.workspace.bodyName(target.body);
 		if (target.kind === 'body') return name;
 		return target.kind[0].toUpperCase() + target.kind.slice(1) + ' · ' + name;

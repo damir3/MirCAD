@@ -12,6 +12,8 @@ mod hole;
 mod interference;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod measure;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod mesh_convert;
 mod mirror;
 mod model;
 mod move_copy;
@@ -68,7 +70,7 @@ pub use thread::{ThreadOperation, ThreadProfile, ThreadStep, ThreadTarget};
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use crate::{
-        BodyId, Part, model, probe, step_import,
+        BodyId, Part, mesh_convert, model, probe, step_import,
         timeline::{FaceAxis, NamedFace, Step},
     };
     use js_sys::{Array, Uint8Array};
@@ -1013,6 +1015,71 @@ mod browser {
             })
         })
         .collect()
+    }
+
+    /// The solids that a mesh became.
+    #[wasm_bindgen]
+    pub struct ConvertedMesh {
+        records: Vec<Vec<u8>>,
+        faceted: usize,
+        faces: usize,
+    }
+
+    #[wasm_bindgen]
+    impl ConvertedMesh {
+        /// The native records of the bodies.
+        pub fn take_records(&mut self) -> Vec<Uint8Array> {
+            std::mem::take(&mut self.records)
+                .iter()
+                .map(|record| Uint8Array::from(record.as_slice()))
+                .collect()
+        }
+
+        /// How many of the bodies kept the flat facets of the mesh.
+        pub fn faceted(&self) -> usize {
+            self.faceted
+        }
+
+        /// The faces of all the bodies.
+        pub fn faces(&self) -> usize {
+            self.faces
+        }
+    }
+
+    /// The solids of a closed mesh: `positions` has three coordinates a vertex, multiplied by
+    /// `scale` and placed by the rigid `placement`, and `triangles` three vertices a triangle.
+    #[wasm_bindgen]
+    pub fn convert_mesh(
+        positions: &[f32],
+        triangles: &[u32],
+        scale: f64,
+        placement: &[f64],
+    ) -> Result<ConvertedMesh, JsError> {
+        let positions: Vec<_> = positions
+            .chunks_exact(3)
+            .map(|p| solidcore::math::Vec3::new(p[0].into(), p[1].into(), p[2].into()))
+            .collect();
+        let triangles: Vec<_> = triangles
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]])
+            .collect();
+        if placement.len() != 16 {
+            return Err(js_error("The placement must have 16 numbers.".into()));
+        }
+        let placement =
+            [0, 1, 2, 3].map(|row| [0, 1, 2, 3].map(|column| placement[4 * row + column]));
+        let converted = mesh_convert::convert_mesh(&positions, &triangles, scale, &placement)
+            .map_err(js_error)?;
+        Ok(ConvertedMesh {
+            faceted: converted.faceted,
+            faces: converted.faces,
+            records: converted
+                .records
+                .into_iter()
+                .map(step_import::encode_record)
+                .collect::<Result<_, _>>()
+                .map_err(js_error)?,
+        })
     }
 
     /// A STEP file as the browser opens it: its bodies' native records, and, for an assembly,

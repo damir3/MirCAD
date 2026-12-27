@@ -11,13 +11,13 @@ import { assemblyToolBlock, modelToolBlock, ModelTools, setToolButton, takesSurf
 
 const noop = () => {};
 const model = (contents: Partial<ModelContents> = {}): ModelContents => ({
-	failed: false, bodies: 0, solidBodies: contents.bodies ?? 0, surfaces: 0, builtBodies: contents.bodies ?? 0, sketches: 0, construction: 0, constructionPoints: 0, ...contents,
+	failed: false, bodies: 0, solidBodies: contents.bodies ?? 0, surfaces: 0, builtBodies: contents.bodies ?? 0, sketches: 0, construction: 0, constructionPoints: 0, references: 0, ...contents,
 });
 const assembly = (contents: Partial<AssemblyContents> = {}): AssemblyContents => ({ components: 0, solids: contents.components ?? 0, motions: 0, selected: 0, exploded: false, ...contents });
 
 const modelTools: ModelTool[] = ['sketch', 'primitive', 'construct', 'extrude', 'revolve', 'sweep', 'pipe', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'surfaceLoft', 'ruled', 'patch', 'stitch', 'unstitch', 'reverseNormal', 'thicken', 'boundaryFill', 'offsetSurface', 'trim', 'extend', 'untrim', 'loft', 'hole', 'cellGrid', 'emboss', 'thread',
 	'circularPattern', 'pattern', 'pathPattern', 'mirror', 'fillet', 'chamfer', 'pull', 'draft', 'shell', 'combine', 'splitBody', 'move', 'align', 'scale',
-	'remove', 'section', 'measure', 'interference', 'analysis', 'bom'];
+	'remove', 'section', 'measure', 'interference', 'analysis', 'compare', 'bom'];
 const assemblyTools: AssemblyTool[] = ['insert', 'insertFile', 'newPart', 'move', 'align', 'joint', 'asBuilt', 'ground', 'rigidGroup', 'motionLink', 'explode',
 	'autoExplode', 'section', 'measure', 'interference', 'bom'];
 const startable = (contents: ModelContents) => modelTools.filter(tool => modelToolBlock(tool, contents) === undefined);
@@ -34,8 +34,9 @@ test('Model tools wait only for what the part lacks', () => {
 	assert.equal(modelToolBlock('measure', model({ construction: 1, constructionPoints: 1 })), undefined);
 
 	const one = startable(model({ bodies: 1 }));
-	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference']);
-	assert.deepEqual(startable(model({ bodies: 2, surfaces: 2, sketches: 1 })), modelTools);
+	assert.deepEqual(modelTools.filter(tool => !one.includes(tool)), ['surfaceExtrude', 'surfaceRevolve', 'surfaceSweep', 'stitch', 'reverseNormal', 'trim', 'extend', 'untrim', 'emboss', 'combine', 'interference', 'compare']);
+	assert.deepEqual(startable(model({ bodies: 2, surfaces: 2, sketches: 1, references: 1 })), modelTools);
+	assert.equal(modelToolBlock('compare', model({ bodies: 1 })), 'Needs a mesh from an STL or 3MF file.');
 	assert.equal(modelToolBlock('stitch', model({ bodies: 2, solidBodies: 1, surfaces: 1 })), 'Needs two surfaces.');
 });
 

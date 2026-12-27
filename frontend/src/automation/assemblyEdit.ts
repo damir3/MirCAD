@@ -11,6 +11,7 @@ import { numericValue, parameterGraph } from '../parameters';
 import type { PartBuild } from '../partBuildService';
 import { checkVersion, GivenNames, inOperation, type DocumentHost } from './documentEdit';
 import type { PartSource } from './documentReport';
+import { MeshReader } from './meshReader';
 import { AgentError, type AssemblyEdit, type AssemblyOperation, type ExplodeStepFields, type ItemRef, type JointFields, type JointPlace, type JointPosition, type LinkFields, type NumberOrText } from './protocol';
 import { isFields, isTriple, onlyFields, References, type Fields } from './references';
 
@@ -288,7 +289,7 @@ export class AssemblyDraft {
 			const absent = async () => { throw new Error('Joints do not take sketches.'); };
 			const { places } = new References({
 				project: source.project, geometry: async () => ({ bodies: build.bodies, records: absent, failure: build.failure, problems: build.problems }),
-				sketch: absent, projectFace: absent, pieces: absent, sketchNames: () => undefined,
+				sketch: absent, projectFace: absent, pieces: absent, sketchNames: () => undefined, mesh: new MeshReader(this.host.meshes),
 			});
 			// A ref that find_geometry gave for this component names the same face in the part.
 			const { component: from, part: _part, ...named } = place;

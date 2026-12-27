@@ -4,13 +4,15 @@ import type { ProjectChange } from '../documentController';
 import { parameterGraph } from '../parameters';
 import type { BodySize, DisplayBody } from '../modelProtocol';
 import type { TimelineMarker } from '../partBuildService';
-import type { Project } from '../project';
+import { usesMeshes, type Project } from '../project';
 import { bodyNames, type DocumentSource, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds, boundsReport } from './geometryQuery';
-import { PartDraft, type DraftBuilds, type ImportBodies } from './partDraft';
-import { AgentError, type PartEdit, type PartOperation } from './protocol';
+import { MeshReader, type MeshHost } from './meshReader';
+import { PartDraft, type DraftBuilds, type DraftContext, type DraftOperation } from './partDraft';
+import { AgentError, type PartEdit } from './protocol';
 
-export interface EditHost extends Omit<DraftBuilds, 'build'> {
+export interface EditHost extends Omit<DraftBuilds, 'build' | 'mesh'> {
+	meshes: MeshHost;
 	/** Why the document cannot be changed now. */
 	blocked(): string | undefined;
 	document(): DocumentSource;
@@ -73,16 +75,38 @@ export function bodyChanges(before: ReadonlyMap<number, SizedBody>, after: Reado
 }
 
 /** What the build depends on, without the names. */
-function shapeKey({ features, sketches, construction, parameters, timelineOrder }: Project): string {
+function shapeKey(project: Project): string {
+	const { features, sketches, construction, parameters, timelineOrder, references = [] } = project;
 	return contentKey([features.map(({ name: _name, ...feature }) => feature), sketches.map(({ name: _name, ...sketch }) => sketch),
-		construction.map(({ name: _name, ...item }) => item), parameters.map(({ name, expression }) => [name, expression]), timelineOrder ?? null]);
+		construction.map(({ name: _name, ...item }) => item), parameters.map(({ name, expression }) => [name, expression]), timelineOrder ?? null,
+		usesMeshes(project) ? references.map(({ id, mesh, pose, scale }) => [id, mesh, pose, scale]) : null]);
+}
+
+/** What a draft of a part works on. `known` are its bodies, for their names. */
+export function draftContext(host: EditHost, document: DocumentSource, part: PartSource, known: () => readonly DisplayBody[], built: <T>(work: Promise<T>) => Promise<T>, checkWanted: () => void): DraftContext {
+	return {
+		project: part.project, marker: part.marker, splitBodies: part.splitBodies ?? new Map<number, number[]>(),
+		otherParts: document.parts.filter(({ id }) => id !== part.id), assembly: document.assembly,
+		featureName: (project, id) => {
+			const index = project.features.findIndex(feature => feature.id === id);
+			return document.featureName(project.features[index], index);
+		},
+		bodyName: (project, id) => bodyNames({ ...part, project }, known())(id),
+		checkWanted,
+		build: (project, marker) => built(host.tryBuild(project, marker)),
+		placeSketch: (...args) => built(host.placeSketch(...args)),
+		projectFace: (...args) => built(host.projectFace(...args)),
+		buildSketch: (...args) => built(host.buildSketch(...args)),
+		pieces: (...args) => built(host.pieces(...args)),
+		mesh: new MeshReader(host.meshes),
+	};
 }
 
 /**
  * Edits the active part: on a copy first, which is built apart. The document takes the copy over only
  * if every operation worked, nothing that built before fails, and nobody changed the document meanwhile.
  */
-export async function editPart(host: EditHost, { expectedVersion, label, operations, dryRun = false, allowBroken = false }: Omit<PartEdit, 'operations'> & { operations: readonly (PartOperation | ImportBodies)[] },
+export async function editPart(host: EditHost, { expectedVersion, label, operations, dryRun = false, allowBroken = false }: Omit<PartEdit, 'operations'> & { operations: readonly DraftOperation[] },
 	built: <T>(work: Promise<T>) => Promise<T>, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	const checkWanted = () => {
 		if (signal?.aborted) throw new AgentError('failed', 'Cancelled. Nothing was changed.');
@@ -99,21 +123,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 	};
 	const document = ready();
 	const part = host.part(document.activePart)!;
-	const context = {
-		project: part.project, marker: part.marker, splitBodies: part.splitBodies ?? new Map<number, number[]>(),
-		otherParts: document.parts.filter(({ id }) => id !== part.id), assembly: document.assembly,
-		featureName: (project: Project, id: number) => {
-			const index = project.features.findIndex(feature => feature.id === id);
-			return document.featureName(project.features[index], index);
-		},
-		bodyName: (project: Project, id: number) => bodyNames({ ...part, project }, known.bodies)(id),
-		checkWanted,
-		build: (project: Project, marker: TimelineMarker) => built(host.tryBuild(project, marker)),
-		placeSketch: (...args: Parameters<EditHost['placeSketch']>) => built(host.placeSketch(...args)),
-		projectFace: (...args: Parameters<EditHost['projectFace']>) => built(host.projectFace(...args)),
-		buildSketch: (...args: Parameters<EditHost['buildSketch']>) => built(host.buildSketch(...args)),
-		pieces: (...args: Parameters<EditHost['pieces']>) => built(host.pieces(...args)),
-	};
+	const context = draftContext(host, document, part, () => known.bodies, built, checkWanted);
 	const rolledBack = part.marker !== undefined;
 	const known = await built(rolledBack ? host.tryBuild(part.project) : host.geometry(part));
 	const before = await sizedBodies(host, part, known);

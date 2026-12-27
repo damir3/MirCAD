@@ -1,13 +1,13 @@
 import { emptyAssembly, removeOccurrences, type Assembly, type WorkspaceMode } from './assembly';
 import { contentKey } from './contentKey';
-import { renameDocumentParameters, type InsertTarget } from './documentInsert';
-import type { DocumentMaterial } from './materials';
-import { parameterGraph, type ProjectParameter } from './parameters';
+import { renameDocumentParameters, type Insertion, type InsertTarget } from './documentInsert';
+import { MeshStore } from './meshStore';
+import { parameterGraph } from './parameters';
 import type { ImportedStep, ImportedStepBody } from './modelProtocol';
 import { stepDocument } from './stepDocument';
 import {
 	activePartRecord, copyPartName, emptyDocument, nextPartId, nextPartName, partName, partNameLimit, partProject, partRecord,
-	type MircadDocument, type MircadDocumentFile, type PartRecord, type Toolset,
+	usedMeshes, type MircadDocument, type MircadDocumentFile, type PartRecord, type Toolset,
 } from './mircadDocument';
 import type { TimelineMarker } from './partBuildService';
 import { emptyProject, type Project, type ProjectScene } from './project';
@@ -43,10 +43,17 @@ interface PendingOpen {
 	request: number;
 	parts: DocumentParts;
 	assembly: Assembly | undefined;
-	/** The workspace and the tools a file was saved with. */
-	saved?: Pick<MircadDocument, 'mode' | 'toolset'>;
+	/** What a file brings besides its parts: the workspace and the tools it was saved with, and its meshes. */
+	saved?: Pick<MircadDocument, 'mode' | 'toolset' | 'meshes'>;
 	/** A history step to record once the open completes. */
 	record?: HistoryEntry;
+}
+
+/** A file read as a document. `name` is for its only part, and `imported` says that it is not a MirCAD file. */
+export interface ReadDocument {
+	document: MircadDocumentFile;
+	name?: string;
+	imported: boolean;
 }
 
 interface DocumentFiles {
@@ -74,6 +81,7 @@ interface DocumentWorkspace {
 
 const untitledName = 'Untitled';
 const stepExtension = /\.(step|stp)$/i;
+const importedExtension = /\.(step|stp|stl|3mf)$/i;
 const documentExtension = /\.mircad$/i;
 
 function fileBaseName(fileName: string, extension: RegExp): string {
@@ -87,6 +95,8 @@ export interface DocumentState extends DocumentParts {
 
 export class DocumentController {
 	readonly history = new ProjectHistory();
+	/** The meshes that the parts refer to, and those they did before a change that Undo can take back. */
+	readonly meshes = new MeshStore();
 	private current = emptyProject();
 	/** Every part of the document. The active part's record is out of date: `current` holds its state. */
 	private storedParts: readonly PartRecord[] = emptyDocument().parts;
@@ -141,8 +151,11 @@ export class DocumentController {
 	/** The whole document as it stands, with `scene` as the active part's scene. */
 	snapshot(scene?: ProjectScene): MircadDocument {
 		const assemblyCamera = this.assemblyState && this.workspace.captureAssemblyCamera?.();
+		const parts = this.storeActivePart(scene);
+		const meshes = this.meshes.pick(usedMeshes(parts));
 		return {
-			parameters: this.current.parameters, parts: this.storeActivePart(scene), activePart: this.activeId,
+			parameters: this.current.parameters, parts, activePart: this.activeId,
+			...(meshes.size ? { meshes } : {}),
 			...(this.current.materials?.length ? { materials: structuredClone(this.current.materials) } : {}),
 			...(this.assemblyState ? { assembly: structuredClone(this.assemblyState) } : {}),
 			...(assemblyCamera ? { assemblyCamera } : {}),
@@ -180,12 +193,13 @@ export class DocumentController {
 		if (source.fileName !== undefined) {
 			this.mode = pending.saved?.mode ?? 'model';
 			this.toolset = pending.saved?.toolset ?? 'solid';
+			this.meshes.replace(pending.saved?.meshes);
 		}
 		if (source.restore) {
 			this.history.restore(source.restore.direction, source.restore.current);
 		} else if (source.fileName !== undefined) {
 			this.saveHandle = undefined;
-			this.setName(fileBaseName(source.fileName, source.imported ? stepExtension : documentExtension));
+			this.setName(fileBaseName(source.fileName, source.imported ? importedExtension : documentExtension));
 			this.history.reset(source.imported);
 		} else if (pending.record) {
 			this.history.record(pending.record);
@@ -223,10 +237,10 @@ export class DocumentController {
 		return true;
 	}
 
-	/** Open a file in place of the document. Shows why it could not. */
-	async open(file: File): Promise<void> {
+	/** Open a file in place of the document. Shows why it could not. `read` is that of `openFile`. */
+	async open(file: File, read?: () => Promise<ReadDocument | undefined>): Promise<void> {
 		try {
-			await this.openFile(file);
+			await this.openFile(file, { read });
 		} catch (error) {
 			this.workspace.show(error instanceof Error ? error.message : String(error), true);
 		}
@@ -235,12 +249,17 @@ export class DocumentController {
 	/**
 	 * Open a file in place of the document. Returns whether it began; it completes later. Fails when the
 	 * file cannot be read. `asking` is called before the user is asked about unsaved changes, and `action`
-	 * says to them what comes after. Nothing is opened once `signal` aborts.
+	 * says to them what comes after. Nothing is opened once `signal` aborts. `read` makes a document
+	 * of a file of another kind, or none when the user gives it up.
 	 */
-	async openFile(file: File, { asking, action = 'opening another document', signal }: { asking?(): void; action?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+	async openFile(file: File, { asking, action = 'opening another document', signal, read = () => this.readFile(file) }: {
+		asking?(): void; action?: string; signal?: AbortSignal; read?(): Promise<ReadDocument | undefined>;
+	} = {}): Promise<boolean> {
 		if (!this.workspace.editorReady() || this.isOpening || this.saving) return false;
 		const current = this.current;
-		const { document, name, imported } = await this.readFile(file);
+		const contents = await read();
+		if (!contents) return false;
+		const { document, name, imported } = contents;
 		if (signal?.aborted || this.current !== current || this.isOpening || this.saving) return false;
 		if (this.history.dirty) asking?.();
 		if (!(await this.confirmUnsavedChanges(action))) return false;
@@ -262,7 +281,7 @@ export class DocumentController {
 	 * Read a MirCAD or STEP file as a document. `name` is set for a STEP file of a single part:
 	 * that part is named after the file.
 	 */
-	async readFile(file: File): Promise<{ document: MircadDocumentFile; name?: string; imported: boolean }> {
+	async readFile(file: File): Promise<ReadDocument> {
 		const imported = stepExtension.test(file.name);
 		const document: MircadDocumentFile = imported
 			? await this.readStepDocument(file)
@@ -314,6 +333,7 @@ export class DocumentController {
 		this.assemblyState = undefined;
 		this.mode = 'model';
 		this.toolset = 'solid';
+		this.meshes.replace(undefined);
 		this.saveHandle = undefined;
 		this.setName();
 		this.parameterValues = parameterGraph(this.current.parameters).values;
@@ -464,8 +484,9 @@ export class DocumentController {
 	 * added, the parts with the file's after them, and the assembly with its components. One undoable step,
 	 * with a label when an agent makes it.
 	 */
-	insertDocument(parameters: ProjectParameter[], materials: DocumentMaterial[], parts: readonly PartRecord[], assembly: Assembly, label?: string): boolean {
+	insertDocument({ parameters, materials, parts, assembly, meshes }: Pick<Insertion, 'parameters' | 'materials' | 'parts' | 'assembly' | 'meshes'>, label?: string): boolean {
 		if (!this.canEditParts()) return false;
+		this.meshes.addAll(meshes);
 		const before = { ...this.checkpoint(this.workspace.selectedSketch()), ...(label === undefined ? {} : { label }) };
 		if (JSON.stringify(parameters) !== JSON.stringify(this.current.parameters)) {
 			this.current.parameters = parameters;

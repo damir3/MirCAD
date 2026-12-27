@@ -3,6 +3,7 @@ import { datumFrame, defaultPlane, sameFace } from './modelInputs';
 import { bodyOwner, edgeFeatures, isTopologySignature, sameEdgePick, sketchCurves } from './modelProtocol';
 import type { DisplaySketch, EdgeKey, EdgePick, FaceKey, FaceProjection, ProjectionSupport, SketchPlane, SketchReferenceStep } from './modelProtocol';
 import type { Project, SketchFeature } from './project';
+import { isMeshCurveSource, type MeshCurveSource } from './sectionCurves';
 import type { Coordinates, ProjectedEdge, SketchState } from './sketchProtocol';
 
 /** Geometry outside a sketch that the Project tool keeps projected into it. */
@@ -10,7 +11,8 @@ export type SketchReferenceSource =
 	| ({ kind: 'edge' } & EdgePick)
 	| ({ kind: 'vertex'; end: boolean } & EdgePick)
 	| { kind: 'sketchCurve'; sketch: number; curve: string }
-	| { kind: 'sketchPoint'; sketch: number; sample: string };
+	| { kind: 'sketchPoint'; sketch: number; sample: string }
+	| MeshCurveSource;
 
 export interface SketchReference {
 	id: string;
@@ -39,6 +41,7 @@ function isSource(value: unknown): value is SketchReferenceSource {
 		case 'vertex': return isId(value.body) && isEdge(value.edge) && typeof value.end === 'boolean';
 		case 'sketchCurve': return isId(value.sketch) && typeof value.curve === 'string';
 		case 'sketchPoint': return isId(value.sketch) && typeof value.sample === 'string';
+		case 'meshCurve': return isMeshCurveSource(value);
 		default: return false;
 	}
 }
@@ -62,12 +65,20 @@ export function referencedSketchIds(sketch: Pick<SketchFeature, 'snapshot'>): nu
 
 /** The timeline items that must come before the sketch because of its projected geometry. */
 export function referenceDependencies(sketch: Pick<SketchFeature, 'snapshot'>): number[] {
-	return [...new Set(sketchReferences(sketch).flatMap(({ source }) => 'sketch' in source ? [source.sketch] : [
-		bodyOwner(source.body), ...edgeFeatures(source.edge),
-	]))];
+	return [...new Set(sketchReferences(sketch).flatMap(({ source }) => {
+		// A section of a mesh is held by the sketch itself.
+		if (source.kind === 'meshCurve') return [];
+		return 'sketch' in source ? [source.sketch] : [bodyOwner(source.body), ...edgeFeatures(source.edge)];
+	}))];
+}
+
+/** The sketches with curves from sections of a mesh. */
+export function sectionedSketches<Sketch extends Pick<SketchFeature, 'snapshot'>>(sketches: readonly Sketch[], reference: number): Sketch[] {
+	return sketches.filter(sketch => sketchReferences(sketch).some(({ source }) => source.kind === 'meshCurve' && source.reference === reference));
 }
 
 function resolveSource(source: SketchReferenceSource, sketch: (id: number) => ReferencedSketch | undefined): DistributiveOmit<SketchReferenceStep, 'id' | 'construction'> | undefined {
+	if (source.kind === 'meshCurve') return { kind: 'local', segments: source.segments };
 	if (!('sketch' in source)) return source;
 	const data = sketch(source.sketch);
 	if (!data || data.projectionError) return;
@@ -115,6 +126,7 @@ export function isPlacedBy(sketch: SketchSource, support: ProjectionSupport): bo
 		if (!reference || Boolean(reference.construction) !== Boolean(step.construction)) return false;
 		const { source } = reference;
 		if (step.kind === 'curve' || step.kind === 'point') return 'sketch' in source && (source.kind === 'sketchCurve') === (step.kind === 'curve');
+		if (step.kind === 'local' || source.kind === 'meshCurve') return source.kind === 'meshCurve' && step.kind === 'local';
 		return source.kind === step.kind && sameEdgePick(source, step)
 			&& (source.kind !== 'vertex' || step.kind !== 'vertex' || source.end === step.end);
 	});

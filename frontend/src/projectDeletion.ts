@@ -1,4 +1,4 @@
-import { withoutItems } from './itemGroups';
+import { withoutItems, type ItemGroup } from './itemGroups';
 import type { DeletionPlan, Project } from './project';
 import { removeTimelineOrderIds, type TimelineEntry } from './timelineModel';
 
@@ -19,6 +19,10 @@ export function removeFromProject(project: Project, deletion: DeletionPlan): voi
 	project.construction = project.construction.filter(entry => !deletion.construction.has(entry.id));
 	removeTimelineOrderIds(project, timelineIds(deletion));
 	if (project.sections) project.sections = project.sections.filter(entry => !deletion.sections.has(entry.id));
+	if (project.references) {
+		project.references = project.references.filter(entry => !deletion.references.has(entry.id));
+		if (!project.references.length) delete project.references;
+	}
 	for (const kept of ['bodyNames', 'bodyMaterials'] as const) {
 		const entries = project[kept];
 		if (!entries) continue;
@@ -26,8 +30,11 @@ export function removeFromProject(project: Project, deletion: DeletionPlan): voi
 		if (!Object.keys(entries).length) delete project[kept];
 	}
 	if (project.groups) {
-		const groups = withoutItems(withoutItems(withoutItems(withoutItems(project.groups,
-			'body', deletion.bodies), 'sketch', deletion.sketches), 'construction', deletion.construction), 'section', deletion.sections);
+		const removed = [
+			['body', deletion.bodies], ['sketch', deletion.sketches], ['construction', deletion.construction],
+			['section', deletion.sections], ['reference', deletion.references],
+		] as const;
+		const groups = removed.reduce<ItemGroup[]>((kept, [kind, ids]) => withoutItems(kept, kind, ids), project.groups);
 		if (groups.length) project.groups = groups;
 		else delete project.groups;
 	}

@@ -127,6 +127,22 @@ export const VIEWPORT_STYLES = {
 		spotColor: '#ffffff',
 		spotSize: 9,
 	},
+
+	comparison: {
+		/** Too much material, right at the tolerance and at the end of the range; the legend has the same. */
+		below: ['#a6d3f5', '#2446b8'],
+		within: '#58b368',
+		above: ['#fbe26a', '#c4201d'],
+		spotSize: 9,
+	},
+	/** A mesh from an STL or 3MF file, which geometry is built after. */
+	reference: {
+		color: { light: '#c98a5e', dark: '#b9835f' },
+		edges: { color: { light: '#6d3a18', dark: '#efc3a0' }, opacity: 0.85 },
+		/** Where the plane of the open sketch cuts a mesh. */
+		section: { color: { light: '#d6336c', dark: '#ff7aa8' }, linewidth: 2.4 },
+	},
+
 	faces: {
 		color: (t: Theme) => t.canvas.regionHoverFill,
 		hover: {
@@ -309,6 +325,12 @@ export const VIEWPORT_STYLES = {
 		profileOutline: 5,
 		previewFill: 6,
 		previewEdges: 7,
+		/** A mesh is seen through: what is behind it is drawn first. */
+		referenceDepth: 7.1,
+		referenceFill: 7.2,
+		referenceRegion: 7.3,
+		referenceEdges: 7.4,
+		referenceSection: 7.5,
 		sketchPrimitives: 9,
 		sketchPrimitivesSelected: 10,
 		/** The outlines of hovered and selected edges, under the colour of both. */

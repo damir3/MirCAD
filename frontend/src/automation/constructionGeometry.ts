@@ -8,10 +8,10 @@ import { sketchPathCurve } from '../pathCurve';
 import { sketchAxis } from '../project';
 import { triple } from './geometryQuery';
 import type { ModelBefore } from './references';
-import { planeReport } from './sketchView';
+import { planeReport } from './planeReport';
 
 /** Construction items on the model as it stands, with the sketches and bodies that these inputs lead to. */
-export async function constructionResolver(model: Pick<ModelBefore, 'geometry' | 'sketch'>, items: readonly ConstructionItem[], inputs: readonly ConstructionInput[]) {
+export async function constructionResolver(model: Pick<ModelBefore, 'geometry' | 'project' | 'sketch'>, items: readonly ConstructionItem[], inputs: readonly ConstructionInput[]) {
 	const sketches = new Map<number, PlacedSketch>();
 	for (const input of pointReferenceInputs(items, inputs as readonly PointReference[])) {
 		if ((input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') && !sketches.has(input.id)) {
@@ -23,6 +23,7 @@ export async function constructionResolver(model: Pick<ModelBefore, 'geometry' |
 	const sources = bodySources({ bodies: [...bodies], sketchPlanes: planes });
 	return resolveConstruction(items, {
 		...sources,
+		mesh: id => model.project.references?.find(entry => entry.id === id),
 		axis: input => {
 			if (input.kind !== 'sketchLine') return sources.axis(input);
 			const sketch = sketches.get(input.id);

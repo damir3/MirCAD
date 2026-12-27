@@ -3,7 +3,7 @@ import { datumFrame, draftStep, sameFace } from './modelInputs';
 import type { BodyPick, DraftFrame, DraftNeutralPlane, DraftStep, FaceKey, ModelResult } from './modelProtocol';
 import { validDraftAngle } from './modelProtocol';
 import type { DraftFeature, Feature } from './project';
-import { type SketchPickTarget } from './viewport';
+import { type PlanePickTarget } from './viewport';
 import { button, input, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -123,7 +123,7 @@ export class DraftController {
 		this.workspace.updateInspector();
 	}
 
-	pickDraftNeutral(target: SketchPickTarget): void {
+	pickDraftNeutral(target: PlanePickTarget): void {
 		const edit = this.draftEdit;
 		if (!edit || !this.draftBaseReady() || !edit.pickingPlane) return;
 		let neutral: DraftNeutralPlane;

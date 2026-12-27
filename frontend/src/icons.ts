@@ -224,7 +224,9 @@ import thicken from './assets/icons/thicken.svg?raw';
 import surfaceThickenOne from './assets/icons/surface-thicken-one.svg?raw';
 import surfaceThickenSymmetric from './assets/icons/surface-thicken-symmetric.svg?raw';
 import boundaryFill from './assets/icons/boundary-fill.svg?raw';
+import referenceMesh from './assets/icons/reference-mesh.svg?raw';
 import surfaceAnalysis from './assets/icons/surface-analysis.svg?raw';
+import compareReference from './assets/icons/compare-reference.svg?raw';
 import analysisZebra from './assets/icons/analysis-zebra.svg?raw';
 import analysisCurvature from './assets/icons/analysis-curvature.svg?raw';
 import analysisContinuity from './assets/icons/analysis-continuity.svg?raw';
@@ -365,7 +367,9 @@ export const mircadIcons = {
 	surfaceThickenOne,
 	surfaceThickenSymmetric,
 	boundaryFill,
+	reference: referenceMesh,
 	surfaceAnalysis,
+	compareReference,
 	analysisZebra,
 	analysisCurvature,
 	analysisContinuity,

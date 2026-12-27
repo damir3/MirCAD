@@ -78,6 +78,7 @@ export class ConstructionController {
 		);
 		return resolveConstruction(activeConstruction, {
 			point: ref => this.workspace.view?.resolveSnapPoint(ref),
+			mesh: id => this.workspace.documents.project.references?.find(entry => entry.id === id),
 			datum: axis => datumFrame({ axis, offset: 0 }),
 			sketch: id => {
 				if (this.workspace.timeline.isItemRolledBackByMarker(id)) return;
@@ -139,7 +140,7 @@ export class ConstructionController {
 	private constructionCaption(draft: ConstructionDefinition): string {
 		if (draft.mode !== 'planeAlongPath' || !draft.inputs.length || isAxisPath(draft.inputs[0])) {
 			const round = draft.mode === 'tangentPlane' || draft.mode === 'perpendicularPlane';
-			return draft.inputs.map((input, index) => round && index === 0 && input.kind === 'faceAxis'
+			return draft.inputs.map((input, index) => round && index === 0 && (input.kind === 'faceAxis' || input.kind === 'meshAxis')
 				? 'Round face' : this.constructionInputName(input)).join(' · ');
 		}
 		const { curves, reference } = pathInputs(draft.inputs);
@@ -177,6 +178,9 @@ export class ConstructionController {
 			case 'faceCenter': return 'Face point';
 			case 'faceAxisCenter': return 'Surface center';
 			case 'position': return 'Point';
+			case 'meshPlane': return 'Mesh face';
+			case 'meshAxis': return input.round ? 'Mesh axis' : 'Mesh edge';
+			case 'meshPoint': return 'Mesh point';
 		}
 	}
 
@@ -230,7 +234,8 @@ export class ConstructionController {
 				case 'edgePoint':
 				case 'facePoint':
 				case 'faceCenter':
-				case 'faceAxisCenter': {
+				case 'faceAxisCenter':
+				case 'meshPoint': {
 					const point = resolver.resolvePoint(input)?.point.toArray();
 					if (point) references.points.push(point);
 					break;
@@ -427,7 +432,7 @@ export class ConstructionController {
 
 	private pickPerpendicularBase(draft: ConstructionDefinition, { base, ray, point }: Extract<ConstructionViewportInput, { kind: 'perpendicularBase' }>): void {
 		draft.inputs = [base];
-		if (base.kind === 'faceAxis') {
+		if (base.kind === 'faceAxis' || base.kind === 'meshAxis') {
 			if (point) draft.inputs.push({ kind: 'position', point, normal: [0, 0, 1] });
 			return;
 		}

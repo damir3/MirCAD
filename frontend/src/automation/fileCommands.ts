@@ -8,9 +8,11 @@ import type { AssemblyExportFormat, AssemblyExportSpec, ExportedModel, ImportedS
 import { toBase64 } from './base64';
 import { bodyNames, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds } from './geometryQuery';
+import { filePlacement, meshUnits, simplifyTolerance } from '../referenceFile';
+import { simplifyAbove } from '../meshSimplify';
 import type { AssemblyHost } from './assemblyEdit';
 import { editPart } from './partEdit';
-import { AgentError, maxFileSize, type AgentStatus, type ExportRequest, type FileUse, type MadeFile } from './protocol';
+import { AgentError, maxFileSize, type AgentStatus, type ExportRequest, type FileToOpen, type MadeFile } from './protocol';
 
 /** What the commands for files need of the application. */
 export interface FileHost extends AssemblyHost {
@@ -86,6 +88,39 @@ async function addBodies(host: FileHost, file: File, built: Built, signal?: Abor
 	}, built, signal);
 }
 
+type ReferenceFile = Pick<FileToOpen, 'units' | 'up' | 'maxTriangles'>;
+
+/** Adds the meshes of a file for the part to be drawn after. */
+async function addReferences(host: FileHost, file: File, { units, up, maxTriangles }: ReferenceFile, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
+	const { operations } = host.meshes;
+	const { version } = host.document();
+	const { format, meshes } = await reading(file, file.arrayBuffer().then(contents => operations.read(new Uint8Array(contents))));
+	if (format === '3mf' && (units || up)) throw new AgentError('invalid_request', 'units and up are for STL files. A 3MF file says its units, and Z is up in it. edit_reference changes the scale and turns it.');
+	const placement = filePlacement({ scale: meshUnits[units ?? 'mm'], up: up ?? 'z' });
+	const total = meshes.reduce((sum, { prepared }) => sum + prepared.info.triangles, 0);
+	const notes = format === 'stl' && !units ? ['An STL file does not say its units: these are taken for mm. If the size is wrong, set the scale with edit_reference.'] : [];
+	/** By the hash of the mesh as it is in the file, which may have the same one several times. */
+	const taken = new Map(meshes.map(({ hash, data }) => [hash, { hash, data }]));
+	if (maxTriangles !== undefined && total > maxTriangles) {
+		let moved = 0, left = 0;
+		for (const { hash, prepared: { info } } of meshes) {
+			if (taken.get(hash)!.hash === hash) {
+				const { error, ...simple } = await operations.simplify(hash, Math.round(info.triangles * maxTriangles / total), simplifyTolerance(info.noise * placement.scale) / placement.scale, !host.meshes.get(hash));
+				taken.set(hash, simple);
+				moved = Math.max(moved, error * placement.scale);
+			}
+			left += taken.get(hash)!.data.indices.length / 3;
+		}
+		notes.push(`Simplified from ${total} to ${left} triangles, which moved it by up to ${Number(moved.toPrecision(2))} mm.${left > maxTriangles * 1.1 ? ' Fewer would move it by more than its noise.' : ''}`);
+	} else if (total > simplifyAbove) notes.push(`${total} triangles are slow to work with and make the document large. undo_redo takes the file back, and maxTriangles simplifies it when it is opened.`);
+	for (const { hash, data } of taken.values()) host.meshes.set(hash, data);
+	const answer = await editPart(host, {
+		expectedVersion: version, label: `Import ${file.name}`,
+		operations: [{ op: 'import_meshes', fileName: file.name, placement, meshes: meshes.map(({ name, hash }) => ({ ...(name ? { name } : {}), hash: taken.get(hash)!.hash })) }],
+	}, built, signal);
+	return { ...answer, ...(notes.length ? { notes } : {}) };
+}
+
 function boxOf({ bodies }: PartGeometry): Box3 {
 	return bodies.reduce((box, body) => box.union(bodyBounds(body)), new Box3());
 }
@@ -126,10 +161,10 @@ async function addComponents(host: FileHost, file: File, geometry: Geometry, bui
 	};
 }
 
-export async function openFile(host: FileHost, file: File, use: FileUse, geometry: Geometry, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
+export async function openFile(host: FileHost, { file, use, ...options }: { file: File } & Pick<FileToOpen, 'use'> & ReferenceFile, geometry: Geometry, built: Built, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	checkFree(host, signal);
 	return use === 'document' ? openDocument(host, file, signal)
-		: use === 'bodies' ? addBodies(host, file, built, signal) : addComponents(host, file, geometry, built, signal);
+		: use === 'bodies' ? addBodies(host, file, built, signal) : use === 'reference' ? addReferences(host, file, options, built, signal) : addComponents(host, file, geometry, built, signal);
 }
 
 function made(contents: string | ArrayBuffer, report: Record<string, unknown>): MadeFile {

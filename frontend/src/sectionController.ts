@@ -18,6 +18,7 @@ import {
 	type SectionItem,
 } from './section';
 import type { TransformGizmoState } from './transformGizmo';
+import { placedDirection, placedPoint } from './meshReference';
 import type { SketchPickTarget } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -185,6 +186,12 @@ export class SectionController {
 				if (geometry?.kind === 'plane') return { basePlane: geometry.plane, pivot: this.visibleBodiesCenter() };
 				return undefined;
 			}
+			case 'meshPlane': {
+				const placement = this.workspace.documents.project.references?.find(entry => entry.id === plane.reference);
+				if (!placement) return undefined;
+				const origin = placedPoint(plane.origin, placement);
+				return { basePlane: planeFromNormal(origin, placedDirection(plane.normal, placement)), pivot: origin };
+			}
 			case 'sketch': {
 				const sketch = this.workspace.documents.project.sketches.find(entry => entry.id === plane.id);
 				const basePlane = sketch && this.workspace.sketchPlaneFrame(sketch);
@@ -223,6 +230,7 @@ export class SectionController {
 			case 'construction': return this.workspace.constructionEntry(plane.id)?.name ?? 'Construction plane';
 			case 'sketch': return this.workspace.documents.project.sketches.find(s => s.id === plane.id)?.name ?? 'Sketch plane';
 			case 'face': return 'Planar face';
+			case 'meshPlane': return 'Mesh face';
 		}
 	}
 
@@ -312,7 +320,7 @@ export class SectionController {
 			const body = this.workspace.modelBuild.bodies.find(b => b.id === target.pick.body);
 			const key = this.workspace.planarFaceKey(body, target.pick.face);
 			if (key) nextPlane = { kind: 'face', face: key };
-		}
+		} else nextPlane = target.plane;
 		if (nextPlane) this.setPlane(nextPlane);
 	}
 

@@ -2,7 +2,7 @@ import { beltProfiles } from './beltCatalog';
 import { coilSections, coilTypes, flangeEnds, gearError, gearHands, gearTypes, primitiveNames, validPipe, validShape, type PrimitiveShape } from './primitives';
 import type { CellGridCellKey, CellGridSettings, CellGridShape, EmbossSettings, CircularAxis, CircularDistribution, CircularPatternStep, DatumAxis, MirrorPlane, MirrorStep, PathOrientation, PathPatternStep, PathStartType, PatternAxis, PatternDirection, PatternObject, PipeStep, PrimitiveStep, RectangularPatternStep, ScaleStep, ScaleType, SketchPlane } from './modelProtocol';
 import { cellGridSettingsError, cellGridShapes, defaultCellGridSettings, defaultEmbossSettings, embossSettingsError, validCircularQuantity, validCircularTotalAngle, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing } from './modelProtocol';
-import { constructionDependents, constructionModes, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
+import { constructionDependents, constructionModes, constructionReferences, pointReferenceInputs, readConstruction, readPointReference, type ConstructionItem, type PointAnchor, type PointReference } from './construction';
 import { alignSnapReferences, readAlignment, readAlignSide, type AlignSide, type Alignment } from './align';
 import { holeCenterReferences, isHoleCenter, readHoleSettings, type HolePlacement, type HoleSettings } from './holeParameters';
 import { readThreadSettings, threadError, type ThreadSettings } from './threadParameters';
@@ -11,6 +11,8 @@ import { defaultStitchTolerance, isSheetKind, validExtendDistance, validOffsetDi
 import { readSections, type SectionItem } from './section';
 import { profileCentroid2D } from './extrudeGizmo';
 import { isMaterialId, type DocumentMaterial } from './materials';
+import { isMeshInput } from './meshInputs';
+import { readMeshReferences, type MeshReference } from './meshReference';
 import { readItemGroups, type ItemGroup } from './itemGroups';
 import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type GlobalAxis, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
@@ -521,6 +523,8 @@ export interface Project {
 	features: Feature[];
 	construction: ConstructionItem[];
 	sections?: SectionItem[];
+	/** The meshes the part is drawn after. The document's store holds their triangles. */
+	references?: MeshReference[];
 	timelineOrder?: number[];
 	bodyNames?: Record<number, string>;
 	/**
@@ -544,6 +548,7 @@ export interface ProjectScene {
 	bodies: SavedVisibility;
 	sketches: SavedVisibility;
 	sections?: SavedVisibility;
+	references?: SavedVisibility;
 	sketchVisibilityOverrides: number[];
 	timelineMarkerAfterId?: number | null;
 }
@@ -555,11 +560,11 @@ export interface ProjectFile extends Project {
 export const emptyProject = (): Project => ({ format: 'mircad', version: 5, parameters: [], sketches: [], features: [], construction: [], sections: [] });
 
 /** An ID that no item of the part has. */
-export function nextItemId({ sketches, features, construction, sections = [] }: Pick<Project, 'sketches' | 'features' | 'construction' | 'sections'>): number {
-	return Math.max(0, ...[...sketches, ...features, ...construction, ...sections].map(({ id }) => id)) + 1;
+export function nextItemId({ sketches, features, construction, sections = [], references = [] }: Pick<Project, 'sketches' | 'features' | 'construction' | 'sections' | 'references'>): number {
+	return Math.max(0, ...[...sketches, ...features, ...construction, ...sections, ...references].map(({ id }) => id)) + 1;
 }
 
-export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction' | 'section'; id: number };
+export type ProjectItem = { kind: 'body' | 'sketch' | 'feature' | 'construction' | 'section' | 'reference'; id: number };
 
 export interface DeletionPlan {
 	sketches: Set<number>;
@@ -567,6 +572,7 @@ export interface DeletionPlan {
 	bodies: Set<number>;
 	construction: Set<number>;
 	sections: Set<number>;
+	references: Set<number>;
 }
 
 export function planDeletion(project: Project, item: ProjectItem, splitBodiesByFeature: ReadonlyMap<number, number[]>): DeletionPlan | undefined {
@@ -575,10 +581,19 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 	const removedBodies = new Set<number>();
 	const removedConstruction = new Set<number>();
 	const removedSections = new Set<number>();
+	const removedReferences = new Set<number>();
+	const plan: DeletionPlan = {
+		sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction,
+		sections: removedSections, references: removedReferences,
+	};
 	if (item.kind === 'section') {
 		if (!(project.sections ?? []).some(entry => entry.id === item.id)) return;
 		removedSections.add(item.id);
-		return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
+		return plan;
+	}
+	if (item.kind === 'reference') {
+		if (!(project.references ?? []).some(entry => entry.id === item.id)) return;
+		removedReferences.add(item.id);
 	}
 	if (item.kind === 'construction') {
 		if (!project.construction.some(entry => entry.id === item.id)) return;
@@ -589,7 +604,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		removedSketches.add(item.id);
 	}
 
-	constructionDependents(project.construction, removedConstruction, removedSketches);
+	constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures, removedReferences);
 	// Construction references can change after their consuming features are created.
 	let previousSize: number;
 	do {
@@ -662,6 +677,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 				&& featureSupports(project, feature).some(support => removedFeatures.has(support.feature));
 			const missingPoint = featurePointInputs(project, feature).some(input =>
 				(input.kind === 'construction' && removedConstruction.has(input.id))
+				|| (isMeshInput(input) && removedReferences.has(input.reference))
 				|| ((input.kind === 'sketch' || input.kind === 'sketchPoint' || input.kind === 'sketchLine') && removedSketches.has(input.id)));
 			if (!selected && !missingBody && !missingSketch && !missingSupport && !missingPoint) continue;
 			removedFeatures.add(feature.id);
@@ -671,7 +687,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 				if (sketch.support?.feature === feature.id) removedSketches.add(sketch.id);
 			}
 		}
-		constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures);
+		constructionDependents(project.construction, removedConstruction, removedSketches, removedFeatures, removedReferences);
 	} while (removedFeatures.size > previousSize);
 	if (item.kind === 'body' && !removedBodies.has(item.id)) return;
 	if (item.kind === 'feature' && !removedFeatures.has(item.id)) return;
@@ -679,11 +695,12 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		const ref = section.plane;
 		if ((ref.kind === 'construction' && removedConstruction.has(ref.id))
 			|| (ref.kind === 'sketch' && removedSketches.has(ref.id))
+			|| (ref.kind === 'meshPlane' && removedReferences.has(ref.reference))
 			|| (ref.kind === 'face' && removedFeatures.has(ref.face.feature))) {
 			removedSections.add(section.id);
 		}
 	}
-	return { sketches: removedSketches, features: removedFeatures, bodies: removedBodies, construction: removedConstruction, sections: removedSections };
+	return plan;
 }
 
 /** The curves a surface refers to one by one: all of them, or its path when the rest are of one sketch. */
@@ -1141,6 +1158,13 @@ export function featurePointReferences(feature: Feature): PointReference[] {
 	return (feature.kind === 'primitive' || feature.kind === 'scale') && feature.pointReference ? [feature.pointReference] : [];
 }
 
+/** Whether anything in the part stands on a mesh, and so moves with it. */
+export function usesMeshes(project: Pick<Project, 'construction' | 'features'>, reference?: number): boolean {
+	const onMesh = (input: { kind: string }) => isMeshInput(input) && (reference === undefined || input.reference === reference);
+	return project.construction.some(item => constructionReferences(item).some(onMesh))
+		|| project.features.some(feature => featurePointInputs(project, feature).some(onMesh));
+}
+
 export function featurePointInputs(project: Pick<Project, 'construction'>, feature: Feature) {
 	return pointReferenceInputs(project.construction, featurePointReferences(feature));
 }
@@ -1446,6 +1470,7 @@ function readProjectScene(value: unknown): ProjectScene | undefined {
 		bodies: layer(data.bodies, readBodyId),
 		sketches: layer(data.sketches, id),
 		...(data.sections === undefined ? {} : { sections: layer(data.sections, id) }),
+		...(data.references === undefined ? {} : { references: layer(data.references, id) }),
 		sketchVisibilityOverrides: ids(data.sketchVisibilityOverrides, id),
 		timelineMarkerAfterId: marker === null || marker === undefined ? marker : id(marker),
 	};
@@ -1499,7 +1524,8 @@ export function readProjectData(value: unknown): ProjectFile {
 			} : null, plane,
 		};
 	});
-	const construction = readConstruction(data.construction, unique);
+	const references = readMeshReferences(data.references, unique);
+	const construction = readConstruction(data.construction, unique, new Set(references.map(entry => entry.id)));
 	const sections = readSections(data.sections, unique, construction);
 	const priorFeatures = new Set<number>();
 	const priorBodies = new Set<number>();
@@ -1645,6 +1671,7 @@ export function readProjectData(value: unknown): ProjectFile {
 				if (input.kind === 'construction' && !construction.some(entry => entry.id === input.id)) {
 					throw new Error('Invalid construction point dependency.');
 				}
+				if (isMeshInput(input) && !references.some(entry => entry.id === input.reference)) throw new Error('Invalid mesh point dependency.');
 				if (input.kind === 'face' || input.kind === 'faceAxis' || input.kind === 'edgePoint'
 					|| input.kind === 'facePoint' || input.kind === 'faceCenter' || input.kind === 'faceAxisCenter') readFace(input.face);
 				if (input.kind === 'edge' || input.kind === 'edgePoint') readEdge(input.edge);
@@ -1692,7 +1719,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			let position: HolePlacement;
 			const readCenter = (value: unknown) => {
 				const ref = readFeaturePoint(value);
-				if (!ref || ref.kind === 'construction' || ref.kind === 'position' || !isHoleCenter(ref)) throw new Error('Invalid Hole center.');
+				if (!ref || ref.kind === 'construction' || ref.kind === 'position' || ref.kind === 'meshPoint' || !isHoleCenter(ref)) throw new Error('Invalid Hole center.');
 				return ref;
 			};
 			if (placement.kind === 'face' && Array.isArray(placement.references) && placement.references.length <= 2) {
@@ -2756,6 +2783,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		features,
 		construction,
 		sections,
+		...(references.length ? { references } : {}),
 		parameters: readParameters(data.parameters),
 		...(timelineOrder?.length ? { timelineOrder } : {}),
 		...(bodyNames ? { bodyNames } : {}),

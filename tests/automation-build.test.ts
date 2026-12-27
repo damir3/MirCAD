@@ -102,7 +102,7 @@ test('the examples make what they say', async () => {
 });
 
 test('descriptions name what they do not have', () => {
-	assert.deepEqual(Object.keys((describeOperations() as { kinds: object }).kinds), ['sketch', 'construction', 'assembly', ...operationKinds]);
+	assert.deepEqual(Object.keys((describeOperations() as { kinds: object }).kinds), ['sketch', 'construction', 'reference', 'assembly', ...operationKinds]);
 	assert.throws(() => describeOperations(['weld']), /no description of "weld"/);
 });
 

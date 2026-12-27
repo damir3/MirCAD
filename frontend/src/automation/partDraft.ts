@@ -11,18 +11,28 @@ import { mapSketchExpressions, parameterGraph, readParameters, renameExpression,
 import { nextItemId, planDeletion, readProjectData, type DeletionPlan, type Feature, type Project, type SketchFeature } from '../project';
 import { markerAfterDeletion, removeFromProject } from '../projectDeletion';
 import type { PlacedSketch, TimelineMarker } from '../partBuildService';
+import { meshSketchPlane } from '../meshInputs';
+import type { MeshPlacement } from '../meshReference';
+import { addFileReferences, fileReferences } from '../referenceFile';
+import { matchSection, sectionFrame, type MeshCurveSource } from '../sectionCurves';
 import type { BuiltSketch } from '../sketchEditorClient';
 import type { ProjectedEdge, SketchBuildInput, SketchCommands } from '../sketchProtocol';
+import { projectionSupport, sectionedSketches, sketchReferences, type SketchReference } from '../sketchReferences';
 import { importIntoProject } from '../stepDocument';
 import { insertTimelineItem, resolveTimelineEntries, timelineSlot } from '../timelineModel';
 import { constructionResolver, geometryReport } from './constructionGeometry';
 import { readConstructionInput } from './constructionInputs';
 import type { PartGeometry } from './documentReport';
+import { meshPlaneForms, MeshPlaces } from './meshPlaces';
+import type { MeshReader } from './meshReader';
 import { editFeature, fieldNames, unknownFields } from './featureEdit';
 import { checkNeeded, featureInputs, operationKinds, translateInput } from './featureInputs';
-import { AgentError, sectionPlanes, type ItemKind, type MaterialChoice, type PartOperation } from './protocol';
+import { AgentError, sectionPlanes, type ItemKind, type MaterialChoice, type PartOperation, type SketchMeshCurves } from './protocol';
+import { editedReference } from './referenceEdit';
+import { curveName, loopName, referenceReport } from './referenceQuery';
 import { isFields, onlyFields, readDirection, References, type Fields, type ModelBefore } from './references';
-import { planeReport, regionsReport } from './sketchView';
+import { planeReport } from './planeReport';
+import { regionsReport } from './sketchView';
 
 /** Adds the bodies of a STEP file. The application makes it, when an agent opens a file; an agent cannot send it. */
 export interface ImportBodies {
@@ -31,6 +41,16 @@ export interface ImportBodies {
 	bodies: readonly ImportedStepBody[];
 }
 
+/** Adds the meshes of a file, which the document has already, for the part to be drawn after. Also the application's own. */
+export interface ImportMeshes {
+	op: 'import_meshes';
+	fileName: string;
+	meshes: readonly { name?: string; hash: string }[];
+	placement: MeshPlacement;
+}
+
+export type DraftOperation = PartOperation | ImportBodies | ImportMeshes;
+
 /** What builds the copy on the way, for the operations that refer to its geometry. */
 export interface DraftBuilds {
 	build(project: Project, marker: TimelineMarker): Promise<PartGeometry>;
@@ -38,6 +58,7 @@ export interface DraftBuilds {
 	projectFace(project: Project, marker: TimelineMarker, support: ProjectionSupport): Promise<FaceProjection>;
 	buildSketch(input: SketchBuildInput): Promise<BuiltSketch>;
 	pieces(project: Project, marker: TimelineMarker, id: number): Promise<SheetPiece[]>;
+	mesh: MeshReader;
 }
 
 export interface DraftContext extends DraftBuilds {
@@ -61,6 +82,8 @@ export interface DeletedItem {
 }
 
 const nameLimit = 120;
+/** More curves of a mesh than this are of a free form, and slow a sketch down. */
+const maxMeshCurves = 200;
 /** Texts of an operation that are not names of items. */
 const plainText = new Set(['as', 'name', 'comment', 'expression']);
 
@@ -97,11 +120,12 @@ export class PartDraft {
 	}
 
 	/** Makes the operations in order. An error names the one that failed. */
-	async apply(operations: readonly (PartOperation | ImportBodies)[]): Promise<void> {
+	async apply(operations: readonly DraftOperation[]): Promise<void> {
 		for (const [index, operation] of operations.entries()) {
 			this.context.checkWanted();
 			try {
 				if (operation.op === 'import_bodies') this.importBodies(operation);
+				else if (operation.op === 'import_meshes') await this.importMeshes(operation);
 				else await this.run(this.withIds(operation) as PartOperation);
 				this.check();
 			} catch (error) {
@@ -115,7 +139,8 @@ export class PartDraft {
 	/** What was made, with what the agent needs to go on, and what was changed. */
 	report(): { created?: Fields[]; edited?: Fields[]; materials?: Fields[] } {
 		const list = (edited: boolean) => this.made.filter(entry => Boolean(entry.edited) === edited).flatMap(({ edited: _edited, ...entry }) => {
-			const kind = this.project.sketches.some(({ id }) => id === entry.id) ? 'sketch' : this.project.construction.some(({ id }) => id === entry.id) ? 'construction' : 'feature';
+			const kind = this.project.sketches.some(({ id }) => id === entry.id) ? 'sketch' : this.project.construction.some(({ id }) => id === entry.id) ? 'construction'
+				: this.project.references?.some(({ id }) => id === entry.id) ? 'reference' : 'feature';
 			const name = this.itemName(kind, entry.id);
 			return name === undefined ? [] : [{ ...entry, name }];
 		});
@@ -168,6 +193,7 @@ export class PartDraft {
 			case 'edit_feature': return this.editFeature(operation);
 			case 'add_construction': return this.addConstruction(operation);
 			case 'edit_construction': return this.editConstruction(operation);
+			case 'edit_reference': return this.editReference(operation);
 			case 'set_material': return this.setMaterial(operation);
 			case 'set_marker': return this.setMarker(operation.after);
 			case 'suppress': return this.suppress(operation.ids as number[], operation.suppressed ?? true);
@@ -181,6 +207,29 @@ export class PartDraft {
 		const feature = importIntoProject(this.project, id, bodies, fileName);
 		this.insert({ kind: 'feature', item: feature });
 		this.made.push({ id, kind: feature.kind });
+	}
+
+	private async importMeshes({ fileName, meshes, placement }: ImportMeshes): Promise<void> {
+		let next = nextItemId(this.project);
+		const added = fileReferences(fileName, meshes, placement, (this.project.references ?? []).map(({ name }) => name), () => next++);
+		addFileReferences(this.project, fileName, added);
+		for (const item of added) this.made.push({ kind: 'reference', ...await referenceReport(item, this.context.mesh) });
+	}
+
+	private async editReference({ id: ref, ...operation }: Extract<PartOperation, { op: 'edit_reference' }>): Promise<void> {
+		const { references = [] } = this.project;
+		const { mesh } = this.context;
+		const index = references.findIndex(({ id }) => id === ref);
+		const before = references[index];
+		if (!before) throw new Error(`There is no reference ${String(ref)} in this part.${references.length ? ` There are: ${references.map(({ id, name }) => `${id} (${name})`).join(', ')}.` : ''}`);
+		const item = await editedReference(before, { ...operation, id: before.id }, moved => new MeshPlaces(() => [moved], mesh), mesh);
+		references[index] = item;
+		const moved = JSON.stringify([before.pose, before.scale]) !== JSON.stringify([item.pose, item.scale]);
+		const cut = moved ? sectionedSketches(this.project.sketches, item.id) : [];
+		this.made.push({
+			edited: true, ...await referenceReport(item, mesh),
+			...(cut.length ? { sketchesCutBefore: cut.map(({ id, name }) => ({ id, name })), note: 'These sketches keep the curves that they took from the mesh where it was. edit_sketch with update_mesh: true takes them from where it is now.' } : {}),
+		});
 	}
 
 	private get values(): Map<string, number> {
@@ -257,6 +306,7 @@ export class PartDraft {
 			sketch: id => context.placeSketch(project, marker, id),
 			projectFace: face => context.projectFace(project, marker, face),
 			sketchNames: id => this.sketchNames.get(id),
+			mesh: context.mesh,
 			pieces: feature => {
 				const copy = structuredClone({ ...project, features: features.filter(({ id }) => id !== feature.id) });
 				if (copy.timelineOrder) copy.timelineOrder = copy.timelineOrder.filter(id => id !== feature.id);
@@ -369,7 +419,7 @@ export class PartDraft {
 	}
 
 	/** Where a new sketch lies, and what the model projects into it. */
-	private async sketchPlane(value: unknown = 'XY'): Promise<{ support: SketchFeature['support']; plane?: ProfilePlane; frame: SketchPlane; edges: ProjectedEdge[] }> {
+	async sketchPlane(value: unknown = 'XY'): Promise<{ support: SketchFeature['support']; plane?: ProfilePlane; frame: SketchPlane; edges: ProjectedEdge[] }> {
 		const flat = (plane: ProfilePlane) => ({ support: null, plane, frame: 'axis' in plane ? datumFrame(plane) : plane, edges: [] });
 		const datum = (name: unknown, offset: unknown = 0) => {
 			const axis = sectionPlanes.find(entry => entry === String(name).toUpperCase());
@@ -378,7 +428,7 @@ export class PartDraft {
 			return flat({ axis, offset, ...(axis === 'XZ' ? { z_up: true } : {}) });
 		};
 		if (typeof value === 'string') return datum(value);
-		if (!isFields(value)) throw new Error('plane is XY, XZ or YZ, { "axis": "XY", "offset": 10 }, { "face": … }, { "construction": id } or { "origin", "normal" }.');
+		if (!isFields(value)) throw new Error('plane is XY, XZ or YZ, { "axis": "XY", "offset": 10 }, { "face": … }, { "construction": id }, { "origin", "normal" } or ' + `${meshPlaneForms}.`);
 		if (value.axis !== undefined) {
 			onlyFields(value, ['axis', 'offset'], 'plane');
 			return datum(value.axis, value.offset);
@@ -388,6 +438,11 @@ export class PartDraft {
 			const { places } = new References(this.before(this.marker));
 			const geometry = await places.located(places.constructionPlane(value.construction, 'plane'));
 			if (geometry.kind === 'plane') return flat(uprightPlane(geometry.plane));
+		}
+		if (value.reference !== undefined) {
+			const { places: { mesh } } = new References(this.before(this.marker));
+			const input = await mesh.plane(value, 'plane');
+			return flat(uprightPlane(meshSketchPlane(input, mesh.item(input.reference, 'plane'))));
 		}
 		if (value.origin !== undefined) {
 			onlyFields(value, ['origin', 'normal'], 'plane');
@@ -407,32 +462,112 @@ export class PartDraft {
 		return { support, frame, edges };
 	}
 
-	private async addSketch({ as, name, plane: place, geometry, constraints }: Extract<PartOperation, { op: 'add_sketch' }>): Promise<void> {
-		const { support, plane, frame, edges } = await this.sketchPlane(place);
+	/** Curves that the plane of a sketch cuts out of meshes, as references of the sketch, with their names in it. */
+	private async meshCurves(mesh: SketchMeshCurves | SketchMeshCurves[], frame: SketchPlane, known: readonly SketchReference[] = []) {
+		const { places } = new References(this.before(this.marker));
+		const references: SketchReference[] = [];
+		const names: Record<string, string> = {}, cut: Record<string, string> = {};
+		const taken = new Set([...known.map(({ id }) => id)]);
+		let next = 1;
+		const list = Array.isArray(mesh) ? mesh : [mesh];
+		for (const [index, value] of list.entries()) {
+			const what = list.length > 1 ? `mesh[${index}]` : 'mesh';
+			if (!isFields(value)) throw new Error(`${what} is { "reference": id, "curves": ["1", "2.3"], "as": name, "construction": true }.`);
+			onlyFields(value, ['reference', 'curves', 'as', 'construction'], what);
+			const { curves, as, construction } = value as unknown as SketchMeshCurves;
+			if (as !== undefined && !(typeof as === 'string' && /^[A-Za-z_]\w*$/.test(as))) throw new Error(`${what}: as is a name of letters, digits and _.`);
+			if (construction !== undefined && typeof construction !== 'boolean') throw new Error(`${what}: construction is true or false.`);
+			if (curves !== undefined && !(Array.isArray(curves) && curves.length && curves.every(curve => typeof curve === 'string'))) throw new Error(`${what}: curves lists outlines and curves by the names that read_reference gives, such as ["1", "2.3"].`);
+			const item = places.mesh.item(value.reference, what);
+			const meshFrame = sectionFrame(frame, item);
+			const loops = await this.context.mesh.section(item, meshFrame);
+			if (!loops.length) throw new Error(`${what}: the plane of the sketch does not cut “${item.name}”.`);
+			const wanted = new Set(curves);
+			const found = loops.flatMap((loop, outline) => loop.curves.flatMap((segments, curve) => {
+				const name = curveName(outline, curve);
+				if (curves && !wanted.has(name) && !wanted.has(loopName(outline))) return [];
+				return [{ name, segments }];
+			}));
+			const missing = [...wanted].find(name => !found.some(curve => curve.name === name || curve.name.startsWith(`${name}.`)));
+			if (missing !== undefined) throw new Error(`${what}: the section has no curve "${missing}". It has: ${loops.slice(0, 20).map(({ curves: { length } }, outline) => `${loopName(outline)} (${length} ${length === 1 ? 'curve' : 'curves'})`).join(', ')}. read_reference tells what they are.`);
+			for (const { name, segments } of found) {
+				while (taken.has(`Ref-${next}`)) next++;
+				const id = `Ref-${next}`;
+				taken.add(id);
+				references.push({ id, source: { kind: 'meshCurve', reference: item.id, segments, stamp: { mesh: item.mesh, ...meshFrame } }, ...(construction ? { construction } : {}) });
+				if (as) names[`${as}.${name}`] = `projection:${id}:0`;
+				else cut[name] = `projection:${id}:0`;
+			}
+		}
+		if (references.length > maxMeshCurves) throw new Error(`mesh gives ${references.length} curves, and a sketch takes ${maxMeshCurves} at a time. Choose some with curves.`);
+		return { references, names, cut };
+	}
+
+	private async addSketch({ as, name, plane: place, mesh, geometry, constraints }: Extract<PartOperation, { op: 'add_sketch' }>): Promise<void> {
+		const { support, plane, frame, edges: own } = await this.sketchPlane(place);
+		const cut = mesh && await this.meshCurves(mesh, frame);
+		const start = cut && { externalReferences: cut.references };
+		const projected = start && projectionSupport({ support, plane, snapshot: start }, () => undefined);
+		const edges = projected ? (await this.before(this.marker).projectFace(projected)).edges : own;
 		const id = nextItemId(this.project);
 		const { sketches } = this.project;
 		const { state, report } = await this.context.buildSketch({
+			...(start ? { snapshot: start, names: cut.names } : {}),
 			links: [], edges, constructionEdges: [], commands: onPlane({ geometry, constraints } as SketchCommands, frame), parameters: this.values,
 		});
 		this.insert({ kind: 'sketch', item: {
 			id, name: name?.trim().slice(0, nameLimit) || `Sketch ${sketches.length + 1}`, support, plane, snapshot: state.snapshot, links: [], constructionEdges: [],
 		} });
 		this.giveName(as, id);
-		this.made.push({ ...(as ? { as } : {}), id, kind: 'sketch', ...this.drawn(id, { state, report }, frame) });
+		this.made.push({ ...(as ? { as } : {}), id, kind: 'sketch', ...this.drawn(id, { state, report }, frame), ...(cut && Object.keys(cut.cut).length ? { meshCurves: cut.cut } : {}) });
 	}
 
-	private async editSketch({ id: ref, remove, dimensions, geometry, constraints }: Extract<PartOperation, { op: 'edit_sketch' }>): Promise<void> {
+	private async editSketch({ id: ref, mesh, update_mesh: update, remove, dimensions, geometry, constraints }: Extract<PartOperation, { op: 'edit_sketch' }>): Promise<void> {
 		const id = ref as number;
 		const sketch = this.project.sketches.find(entry => entry.id === id);
 		if (!sketch) throw new Error(`There is no sketch ${String(ref)} in this part.`);
-		if (![remove, dimensions, geometry, constraints].some(list => list?.length)) throw new Error('Nothing to change: give remove, dimensions, geometry or constraints.');
-		const { plane, projection } = await this.context.placeSketch(this.project, undefined, id);
+		if (!mesh && !update && ![remove, dimensions, geometry, constraints].some(list => list?.length)) throw new Error('Nothing to change: give mesh, update_mesh, remove, dimensions, geometry or constraints.');
+		let placed = await this.context.placeSketch(this.project, undefined, id);
+		let cut: Awaited<ReturnType<PartDraft['meshCurves']>> | undefined;
+		let lost: string[] = [];
+		if (mesh || update) {
+			let references = (sketch.snapshot as { externalReferences?: SketchReference[] }).externalReferences ?? [];
+			if (update) {
+				const fresh = await this.recut(sketch, placed.plane);
+				references = references.map(entry => fresh.found.has(entry.id) ? { ...entry, source: fresh.found.get(entry.id)! } : entry);
+				lost = fresh.lost;
+			}
+			if (mesh) {
+				cut = await this.meshCurves(mesh, placed.plane, references);
+				references = [...references, ...cut.references];
+			}
+			sketch.snapshot = { ...sketch.snapshot as object, externalReferences: references };
+			placed = await this.context.placeSketch(this.project, undefined, id);
+		}
+		const { plane, projection } = placed;
 		const built = await this.context.buildSketch({
 			snapshot: sketch.snapshot, links: sketch.links, edges: projection?.edges ?? [], constructionEdges: sketch.constructionEdges,
-			commands: onPlane({ remove, set: dimensions, geometry, constraints } as SketchCommands, plane), names: this.sketchNames.get(id), parameters: this.values,
+			commands: onPlane({ remove, set: dimensions, geometry, constraints } as SketchCommands, plane), names: { ...this.sketchNames.get(id), ...cut?.names }, parameters: this.values,
 		});
 		sketch.snapshot = built.state.snapshot;
-		this.made.push({ id, edited: true, ...this.drawn(id, built, plane) });
+		this.made.push({
+			id, edited: true, ...this.drawn(id, built, plane), ...(cut && Object.keys(cut.cut).length ? { meshCurves: cut.cut } : {}),
+			...(lost.length ? { keptAsCut: lost, note: 'The mesh has nothing like these curves there now, so they are where they were. Remove them, or take others with mesh.' } : {}),
+		});
+	}
+
+	/** The curves that a sketch took from meshes, cut anew where the meshes are now. */
+	private async recut(sketch: SketchFeature, plane: SketchPlane): Promise<{ found: Map<string, MeshCurveSource>; lost: string[] }> {
+		const own = sketchReferences(sketch).flatMap(({ id, source }) => source.kind === 'meshCurve' ? [{ id, source }] : []);
+		if (!own.length) throw new Error('update_mesh: this sketch has no curves of a mesh.');
+		const found = new Map<string, MeshCurveSource>();
+		for (const item of this.project.references ?? []) {
+			const curves = own.filter(({ source }) => source.reference === item.id);
+			if (!curves.length) continue;
+			const frame = sectionFrame(plane, item);
+			for (const [id, segments] of matchSection(curves, await this.context.mesh.section(item, frame), frame)) found.set(id, { kind: 'meshCurve', reference: item.id, segments, stamp: { mesh: item.mesh, ...frame } });
+		}
+		return { found, lost: own.flatMap(({ id }) => found.has(id) ? [] : [`projection:${id}:0`]) };
 	}
 
 	/** What an agent needs to know of a sketch to build on it. */
@@ -454,10 +589,10 @@ export class PartDraft {
 	}
 
 	private itemName(kind: ItemKind, id: number): string | undefined {
-		const { features, sketches, construction, sections } = this.project;
+		const { features, sketches, construction, sections, references } = this.project;
 		if (kind === 'feature') return features.some(feature => feature.id === id) ? this.context.featureName(this.project, id) : undefined;
 		if (kind === 'body') return this.context.bodyName(this.project, id);
-		return (kind === 'sketch' ? sketches : kind === 'construction' ? construction : sections ?? []).find(entry => entry.id === id)?.name;
+		return (kind === 'sketch' ? sketches : kind === 'construction' ? construction : kind === 'reference' ? references ?? [] : sections ?? []).find(entry => entry.id === id)?.name;
 	}
 
 	private rename(kind: ItemKind, id: number, rawName: string): void {
@@ -468,8 +603,8 @@ export class PartDraft {
 			(this.project.bodyNames ??= {})[id] = name;
 			return;
 		}
-		const { features, sketches, construction, sections = [] } = this.project;
-		const items: { id: number; name?: string }[] = { feature: features, sketch: sketches, construction, section: sections }[kind];
+		const { features, sketches, construction, sections = [], references = [] } = this.project;
+		const items: { id: number; name?: string }[] = { feature: features, sketch: sketches, construction, section: sections, reference: references }[kind];
 		items.find(entry => entry.id === id)!.name = name;
 	}
 
@@ -494,7 +629,7 @@ export class PartDraft {
 		const list = (kind: ItemKind, ids: ReadonlySet<number>) => [...ids].map(id => ({ kind, id, name: this.itemName(kind, id) ?? '' }));
 		return [
 			...list('feature', plan.features), ...list('sketch', plan.sketches), ...list('construction', plan.construction),
-			...list('section', plan.sections), ...list('body', plan.bodies),
+			...list('section', plan.sections), ...list('reference', plan.references), ...list('body', plan.bodies),
 		];
 	}
 }

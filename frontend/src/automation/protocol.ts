@@ -70,6 +70,8 @@ export interface ScreenshotOptions {
 	zoom?: ZoomPlace;
 	/** False leaves the sketches out. */
 	sketches?: boolean;
+	/** False leaves out the meshes that the part is drawn after; true shows them beside `only` too. */
+	references?: boolean;
 	section?: SectionCut;
 }
 
@@ -99,7 +101,7 @@ export interface Screenshot {
 
 export type Triple = [number, number, number];
 
-export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'assembly', 'bom'] as const;
+export const documentSections = ['parameters', 'timeline', 'bodies', 'construction', 'sections', 'materials', 'references', 'assembly', 'bom'] as const;
 /** What is told when nothing is asked for: all but the BOM, which measures every part. */
 export const usualSections = documentSections.filter(section => section !== 'bom');
 export type DocumentSection = typeof documentSections[number];
@@ -169,7 +171,7 @@ export interface GeometryQuery {
 export type MeasureTargetRef = GeometryRef | (GeometryRef & { end: 'start' | 'end' }) | { point: Triple };
 
 /** What an edit names and deletes. A body has the id of the operation that makes it. */
-export const itemKinds = ['feature', 'sketch', 'construction', 'section', 'body'] as const;
+export const itemKinds = ['feature', 'sketch', 'construction', 'section', 'body', 'reference'] as const;
 export type ItemKind = typeof itemKinds[number];
 
 /** The ID of an item, or `$name` of one that an operation before made in the same edit with `as`. */
@@ -181,10 +183,30 @@ export type SketchPlaneRef = typeof sectionPlanes[number]
 	/** A ref of `findGeometry`, or a filter that one planar face fits. */
 	| { face: Record<string, unknown>; body?: ItemRef }
 	| { construction: ItemRef }
-	| { origin: Triple; normal: Triple | string };
+	| { origin: Triple; normal: Triple | string }
+	/** A flat surface of a mesh. */
+	| MeshSurfaceRef;
+
+/** A surface of a mesh: by the number that `readReference` gives, or the one nearest to a point. */
+export interface MeshSurfaceRef {
+	reference: ItemRef;
+	surface?: number;
+	near?: Triple;
+}
+
+/** Curves that the plane of a sketch cuts out of a mesh. They are fixed in the sketch. */
+export interface SketchMeshCurves {
+	reference: ItemRef;
+	/** By the names that `readReference` gives: an outline, such as "1", or one of its curves, such as "1.2". All when left out. */
+	curves?: string[];
+	/** What the curves are called: `name.1.2`. */
+	as?: string;
+	construction?: boolean;
+}
 
 /** Curves and constraints as the sketch editor takes them; it checks them itself. */
 interface SketchDrawingCommands {
+	mesh?: SketchMeshCurves | SketchMeshCurves[];
 	geometry?: Record<string, unknown>[];
 	constraints?: Record<string, unknown>[];
 }
@@ -201,11 +223,13 @@ export type PartOperation =
 	/** The other fields are those of the kind: `describeOperations` gives them. */
 	| ({ op: 'add_feature'; as?: string; kind: string; name?: string } & Record<string, unknown>)
 	| ({ op: 'add_sketch'; as?: string; name?: string; plane?: SketchPlaneRef } & SketchDrawingCommands)
-	/** Removes, then sets dimensions, then draws. */
-	| ({ op: 'edit_sketch'; id: ItemRef; remove?: string[]; dimensions?: { id: string; expression: string | number }[] } & SketchDrawingCommands)
+	/** Removes, then sets dimensions, then draws. `update_mesh` cuts its curves of meshes anew, where the meshes are now. */
+	| ({ op: 'edit_sketch'; id: ItemRef; update_mesh?: boolean; remove?: string[]; dimensions?: { id: string; expression: string | number }[] } & SketchDrawingCommands)
 	/** The other fields are those of the mode. */
 	| ({ op: 'add_construction'; as?: string; mode: string; name?: string } & Record<string, unknown>)
 	| ({ op: 'edit_construction'; id: ItemRef; mode: string } & Record<string, unknown>)
+	/** Scales a mesh, then puts it at a pose or on a plane, then moves and turns it. */
+	| ({ op: 'edit_reference'; id: ItemRef } & ReferenceFields)
 	/** A material of the document, a built-in one, or a new one; none with null. */
 	| { op: 'set_material'; bodies: ItemRef[]; material: MaterialChoice }
 	/** Rolls the timeline back to just after an item, to its start with null, or forward to the end. */
@@ -214,6 +238,38 @@ export type PartOperation =
 	| { op: 'rename'; kind: ItemKind; id: ItemRef; name: string }
 	/** With `cascade`, also what depends on the item. */
 	| { op: 'delete'; kind: ItemKind; id: ItemRef; cascade?: boolean };
+
+export interface ReferenceFields {
+	/** Millimeters in a unit of the file. The middle of the mesh stays where it is. */
+	scale?: number;
+	/** Where the origin of the file is in the part. */
+	position?: Triple;
+	/** In degrees about the axes of the part: X, then Y, then Z. */
+	rotation?: Triple;
+	place?: ReferencePlace;
+	move?: Triple;
+	/** Turns it further, about `pivot` or its middle, before it moves. */
+	turn?: Triple;
+	pivot?: Triple;
+	/** From 0.1 to 1. */
+	opacity?: number;
+	/** How near to a surface the mesh is on it, in mm; null for what its noise says. */
+	tolerance?: number | null;
+}
+
+/** Puts a mesh on an origin plane by its own geometry. Each of these is a place on the mesh, without its id. */
+export interface ReferencePlace {
+	plane?: typeof sectionPlanes[number];
+	/** Goes onto the plane, with the mesh on the positive side; a round one stands with its axis square to it. */
+	surface?: Record<string, unknown>;
+	/** Goes along the first axis of the plane. */
+	along?: Record<string, unknown>;
+	/** Goes over the origin. */
+	origin?: Record<string, unknown>;
+	flip?: boolean;
+	/** A further turn about the normal of the plane, in degrees. */
+	angle?: number;
+}
 
 /** Operations made together: all of them as one undoable step, or none. */
 export interface PartEdit {
@@ -386,9 +442,31 @@ export interface HistoryRequest {
 	includeUser?: boolean;
 }
 
+export const meshSurfaceTypes = ['plane', 'cylinder', 'cone', 'sphere'] as const;
+
+/** Reads a mesh that a part is drawn after: the surfaces it stands for, or what a plane cuts out of it. */
+export type ReferenceQuery = { reference: number; part?: number } & (
+	| {
+		kind: 'surfaces';
+		type?: typeof meshSurfaceTypes[number];
+		/** Flat ones that look this way. */
+		normal?: Triple;
+		/** Round ones with their axis along this, either way. */
+		parallelTo?: Triple;
+		radius?: { min: number; max: number };
+		side?: 'inside' | 'outside';
+		/** Nearest first, instead of the largest. */
+		near?: Triple;
+		limit: number;
+	}
+	/** The plane is that of a new sketch, or of one that is there. */
+	| { kind: 'section'; plane: SketchPlaneRef | { sketch: number } }
+);
+
 /** What becomes of a file: it is opened in place of the document, or its contents are added to that. */
-export const fileUses = ['document', 'bodies', 'components'] as const;
+export const fileUses = ['document', 'bodies', 'components', 'reference'] as const;
 export type FileUse = typeof fileUses[number];
+export const fileUnits = ['mm', 'cm', 'm', 'inch'] as const;
 
 export interface FileToOpen {
 	/** With its extension, which tells what it is. */
@@ -396,6 +474,11 @@ export interface FileToOpen {
 	/** The contents, in base64. */
 	data: string;
 	use: FileUse;
+	/** For a reference. STL files do not say their units, nor which way is up. */
+	units?: typeof fileUnits[number];
+	up?: 'y' | 'z';
+	/** Simplifies larger meshes to about so many triangles. */
+	maxTriangles?: number;
 }
 
 export const exportFormats = ['step', 'stl', '3mf'] as const;
@@ -421,6 +504,7 @@ export interface AgentCommands {
 	document: { params: DocumentQuery; result: Record<string, unknown> };
 	findGeometry: { params: GeometryQuery; result: Record<string, unknown> };
 	measure: { params: { targets: MeasureTargetRef[] }; result: Record<string, unknown> };
+	readReference: { params: ReferenceQuery; result: Record<string, unknown> };
 	describeOperations: { params: { kinds?: string[] }; result: Record<string, unknown> };
 	editPart: { params: PartEdit; result: Record<string, unknown> };
 	tryMotion: { params: Partial<MotionRequest>; result: Record<string, unknown> };

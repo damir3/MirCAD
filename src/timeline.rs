@@ -57,7 +57,7 @@ pub(crate) use math::{cross, dot, magnitude, rotation_mat, unit};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use naming::open_edges;
 pub(crate) use naming::{BodyKind, surface_plane};
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use projection::edge_arc_center;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use projection::{

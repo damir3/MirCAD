@@ -1464,6 +1464,42 @@ dialog button:disabled {
   --combine-tool-color: var(--op-intersect, #e5b312);
 }
 
+.mircad-hover-hint {
+  position: absolute;
+  z-index: 5;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.reference-opacity-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reference-opacity-control input {
+  width: 96px;
+}
+
+.reference-opacity-control output {
+  min-width: 36px;
+  text-align: right;
+}
+
+#mesh-simplify-target {
+  min-width: 72px;
+}
+
+#mesh-simplify-tolerance {
+  width: 96px;
+}
+
 .mircad-hint {
   margin: 0;
   font-size: 12px;

@@ -23,7 +23,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'chooseSketch' | 'combine' | 'confirmDialog' | 'construction' | 'currentId' | 'deleteProjectItems' | 'documents'
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
-	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'sections' | 'selectTreeTarget'
+	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'references' | 'sections' | 'selectTreeTarget'
 	| 'selectedBody' | 'selectedSketch' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
 	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
@@ -38,6 +38,7 @@ const browserFolders = {
 	bodies: folderKey('bodies'),
 	sketches: folderKey('sketches'),
 	construction: folderKey('construction'),
+	references: folderKey('references'),
 	analysis: folderKey('analysis'),
 } as const;
 
@@ -62,17 +63,22 @@ export class ProjectTreeController {
 	private readonly sketchVisibility = button('sketch-visibility');
 	private readonly constructionVisibility = button('construction-visibility');
 	private readonly analysisVisibility = button('analysis-visibility');
+	private readonly referenceVisibility = button('reference-visibility');
 	private readonly originTree = element('origin-tree');
 	private readonly originTreeSection = element('origin-tree-section');
 	private readonly constructionTree = element('construction-tree');
 	private readonly constructionTreeSection = element('construction-tree-section');
 	private readonly analysisTree = element('analysis-tree');
 	private readonly analysisTreeSection = element('analysis-tree-section');
+	private readonly referenceTree = element('reference-tree');
+	private readonly referenceTreeSection = element('reference-tree-section');
 	private readonly modelTree = element('model-tree');
-	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', feature: undefined } as const;
+	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', reference: 'references', feature: undefined } as const;
 	/** The tree's folders, keyboard and tab stop. */
 	private readonly tree = new BrowserTreeView(this.modelTree);
 	private activeRename: ActiveRename | undefined;
+	/** What the rows of the references show. */
+	private referenceShape = '';
 	private updatingTree = false;
 	/** The folders each part's user opened or closed, kept while the document is open. */
 	private readonly partFolders = new Map<number, string[]>();
@@ -107,6 +113,10 @@ export class ProjectTreeController {
 		};
 		this.analysisVisibility.onclick = () => {
 			this.workspace.visibility.sections.group = !this.workspace.visibility.sections.group;
+			this.workspace.updateVisibility();
+		};
+		this.referenceVisibility.onclick = () => {
+			this.workspace.visibility.references.group = !this.workspace.visibility.references.group;
 			this.workspace.updateVisibility();
 		};
 		this.workspace.sidebarTreePane.addEventListener('click', event => {
@@ -152,6 +162,11 @@ export class ProjectTreeController {
 			if (!item) return;
 			this.editTreeTarget({ kind: 'section', id: Number(item.dataset.section) });
 		};
+		this.referenceTree.ondblclick = event => {
+			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-reference]') : null;
+			if (!item) return;
+			this.editTreeTarget({ kind: 'reference', id: Number(item.dataset.reference) });
+		};
 		this.sketchTree.ondblclick = event => {
 			const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sketch]') : null;
 			if (!item) return;
@@ -161,7 +176,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'surface' | 'sketch' | 'section' | 'folder' | ConstructionKind,
+		icon: 'body' | 'surface' | 'sketch' | 'section' | 'reference' | 'folder' | ConstructionKind,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -301,9 +316,33 @@ export class ProjectTreeController {
 		}));
 	}
 
+	private updateReferenceTree(rebuild: boolean): void {
+		const references = this.workspace.documents.project.references ?? [];
+		this.referenceTreeSection.hidden = !references.length;
+		this.setEye(this.referenceVisibility, 'references', this.workspace.visibility.references.group);
+		const row = ({ id }: ProjectItem, level: number) => {
+			const target: ProjectItem = { kind: 'reference', id };
+			const name = this.workspace.references.entry(id)?.name ?? '';
+			const { item, main } = this.treeItem(name, 'reference', this.itemSelected(target));
+			main.id = `reference-item-${id}`;
+			main.dataset.reference = String(id);
+			main.title = name;
+			main.setAttribute('aria-level', String(level));
+			main.onclick = event => this.clickItem(target, event);
+			return this.visibleTreeRow(item, 'references', id, name);
+		};
+		const { children } = this.treeNodes().find(node => node.type === 'folder' && node.key === browserFolders.references) as BrowserFolder;
+		// Rows stay when nothing in them changed, so that the browser can dispatch a double click on them.
+		const shape = JSON.stringify([children, this.workspace.visibility.references.group, [...this.workspace.visibility.references.hidden], references.map(entry => entry.name)]);
+		if (!rebuild && shape === this.referenceShape) return;
+		this.referenceShape = shape;
+		this.referenceTree.replaceChildren(...children.map(node => node.type === 'item' ? row(node.item, 2) : this.groupElement(node, row)));
+	}
+
 	private targetCurrentName(target: RenameTarget): string | undefined {
 		if (target.kind === 'group') return this.groupEntry(target.id)?.name;
 		if (target.kind === 'section') return this.workspace.sections.sectionEntry(target.id)?.name;
+		if (target.kind === 'reference') return this.workspace.references.entry(target.id)?.name;
 		if (target.kind === 'construction') return this.workspace.construction.constructionEntry(target.id)?.name;
 		if (target.kind === 'body') return this.workspace.modelBuild.bodies.some(body => body.id === target.id) ? this.workspace.bodyName(target.id) : undefined;
 		if (target.kind === 'sketch') return this.workspace.documents.project.sketches.find(sketch => sketch.id === target.id)?.name;
@@ -312,7 +351,8 @@ export class ProjectTreeController {
 	}
 
 	private findTargetButton(target: RenameTarget): HTMLButtonElement | null {
-		if (target.kind === 'group') return this.bodyTree.querySelector<HTMLButtonElement>(`[data-group="${target.id}"]`);
+		if (target.kind === 'group') return this.modelTree.querySelector<HTMLButtonElement>(`[data-group="${target.id}"]`);
+		if (target.kind === 'reference') return this.referenceTree.querySelector<HTMLButtonElement>(`[data-reference="${target.id}"]`);
 		if (target.kind === 'section') return this.analysisTree.querySelector<HTMLButtonElement>(`[data-section="${target.id}"]`);
 		if (target.kind === 'construction') return this.constructionTree.querySelector<HTMLButtonElement>(`[data-construction="${target.id}"]`);
 		if (target.kind === 'body') return this.bodyTree.querySelector<HTMLButtonElement>(`[data-body="${target.id}"]`);
@@ -322,6 +362,7 @@ export class ProjectTreeController {
 
 	private targetSelected(target: ProjectItem): boolean {
 		if (target.kind === 'section') return this.workspace.sections.selectedSectionId === target.id;
+		if (target.kind === 'reference') return this.workspace.references.selectedReferenceId === target.id;
 		if (target.kind === 'construction') return this.workspace.construction.selectedConstructionId === target.id;
 		if (target.kind === 'body') return this.workspace.sceneSelection.some(pick => pick.body === target.id);
 		if (target.kind === 'sketch') return this.workspace.selectedSketch() === target.id;
@@ -335,6 +376,7 @@ export class ProjectTreeController {
 			folder(browserFolders.bodies, groupedNodes(this.workspace.modelBuild.bodies.map(body => ({ kind: 'body', id: body.id })), project.groups)),
 			folder(browserFolders.sketches, project.sketches.map(sketch => leaf({ kind: 'sketch', id: sketch.id }))),
 			folder(browserFolders.construction, project.construction.map(entry => leaf({ kind: 'construction', id: entry.id }))),
+			folder(browserFolders.references, groupedNodes((project.references ?? []).map(entry => ({ kind: 'reference', id: entry.id })), project.groups)),
 			folder(browserFolders.analysis, (project.sections ?? []).map(entry => leaf({ kind: 'section', id: entry.id }))),
 		];
 	}
@@ -349,6 +391,8 @@ export class ProjectTreeController {
 		if (construction !== undefined) items.push({ kind: 'construction', id: construction });
 		const section = this.workspace.sections.selectedSectionId;
 		if (section !== undefined) items.push({ kind: 'section', id: section });
+		const reference = this.workspace.references.selectedReferenceId;
+		if (reference !== undefined) items.push({ kind: 'reference', id: reference });
 		return items;
 	}
 
@@ -615,6 +659,8 @@ export class ProjectTreeController {
 	private treeTargetFromElement(el: Element | null): ProjectItem | undefined {
 		const row = el?.closest('.mircad-tree-row');
 		if (!row) return undefined;
+		const referenceEl = row.querySelector<HTMLElement>('[data-reference]');
+		if (referenceEl) return { kind: 'reference', id: Number(referenceEl.dataset.reference) };
 		const sectionEl = row.querySelector<HTMLElement>('[data-section]');
 		if (sectionEl) return { kind: 'section', id: Number(sectionEl.dataset.section) };
 		const constructionEl = row.querySelector<HTMLElement>('[data-construction]');
@@ -627,6 +673,7 @@ export class ProjectTreeController {
 	}
 
 	private selectedTreeTarget(): ProjectItem | undefined {
+		if (this.workspace.references.selectedReferenceId !== undefined) return { kind: 'reference', id: this.workspace.references.selectedReferenceId };
 		if (this.workspace.sections.selectedSectionId !== undefined) return { kind: 'section', id: this.workspace.sections.selectedSectionId };
 		if (this.workspace.construction.selectedConstructionId !== undefined) return { kind: 'construction', id: this.workspace.construction.selectedConstructionId };
 		const body = this.workspace.selectedBody();
@@ -712,6 +759,10 @@ export class ProjectTreeController {
 			const entry = this.workspace.sections.sectionEntry(target.id);
 			if (!entry) return false;
 			this.workspace.sections.editSection(entry);
+			return true;
+		}
+		if (target.kind === 'reference') {
+			this.workspace.references.begin('move', target.id);
 			return true;
 		}
 		if (target.kind === 'construction') {
@@ -964,7 +1015,7 @@ export class ProjectTreeController {
 				x,
 				y,
 				items: selectionMenu(selection, this.menuHost(), {
-					group: selection.every(item => item.kind === 'body') ? () => this.groupSelection(selection) : undefined,
+					group: selection.every(item => item.kind === 'body') || selection.every(item => item.kind === 'reference') ? () => this.groupSelection(selection) : undefined,
 				}),
 				label: `${selectionNoun(selection)} actions`,
 				anchorEl,
@@ -1015,13 +1066,13 @@ export class ProjectTreeController {
 					onSelect: () => this.requestDeletion(target),
 				},
 			);
-		} else if (target.kind === 'construction' || target.kind === 'section') {
+		} else if (target.kind === 'construction' || target.kind === 'section' || target.kind === 'reference') {
 			const rolledBack = target.kind === 'construction' && this.workspace.timeline.isItemRolledBackByMarker(target.id);
 			items.push(
 				{
 					kind: 'action',
 					id: 'edit',
-					label: 'Edit',
+					label: target.kind === 'reference' ? 'Move' : 'Edit',
 					icon: mircadIcons.edit,
 					shortcut: 'Enter',
 					blocked: rolledBack && 'Roll timeline marker past this construction item to edit',
@@ -1220,7 +1271,7 @@ export class ProjectTreeController {
 				}
 				return true;
 			}
-			if (target && (target.kind === 'sketch' || target.kind === 'construction')) {
+			if (target && (target.kind === 'sketch' || target.kind === 'construction' || target.kind === 'reference')) {
 				event.preventDefault();
 				if (!event.repeat) this.editTreeTarget(target);
 				return true;
@@ -1394,6 +1445,7 @@ export class ProjectTreeController {
 			} else {
 				this.updateAnalysisTree();
 			}
+			this.updateReferenceTree(rebuildFeatures);
 			this.syncFolders();
 			this.syncSelectionMarks();
 			if (this.activeRename && !this.activeRename.settled) {
@@ -1408,7 +1460,7 @@ export class ProjectTreeController {
 					this.activeRename.settled = true;
 					this.activeRename = undefined;
 				}
-			} else if (focus && /^(group-item-|group-visibility-|bodies-visibility-|sketches-visibility-|construction-visibility-|sections-visibility-|body-item-|sketch-item-|construction-item-|section-item-)/.test(focus)) {
+			} else if (focus && /^(group-item-|group-visibility-|bodies-visibility-|sketches-visibility-|construction-visibility-|sections-visibility-|body-item-|sketch-item-|construction-item-|section-item-|references-visibility-|reference-item-)/.test(focus)) {
 				const target = document.getElementById(focus) as HTMLElement | null;
 				if (target && !target.hidden) target.focus({ preventScroll: true });
 			}

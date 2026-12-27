@@ -96,7 +96,7 @@ test('sections start open and groups closed until the user changes them', () => 
 
 test('deleting several items merges their deletion plans', () => {
 	const plan = (bodies: number[], features: number[] = []): DeletionPlan => ({
-		sketches: new Set(), features: new Set(features), bodies: new Set(bodies), construction: new Set(), sections: new Set(),
+		sketches: new Set(), features: new Set(features), bodies: new Set(bodies), construction: new Set(), sections: new Set(), references: new Set(),
 	});
 	const merged = mergeDeletionPlans([plan([1], [1]), undefined, plan([2, 3], [2])]);
 	assert.deepEqual([...merged!.bodies], [1, 2, 3]);

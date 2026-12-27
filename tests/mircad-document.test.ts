@@ -4,10 +4,13 @@ import { encode } from '@msgpack/msgpack';
 import { BodyPartCommands, type BodyPartWorkspace } from '../frontend/src/bodyPartCommands';
 import { DocumentController } from '../frontend/src/documentController';
 import type { DocumentMaterial } from '../frontend/src/materials';
-import { copyPartName, emptyDocument, nextPartName, partRecord, type MircadDocument, type PartRecord } from '../frontend/src/mircadDocument';
+import { encodeMesh, meshHash } from '../frontend/src/meshData';
+import { identityPose, type MeshReference } from '../frontend/src/meshReference';
+import { copyPartName, documentMetadata, emptyDocument, nextPartName, partRecord, type MircadDocument, type PartRecord } from '../frontend/src/mircadDocument';
 import { emptyProject, type Feature, type ProjectScene } from '../frontend/src/project';
 import { readDocumentFile, readProjectFile, writeDocumentFile } from '../frontend/src/projectFile';
 import type { EditorRequest } from '../frontend/src/sketchProtocol';
+import { boxTriangles, meshOf } from './meshFixtures';
 
 const noop = () => {};
 const unexpectedStepImport = async () => assert.fail('Unexpected STEP import');
@@ -26,9 +29,10 @@ function scene(marker: number | null): ProjectScene {
 	return { bodies: { group: true, hidden: [] }, sketches: { group: true, hidden: [] }, sketchVisibilityOverrides: [], timelineMarkerAfterId: marker };
 }
 
-/** A binary file of `metadata` and body blocks with the given ids. */
-function documentFile(metadata: unknown, bodies: [number, Uint8Array][]): ArrayBuffer {
-	const blocks: [number, number, Uint8Array][] = [[1, 0, encode(metadata)], ...bodies.map(([id, data]): [number, number, Uint8Array] => [2, id, data])];
+/** A binary file of `metadata`, body blocks with the given ids and mesh blocks. */
+function documentFile(metadata: unknown, bodies: [number, Uint8Array][], meshes: Uint8Array[] = []): ArrayBuffer {
+	const blocks: [number, number, Uint8Array][] = [[1, 0, encode(metadata)], ...bodies.map(([id, data]): [number, number, Uint8Array] => [2, id, data]),
+		...meshes.map((data, index): [number, number, Uint8Array] => [3, bodies.length + index + 1, data])];
 	const size = blocks.reduce((total, [, , data]) => total + 14 + data.length, 10);
 	const bytes = new Uint8Array(size);
 	const view = new DataView(bytes.buffer);
@@ -436,4 +440,48 @@ test('bodies are not copied from a model that is building or has changed', async
 	await copying;
 	assert.deepEqual(changed.controller.parts.map(part => part.name), ['Part 1']);
 	assert.match(changed.messages.at(-1) ?? '', /changed before the bodies were copied/);
+});
+
+test('a document with a mesh reference keeps the mesh once, as version 7, and one without stays version 6', async () => {
+	const used = meshOf(boxTriangles([0, 0, 0], [10, 20, 30])), unused = meshOf(boxTriangles([0, 0, 0], [1, 1, 1]));
+	const [usedHash, unusedHash] = [await meshHash(encodeMesh(used)), await meshHash(encodeMesh(unused))];
+	const meshes = new Map([[usedHash, used], [unusedHash, unused]]);
+	const reference = (id: number): MeshReference => ({ id, name: `Mesh ${id}`, mesh: usedHash, pose: { ...identityPose(), position: [1, 2, 3] }, scale: 25.4, opacity: 0.5, tolerance: 0.3 });
+	const base = emptyProject();
+	base.features = [{ kind: 'step_import', id: 1, records: [record('base')] }];
+	base.references = [reference(2), reference(3)];
+	const lid = emptyProject();
+	lid.references = [reference(1)];
+	const document: MircadDocument = { parameters: [], parts: [partRecord(1, 'Base', base), partRecord(2, 'Lid', lid)], activePart: 1, meshes };
+	const read = await readDocumentFile(await writeDocumentFile(document));
+	assert.deepEqual(read.parts.map(part => part.project.references), [base.references, lid.references]);
+	assert.deepEqual([...read.meshes!.keys()], [usedHash], 'A mesh that nothing uses is not written');
+	assert.deepEqual(read.meshes!.get(usedHash), used);
+	const plainPart = partRecord(1, 'Plain', emptyProject());
+	const without = await writeDocumentFile({ parameters: [], parts: [plainPart], activePart: 1, meshes });
+	assert.equal(new Uint8Array(without)[8], 1, 'It has only the block of the project');
+	assert.equal((await readDocumentFile(without)).meshes, undefined);
+	assert.equal((documentMetadata({ parameters: [], parts: [plainPart], activePart: 1, meshes }, () => 1) as { version: number }).version, 6);
+	assert.equal((documentMetadata(document, () => 1) as { version: number }).version, 7);
+	await assert.rejects(writeDocumentFile({ ...document, meshes: undefined }), /mesh of the document is missing/);
+});
+
+test('mesh blocks must be whole and match the references', async () => {
+	const mesh = encodeMesh(meshOf(boxTriangles([0, 0, 0], [1, 1, 1])));
+	const hash = await meshHash(mesh);
+	const file = (change: object = {}, meshes = [mesh], version = 7) => documentFile({
+		format: 'mircad', version, parameters: [], activePart: 1,
+		parts: [{ id: 1, name: 'Part 1', project: { sketches: [], features: [], construction: [], references: [{ id: 1, name: 'Mesh', mesh: hash, ...{ pose: identityPose(), scale: 1 }, ...change }] } }],
+	}, [], meshes);
+	assert.equal((await readDocumentFile(file())).meshes?.size, 1);
+	const damaged = mesh.slice();
+	damaged[30] ^= 1;
+	await assert.rejects(readDocumentFile(file({}, [damaged])), /mesh/i);
+	await assert.rejects(readDocumentFile(file({}, [mesh.subarray(0, 50)])), /Invalid mesh/);
+	await assert.rejects(readDocumentFile(file({}, [])), /mesh is missing/);
+	await assert.rejects(readDocumentFile(file({}, [mesh, encodeMesh(meshOf(boxTriangles([0, 0, 0], [2, 2, 2])))])), /Unexpected mesh/);
+	await assert.rejects(readDocumentFile(file({}, [mesh], 6)), /Unsupported/);
+	for (const change of [{ scale: 0 }, { mesh: 'x' }, { pose: { position: [0, 0], rotation: [0, 0, 0, 1] } }, { pose: { position: [0, 0, 0], rotation: [0, 0, 0, 2] } }, { opacity: 4 }, { tolerance: 0 }, { tolerance: '1' }, { name: ' ' }]) {
+		await assert.rejects(readDocumentFile(file(change)), /Invalid mesh reference/, JSON.stringify(change));
+	}
 });

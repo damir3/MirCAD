@@ -154,6 +154,7 @@ export class AlignController {
 		return {
 			...shown,
 			construction: id => this.workspace.constructionResolver().item(id)?.geometry,
+			mesh: id => this.workspace.documents.project.references?.find(entry => entry.id === id),
 		};
 	}
 

@@ -2,6 +2,8 @@ import { Matrix4, Vector3 } from 'three';
 import { frameMatrix, identityFrame, readFrame, type Frame, type Joint } from './assembly';
 import { jointAlignment } from './assemblySolver';
 import { readPointReference, type BodyPointReference, type ConstructionGeometry, type PointReference } from './construction';
+import type { MeshPointInput } from './meshInputs';
+import { placedDirection, placedPoint, type MeshPlacement } from './meshReference';
 import { datumFrame } from './modelInputs';
 import { globalAxisDirection, type DatumAxis, type GlobalAxis, type Point3, type SketchPlane } from './modelProtocol';
 import { constructionFrame, perpendicular, planeFrame } from './snapFrames';
@@ -17,7 +19,9 @@ export type AlignSnap =
 	/** A construction point, axis or plane. */
 	| { kind: 'construction'; id: number }
 	| { kind: 'point'; reference: AlignPointReference }
-	| { kind: 'sketchPoint'; id: number; sample: string };
+	| { kind: 'sketchPoint'; id: number; sample: string }
+	/** A point of a mesh, facing out of its surface. */
+	| MeshPointInput;
 
 /** One end of an alignment: the snap, and the frame it resolved to when it was last placed. */
 export interface AlignSide {
@@ -67,6 +71,7 @@ export interface AlignFrameSources {
 	/** The frame the worker made for a body snap, on the bodies as they stand before the feature. */
 	body?(reference: AlignPointReference): Frame | undefined;
 	construction?(id: number): ConstructionGeometry | undefined;
+	mesh?(reference: number): MeshPlacement | undefined;
 	sketchPoint?(snap: Extract<AlignSnap, { kind: 'sketchPoint' }>): { point: Point3; plane: SketchPlane } | undefined;
 }
 
@@ -82,6 +87,12 @@ export function alignSnapFrame(snap: AlignSnap, sources: AlignFrameSources): Fra
 			const found = sources.sketchPoint?.(snap);
 			return found && { ...planeFrame(found.plane), origin: [found.point[0], found.point[1], found.point[2]] };
 		}
+		case 'meshPoint': {
+			const placement = sources.mesh?.(snap.reference);
+			// Its X turns with the mesh, so that what is aligned to it does too.
+			const across = perpendicular(new Vector3(...snap.normal)).toArray();
+			return placement && { origin: [...placedPoint(snap.point, placement)], x: [...placedDirection(across, placement)], z: [...placedDirection(snap.normal, placement)] };
+		}
 		default: return fixedSnapFrame(snap);
 	}
 }
@@ -90,6 +101,7 @@ export function alignSnapFrame(snap: AlignSnap, sources: AlignFrameSources): Fra
 export function alignSnapReferences(snap: AlignSnap): PointReference[] {
 	if (snap.kind === 'construction') return [{ kind: 'construction', id: snap.id }];
 	if (snap.kind === 'point') return [snap.reference];
+	if (snap.kind === 'meshPoint') return [snap];
 	if (snap.kind === 'sketchPoint') return [{ kind: 'sketchPoint', id: snap.id, sample: snap.sample }];
 	return [];
 }
@@ -105,6 +117,7 @@ export function alignSnapLabel(snap: AlignSnap, names: AlignSnapNames = {}): str
 		case 'origin': return 'Origin';
 		case 'globalAxis': return `${snap.axis} axis`;
 		case 'datum': return `${snap.axis} plane`;
+		case 'meshPoint': return 'Mesh point';
 		case 'construction': return names.construction?.(snap.id) ?? 'Construction';
 		case 'sketchPoint': {
 			const sketch = names.sketch?.(snap.id);
@@ -145,6 +158,12 @@ export function readAlignSnap(value: unknown): AlignSnap {
 		case 'sketchPoint':
 			if (typeof data.sample !== 'string' || !data.sample) throw new Error(message);
 			return { kind: 'sketchPoint', id: identifier(data.id, message), sample: data.sample };
+		case 'meshPoint':
+			try {
+				return readPointReference(data) as MeshPointInput;
+			} catch {
+				throw new Error(message);
+			}
 		case 'point': {
 			let reference;
 			try {

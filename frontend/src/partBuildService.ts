@@ -6,7 +6,8 @@ import { datumFrame, sketchProjectionSteps } from './modelInputs';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph, usedParameters } from './parameters';
-import { withoutCoveredSurfaces, type Project } from './project';
+import type { MeshPlacement } from './meshReference';
+import { usesMeshes, withoutCoveredSurfaces, type Project } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 import { needsProjection, projectionSupport, sketchResolver, staticPlane } from './sketchReferences';
@@ -25,6 +26,8 @@ export interface PartBuild {
 	construction?: ConstructionItem[];
 	/** Planes of sketches drawn on origin planes, which construction items may use. */
 	sketchPlanes?: Record<number, SketchPlane>;
+	/** Where the meshes stand that construction items may use. */
+	meshes?: ReadonlyMap<number, MeshPlacement>;
 }
 
 /** A sketch as it stands in the model. */
@@ -83,12 +86,14 @@ export function activeFeatureCount(project: Project, marker: TimelineMarker): nu
 
 /** The part as a build reads it: without names and appearance, and with only the parameters it uses. */
 function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMaterials' | 'materials'> {
-	const { bodyNames: _names, bodyMaterials: _refs, materials: _materials, parameters, ...data } = project;
-	return { ...data, parameters: usedParameters(data, parameters) };
+	const { bodyNames: _names, bodyMaterials: _refs, materials: _materials, parameters, references, ...data } = project;
+	// Of a mesh, only where it stands can matter, and only to what is made on it.
+	const meshes = usesMeshes(project) ? references?.map(({ id, mesh, pose, scale }) => ({ id, name: '', mesh, pose, scale })) : undefined;
+	return { ...data, ...(meshes ? { references: meshes } : {}), parameters: usedParameters(data, parameters) };
 }
 
 /** What joints can attach to besides the bodies: construction items before the marker and the planes they may stand on. */
-function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes'> {
+function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuild, 'construction' | 'sketchPlanes' | 'meshes'> {
 	const entries = resolveTimelineEntries(project);
 	const active = new Set(entries.slice(0, timelineSlot(entries, marker)).flatMap(entry => entry.kind === 'construction' ? [entry.id] : []));
 	const construction = project.construction.filter(item => active.has(item.id));
@@ -99,7 +104,7 @@ function partReferences(project: Project, marker: TimelineMarker): Pick<PartBuil
 		const plane = sketch.plane ?? { axis: 'XY', offset: 0 };
 		sketchPlanes[sketch.id] = 'axis' in plane ? datumFrame(plane) : plane;
 	}
-	return { construction, sketchPlanes };
+	return { construction, sketchPlanes, meshes: new Map((project.references ?? []).map(entry => [entry.id, entry])) };
 }
 
 /**
@@ -262,7 +267,10 @@ export class PartBuildService {
 			preparing: () => {},
 		});
 		const blocked = plan?.blocked.size ? `Operation ${plan.blocked.keys().next().value} is blocked: ${plan.blocked.values().next().value}` : undefined;
-		return { steps, states, placements, splitBodies, failure: plan?.incomplete ?? blocked, problems: new Map([...sketchProblems(states), ...plan?.blocked ?? []]) };
+		// A sketch that no operation uses is not projected into, so what it seems to have lost may well be there.
+		const unknown = new Set(project.sketches.flatMap(sketch => needsProjection(sketch) && !placements.has(sketch.id) ? [sketch.id] : []));
+		const known = [...states].map(([id, state]): [number, SketchState] => [id, unknown.has(id) ? { ...state, projectionError: undefined } : state]);
+		return { steps, states, placements, splitBodies, failure: plan?.incomplete ?? blocked, problems: new Map([...sketchProblems(known), ...plan?.blocked ?? []]) };
 	}
 
 	private async runBodies(project: Project, marker: TimelineMarker, progress: BuildProgress): Promise<PartBuild> {

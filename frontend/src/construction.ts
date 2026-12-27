@@ -3,7 +3,11 @@ import { bodyOwner, edgeFeatures, globalAxisDirection, isTopologySignature, read
 import type { DatumAxis, EdgePick, FaceKey, GlobalAxis, Point3, RoundSurface, SketchPlane } from './modelProtocol';
 import { joinPath, type Path, type PathCurve } from './pathCurve';
 import type { RegionRef } from './project';
+import { planeFromNormal } from './planes';
+import { isMeshInput, placedAxis, placedMeshPoint, placedRound, type MeshAxisInput, type MeshPlaneInput, type MeshPointInput } from './meshInputs';
+import { placedDirection, placedPoint, type MeshPlacement } from './meshReference';
 
+export { planeFromNormal };
 export type ConstructionKind = 'plane' | 'axis' | 'point';
 export type ConstructionMode = keyof typeof constructionModes;
 export type ConstructionPickMode = 'plane' | 'axis' | 'edge' | 'surfaceAxis' | 'constructPoint' | 'snapPoint' | 'point' | 'face' | 'scenePoint'
@@ -86,7 +90,7 @@ export function constructionPickMode(mode: ConstructionMode, inputIndex: number)
 export function constructionDraftPick({ mode, inputs, values }: ConstructionDefinition): ConstructionPickMode {
 	if (mode === 'planeAlongPath') return inputs.length && values[0] === pathExtent.toObject ? 'scenePoint' : 'path';
 	// Only a point can place a plane on a round face.
-	if (mode === 'perpendicularPlane' && inputs[0]?.kind === 'faceAxis') return 'scenePoint';
+	if (mode === 'perpendicularPlane' && (inputs[0]?.kind === 'faceAxis' || inputs[0]?.kind === 'meshAxis')) return 'scenePoint';
 	return constructionPickMode(mode, inputs.length);
 }
 
@@ -109,12 +113,12 @@ export function pathInputs(inputs: readonly ConstructionInput[]): { curves: Cons
 	return count < 0 ? { curves: [...inputs] } : { curves: inputs.slice(0, count), reference: inputs[count] };
 }
 
-export const isAxisPath = (input: ConstructionInput | undefined) => input?.kind === 'global' || input?.kind === 'construction';
+export const isAxisPath = (input: ConstructionInput | undefined) => input?.kind === 'global' || input?.kind === 'construction' || input?.kind === 'meshAxis';
 
 type ConstructionRef = { kind: 'construction'; id: number };
 export type PlaneInput = ConstructionRef | { kind: 'datum'; axis: DatumAxis }
-	| { kind: 'sketch'; id: number; region?: RegionRef } | { kind: 'face'; face: FaceKey };
-export type AxisInput = ConstructionRef | { kind: 'edge' } & EdgePick
+	| { kind: 'sketch'; id: number; region?: RegionRef } | { kind: 'face'; face: FaceKey } | MeshPlaneInput;
+export type AxisInput = ConstructionRef | MeshAxisInput | { kind: 'edge' } & EdgePick
 	| { kind: 'global'; axis: GlobalAxis }
 	| { kind: 'faceAxis'; face: FaceKey; boundary?: string }
 	| { kind: 'sketchLine'; id: number; line: string };
@@ -126,12 +130,12 @@ export type BodyPointReference = { body: number; face: FaceKey } & (
 	| { kind: 'facePoint'; triangle: number; triangleCount: number; weights: Point3 }
 );
 export type SnapPointReference = BodyPointReference | { kind: 'sketchPoint'; id: number; sample: string };
-export type PointReference = ConstructionRef | SurfacePoint | SnapPointReference;
+export type PointReference = ConstructionRef | SurfacePoint | SnapPointReference | MeshPointInput;
 export interface PointAnchor {
 	reference: PointReference;
 	position: Point3;
 }
-export type ConstructionInput = PlaneInput | AxisInput | SurfacePoint | SnapPointReference;
+export type ConstructionInput = PlaneInput | AxisInput | SurfacePoint | SnapPointReference | MeshPointInput;
 
 export interface ConstructionDefinition {
 	mode: ConstructionMode;
@@ -172,24 +176,19 @@ export interface ConstructionSources {
 	datum: (axis: DatumAxis) => SketchPlane;
 	sketch: (id: number) => SketchPlane | undefined;
 	face: (face: FaceKey) => SketchPlane | undefined;
-	axis: (input: Exclude<AxisInput, { kind: 'construction' | 'global' }>) => Segment | undefined;
+	axis: (input: Exclude<AxisInput, { kind: 'construction' | 'global' | 'meshAxis' }>) => Segment | undefined;
 	/** The exact shape of a cylindrical, conical or toroidal face. */
 	round?: (face: FaceKey) => RoundSurface | undefined;
 	/** A picked edge or sketch curve, straight or not. */
 	curve?: (input: Extract<AxisInput, { kind: 'edge' | 'sketchLine' }>) => PathCurve | undefined;
 	center: (input: Extract<PlaneInput, { kind: 'sketch' | 'face' }>) => Point3 | undefined;
 	point?: (input: SnapPointReference) => Pick<SurfacePoint, 'point' | 'normal'> | undefined;
+	/** Where a mesh stands that an input is on. */
+	mesh?: (reference: number) => MeshPlacement | undefined;
 }
 
 export function planeNormal(plane: SketchPlane): Vector3 {
 	return new Vector3(...plane.x_dir).cross(new Vector3(...plane.y_dir)).normalize();
-}
-
-export function planeFromNormal(origin: Point3, normal: Point3): SketchPlane {
-	const z = new Vector3(...normal).normalize();
-	const x = (Math.abs(z.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0));
-	x.addScaledVector(z, -x.dot(z)).normalize();
-	return { origin, x_dir: x.toArray(), y_dir: z.cross(x).toArray() };
 }
 
 export function surfacePoint(point: Point3, normal: Point3, input?: PlaneInput, plane?: SketchPlane): SurfacePoint {
@@ -242,6 +241,10 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			case 'datum': return sources.datum(input.axis);
 			case 'sketch': return sources.sketch(input.id);
 			case 'face': return sources.face(input.face);
+			case 'meshPlane': {
+				const placement = sources.mesh?.(input.reference);
+				return placement && planeFromNormal(placedPoint(input.origin, placement), placedDirection(input.normal, placement));
+			}
 			case 'construction': {
 				const geometry = item(input.id)?.geometry;
 				if (geometry?.kind === 'plane') return geometry.plane;
@@ -264,6 +267,10 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			case 'edge':
 			case 'faceAxis':
 			case 'sketchLine': return sources.axis(input);
+			case 'meshAxis': {
+				const placement = sources.mesh?.(input.reference);
+				return placement && placedAxis(input, placement);
+			}
 			case 'construction': {
 				const geometry = item(input.id)?.geometry;
 				if (geometry?.kind === 'axis') return geometry.points;
@@ -280,6 +287,11 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			const sample = sources.point?.(input);
 			return sample && { point: new Vector3(...sample.point), normal: new Vector3(...sample.normal) };
 		}
+		if (input.kind === 'meshPoint') {
+			const placement = sources.mesh?.(input.reference);
+			const placed = placement && placedMeshPoint(input, placement);
+			return placed && { point: new Vector3(...placed.point), normal: new Vector3(...placed.normal) };
+		}
 		if (input.kind !== 'position') return;
 		const point = new Vector3(...input.point);
 		const normal = new Vector3(...input.normal).normalize();
@@ -291,6 +303,13 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 		const z = planeNormal(plane);
 		const world = (v: Vector3) => new Vector3().addScaledVector(x, v.x).addScaledVector(y, v.y).addScaledVector(z, v.z);
 		return { point: world(point).add(new Vector3(...plane.origin)), normal: world(normal).normalize() };
+	}
+
+	/** The round surface that a face or a mesh gives. */
+	function resolveRound(input: ConstructionInput): RoundSurface | undefined {
+		if (input.kind === 'faceAxis') return sources.round?.(input.face);
+		const placement = input.kind === 'meshAxis' ? sources.mesh?.(input.reference) : undefined;
+		return placement && placedRound(input as MeshAxisInput, placement);
 	}
 
 	/** The plane through `point` that holds both `along` and `up`, moved along its normal. */
@@ -311,7 +330,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 	}
 
 	function tangentPlane(face: ConstructionInput, reference: ConstructionInput | undefined, angle: number, distance: number): ConstructionPreview | undefined {
-		const round = face.kind === 'faceAxis' ? sources.round?.(face.face) : undefined;
+		const round = resolveRound(face);
 		if (!round || round.tube !== undefined) return;
 		const direction = new Vector3(...round.direction).normalize();
 		let start = new Vector3(...planeFromNormal(round.origin, round.direction).x_dir);
@@ -336,8 +355,8 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 
 	/** U stands along the face's X direction or a round face's axis; V stands across it. */
 	function perpendicularPlane(base: ConstructionInput, reference: ConstructionInput | undefined, across: boolean, distance: number): ConstructionPreview | undefined {
-		if (base.kind === 'faceAxis') {
-			const round = sources.round?.(base.face);
+		if (base.kind === 'faceAxis' || base.kind === 'meshAxis') {
+			const round = resolveRound(base);
 			if (!round) return;
 			const center = new Vector3(...round.origin);
 			const direction = new Vector3(...round.direction).normalize();
@@ -398,7 +417,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 			// Distances along an axis start from its middle, which for X, Y and Z is the origin.
 			const start = new Vector3(...segment[0]), end = new Vector3(...segment[1]);
 			const direction = end.clone().sub(start).normalize();
-			if (curves[0].kind === 'construction') start.lerp(end, 0.5);
+			if (curves[0].kind !== 'global') start.lerp(end, 0.5);
 			lines.push([{ type: 'line', a: start.toArray(), b: start.clone().add(direction).toArray() }]);
 		} else for (const input of curves) {
 			const curve = input.kind === 'edge' || input.kind === 'sketchLine' ? sources.curve?.(input) : undefined;
@@ -469,7 +488,8 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 					const secondSide = firstNormal.dot(between);
 					let firstSide = -secondNormal.dot(between);
 					// The centers of faces and sketches identify the wedge independently of frame normals.
-					if ((a.kind === 'face' || a.kind === 'sketch') && (b.kind === 'face' || b.kind === 'sketch')
+					const centered = (input: ConstructionInput) => input.kind === 'face' || input.kind === 'sketch' || input.kind === 'meshPlane';
+					if (centered(a) && centered(b)
 						&& Math.abs(firstSide) > 1e-7 && Math.abs(secondSide) > 1e-7
 						&& Math.sign(firstSide) !== Math.sign(secondSide)) {
 						secondNormal.negate();
@@ -537,7 +557,7 @@ export function resolveConstruction(items: readonly ConstructionItem[], sources:
 				] } };
 			}
 			case 'perpendicularFace': {
-				if (a.kind !== 'face') return;
+				if (a.kind !== 'face' && a.kind !== 'meshPlane') return;
 				const plane = resolvePlane(a);
 				if (!plane) return;
 				const center = b ? resolvePoint(b)?.point : planeCenter(a, plane);
@@ -598,6 +618,23 @@ function readFace(value: unknown): FaceKey {
 	return { feature: readId(face.feature), role: face.role };
 }
 
+function readDirection(value: unknown): Point3 {
+	const direction = readVector(value);
+	if (Math.abs(Math.hypot(...direction) - 1) > 1e-6) throw new Error('Invalid construction direction.');
+	return direction;
+}
+
+function readMeshAxis(input: Record<string, unknown>): MeshAxisInput {
+	if (!Array.isArray(input.points) || input.points.length !== 2) throw new Error('Invalid construction axis.');
+	const [a, b] = input.points.map(readVector);
+	if (Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) < 1e-12) throw new Error('Invalid construction axis.');
+	const axis: MeshAxisInput = { kind: 'meshAxis', reference: readId(input.reference), points: [a, b] };
+	if (input.round === undefined) return axis;
+	const { radius, slope } = readObject(input.round);
+	if (typeof radius !== 'number' || !Number.isFinite(radius) || typeof slope !== 'number' || !Number.isFinite(slope)) throw new Error('Invalid construction axis.');
+	return { ...axis, round: { radius, slope } };
+}
+
 export function readPlaneInput(value: unknown): PlaneInput {
 	const input = readObject(value);
 	if (input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
@@ -613,6 +650,7 @@ export function readPlaneInput(value: unknown): PlaneInput {
 	}
 	if (input.kind === 'datum' && (input.axis === 'XY' || input.axis === 'XZ' || input.axis === 'YZ')) return { kind: 'datum', axis: input.axis };
 	if (input.kind === 'face') return { kind: 'face', face: readFace(input.face) };
+	if (input.kind === 'meshPlane') return { kind: 'meshPlane', reference: readId(input.reference), origin: readVector(input.origin), normal: readDirection(input.normal) };
 	throw new Error('Invalid construction plane.');
 }
 
@@ -620,6 +658,8 @@ function readAxisInput(value: unknown, mode: ConstructionPickMode): AxisInput {
 	const input = readObject(value);
 	const path = mode === 'path' || mode === 'pathNext';
 	if (mode === 'path') mode = 'axis';
+	// An edge has nothing around it; only a round surface has an axis of its own.
+	if (input.kind === 'meshAxis' && (mode === 'axis' || (mode === 'edge' ? input.round === undefined : mode === 'surfaceAxis' && input.round))) return readMeshAxis(input);
 	if (mode === 'axis' && input.kind === 'construction') return { kind: 'construction', id: readId(input.id) };
 	if (mode === 'axis' && input.kind === 'global' && (input.axis === 'X' || input.axis === 'Y' || input.axis === 'Z')) {
 		return { kind: 'global', axis: input.axis };
@@ -651,15 +691,16 @@ function readConstructionInput(value: unknown, mode: ConstructionPickMode): Cons
 	if (mode === 'plane') return readPlaneInput(value);
 	if (mode === 'axis' || mode === 'edge' || mode === 'surfaceAxis') return readAxisInput(value, mode);
 	const input = readObject(value);
-	if (mode === 'tangentFace' || (mode === 'perpendicularBase' && input.kind === 'faceAxis')) {
+	if (mode === 'tangentFace' || (mode === 'perpendicularBase' && (input.kind === 'faceAxis' || input.kind === 'meshAxis'))) {
+		if (input.kind === 'meshAxis' && input.round) return readMeshAxis(input);
 		if (input.kind === 'faceAxis') return { kind: 'faceAxis', face: readFace(input.face) };
 		throw new Error('Invalid construction face.');
 	}
 	if (mode === 'perpendicularBase') return readPlaneInput(value);
-	if (mode === 'perpendicularReference' && (input.kind === 'datum' || input.kind === 'sketch' || input.kind === 'face')) return readPlaneInput(value);
+	if (mode === 'perpendicularReference' && (input.kind === 'datum' || input.kind === 'sketch' || input.kind === 'face' || input.kind === 'meshPlane')) return readPlaneInput(value);
 	if (mode === 'path' || (mode === 'pathNext' && (input.kind === 'edge' || input.kind === 'sketchLine'))) return readAxisInput(value, mode);
 	if (mode === 'face') {
-		if (input.kind === 'face') return { kind: 'face', face: readFace(input.face) };
+		if (input.kind === 'face' || input.kind === 'meshPlane') return readPlaneInput(value);
 		throw new Error('Invalid construction face.');
 	}
 	return readPointReference(input, mode !== 'snapPoint');
@@ -691,6 +732,9 @@ export function readPointReference(value: unknown, allowConstruction = true): Po
 		}
 		return { kind: input.kind, body, face };
 	}
+	if (allowConstruction && input.kind === 'meshPoint') {
+		return { kind: 'meshPoint', reference: readId(input.reference), point: readVector(input.point), normal: readDirection(input.normal) };
+	}
 	if (input.kind === 'position') {
 		const normal = readVector(input.normal);
 		if (Math.hypot(...normal) < 1e-8) throw new Error('Invalid construction normal.');
@@ -704,7 +748,7 @@ function validOptions(fields: readonly ModeField[], values: readonly number[]): 
 	return fields.every(({ options }, index) => !options || options[values[index]] !== undefined);
 }
 
-export function readConstruction(value: unknown, unique: (id: unknown) => number): ConstructionItem[] {
+export function readConstruction(value: unknown, unique: (id: unknown) => number, meshes: ReadonlySet<number> = new Set()): ConstructionItem[] {
 	if (value === undefined) return [];
 	if (!Array.isArray(value)) throw new Error('Invalid construction list.');
 	const entries = value.map((raw): ConstructionItem => {
@@ -729,6 +773,7 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 		visiting.add(item.id);
 		for (const [index, input] of item.inputs.entries()) {
 			const ref = input.kind === 'position' ? input.plane : input;
+			if (ref && isMeshInput(ref) && !meshes.has(ref.reference)) throw new Error('Invalid construction reference.');
 			if (ref?.kind !== 'construction') continue;
 			const target = known.get(ref.id);
 			const pick = constructionPickMode(item.mode, index);
@@ -743,10 +788,13 @@ export function readConstruction(value: unknown, unique: (id: unknown) => number
 	return entries;
 }
 
-export function constructionDependents(items: readonly ConstructionItem[], removed: Set<number>, sketches = new Set<number>(), features = new Set<number>()): Set<number> {
+export function constructionDependents(items: readonly ConstructionItem[], removed: Set<number>, sketches = new Set<number>(), features = new Set<number>(), meshes = new Set<number>()): Set<number> {
 	const dependsOnSource = (input: ConstructionInput): boolean => {
 		switch (input.kind) {
 			case 'construction': return removed.has(input.id);
+			case 'meshPlane':
+			case 'meshAxis':
+			case 'meshPoint': return meshes.has(input.reference);
 			case 'sketch':
 			case 'sketchPoint':
 			case 'sketchLine': return sketches.has(input.id);

@@ -1,3 +1,4 @@
+import type { MeshPointInput } from './meshInputs';
 import type { EdgeKey, EdgePick, FacePick, Point3 } from './modelProtocol';
 
 export type MeasurePick =
@@ -9,6 +10,7 @@ export type MeasurePick =
 
 export type MeasureTarget = Exclude<MeasurePick, { kind: 'point' }>
 	| { kind: 'construction'; id: number }
+	| MeshPointInput
 	| { kind: 'center'; body: number; index: number; key: EdgeKey | null };
 
 /** A body of an assembly placed where its component stands: a body record's index, and 16 numbers of a column-major matrix. */

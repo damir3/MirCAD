@@ -7,7 +7,7 @@ import { patternableFeatureIds, resolveFeatureFaces } from './patternFeatures';
 import { datumFrame, faceIndices, mirrorStep } from './modelInputs';
 import type { BodyPick, MirrorOperation, MirrorPlane, MirrorStep, ModelResult } from './modelProtocol';
 import type { MirrorFeature } from './project';
-import { type SketchPickTarget } from './viewport';
+import { type PlanePickTarget } from './viewport';
 import { button, element, segmented, select } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -197,7 +197,7 @@ export class MirrorController {
 		this.workspace.updateInspector(false);
 	}
 
-	pickMirrorPlane(target: SketchPickTarget): void {
+	pickMirrorPlane(target: PlanePickTarget): void {
 		const edit = this.mirrorEdit;
 		if (!edit || !this.baseReady()) return;
 		let plane: MirrorFeature['plane'];

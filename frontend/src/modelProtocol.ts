@@ -1799,6 +1799,8 @@ export type SketchReferenceStep = { id: string; construction?: true } & (
 	| ({ kind: 'vertex'; end: boolean } & EdgePick)
 	| { kind: 'curve'; plane: SketchPlane; segments: Segment[] }
 	| { kind: 'point'; point: Point3 }
+	/** A curve that is on the sketch plane already. */
+	| { kind: 'local'; segments: Segment[] }
 );
 
 /** Where a sketch lies and what it takes from the model: a face, or a fixed plane with references. */

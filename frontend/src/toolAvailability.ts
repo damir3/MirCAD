@@ -22,7 +22,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Need<Item extends string> = Partial<Record<Item, number>>;
 type Contents<Item extends string> = Readonly<Record<Item, number>>;
 
-type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints';
+type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints' | 'references';
 type AssemblyItem = 'components' | 'solids' | 'motions' | 'selected';
 
 /** What the active part has before the timeline marker. */
@@ -92,7 +92,10 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	measure: [{ bodies: 1, constructionPoints: 1 }],
 	interference: [{ solidBodies: 2 }],
 	analysis: [{ bodies: 1 }],
+	compare: [{ references: 1 }, { bodies: 1 }],
 	bom: [{ bodies: 1 }],
+	// Opens from the panel of a selected reference.
+	reference: [],
 };
 
 interface AssemblyRule {
@@ -139,6 +142,7 @@ const itemNames: Record<ModelItem | AssemblyItem, readonly [string, string]> = {
 	sketches: ['a sketch', 'two sketches'],
 	construction: ['construction geometry', 'two construction items'],
 	constructionPoints: ['a construction point', 'two construction points'],
+	references: ['a mesh from an STL or 3MF file', 'two meshes'],
 	components: ['a component', 'two components'],
 	solids: ['a component with a body', 'two components with bodies'],
 	motions: ['a joint motion', 'two joint motions'],
@@ -235,6 +239,7 @@ export class ModelTools {
 			failed, bodies, solidBodies, surfaces: bodies - solidBodies, builtBodies: failed ? modelBuild.bodies.length : bodies,
 			sketches: count('sketch'), construction: count('construction'),
 			constructionPoints: documents.project.construction.filter(item => active.has(item.id) && constructionModes[item.mode].kind === 'point').length,
+			references: documents.project.references?.length ?? 0,
 		};
 	}
 

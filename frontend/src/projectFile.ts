@@ -1,6 +1,7 @@
 import { compress, decompress, init } from '@bokuweb/zstd-wasm';
 import { decode, encode } from '@msgpack/msgpack';
-import { activeProjectFile, documentMetadata, readDocumentData, singlePartDocument, type MircadDocument } from './mircadDocument';
+import { decodeMesh, encodeMesh, meshHash, type MeshData } from './meshData';
+import { activeProjectFile, documentMetadata, documentVersion, meshDocumentVersion, readDocumentData, singlePartDocument, usedMeshes, type MircadDocument } from './mircadDocument';
 import type { ProjectFile } from './project';
 
 const encoder = new TextEncoder();
@@ -9,11 +10,13 @@ const bodySignature = encoder.encode('SCBREP05');
 // File header: magic and u16 block count. Each block has u8 type, u8 codec,
 // then u32 block id, stored size and decoded size. Integers are little-endian.
 // A document holds several parts whose feature ids may repeat, so body blocks are numbered
-// in order and each imported feature names its block in `recordBlock`.
+// in order and each imported feature names its block in `recordBlock`. Mesh blocks follow them;
+// a reference names its mesh by the SHA-256 hash of the block's decoded bytes.
 const headerSize = 10;
 const blockHeaderSize = 14;
 const projectBlock = 1;
 const bodyBlock = 2;
+const meshBlock = 3;
 const maxBlockSize = 256 * 1024 ** 2;
 const maxDocumentSize = 512 * 1024 ** 2;
 export const projectFileType = 'application/octet-stream';
@@ -60,9 +63,9 @@ interface Block {
 	compressed: boolean;
 }
 
-/** Write a single-part project as a version 6 document. */
-export function writeProjectFile(project: ProjectFile): Promise<ArrayBuffer> {
-	const { nameFromFile: _nameFromFile, ...document } = singlePartDocument(project);
+/** Write a single-part project as a document. Its references need their meshes. */
+export function writeProjectFile(project: ProjectFile, meshes?: ReadonlyMap<string, MeshData>): Promise<ArrayBuffer> {
+	const { nameFromFile: _nameFromFile, ...document } = singlePartDocument(project, undefined, meshes);
 	return writeDocumentFile(document);
 }
 
@@ -75,6 +78,12 @@ export async function writeDocumentFile(document: MircadDocument): Promise<Array
 		records.push({ type: bodyBlock, id: records.length + 1, data: record });
 		return records.length;
 	}), { forceIntegerToFloat: true, ignoreUndefined: true });
+
+	for (const hash of usedMeshes(document.parts)) {
+		const mesh = document.meshes?.get(hash);
+		if (!mesh) throw new Error('A mesh of the document is missing.');
+		records.push({ type: meshBlock, id: records.length + 1, data: encodeMesh(mesh) });
+	}
 
 	const rawBlocks = [{ type: projectBlock, id: 0, data: metadata }, ...records];
 	if (rawBlocks.length > 0xffff || rawBlocks.some(({ data }) => data.length > maxBlockSize)
@@ -112,7 +121,7 @@ export async function readProjectFile(contents: ArrayBuffer): Promise<ProjectFil
 	return activeProjectFile(await readDocumentFile(contents));
 }
 
-/** Read a version 6 MirCAD document. */
+/** Read a MirCAD document: version 6, or 7 when it has meshes. */
 export async function readDocumentFile(contents: ArrayBuffer): Promise<MircadDocument> {
 	const bytes = new Uint8Array(contents);
 	if (!startsWith(bytes, signature)) throw new Error('Unsupported MirCAD file version.');
@@ -121,6 +130,8 @@ export async function readDocumentFile(contents: ArrayBuffer): Promise<MircadDoc
 	const count = view.getUint16(8, true);
 	if (!count) throw new Error('Missing MirCAD document block.');
 	const records = new Map<number, Uint8Array>();
+	const meshes = new Map<string, MeshData>();
+	const meshIds = new Set<number>();
 	let offset = headerSize;
 	let unpacked = 0;
 	let metadata: unknown;
@@ -149,13 +160,17 @@ export async function readDocumentFile(contents: ArrayBuffer): Promise<MircadDoc
 			metadata = decode(data, { maxArrayLength: 2_000_000, maxMapLength: 2_000_000, maxBinLength: maxBlockSize });
 		} else if (index > 0 && type === bodyBlock && id !== 0 && !records.has(id) && startsWith(data, bodySignature)) {
 			records.set(id, codec ? data : data.slice());
+		} else if (index > 0 && type === meshBlock && id !== 0 && !meshIds.has(id)) {
+			meshIds.add(id);
+			meshes.set(await meshHash(data), decodeMesh(data));
 		} else {
 			throw new Error('Invalid MirCAD block type or identifier.');
 		}
 	}
 	if (offset !== bytes.length) throw new Error('Unexpected bytes at the end of the MirCAD document.');
-	if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || metadata.version !== 6) {
+	if (!metadata || typeof metadata !== 'object' || !('version' in metadata)
+		|| (metadata.version !== documentVersion && metadata.version !== meshDocumentVersion)) {
 		throw new Error('Unsupported MirCAD file version.');
 	}
-	return readDocumentData(metadata, records);
+	return readDocumentData(metadata, records, meshes);
 }

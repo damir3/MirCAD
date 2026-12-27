@@ -199,7 +199,7 @@ test('a command is told when nobody waits for it, and an error keeps its details
 test('only known commands with sound parameters run', async () => {
 	const status = { document: { name: 'Box' } } as AgentStatus;
 	const asked: unknown[] = [];
-	const run = createCommands({ status: () => status, screenshot: options => { asked.push(options); return undefined; } } as AutomationHost);
+	const run = createCommands({ status: () => status, whenShown: async () => {}, screenshot: options => { asked.push(options); return undefined; } } as AutomationHost);
 	assert.equal(await run('status', undefined), status);
 	const rejects = (command: string, params: unknown, expected: string) => assert.rejects(run(command, params), (error: AgentError) => error.code === expected);
 	await rejects('eval', 'alert(1)', 'invalid_request');

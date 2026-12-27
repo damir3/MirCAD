@@ -28,9 +28,16 @@ import { SheetToolController } from './sheetToolController';
 import { SurfaceToolController } from './surfaceToolController';
 import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
+import { ReferenceController } from './referenceController';
+import { isMeshFile } from './meshImport';
+import { MeshSimplifyDialog } from './meshSimplifyDialog';
+import { MeshUnitsDialog } from './meshUnitsDialog';
+import { MeshConverter } from './meshConverter';
+import { MeshWorkerClient } from './meshWorkerClient';
 import { SectionController } from './sectionController';
 import { MeasureController } from './measureController';
 import { InterferenceController } from './interferenceController';
+import { CompareController } from './compareController';
 import { SurfaceAnalysisController } from './surfaceAnalysisController';
 import { BomController } from './bomController';
 import { BomDialog } from './bomDialog';
@@ -57,6 +64,7 @@ import { RectangularPatternController } from './rectangularPatternController';
 import { CircularPatternController } from './circularPatternController';
 import { PathPatternController } from './pathPatternController';
 import { CombineController } from './combineController';
+import { SketchSections } from './sketchSections';
 import { SketchSession } from './sketchSession';
 import { ModelBuildCoordinator } from './modelBuildCoordinator';
 import { sketchFeatureIndex as findSketchFeatureIndex, sketchProjectionSteps as projectionStepsForSketch } from './modelInputs';
@@ -154,6 +162,9 @@ let fitImportedBodies = false;
 let requestId = 0;
 const nextRequest = () => ++requestId;
 const modelWorker = new ModelWorkerClient(new Worker(new URL('./modelWorker.ts', import.meta.url), { type: 'module' }), nextRequest);
+const meshWorker = new MeshWorkerClient(() => new Worker(new URL('./meshWorker.ts', import.meta.url), { type: 'module' }));
+const meshUnits = new MeshUnitsDialog();
+const meshSimplify = new MeshSimplifyDialog();
 const sketchEditor = new SketchEditorClient(frame, nextRequest);
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
 const documents: DocumentController = new DocumentController({ download, pickProjectFile }, {
@@ -194,6 +205,7 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		bodies: { group: sceneVisibility.visibility.bodies.group, hidden: sceneVisibility.savedHiddenBodies },
 		sketches: { group: sceneVisibility.visibility.sketches.group, hidden: [...sceneVisibility.visibility.sketches.hidden] },
 		sections: { group: sceneVisibility.visibility.sections.group, hidden: [...sceneVisibility.visibility.sections.hidden] },
+		...(documents.project.references?.length ? { references: { group: sceneVisibility.visibility.references.group, hidden: [...sceneVisibility.visibility.references.hidden] } } : {}),
 		sketchVisibilityOverrides: [...sceneVisibility.sketchVisibilityOverrides],
 		timelineMarkerAfterId: timeline.timelineMarkerAfterId,
 	}),
@@ -214,7 +226,10 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		timeline.normalizeTimelineMarker();
 		if (newScene) sceneVisibility.resetVisibility(scene);
 		else if (applied) sceneVisibility.forgetMissing(documents.project);
-		if (fileName !== undefined) fontAccess.forget();
+		if (fileName !== undefined) {
+			fontAccess.forget();
+			references.documentOpened();
+		}
 		if (newScene) projectTree.showPartFolders(documents.activePartId, partChanged !== true);
 		bodyMaterials.syncViewportBodyMaterials();
 		sketchSession.loadStates(sketches);
@@ -233,6 +248,11 @@ const documents: DocumentController = new DocumentController({ download, pickPro
 		}
 		if (documents.project.features.length) void modelBuild.rebuild();
 		else {
+			if (fitImportedBodies) {
+				fitImportedBodies = false;
+				references.refresh();
+				view?.fit();
+			}
 			if (shownMode === 'model') show('Part opened.');
 			void sketchCommands.updateDraftProjection();
 		}
@@ -383,6 +403,10 @@ const sketchSession: SketchSession = new SketchSession(
 		selectSketch: (...args) => selection.chooseSketch(...args),
 		show,
 	},
+	new SketchSections(meshWorker, () => {
+		const { group, hidden } = sceneVisibility.visibility.references;
+		return (documents.project.references ?? []).map(item => ({ ...item, visible: group && !hidden.has(item.id) }));
+	}, () => view, message => show(message, true)),
 );
 const modelTools = new ModelTools({
 	get documents() { return documents; },
@@ -537,6 +561,7 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 		case 'surfaceExtrude': surfaceTools.dragDistance(1, translation[2]); break;
 		case 'construct': construction.dragPlacement(translation); break;
 		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
+		case 'reference': references.dragGizmo(translation, rotation); break;
 		case 'move': moveToolController.dragTransform(translation, rotation, commit); break;
 		case 'emboss': embossToolController.dragPlacement(translation, rotation[2]); break;
 	}
@@ -639,10 +664,12 @@ const workspace: WorkspaceBindings = {
 	get moveToolController() { return moveToolController; },
 	get scaleToolController() { return scaleToolController; },
 	get alignToolController() { return alignToolController; },
+	get references() { return references; },
 	get sections() { return sections; },
 	get measurements() { return measurements; },
 	get interference() { return interference; },
 	get surfaceAnalysis() { return surfaceAnalysis; },
+	get comparison() { return comparison; },
 	get bom() { return bom; },
 	fit: () => workspaceViewport.fit(),
 	get newId() { return newId; },
@@ -651,7 +678,7 @@ const workspace: WorkspaceBindings = {
 	get nextRequest() { return nextRequest; },
 	normalizeTimelineMarker: (...args) => timeline.normalizeTimelineMarker(...args),
 	get number() { return number; },
-	modalOpen: () => projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen,
+	modalOpen: () => projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen,
 	get patternToolController() { return patternToolController; },
 	get circularPatternToolController() { return circularPatternToolController; },
 	get pathPatternToolController() { return pathPatternToolController; },
@@ -799,16 +826,20 @@ const sheetTools: SheetToolController = new SheetToolController(workspace);
 const trimTool: TrimToolController = new TrimToolController(workspace);
 const boundaryFill: BoundaryFillController = new BoundaryFillController(workspace);
 const construction: ConstructionController = new ConstructionController(workspace);
+const references: ReferenceController = new ReferenceController(
+	workspace, meshWorker, { units: meshUnits, simplify: meshSimplify }, new MeshConverter(() => new Worker(new URL('./meshConvertWorker.ts', import.meta.url), { type: 'module' })),
+);
 const sections: SectionController = new SectionController(workspace);
 const measurements = new MeasureController(workspace);
 const interference: InterferenceController = new InterferenceController(workspace);
 const surfaceAnalysis: SurfaceAnalysisController = new SurfaceAnalysisController(workspace);
+const comparison: CompareController = new CompareController(workspace, meshWorker);
 const bomDialog = new BomDialog();
 const bom: BomController = new BomController(workspace, bomDialog, download, () => documentNameLabel.textContent?.trim() || 'part');
 const bodyMaterials: BodyMaterialController = new BodyMaterialController(workspace);
 
 const featureValueControls = createFeatureValueControls(
-	Array.from(document.querySelectorAll<HTMLInputElement>('form input[type="number"]')), () => documents.parameterValues,
+	Array.from(document.querySelectorAll<HTMLInputElement>('form:not(#mesh-simplify-panel) input[type="number"]')), () => documents.parameterValues,
 );
 
 const edgeTools = new EdgeToolController(workspace);
@@ -871,8 +902,9 @@ try {
 		primitives.dragCoil.bind(primitives),
 		draftToolController.handleDraftAngle.bind(draftToolController),
 		target => {
-			if (selection.tool === 'mirror') mirrorToolController.pickMirrorPlane(target);
-			else if (selection.tool === 'section') sections.pickPlane(target);
+			if (selection.tool === 'section') sections.pickPlane(target);
+			else if (target.kind === 'mesh') return;
+			else if (selection.tool === 'mirror') mirrorToolController.pickMirrorPlane(target);
 			else draftToolController.pickDraftNeutral(target);
 		},
 		handleTransformChange,
@@ -923,6 +955,7 @@ try {
 		target => measurements.pick(target),
 		candidate => alignToolController.pickSnap(candidate),
 		createInspectorPopup(() => selection.tool, () => documents.parameterValues),
+		target => references.pick(target),
 	);
 	assemblyView = createAssemblyView(view.overlayContext(), {
 		pick: (id, mode) => assembly?.select(id, mode),
@@ -970,6 +1003,12 @@ sketchEditor.connect(data => {
 			break;
 		case 'sketcher:project-pick':
 			void sketchSession.pickReference(data.client, data.construction);
+			break;
+		case 'sketcher:slice':
+			sketchSession.setSlice(data.slice);
+			break;
+		case 'sketcher:update-section':
+			void sketchSession.updateSection(data.session, data.keep);
 			break;
 		case 'sketcher:grid':
 			workspaceViewport.setGridVisible(data.visible);
@@ -1295,7 +1334,7 @@ function resetSelection(): void {
 	selection.chooseSketch(selection.currentId);
 }
 const keyboardBlocked = () => documents.isSaving || modelShell.hidden || sketchSession.phase !== 'model'
-	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || agentPanel.isOpen || treeContextMenu.isOpen;
+	|| confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen || treeContextMenu.isOpen;
 
 const documentCommands = {
 	new: () => void documents.create(),
@@ -1357,13 +1396,17 @@ parametersButton.onclick = documentCommands.parameters;
 fileInput.onchange = () => {
 	const file = fileInput.files?.[0];
 	fileInput.value = '';
-	if (file) void documents.open(file);
+	if (file) openDocument(file);
 };
 importInput.onchange = () => {
 	const file = importInput.files?.[0];
 	importInput.value = '';
 	if (file) void importFile(file);
 };
+
+function openDocument(file: File): void {
+	void documents.open(file, isMeshFile(file.name) ? () => references.readDocument(file) : undefined);
+}
 
 /** Why a file cannot be imported now. */
 function importBlocked(): string | undefined {
@@ -1372,13 +1415,44 @@ function importBlocked(): string | undefined {
 }
 const canImport = () => importBlocked() === undefined;
 
+const dragsFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
+window.addEventListener('dragover', event => {
+	if (!dragsFiles(event)) return;
+	event.preventDefault();
+	event.dataTransfer!.dropEffect = keyboardBlocked() || documents.isOpening ? 'none' : 'copy';
+});
+// A MirCAD file opens; a file of another program joins the document, as with Import.
+window.addEventListener('drop', event => {
+	if (!dragsFiles(event)) return;
+	event.preventDefault();
+	const file = event.dataTransfer!.files[0];
+	if (!file || keyboardBlocked() || documents.isOpening) return;
+	if (/\.mircad$/i.test(file.name)) openDocument(file);
+	else if (!isMeshFile(file.name) && !/\.(step|stp)$/i.test(file.name)) show('MirCAD opens .mircad, STEP, STL and 3MF files.', true);
+	else if (canImport()) void importFile(file);
+	else show(importBlocked()!, true);
+});
+
 /**
- * Add a STEP file to the document without closing what is open: in Model, its bodies join the
+ * Add a file to the document without closing what is open. An STL or 3MF file becomes a reference of the
+ * active part. A STEP file gives bodies: in Model, its bodies join the
  * active part as one STEP Import feature at the timeline marker; in Assembly, its parts are
  * inserted as components.
  */
 async function importFile(file: File): Promise<void> {
 	if (!canImport()) return;
+	if (isMeshFile(file.name)) {
+		if (shownMode === 'assembly') {
+			show('Mesh files are references of a part. Switch to Model and import it there.', true);
+			return;
+		}
+		try {
+			await references.importFile(file, () => shownMode === 'model' && canImport());
+		} catch (error) {
+			show(error instanceof Error ? error.message : String(error), true);
+		}
+		return;
+	}
 	if (shownMode === 'assembly') return assembly?.insertFile(file);
 	const project = documents.project;
 	let bodies: ImportedStepBody[];
@@ -1495,7 +1569,7 @@ function agentBlock(): string | undefined {
 	if (documents.isOpening) return 'A document is opening.';
 	if (documents.isSaving) return 'The document is being saved.';
 	if (sketchSession.phase !== 'model') return 'The user is editing a sketch.';
-	if (confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || agentPanel.isOpen) return 'A dialog is open.';
+	if (confirmDialog.open || projectParameters.isOpen || bodyMaterials.dialogOpen || bomDialog.isOpen || meshUnits.isOpen || meshSimplify.isOpen || agentPanel.isOpen) return 'A dialog is open.';
 	if (shownMode === 'model' && (selection.tool !== 'select' || featureEditingController.editingFeatureId() !== undefined)) {
 		return `The user has a tool open: ${selection.tool}.`;
 	}
@@ -1537,7 +1611,7 @@ function agentSection({ plane, offset, flip }: SectionCut, viewer: Point3): Reso
 	return { ...cut, cutNormal: [across === 0 ? kept : 0, across === 1 ? kept : 0, across === 2 ? kept : 0], flip };
 }
 
-function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section, sketches }: ScreenshotOptions, place?: Box3): Screenshot | undefined {
+function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section, sketches, references: showReferences }: ScreenshotOptions, place?: Box3): Screenshot | undefined {
 	const inAssembly = shownMode === 'assembly';
 	const present = new Set(inAssembly ? documents.assembly?.occurrences.map(({ id }) => id) : modelBuild.bodies.map(({ id }) => id));
 	const unknown = [...only ?? [], ...hide ?? [], ...frame ?? []].find(id => !present.has(id));
@@ -1551,7 +1625,7 @@ function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section,
 	const arranged = { only, hide, section: section && agentSection(section, viewer) };
 	const image = inAssembly
 		? assemblyView?.arranged(arranged, () => view?.captureImage({ ...options, ...(place ? { frame: place } : frame ? { frame: assemblyView!.bounds(frame) } : {}) }))
-		: view?.captureImage({ ...options, ...arranged, frame: place ?? frame, sketches });
+		: view?.captureImage({ ...options, ...arranged, frame: place ?? frame, sketches, references: showReferences });
 	return image && { data: image.toDataURL('image/png').replace(/^data:[^,]*,/, ''), width: image.width, height: image.height };
 }
 
@@ -1584,6 +1658,7 @@ function agentPart(id: number): PartSource | undefined {
 	}
 	return {
 		id, name: record.name, project, marker: timeline.timelineMarkerAfterId, hiddenBodies: sceneVisibility.visibility.bodies.hidden,
+		hiddenReferences: sceneVisibility.visibility.references.group ? sceneVisibility.visibility.references.hidden : new Set(record.project.references?.map(({ id }) => id)),
 		problems: agentProblems(), splitBodies: modelBuild.splitBodiesByFeature,
 	};
 }
@@ -1649,7 +1724,9 @@ const agentConnection = new AgentConnection({
 	execute: createCommands({
 		status: agentStatus,
 		showWorkspace: agentShow,
+		whenShown: () => references.whenLoaded(),
 		screenshot: agentScreenshot,
+		meshes: { operations: meshWorker, get: hash => documents.meshes.get(hash), set: (hash, data) => documents.meshes.set(hash, data) },
 		unreadable: () => !sketchSession.isReady ? 'MirCAD is still loading.' : documents.isOpening ? 'A document is opening.' : undefined,
 		document: agentDocument,
 		part: agentPart,
@@ -1691,8 +1768,9 @@ const agentConnection = new AgentConnection({
 		readBodies: file => agentRead(file, documents.readStepBodies(file)),
 		readDocument: file => agentRead(file, documents.readFile(file)),
 		insertTarget: () => documents.insertTarget(timeline.timelineMarkerAfterId),
-		insert: ({ parameters, materials, parts, assembly: placed, components }, label) => {
-			if (!documents.insertDocument(parameters, materials, parts, placed, label)) return false;
+		insert: (insertion, label) => {
+			if (!documents.insertDocument(insertion, label)) return false;
+			const { components } = insertion;
 			show(`The agent inserted ${components.length === 1 ? 'a component' : `${components.length} components`}.`);
 			return true;
 		},

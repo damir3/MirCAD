@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["../../node_modules/vite/client", "node"]
   },
-  "include": [".", "../test/headless.test.ts"]
+  "include": ["../../frontend/src/meshopt.d.ts", ".", "../test/headless.test.ts"]
 }

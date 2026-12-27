@@ -1,4 +1,5 @@
 import { constructionModes, pathExtent, type ConstructionInput, type ConstructionMode } from '../construction';
+import { meshPlaneForms } from './meshPlaces';
 import { axisForms, planeForms, pointForms, type Places } from './places';
 import type { PartOperation } from './protocol';
 import { isFields, onlyFields, type Fields, type References } from './references';
@@ -35,6 +36,7 @@ const optional = async <T>(value: unknown, read: (value: unknown) => Promise<T>)
 
 /** A plane, or a round face for its axis. */
 async function planeOrRound(places: Places, refs: References, value: unknown, what: string): Promise<ConstructionInput> {
+	if (isFields(value) && value.reference !== undefined) return places.mesh.planeOrAxis(value, what);
 	const input = await places.plane(value, what);
 	if (input.kind !== 'face') return input;
 	const { body, face } = await refs.face(places.inner('face', value as Fields), what);
@@ -43,10 +45,11 @@ async function planeOrRound(places: Places, refs: References, value: unknown, wh
 }
 
 async function roundFace(refs: References, input: Fields): Promise<ConstructionInput> {
+	if (isFields(input.face) && input.face.reference !== undefined) return refs.places.mesh.axis(input.face, 'face');
 	return { kind: 'faceAxis', face: (await refs.face(input.face, 'face')).face };
 }
 
-const roundField = 'A cylindrical or conical face: a ref or a filter, such as { "body": 1, "type": "cylinder" }.';
+const roundField = 'A cylindrical or conical face: a ref or a filter, such as { "body": 1, "type": "cylinder" }; or a round surface of a mesh: { "reference": id, "surface": number }.';
 
 export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 	offsetPlane: {
@@ -96,13 +99,13 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 	},
 	planeAlongPath: {
 		summary: 'Square to a path, at a place along it.', fields: {
-			path: 'Curves that follow one another: { "sketch": id, "curves": [names] }, or edges by a ref or a filter; or an axis: X, Y, Z or { "construction": id }.',
+			path: 'Curves that follow one another: { "sketch": id, "curves": [names] }, or edges by a ref or a filter; or an axis: X, Y, Z, { "construction": id } or one of a mesh.',
 			fraction: 'Where: from 0 at its start to 1 at its end.', distance: 'Or how far from its start.', to: `Or level with a point: ${pointForms}`, offset: 'Moves it on along the path, with to.',
 		}, needed: ['path'], example: { path: { near: [0, -20, 10] }, fraction: 0.25 },
 		read: async (input, refs) => {
 			const { places } = refs;
 			const { path, to } = input;
-			const single = typeof path === 'string' || (isFields(path) && path.construction !== undefined);
+			const single = typeof path === 'string' || (isFields(path) && (path.construction !== undefined || path.reference !== undefined));
 			const curves = single ? [await places.axis(path, 'path')]
 				: (await refs.path(path)).map((ref): ConstructionInput => ref.kind === 'sketch' ? { kind: 'sketchLine', id: ref.sketch, line: ref.curve } : ref);
 			const given = ['fraction', 'distance', 'to'].filter(key => input[key] !== undefined);
@@ -116,11 +119,12 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 		read: async (input, refs) => ({ inputs: [await roundFace(refs, input)], values: [] }),
 	},
 	perpendicularFace: {
-		summary: 'Square to a planar face.', fields: { face: 'A planar face: a ref or a filter.', at: `Where; the middle of the face by default: ${pointForms}` }, needed: ['face'],
+		summary: 'Square to a planar face.', fields: { face: `A planar face: a ref or a filter; or ${meshPlaneForms}.`, at: `Where; the middle of the face by default: ${pointForms}` }, needed: ['face'],
 		example: { face: { near: [20, 10, 10] }, at: [10, 5, 10] },
 		read: async (input, refs) => {
-			const { face } = await refs.face(input.face, 'face');
-			return { inputs: [{ kind: 'face', face }, ...await optional(input.at, value => refs.places.point(value, 'at'))], values: [] };
+			const face: ConstructionInput = isFields(input.face) && input.face.reference !== undefined ? await refs.places.mesh.plane(input.face, 'face')
+				: { kind: 'face', face: (await refs.face(input.face, 'face')).face };
+			return { inputs: [face, ...await optional(input.at, value => refs.places.point(value, 'at'))], values: [] };
 		},
 	},
 	twoPlanes: {
@@ -132,8 +136,13 @@ export const constructionInputs: Record<ConstructionMode, ConstructionMaker> = {
 		read: async (input, { places }) => ({ inputs: await several(input, 'points', 2, (value, what) => places.point(value, what)), values: [] }),
 	},
 	edgeAxis: {
-		summary: 'Along a straight edge.', fields: { edge: 'A ref or a filter.' }, needed: ['edge'], example: { edge: { near: [30, 20, 5] } },
-		read: async (input, refs) => ({ inputs: [{ kind: 'edge', ...await refs.edge(input.edge, 'edge') }], values: [] }),
+		summary: 'Along a straight edge.', fields: { edge: 'A ref or a filter; or a straight edge of a mesh: { "reference": id, "edge": [x, y, z] }, the one nearest to the point.' }, needed: ['edge'], example: { edge: { near: [30, 20, 5] } },
+		read: async (input, refs) => {
+			if (!isFields(input.edge) || input.edge.reference === undefined) return { inputs: [{ kind: 'edge', ...await refs.edge(input.edge, 'edge') }], values: [] };
+			const axis = await refs.places.mesh.axis(input.edge, 'edge');
+			if (axis.round) throw new Error('edge is a straight edge. The axis of a round surface is of surfaceAxis.');
+			return { inputs: [axis], values: [] };
+		},
 	},
 	spacePoint: {
 		summary: 'A point, moved along the axes of the part.', fields: { point: pointForms, offset: '[x, y, z]' }, needed: ['point'], example: { point: { snap: [30, 20, 10] }, offset: [0, 0, 15] },

@@ -52,6 +52,10 @@ enum ReferenceSource {
     Point {
         point: Vec3,
     },
+    /// A curve that is already on the sketch plane, such as one cut from a mesh.
+    Local {
+        segments: Vec<Seg2>,
+    },
 }
 
 /// A sketch lies on a face or on a fixed plane.
@@ -223,7 +227,23 @@ fn project_source(part: Option<&Part>, frame: &Plane, source: &ReferenceSource) 
         }
         ReferenceSource::Curve { plane, segments } => project_segments(plane, segments, frame),
         ReferenceSource::Point { point } => Some(Image::point(project_point(frame, *point))),
+        ReferenceSource::Local { segments } => local_image(segments),
     }
+}
+
+fn local_image(segments: &[Seg2]) -> Option<Image> {
+    let ends = [at(segments.first()?, 0.0), at(segments.last()?, 1.0)];
+    let image = Image {
+        segments: segments.to_vec(),
+        ends,
+        approximate: false,
+    };
+    let finite = image
+        .samples()
+        .iter()
+        .chain(&ends)
+        .all(|point| point.x.is_finite() && point.y.is_finite());
+    finite.then(|| image.collapsed())
 }
 
 fn project_vector(frame: &Plane, vector: Vec3) -> Vec2 {
@@ -548,6 +568,29 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(nearest < tolerance, "{nearest} from the edge");
         }
+    }
+
+    #[test]
+    fn curves_of_the_sketch_plane_stay_as_they_are() {
+        let request: SketchProjectionRequest = serde_json::from_value(json!({
+            "plane": serde_json::from_str::<Value>(r#"{"origin":[1,2,3],"x_dir":[0,1,0],"y_dir":[0,0,1]}"#).unwrap(),
+            "references": [
+                { "id": "circle", "kind": "local",
+                  "segments": [{ "type": "arc", "center": [4, 5], "radius": 2, "start": 0, "sweep": std::f64::consts::TAU }] },
+                { "id": "empty", "kind": "local", "segments": [] },
+                { "id": "line", "kind": "local", "construction": true,
+                  "segments": [{ "type": "line", "a": [0, 1], "b": [7, 1] }] }
+            ]
+        }))
+        .unwrap();
+        // No body is needed: the curves do not come from one.
+        let edges = project_sketch(None, &request).unwrap().edges;
+        assert_eq!(edges.len(), 2);
+        let value = serde_json::to_value(&edges).unwrap();
+        assert_eq!(value[0]["key"], "circle");
+        assert_eq!(value[0]["segments"][0]["center"], json!([4.0, 5.0]));
+        assert_eq!(value[0]["segments"][0]["radius"], json!(2.0));
+        assert_eq!(value[1]["vertices"], json!([[0.0, 1.0], [7.0, 1.0]]));
     }
 
     #[test]

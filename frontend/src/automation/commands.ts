@@ -9,14 +9,19 @@ import { checkVersion, editDocument } from './documentEdit';
 import { documentReport, type DocumentSource, type PartSource } from './documentReport';
 import { exportModel, newDocument, openFile, saveCopy, type FileHost } from './fileCommands';
 import { findGeometry, referenceBounds } from './geometryQuery';
-import { bodyChanges, editPart, sizedBodies } from './partEdit';
+import { MeshReader } from './meshReader';
+import { PartDraft } from './partDraft';
+import { bodyChanges, draftContext, editPart, sizedBodies } from './partEdit';
+import { referenceReport, sectionReport, surfacesReport } from './referenceQuery';
+import { referenceAccuracy } from '../meshRecognition';
+import { isMeshFile } from '../meshImport';
 import { describeOperations } from './operationGuide';
 import { measureTargets, type MeasureSource } from './measureReport';
 import { tryMotion } from './motion';
 import {
-	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUses, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections,
+	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUnits, fileUses, meshSurfaceTypes, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections,
 	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef, type MotionRequest, type MotionWatch,
-	type PartEdit, type PartOperation,
+	type PartEdit, type PartOperation, type ReferenceQuery,
 	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type ShownWorkspace, type Triple, type ZoomPlace,
 } from './protocol';
 
@@ -24,6 +29,8 @@ import {
 export interface AutomationHost extends FileHost, CheckHost {
 	/** Opens a workspace, and waits until what it shows is built. Throws if it cannot. */
 	showWorkspace(workspace: ShownWorkspace): Promise<void>;
+	/** Resolves once the meshes that are to show are in the 3D view. */
+	whenShown(): Promise<void>;
 	/** Undefined when there is no 3D view to draw. `place` is the box to frame when the options have a zoom. */
 	screenshot(options: ScreenshotOptions, place?: Box3): Screenshot | undefined;
 	/** Why the document cannot be read now. */
@@ -85,11 +92,12 @@ function zoomPlace(value: unknown): ZoomPlace | undefined {
 }
 
 function screenshotOptions(params: unknown): ScreenshotOptions {
-	const { workspace, view = 'current', fit = false, maxSize = 1024, only, hide, frame, zoom, section, sketches } = fields<ScreenshotOptions>(params);
+	const { workspace, view = 'current', fit = false, maxSize = 1024, only, hide, frame, zoom, section, sketches, references } = fields<ScreenshotOptions>(params);
 	if (workspace !== undefined && !shownWorkspaces.includes(workspace)) throw invalid('workspace is model or assembly.');
 	if (!screenshotViews.includes(view)) throw invalid(`There is no view "${String(view)}".`);
 	if (typeof fit !== 'boolean') throw invalid('fit is true or false.');
 	if (sketches !== undefined && typeof sketches !== 'boolean') throw invalid('sketches is true or false.');
+	if (references !== undefined && typeof references !== 'boolean') throw invalid('references is true or false.');
 	if (!Number.isInteger(maxSize) || maxSize < 64 || maxSize > 2048) throw invalid('maxSize is a whole number from 64 to 2048.');
 	const lists = { only: ids(only, 'only'), hide: ids(hide, 'hide'), frame: ids(frame, 'frame') };
 	const cut = sectionCut(section);
@@ -98,7 +106,7 @@ function screenshotOptions(params: unknown): ScreenshotOptions {
 	return {
 		...(workspace ? { workspace } : {}), view, fit, maxSize,
 		...Object.fromEntries(Object.entries(lists).filter(([, list]) => list)),
-		...(place ? { zoom: place } : {}), ...(cut ? { section: cut } : {}), ...(sketches === undefined ? {} : { sketches }),
+		...(place ? { zoom: place } : {}), ...(cut ? { section: cut } : {}), ...(sketches === undefined ? {} : { sketches }), ...(references === undefined ? {} : { references }),
 	};
 }
 
@@ -151,6 +159,27 @@ function geometryQuery(params: unknown): GeometryQuery {
 		normal: triple(query.normal, 'normal'), parallelTo: triple(query.parallelTo, 'parallelTo'), near: triple(query.near, 'near'),
 		...(query.face ? { face: geometryRef(query.face, 'face') } : {}),
 	};
+}
+
+function referenceQuery(params: unknown): ReferenceQuery {
+	const { kind, reference: item, part, ...query } = fields<Record<string, unknown>>(params);
+	const known = { surfaces: ['type', 'normal', 'parallelTo', 'radius', 'side', 'near', 'limit'], section: ['plane'] };
+	if (kind !== 'surfaces' && kind !== 'section') throw invalid('kind is surfaces or section.');
+	if (!Number.isInteger(item)) throw invalid('reference is the id of one. get_document lists them.');
+	const other = Object.entries(query).find(([key, value]) => value !== undefined && !known[kind].includes(key));
+	if (other) throw invalid(`Reading ${kind === 'section' ? 'a section' : 'surfaces'} has no "${other[0]}". It has: ${known[kind].join(', ')}.`);
+	const of = { reference: item as number, part: id(part, 'part') };
+	if (kind === 'section') {
+		const { plane } = query;
+		if (typeof plane !== 'string' && !(plane && typeof plane === 'object')) throw invalid('A section needs a plane, as add_sketch takes it, or that of a sketch: { "sketch": id }.');
+		return { ...of, kind, plane: plane as Extract<ReferenceQuery, { kind: 'section' }>['plane'] };
+	}
+	const { type, radius, side, limit = 20 } = query as Partial<Extract<ReferenceQuery, { kind: 'surfaces' }>>;
+	if (type !== undefined && !meshSurfaceTypes.includes(type)) throw invalid(`The type of a surface is one of: ${meshSurfaceTypes.join(', ')}.`);
+	if (side !== undefined && side !== 'inside' && side !== 'outside') throw invalid('side is inside or outside.');
+	if (radius !== undefined && !(Number.isFinite(radius?.min) && Number.isFinite(radius?.max) && radius.min <= radius.max)) throw invalid('radius has a min and a max.');
+	if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw invalid('limit is a whole number from 1 to 200.');
+	return { ...of, kind, type, radius, side, limit, normal: triple(query.normal, 'normal'), parallelTo: triple(query.parallelTo, 'parallelTo'), near: triple(query.near, 'near') };
 }
 
 function measureParams(params: unknown): MeasureTargetRef[] {
@@ -235,15 +264,20 @@ function operation(value: unknown, index: number): PartOperation {
 			if (source.after !== null && source.after !== 'end' && !isItem(source.after)) throw wrong('after is the id of a timeline item, null or "end".');
 			break;
 		case 'add_sketch':
-			only('as', 'name', 'plane', 'geometry', 'constraints');
+			only('as', 'name', 'plane', 'mesh', 'geometry', 'constraints');
 			named();
 			['geometry', 'constraints'].forEach(list);
 			break;
 		case 'edit_sketch':
-			only('id', 'remove', 'dimensions', 'geometry', 'constraints');
+			only('id', 'mesh', 'update_mesh', 'remove', 'dimensions', 'geometry', 'constraints');
 			itemId();
+			optional('update_mesh', 'boolean');
 			['remove', 'dimensions', 'geometry', 'constraints'].forEach(list);
 			if ((source.dimensions as unknown[] | undefined)?.some(entry => typeof fields<{ id: string }>(entry).id !== 'string')) throw wrong('dimensions are { "id", "expression" }.');
+			break;
+		case 'edit_reference':
+			only('id', 'scale', 'position', 'rotation', 'place', 'move', 'turn', 'pivot', 'opacity', 'tolerance');
+			itemId();
 			break;
 		case 'suppress':
 			if (!Array.isArray(source.ids) || !source.ids.length || !source.ids.every(isItem)) throw wrong('ids lists operations.');
@@ -430,10 +464,18 @@ function historyRequest(params: unknown): HistoryRequest {
 	return { direction, steps, includeUser };
 }
 
-function fileToOpen(params: unknown): { file: File; use: FileToOpen['use'] } {
-	const { name, data, use = 'document' } = fields<FileToOpen>(params);
-	if (typeof name !== 'string' || !/\.(mircad|step|stp)$/i.test(name)) throw invalid('name is that of a .mircad, .step or .stp file.');
+function fileToOpen(params: unknown): { file: File } & Omit<FileToOpen, 'name' | 'data'> {
+	const { name, data, use = 'document', units, up, maxTriangles } = fields<FileToOpen>(params);
 	if (!fileUses.includes(use)) throw invalid(`use is one of: ${fileUses.join(', ')}.`);
+	const asReference = use === 'reference';
+	if (typeof name !== 'string' || !(asReference ? isMeshFile(name) : /\.(mircad|step|stp)$/i.test(name))) {
+		throw invalid(asReference ? 'name is that of an .stl or .3mf file: a reference is a mesh.'
+			: `name is that of a .mircad, .step or .stp file.${typeof name === 'string' && isMeshFile(name) ? ' An STL or 3MF file is a mesh: add it as "reference" and draw the part after it.' : ''}`);
+	}
+	if (!asReference && (units !== undefined || up !== undefined || maxTriangles !== undefined)) throw invalid('units, up and maxTriangles are for a reference.');
+	if (units !== undefined && !fileUnits.includes(units)) throw invalid(`units is one of: ${fileUnits.join(', ')}.`);
+	if (up !== undefined && up !== 'y' && up !== 'z') throw invalid('up is y or z.');
+	if (maxTriangles !== undefined && !(Number.isInteger(maxTriangles) && maxTriangles >= 1000)) throw invalid('maxTriangles is a whole number from 1000.');
 	if (typeof data !== 'string') throw invalid('data is the file in base64.');
 	let bytes: Uint8Array<ArrayBuffer>;
 	try {
@@ -441,7 +483,7 @@ function fileToOpen(params: unknown): { file: File; use: FileToOpen['use'] } {
 	} catch {
 		throw invalid('data is the file in base64.');
 	}
-	return { file: new File([bytes], name), use };
+	return { file: new File([bytes], name), use, units, up, maxTriangles };
 }
 
 function exportRequest(params: unknown): ExportRequest {
@@ -563,12 +605,36 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 		return box.expandByScalar(largest * placeMargin);
 	}
 
+	const meshes = new MeshReader(host.meshes);
+
+	/** The meshes that a part is drawn after, as they stand. */
+	const references = ({ project, hiddenReferences }: PartSource) => within(Promise.all((project.references ?? []).map(async item => (
+		{ ...await referenceReport(item, meshes), ...(hiddenReferences?.has(item.id) ? { hidden: true } : {}) }))), timeout, 'The meshes are still being read. Try again later.');
+
+	async function readReference(document: DocumentSource, query: ReferenceQuery): Promise<Record<string, unknown>> {
+		const part = partSource(query.part ?? document.activePart);
+		const all = part.project.references ?? [];
+		const item = all.find(entry => entry.id === query.reference);
+		if (!item) throw new AgentError('not_found', `${part.name} has no reference ${query.reference}. ${all.length ? `References: ${all.map(({ id, name }) => `${id} (${name})`).join(', ')}.` : 'open_file adds an STL or 3MF file as one.'}`);
+		const { noise } = await meshes.info(item);
+		if (query.kind === 'surfaces') return surfacesReport(item, await meshes.surfaces(item), query, referenceAccuracy(item, noise));
+		const { plane } = query;
+		try {
+			const context = draftContext(host, document, part, () => [], trial, () => {});
+			const frame = typeof plane === 'object' && 'sketch' in plane ? (await context.placeSketch(part.project, undefined, plane.sketch)).plane : (await new PartDraft(context).sketchPlane(plane)).frame;
+			return await sectionReport(item, frame, meshes);
+		} catch (error) {
+			throw error instanceof AgentError ? error : invalid(error instanceof Error ? error.message : String(error));
+		}
+	}
+
 	const handlers: Handlers = {
 		status: () => host.status(),
 		screenshot: async params => {
 			const options = screenshotOptions(params);
 			if (options.workspace) await within(host.showWorkspace(options.workspace), timeout, 'The workspace is still building. Try again later.');
 			const place = options.zoom && await zoomBox(options.zoom);
+			if (options.references !== false) await within(host.whenShown(), timeout, 'The meshes are still loading. Try again later.');
 			const image = host.screenshot(options, place);
 			if (!image) throw new AgentError('unavailable', 'The 3D view is not on screen: a sketch is open, or the browser has no WebGL 2.');
 			return image;
@@ -579,7 +645,7 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const source = partSource(part ?? document.activePart);
 			const wanted = new Set(include);
 			const placed = wanted.has('assembly') && document.assembly ? await settled() : undefined;
-			const report = documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed);
+			const report = documentReport(document, source, wanted.has('bodies') ? await built(source) : undefined, wanted, items, placed, wanted.has('references') ? await references(source) : []);
 			return wanted.has('bom') ? { ...report, bom: await bomReport(host, document, partSource, built) } : report;
 		},
 		findGeometry: async params => {
@@ -587,6 +653,11 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const { part, matrix, owner } = await locate(query);
 			const { bodies, failure } = await built(part);
 			return { ...findGeometry({ bodies, matrix, owner }, query), ...(failure ? { buildFailure: failure } : {}) };
+		},
+		readReference: params => {
+			const query = referenceQuery(params);
+			const document = readable();
+			return within(readReference(document, query), editTimeout, 'Reading the mesh takes too long. Open the file again with maxTriangles, which simplifies it.');
 		},
 		measure: params => measureTargets(measureParams(params), measureSource, host.measure),
 		check: (params, signal) => {
@@ -632,8 +703,8 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 		},
 		newDocument: (_params, signal) => inTurn(() => newDocument(host, signal)),
 		openFile: (params, signal) => {
-			const { file, use } = fileToOpen(params);
-			return inTurn(() => openFile(host, file, use, part => trial(host.geometry(part)), trial, signal));
+			const file = fileToOpen(params);
+			return inTurn(() => openFile(host, file, part => trial(host.geometry(part)), trial, signal));
 		},
 		saveCopy: () => inTurn(() => saveCopy(host)),
 		exportModel: params => {

@@ -9,9 +9,9 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
-	| 'primitives' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
+	| 'primitives' | 'references' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
 	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
@@ -46,6 +46,7 @@ export class WorkspaceRefreshController {
 		if (this.workspace.tool !== 'select' && this.previewHold) this.clearPreviewHold(false);
 		if (this.workspace.construction.selectedConstructionId !== undefined && !this.workspace.construction.constructionEntry(this.workspace.construction.selectedConstructionId)) this.workspace.construction.selectedConstructionId = undefined;
 		if (this.workspace.sections.selectedSectionId !== undefined && !this.workspace.sections.sectionEntry(this.workspace.sections.selectedSectionId)) this.workspace.sections.selectedSectionId = undefined;
+		this.workspace.references.validate();
 		const constructing = this.workspace.tool === 'construct';
 		const sectioning = this.workspace.tool === 'section';
 		const measuring = this.workspace.tool === 'measure' && this.workspace.sketchSession.phase === 'model';
@@ -127,6 +128,8 @@ export class WorkspaceRefreshController {
 					showPanel: interfering && !this.workspace.documents.isOpening },
 				{ ...tool('analysis', this.workspace.surfaceAnalysis.toolButton, this.workspace.surfaceAnalysis.panel),
 					showPanel: this.workspace.tool === 'analysis' && !this.workspace.documents.isOpening },
+				{ ...tool('compare', this.workspace.comparison.toolButton, this.workspace.comparison.panel),
+					showPanel: this.workspace.tool === 'compare' && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
 				...this.workspace.primitives.primitiveTools.map(({ control, tool, isActive }) => ({ button: control, active: isActive(), blocked: blocked(tool) })),
@@ -218,9 +221,11 @@ export class WorkspaceRefreshController {
 		this.workspace.construction.refreshConstruction();
 		this.workspace.sections.syncForm();
 		this.workspace.sections.refreshSections();
+		this.workspace.references.refresh();
 		this.workspace.measurements.refresh();
 		this.workspace.interference.refresh();
 		this.workspace.surfaceAnalysis.refresh();
+		this.workspace.comparison.refresh();
 		this.workspace.bom.refresh();
 		this.workspace.projectTree.updateTree(rebuildFeatures);
 		this.workspace.timelineBar.update(rebuildFeatures);
@@ -240,7 +245,8 @@ export class WorkspaceRefreshController {
 			case 'section': return this.workspace.sections.sectionDraft?.pickingPlane ? 'sectionPlane' : 'section';
 			case 'measure': return 'measure';
 			case 'interference':
-			case 'analysis': return 'patternBody';
+			case 'analysis':
+			case 'compare': return 'patternBody';
 			case 'fillet':
 			case 'chamfer': return 'edge';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';

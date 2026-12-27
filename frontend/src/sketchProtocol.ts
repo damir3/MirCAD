@@ -162,7 +162,7 @@ export interface SketchCommands {
 }
 
 export interface SketchBuildInput {
-	/** The sketch to go on from; an empty one when left out. */
+	/** The sketch to go on from; what it leaves out is empty. */
 	snapshot?: unknown;
 	links: PointLink[];
 	/** What the model projects into the sketch. */
@@ -210,7 +210,12 @@ export type EditorRequest =
 	| ({ type: 'mircad:build-sketch'; request: number } & SketchBuildInput)
 	| { type: 'mircad:projection'; session: number; supported: boolean; edges: ProjectedEdge[]; constructionEdges: string[]; error?: string; copy?: true; references?: SketchReferenceKey[]; keepView?: true }
 	| { type: 'mircad:reference-hover'; points: Coordinates[] }
-	| { type: 'mircad:add-reference'; session: number; source: unknown; construction: boolean; edge: ProjectedEdge }
+	/** Several at once are one step of the history. */
+	| { type: 'mircad:add-references'; session: number; construction: boolean; references: { source: unknown; edge: ProjectedEdge }[] }
+	/** Give references other sources and keep what is attached to them. */
+	| { type: 'mircad:replace-references'; session: number; references: { id: string; source: unknown; edge: ProjectedEdge }[] }
+	/** Whether meshes can be cut away above the sketch, and which references are from a section that has changed since. */
+	| { type: 'mircad:section'; session: number; available: boolean; slice: boolean; outdated: number; lost: string[] }
 	| { type: 'mircad:reference-rejected'; message: string }
 	| { type: 'mircad:fit'; session?: number; request?: number }
 	| { type: 'mircad:name'; name: string }
@@ -229,6 +234,9 @@ export type EditorEvent =
 	| { type: 'sketcher:show-parameters'; session: number }
 	| { type: 'sketcher:project-hover'; client: Coordinates | null }
 	| { type: 'sketcher:project-pick'; client: Coordinates; construction: boolean }
+	| { type: 'sketcher:slice'; slice: boolean }
+	/** Cut the changed sections anew, or keep the curves as they are. */
+	| { type: 'sketcher:update-section'; session: number; keep: boolean }
 	| { type: 'sketcher:grid'; visible: boolean }
 	| { type: 'sketcher:theme'; themeId: string }
 	| { type: 'sketcher:state'; session: number; state: SketchState; replaced: boolean; edited: boolean; parametersApplied?: boolean }

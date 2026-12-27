@@ -205,3 +205,49 @@ test('a file that cannot be opened is told', options, async context => {
 	assert.equal(wrong.status, 1);
 	assert.match(wrong.stderr, /none\.mircad/);
 });
+
+test('a part is built anew after an STL file', options, async context => {
+	const folder = folderOf(context);
+	const made = await start(context, folder);
+	await made.edit([
+		{ op: 'add_feature', as: 'plate', kind: 'primitive', shape: { type: 'box', length: 60, width: 40, height: 8 } },
+		{ op: 'add_feature', kind: 'primitive', shape: { type: 'cylinder', diameter: 20, height: 12 }, at: [-12, 0, 8], operation: 'join' },
+		{ op: 'add_sketch', as: 'cuts', plane: 'XY', geometry: [{ circle: { center: [-12, 0], diameter: 9 } }, { slot: { from: [14, -8], to: [14, 8], width: 6 } }] },
+		{ op: 'add_feature', kind: 'extrusion', profile: { sketch: '$cuts', at: [-12, 0] }, depth: 30, operation: 'cut', reverse: true },
+		{ op: 'add_feature', kind: 'extrusion', profile: { sketch: '$cuts', at: [14, 0] }, depth: 30, operation: 'cut', reverse: true },
+	]);
+	await made.ok('export_model', { path: 'old.stl' });
+
+	const { ok, edit } = await start(context, folder);
+	const guide = (await ok('describe_operations', { kinds: ['reference'] })).kinds.reference;
+	assert.match(guide.steps[2], /read_reference/);
+	const { created: [reference] } = await ok('open_file', { path: 'old.stl', as: 'reference' });
+	assert.deepEqual(reference.bounds.size, [60, 40, 20]);
+	const mesh = { reference: reference.id };
+	const { surfaces: round } = await ok('read_reference', { kind: 'surfaces', ...mesh, type: 'cylinder', parallelTo: [0, 0, 1] });
+	const [boss, bore] = [round.find(({ side }: Value) => side === 'outside'), round.find(({ side, turn }: Value) => side === 'inside' && turn === 360)];
+	near(boss.diameter, 20, 0.01);
+	near(bore.diameter, 9, 0.01);
+	const [step] = (await ok('read_reference', { kind: 'surfaces', ...mesh, normal: [0, 0, 1] })).surfaces;
+	assert.equal(step.center[2], 8);
+	const { outlines } = await ok('read_reference', { kind: 'section', ...mesh, plane: { axis: 'XY', offset: 4 } });
+	const slot = outlines.find(({ curves }: Value) => curves.length === 4 && curves.some(({ type }: Value) => type === 'arc'));
+	assert.deepEqual(slot.curves.map(({ type }: Value) => type).sort(), ['arc', 'arc', 'line', 'line']);
+	const { bodies: { added } } = await edit([
+		{ op: 'set_parameter', name: 'bore', expression: Math.round(bore.diameter * 10) / 10 },
+		{ op: 'add_sketch', as: 'base', plane: 'XY', geometry: [{ rect: { from: [-30, -20], to: [30, 20] } }, { circle: { center: [-12, 0], diameter: 'bore' } }] , mesh: { ...mesh, curves: [slot.outline] } },
+		{ op: 'add_feature', as: 'plate', kind: 'extrusion', profile: { sketch: '$base', at: [-29, -19] }, depth: step.center[2] },
+		{ op: 'add_sketch', as: 'ring', plane: { reference: reference.id, surface: step.ref.surface }, geometry: [{ circle: { center: [-12, 0], diameter: 20 } }, { circle: { center: [-12, 0], diameter: 'bore' } }] },
+		{ op: 'add_feature', kind: 'extrusion', profile: { sketch: '$ring', at: [-12, 7] }, depth: 12, operation: 'join' },
+	]);
+	const [{ part: { bodies: [original] } }] = [await made.ok('get_document')];
+	const volume = async (from: typeof made, body: number) => (await from.ok('measure', { targets: [{ body }] })).items[0].volume;
+	near(await volume({ ok } as typeof made, added[0].id), await volume(made, original.id), 0.5);
+
+	await ok('save_copy', { path: 'new.mircad' });
+	const again = await start(context, folder, join(folder, 'new.mircad'));
+	const { part } = await again.ok('get_document');
+	assert.deepEqual([part.references.length, part.references[0].name, part.bodies.length], [1, 'old', 1]);
+	assert.equal((await again.ok('read_reference', { kind: 'surfaces', ...mesh, type: 'cylinder', parallelTo: [0, 0, 1] })).total, round.length);
+	near((await again.edit([{ op: 'set_parameter', name: 'bore', expression: 10 }])).bodies.changed[0].volume, added[0].volume - Math.PI * (25 - 20.25) * 20, 0.5);
+});

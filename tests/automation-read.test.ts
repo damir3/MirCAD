@@ -63,6 +63,7 @@ function host(overrides: Partial<AutomationHost> = {}) {
 	const asked: number[] = [];
 	const run = createCommands({
 		status: () => ({}) as AgentStatus,
+		whenShown: async () => {},
 		screenshot: () => undefined,
 		unreadable: () => undefined,
 		document: () => ({

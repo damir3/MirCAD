@@ -225,7 +225,7 @@ test('inserting is one undoable step that takes the parameters, parts and assemb
 		{ parameters: documents.project.parameters, parts: documents.parts, assembly: documents.assembly },
 		{ parameters: [{ name: 'w', expression: '4' }], parts: [partRecord(1, 'Lid', project([box(1, 'w')]))], activePart: 1 },
 	);
-	assert.ok(documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly));
+	assert.ok(documents.insertDocument(insertion));
 	assert.deepEqual(documents.project.parameters, [{ name: 'w', expression: '4' }]);
 	assert.equal(documents.parameterValues.get('w'), 4);
 	assert.deepEqual(documents.parts.map(part => part.name), ['Part 1', 'Lid']);
@@ -275,7 +275,7 @@ test('renaming a parameter reaches every part and the assembly’s joints, as on
 			activePart: 1, assembly: source,
 		},
 	);
-	assert.ok(documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly));
+	assert.ok(documents.insertDocument(insertion));
 	const plainBefore = documents.parts.find(part => part.name === 'Plain')!;
 
 	const before = documents.checkpoint(undefined);

@@ -5,15 +5,18 @@ import { constructionModes, type AxisInput, type BodyPointReference, type Constr
 import { faceSnaps, resolveSnap } from '../jointSnaps';
 import type { DisplayBody, DatumAxis, DraftNeutralPlane, GlobalAxis, SheetPiece } from '../modelProtocol';
 import type { Feature, SplitBodyFeatureTool } from '../project';
+import { placedDirection, placedPoint } from '../meshReference';
+import { planeFromNormal } from '../planes';
+import { meshAxisForms, meshPlaneForms, MeshPlaces, meshPointForms } from './meshPlaces';
 import { constructionResolver } from './constructionGeometry';
 import { distanceToMesh, meshContains, resolveIndex } from './geometryQuery';
 import { sectionPlanes, type Triple } from './protocol';
 import { isFields, isTriple, onlyFields, type Fields, type ModelBefore, type References } from './references';
 
 export const pointForms = '[x, y, z]; { "snap": [x, y, z] } for the vertex, edge middle or center nearest to it, which then follows the model; { "edge": ref or filter, "at": "start", "end", "midpoint" or "center" }; '
-	+ '{ "face": ref or filter } for the middle of a face, or of the axis of a round one; { "sketch": id, "point": "line.end" }; { "construction": id }';
-export const planeForms = 'XY, XZ or YZ; { "construction": id }; { "sketch": id }; or a planar { "face": ref or filter }';
-export const axisForms = 'X, Y or Z; { "construction": id }; { "sketch": id, "line": name }; or a straight { "edge": ref or filter }';
+	+ '{ "face": ref or filter } for the middle of a face, or of the axis of a round one; { "sketch": id, "point": "line.end" }; { "construction": id }; ' + meshPointForms;
+export const planeForms = `XY, XZ or YZ; { "construction": id }; { "sketch": id }; a planar { "face": ref or filter }; or ${meshPlaneForms}`;
+export const axisForms = `X, Y or Z; { "construction": id }; { "sketch": id, "line": name }; a straight { "edge": ref or filter }; or ${meshAxisForms}`;
 
 const globalAxes: readonly GlobalAxis[] = ['X', 'Y', 'Z'];
 const edgePlaces = ['start', 'end', 'midpoint', 'center'] as const;
@@ -54,7 +57,11 @@ function firstSnap(bodies: readonly DisplayBody[], references: readonly BodyPoin
 
 /** What an agent can say about points, axes and planes that need not belong to a face or an edge. */
 export class Places {
-	constructor(private readonly model: ModelBefore, private readonly refs: References) {}
+	readonly mesh: MeshPlaces;
+
+	constructor(private readonly model: ModelBefore, private readonly refs: References) {
+		this.mesh = new MeshPlaces(() => model.project.references ?? [], model.mesh);
+	}
 
 	private construction(value: unknown, kinds: readonly ConstructionKind[], what: string): number {
 		const { construction } = this.model.project;
@@ -83,6 +90,7 @@ export class Places {
 		if (!isFields(value)) throw new Error(`${what} is ${planeForms}.`);
 		if (value.construction !== undefined) return { kind: 'construction', id: this.construction(value.construction, ['plane'], what) };
 		if (value.sketch !== undefined) return { kind: 'sketch', id: this.refs.sketchId(value.sketch) };
+		if (value.reference !== undefined) return this.mesh.plane(value, what);
 		return { kind: 'face', face: (await this.refs.face(this.inner('face', value), what)).face };
 	}
 
@@ -95,6 +103,7 @@ export class Places {
 			const id = this.refs.sketchId(value.sketch);
 			return { kind: 'sketchLine', id, line: await this.refs.curve(id, value.line) };
 		}
+		if (value.reference !== undefined) return this.mesh.axis(value, what);
 		if (value.face !== undefined) return { kind: 'faceAxis', face: (await this.refs.face(this.inner('face', value), what)).face };
 		return { kind: 'edge', ...await this.refs.edge(this.inner('edge', value), what) };
 	}
@@ -115,6 +124,7 @@ export class Places {
 			if (rest.length) throw new Error(`${what} is one point: { "sketch": id, "point": "line.end" }.`);
 			return point;
 		}
+		if (value.reference !== undefined) return this.mesh.point(value, what);
 		return (await this.bodySnap(value, what)).reference;
 	}
 
@@ -152,14 +162,15 @@ export class Places {
 		else if (datum) snap = { kind: 'datum', axis: datum };
 		else if (isFields(value) && value.construction !== undefined) snap = { kind: 'construction', id: this.construction(value.construction, ['point', 'axis', 'plane'], what) };
 		else if (isFields(value) && value.sketch !== undefined) snap = await this.point(value, what) as Extract<AlignSnap, { kind: 'sketchPoint' }>;
+		else if (isFields(value) && value.reference !== undefined) snap = await this.mesh.point(value, what);
 		else if (isFields(value)) {
 			const found = await this.bodySnap(value, what);
 			snap = { kind: 'point', reference: found.reference };
 			body = found.frame;
-		} else throw new Error(`${what} is origin, X, Y, Z, XY, XZ, YZ, or a place on the model: { "face": … }, { "edge": …, "at": "center" }, { "snap": [x, y, z] }, { "sketch", "point" } or { "construction": id }.`);
+		} else throw new Error(`${what} is origin, X, Y, Z, XY, XZ, YZ, or a place on the model: { "face": … }, { "edge": …, "at": "center" }, { "snap": [x, y, z] }, { "sketch", "point" }, { "construction": id } or ${meshPointForms}.`);
 		const geometry = snap.kind === 'construction' ? await this.located(snap.id) : undefined;
 		const sketch = snap.kind === 'sketchPoint' ? { plane: (await this.model.sketch(snap.id)).plane, point: await this.where(snap) } : undefined;
-		const frame = fixedSnapFrame(snap) ?? alignSnapFrame(snap, { body: () => body, construction: () => geometry, sketchPoint: () => sketch });
+		const frame = fixedSnapFrame(snap) ?? alignSnapFrame(snap, { body: () => body, construction: () => geometry, sketchPoint: () => sketch, mesh: id => this.model.project.references?.find(item => item.id === id) });
 		if (!frame) throw new Error(`${what}: this place is not on the model.`);
 		return { snap, frame };
 	}
@@ -178,6 +189,11 @@ export class Places {
 		if (input.kind === 'datum') return input;
 		if (input.kind === 'face') return { kind: 'face', ...await this.refs.face(this.inner('face', value as Fields), what) };
 		if (input.kind === 'sketch') return { kind: 'frame', plane: (await this.model.sketch(input.id)).plane };
+		if (input.kind === 'meshPlane') {
+			const placement = this.model.project.references?.find(entry => entry.id === input.reference);
+			if (!placement) throw new Error('This mesh is not there now.');
+			return { kind: 'frame', plane: planeFromNormal(placedPoint(input.origin, placement), placedDirection(input.normal, placement)) };
+		}
 		const geometry = await this.located(input.id);
 		if (geometry.kind !== 'plane') throw new Error(`${what} is a plane.`);
 		return { kind: 'frame', plane: geometry.plane };

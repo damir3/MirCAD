@@ -1964,7 +1964,7 @@ export class AssemblyController {
 			// The document may have changed while the parts were built: insert into it as it is now.
 			insertion = insertDocument(target(), read.document, options);
 			if (delta) moveComponents(insertion.assembly, insertion.components, delta);
-			if (!documents.insertDocument(insertion.parameters, insertion.materials, insertion.parts, insertion.assembly)) return;
+			if (!documents.insertDocument(insertion)) return;
 			this.selected.clear();
 			for (const id of insertion.components) this.selected.add(id);
 			const what = `${insertion.components.length} ${insertion.components.length === 1 ? 'component' : 'components'}`;

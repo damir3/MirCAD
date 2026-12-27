@@ -9,9 +9,9 @@ import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelecti
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis'
+	| 'combine' | 'construction' | 'documents' | 'draftToolController' | 'extrusion' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'circularPatternToolController' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'pathPatternToolController' | 'patternToolController' | 'pickSketchTarget' | 'primitives' | 'profiles' | 'removeToolController'
-	| 'scaleToolController' | 'alignToolController' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
+	| 'scaleToolController' | 'alignToolController' | 'references' | 'sections' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'splitBodyToolController' | 'timeline' | 'updateInspector' | 'updateUnion'
 >;
 
 export class ModelSelectionController {
@@ -80,6 +80,10 @@ export class ModelSelectionController {
 			this.workspace.surfaceAnalysis.pickBody(target.id);
 			return;
 		}
+		if (this.tool === 'compare' && target.kind === 'body') {
+			this.workspace.comparison.pickBody(target.id);
+			return;
+		}
 		if (this.tool === 'section' && this.workspace.sections.sectionDraft?.pickingPlane && target.kind === 'construction') {
 			this.workspace.sections.pickPlane({ kind: 'construction', id: target.id });
 			return;
@@ -95,7 +99,15 @@ export class ModelSelectionController {
 			this.sceneSelection = [];
 			this.selectedEdges = [];
 			this.workspace.construction.selectedConstructionId = undefined;
+			this.workspace.references.selectedReferenceId = undefined;
 			this.workspace.sections.selectedSectionId = entry.id;
+			this.workspace.updateInspector(false);
+			return;
+		}
+		if (target.kind === 'reference') {
+			if (!this.workspace.references.entry(target.id)) return;
+			this.chooseSketch(undefined, undefined, undefined, false);
+			this.workspace.references.selectedReferenceId = target.id;
 			this.workspace.updateInspector(false);
 			return;
 		}
@@ -277,6 +289,7 @@ export class ModelSelectionController {
 			this.workspace.profiles.profileRequestSeq++;
 			this.tool = 'select';
 			this.workspace.sections.selectedSectionId = undefined;
+			this.workspace.references.selectedReferenceId = undefined;
 			this.workspace.construction.selectConstruction(entry.id);
 			// Keep the button attached so the browser can dispatch a double click on it.
 			this.workspace.updateInspector(false);
@@ -290,6 +303,7 @@ export class ModelSelectionController {
 		}
 		this.workspace.construction.selectedConstructionId = undefined;
 		this.workspace.sections.selectedSectionId = undefined;
+		this.workspace.references.selectedReferenceId = undefined;
 		if (target.kind === 'body') {
 			this.tool = 'select';
 			this.selectScenePicks([{ body: target.id }]);
@@ -331,6 +345,7 @@ export class ModelSelectionController {
 		this.tool = 'select';
 		this.workspace.construction.selectedConstructionId = undefined;
 		this.workspace.sections.selectedSectionId = undefined;
+		this.workspace.references.selectedReferenceId = undefined;
 		// Keep the button attached so the browser can dispatch a double click on it.
 		this.workspace.updateInspector(false);
 	}
@@ -343,6 +358,7 @@ export class ModelSelectionController {
 		if (this.tool !== 'select') return;
 		this.workspace.construction.selectedConstructionId = undefined;
 		this.workspace.sections.selectedSectionId = undefined;
+		this.workspace.references.selectedReferenceId = undefined;
 		if (!keepEdges) this.selectedEdges = [];
 		this.sceneSelection = next;
 		this.selectedRegions = undefined;
@@ -370,6 +386,10 @@ export class ModelSelectionController {
 		}
 		if (this.tool === 'analysis') {
 			if (target?.kind === 'face') this.workspace.surfaceAnalysis.pickBody(target.pick.body);
+			return;
+		}
+		if (this.tool === 'compare') {
+			if (target?.kind === 'face' && !this.workspace.comparison.colorsMesh) this.workspace.comparison.pickBody(target.pick.body);
 			return;
 		}
 		if (this.tool === 'mirror') {
@@ -468,6 +488,7 @@ export class ModelSelectionController {
 	chooseSketch(id: number | undefined, regions?: SketchRegionSelection, line?: string, rebuildTree = true): void {
 		this.workspace.construction.selectedConstructionId = undefined;
 		this.workspace.sections.selectedSectionId = undefined;
+		this.workspace.references.selectedReferenceId = undefined;
 		this.workspace.profiles.profileRequestSeq++;
 		this.selectedEdges = [];
 		this.currentId = id;

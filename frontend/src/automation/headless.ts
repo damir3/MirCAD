@@ -2,8 +2,10 @@ import { emptyAssembly, type Assembly } from '../assembly';
 import { DocumentController } from '../documentController';
 import { defaultFeatureName } from '../featureName';
 import { settledAssembly, type SettledAssembly } from '../jointEvaluation';
+import { createMeshOperations } from '../meshOperations';
+import type { MeshOperations } from '../meshProtocol';
 import type { ModelWorkerClient } from '../modelWorkerClient';
-import { partProject } from '../mircadDocument';
+import { partProject, usedMeshes } from '../mircadDocument';
 import { PartBuildService, type PartBuild, type TimelineMarker } from '../partBuildService';
 import { splitBodyOwner } from '../modelProtocol';
 import type { Project, ProjectScene } from '../project';
@@ -47,6 +49,7 @@ export class HeadlessDocument {
 	readonly run: ReturnType<typeof createCommands>;
 	marker: TimelineMarker;
 	private readonly builds: PartBuildService;
+	private readonly meshes: MeshOperations = createMeshOperations();
 	private name = 'Untitled';
 	private message = '';
 	/** What the file said of the active part's view. It goes back into the file. */
@@ -68,7 +71,8 @@ export class HeadlessDocument {
 			// With nobody to ask, openFile refuses to lose changes before it comes to this.
 			confirmReplace: async action => confirmReplace ? await confirmReplace(action) : 'discard',
 			captureScene: () => this.captureScene(),
-			opened: ({ restore, applied, scene, partChanged }) => {
+			opened: ({ restore, applied, scene, partChanged, fileName }) => {
+				if (fileName !== undefined) void this.meshes.keep([...usedMeshes(this.documents.snapshot().parts)]);
 				this.message = '';
 				if (applied) this.marker = applied.marker;
 				else if (!restore || partChanged) {
@@ -176,7 +180,9 @@ export class HeadlessDocument {
 		return {
 			status: () => this.status(),
 			showWorkspace: async () => {},
+			whenShown: async () => {},
 			screenshot: () => undefined,
+			meshes: { operations: this.meshes, get: hash => documents.meshes.get(hash), set: (hash, data) => documents.meshes.set(hash, data) },
 			unreadable: () => documents.isOpening ? 'A document is opening.' : undefined,
 			blocked: () => documents.isOpening ? 'A document is opening.' : undefined,
 			document: () => this.document(),
@@ -224,7 +230,7 @@ export class HeadlessDocument {
 			readBodies: file => documents.readStepBodies(file),
 			readDocument: file => documents.readFile(file),
 			insertTarget: () => documents.insertTarget(this.marker),
-			insert: ({ parameters, materials, parts, assembly }, label) => documents.insertDocument(parameters, materials, parts, assembly, label),
+			insert: (insertion, label) => documents.insertDocument(insertion, label),
 			saveCopy: () => documents.copy(),
 		};
 	}

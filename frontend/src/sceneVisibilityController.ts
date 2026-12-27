@@ -15,6 +15,7 @@ export class SceneVisibilityController {
 		sketches: { group: true, hidden: new Set<number>() },
 		construction: { group: true, hidden: new Set<number>() },
 		sections: { group: true, hidden: new Set<number>() },
+		references: { group: true, hidden: new Set<number>() },
 	};
 	/** The surfaces under solids made from them that this has hidden, and the operations they were hidden for. */
 	private readonly covered = new Set<number>();
@@ -118,9 +119,9 @@ export class SceneVisibilityController {
 	}
 
 	/** Items the project no longer has are not hidden any more: a new one may get the same id. */
-	forgetMissing({ features, sketches, construction, sections = [] }: Project): void {
-		const items: Record<keyof SceneVisibility, readonly { id: number }[]> = { bodies: features, sketches, construction, sections };
-		for (const kind of ['bodies', 'sketches', 'construction', 'sections'] as const) {
+	forgetMissing({ features, sketches, construction, sections = [], references = [] }: Project): void {
+		const items: Record<keyof SceneVisibility, readonly { id: number }[]> = { bodies: features, sketches, construction, sections, references };
+		for (const kind of ['bodies', 'sketches', 'construction', 'sections', 'references'] as const) {
 			const present = new Set(items[kind].map(({ id }) => id));
 			const { hidden } = this.visibility[kind];
 			for (const id of hidden) if (!present.has(kind === 'bodies' ? splitBodyOwner(id) ?? id : id)) hidden.delete(id);
@@ -129,7 +130,7 @@ export class SceneVisibilityController {
 	}
 
 	resetVisibility(scene?: ProjectScene): void {
-		for (const kind of ['bodies', 'sketches', 'construction', 'sections'] as const) {
+		for (const kind of ['bodies', 'sketches', 'construction', 'sections', 'references'] as const) {
 			const saved = kind === 'construction' ? undefined : scene?.[kind];
 			this.visibility[kind].group = saved?.group ?? true;
 			this.visibility[kind].hidden = new Set(saved?.hidden);

@@ -22,8 +22,8 @@
           <button id="file-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false" disabled>File</button>
           <button id="edit-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false" disabled>Edit</button>
           <button id="view-menu" class="btn-header header-menu" type="button" aria-haspopup="menu" aria-expanded="false">View</button>
-          <input id="file" type="file" accept=".mircad,.step,.stp" hidden>
-          <input id="import-file" type="file" accept=".step,.stp" hidden>
+          <input id="file" type="file" accept=".mircad,.step,.stp,.stl,.3mf" hidden>
+          <input id="import-file" type="file" accept=".step,.stp,.stl,.3mf" hidden>
           <div class="header-divider"></div>
           <button id="workspace-mode" class="btn-header mircad-header-select" type="button"
             title="Workspace" aria-label="Workspace: Model" aria-haspopup="menu" aria-expanded="false" disabled>
@@ -245,6 +245,8 @@
                 title="Interference" aria-label="Interference" aria-pressed="false" disabled></button>
               <button id="analysis-tool" class="tool-btn" type="button" data-icon="surfaceAnalysis"
                 title="Surface Analysis" aria-label="Surface Analysis" aria-pressed="false" disabled></button>
+              <button id="compare-tool" class="tool-btn" type="button" data-icon="compareReference"
+                title="Compare with Reference" aria-label="Compare with Reference" aria-pressed="false" disabled></button>
               <button id="bom-tool" class="tool-btn" type="button" data-icon="bom"
                 title="Bill of Materials (B)" aria-label="Bill of Materials" aria-keyshortcuts="B" aria-pressed="false" disabled></button>
             </div>
@@ -333,6 +335,14 @@
                   <button id="construction-visibility" class="tree-eye" type="button" aria-label="Show construction" aria-pressed="true"></button>
                 </div>
                 <div id="construction-tree" class="tree-list" role="group" aria-labelledby="construction-tree-toggle" data-folder-list="folder:construction"></div>
+              </section>
+              <section id="reference-tree-section" class="tree-group" role="none" hidden>
+                <div class="tree-header" role="none">
+                  <button id="reference-tree-toggle" class="tree-folder" type="button" role="treeitem" aria-level="1" data-folder-key="folder:references"
+                    aria-expanded="true" aria-owns="reference-tree" tabindex="-1"><span class="tree-chevron" aria-hidden="true"></span><span class="tree-title">References</span></button>
+                  <button id="reference-visibility" class="tree-eye" type="button" aria-label="Show references" aria-pressed="true"></button>
+                </div>
+                <div id="reference-tree" class="tree-list" role="group" aria-labelledby="reference-tree-toggle" data-folder-list="folder:references"></div>
               </section>
               <section id="analysis-tree-section" class="tree-group" role="none" hidden>
                 <div class="tree-header" role="none">
@@ -1037,6 +1047,48 @@
                 <button id="analysis-close" class="btn-header" type="button" data-tool-cancel>Close</button>
               </div>
             </form>
+            <form id="compare-panel" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="compareReference"></span>
+                <span>Compare with Reference</span>
+              </h2>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Color</span>
+                <div id="compare-paint" class="mircad-segmented" role="group" aria-label="Color">
+                  <button class="mircad-seg-btn active" type="button" data-value="body" title="Color the body by its distance to the mesh" aria-pressed="true">Body</button>
+                  <button class="mircad-seg-btn" type="button" data-value="mesh" title="Color the mesh by its distance to the body" aria-pressed="false">Mesh</button>
+                </div>
+              </div>
+              <p id="compare-hint" class="mircad-hint"></p>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="compare-tolerance">Tolerance ±</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="compare-tolerance" class="mircad-field" type="number" step="any" min="0" value="0.05">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="compare-range">Range ±</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="compare-range" class="mircad-field" type="number" step="any" min="0" title="Leave empty for ten times the tolerance">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="analysis-legend">
+                <div id="compare-legend-colors" class="analysis-legend-colors"></div>
+                <span id="compare-legend-low"></span><span>0</span><span id="compare-legend-high"></span>
+              </div>
+              <div id="compare-results" hidden>
+                <div class="inspector-param-row"><span class="inspector-param-label" title="How far the mesh stands out of the body">Missing Material, max</span><output id="compare-above"></output></div>
+                <div class="inspector-param-row"><span class="inspector-param-label" title="How far the body stands out of the mesh">Extra Material, max</span><output id="compare-below"></output></div>
+                <div class="inspector-param-row"><span class="inspector-param-label">Mean</span><output id="compare-mean"></output></div>
+                <div class="inspector-param-row"><span class="inspector-param-label">Within Tolerance</span><output id="compare-within"></output></div>
+              </div>
+              <p id="compare-status" class="mircad-hint" role="status"></p>
+              <div class="mircad-inspector-actions">
+                <button id="compare-close" class="btn-header" type="button" data-tool-cancel>Close</button>
+              </div>
+            </form>
             <section id="measure-settings" class="inspector-card" aria-labelledby="measure-title" hidden>
               <h2 id="measure-title" class="inspector-card-title">
                 <span class="mircad-icon" data-icon="measure"></span>Measure
@@ -1084,6 +1136,163 @@
                 <button id="measure-clear" class="btn-header" type="button" disabled>Clear</button>
               </div>
             </section>
+            <section id="reference-info" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="reference"></span>
+                <span id="reference-title">Reference</span>
+              </h2>
+              <div class="inspector-param-row"><span class="inspector-param-label">Size</span><output id="reference-size"></output></div>
+              <div class="inspector-param-row"><span class="inspector-param-label">Triangles</span><output id="reference-triangles"></output></div>
+              <div class="inspector-param-row"><span class="inspector-param-label">Mesh</span><output id="reference-state"></output></div>
+              <div id="reference-noise-row" class="inspector-param-row" hidden><span class="inspector-param-label">Noise</span><output id="reference-noise"></output></div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="reference-tolerance">Tolerance</label>
+                <span class="inspector-value-group mircad-unit-input">
+                  <input id="reference-tolerance" class="mircad-field" type="number" step="any" min="0.001" max="100"
+                    title="How near the mesh has to be to a surface or curve to count as part of it. Clear the field to go by the noise of the mesh.">
+                  <span>mm</span>
+                </span>
+              </div>
+              <div class="inspector-param-row">
+                <label class="inspector-param-label" for="reference-opacity">Opacity</label>
+                <span class="reference-opacity-control">
+                  <input id="reference-opacity" type="range" min="10" max="100" step="5" value="60">
+                  <output id="reference-opacity-value" for="reference-opacity">60 %</output>
+                </span>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="reference-move" class="btn-header" type="button">Move</button>
+                <button id="reference-place" class="btn-header" type="button">Place</button>
+                <button id="reference-scale" class="btn-header" type="button">Scale</button>
+              </div>
+              <button id="reference-convert" class="btn-header" type="button">Convert to Body</button>
+            </section>
+            <form id="reference-settings" class="inspector-card" hidden>
+              <h2 class="inspector-card-title">
+                <span class="mircad-icon" data-icon="reference"></span>
+                <span id="reference-settings-title">Move Reference</span>
+              </h2>
+              <p id="reference-hint" class="mircad-hint"></p>
+              <div id="reference-move-fields">
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-dx">Move X</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-dx" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-dy">Move Y</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-dy" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-dz">Move Z</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-dz" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-rx">Rotate X</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-rx" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>°</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-ry">Rotate Y</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-ry" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>°</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-rz">Rotate Z</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-rz" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>°</span>
+                  </span>
+                </div>
+              </div>
+              <div id="reference-place-fields" hidden>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Face</span>
+                  <span class="mircad-profile-picker">
+                    <button id="reference-pick-surface" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-label="Select the face to place" aria-pressed="false">Select</button>
+                    <button id="reference-clear-surface" class="mircad-clear-btn" type="button"
+                      title="Clear" aria-label="Clear face" hidden>&times;</button>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Direction</span>
+                  <span class="mircad-profile-picker">
+                    <button id="reference-pick-direction" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-label="Select a direction" aria-pressed="false">Select</button>
+                    <button id="reference-clear-direction" class="mircad-clear-btn" type="button"
+                      title="Clear" aria-label="Clear direction" hidden>&times;</button>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Origin</span>
+                  <span class="mircad-profile-picker">
+                    <button id="reference-pick-origin" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-label="Select the origin point" aria-pressed="false">Select</button>
+                    <button id="reference-clear-origin" class="mircad-clear-btn" type="button"
+                      title="Clear" aria-label="Clear origin" hidden>&times;</button>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Plane</span>
+                  <div id="reference-plane" class="mircad-segmented" role="group" aria-label="Plane">
+                    <button class="mircad-seg-btn active" type="button" data-value="XY" aria-pressed="true">XY</button><button class="mircad-seg-btn" type="button" data-value="XZ" aria-pressed="false">XZ</button><button class="mircad-seg-btn" type="button" data-value="YZ" aria-pressed="false">YZ</button>
+                  </div>
+                </div>
+                <label class="inspector-param-row" for="reference-flip">
+                  <span class="inspector-param-label">Flip</span>
+                  <input id="reference-flip" type="checkbox">
+                </label>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-angle">Angle</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-angle" class="mircad-field" type="number" step="any" value="0" required>
+                    <span>°</span>
+                  </span>
+                </div>
+              </div>
+              <div id="reference-scale-fields" hidden>
+                <div class="inspector-param-row">
+                  <label class="inspector-param-label" for="reference-factor">Scale</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-factor" class="mircad-field" type="number" step="any" value="1" required>
+                    <span>×</span>
+                  </span>
+                </div>
+                <div class="inspector-param-row">
+                  <span class="inspector-param-label">Points</span>
+                  <span class="mircad-profile-picker">
+                    <button id="reference-pick-points" class="mircad-pick-btn mircad-profile-status empty" type="button"
+                      aria-label="Select two points" aria-pressed="false">Select</button>
+                    <button id="reference-clear-points" class="mircad-clear-btn" type="button"
+                      title="Clear" aria-label="Clear points" hidden>&times;</button>
+                  </span>
+                </div>
+                <div id="reference-distance-row" class="inspector-param-row" hidden>
+                  <label class="inspector-param-label" for="reference-distance">Distance</label>
+                  <span class="inspector-value-group mircad-unit-input">
+                    <input id="reference-distance" class="mircad-field" type="number" step="any" value="1" required>
+                    <span>mm</span>
+                  </span>
+                </div>
+              </div>
+              <div class="mircad-inspector-actions">
+                <button id="reference-apply" class="btn-header primary" type="submit">OK</button>
+                <button id="reference-cancel" class="btn-header" type="button" data-tool-cancel>Cancel</button>
+              </div>
+            </form>
             <form id="section-settings" class="inspector-card" hidden>
               <h2 class="inspector-card-title">
                 <span class="mircad-icon" data-icon="section"></span>
@@ -3602,6 +3811,58 @@
     <iframe id="sketch-frame" title="Sketch editor" hidden></iframe>
     <div id="agent-sketch-status" class="mircad-agent" hidden>Agent connected</div>
   </div>
+  <dialog id="mesh-units-dialog" class="mircad-dialog" aria-labelledby="mesh-units-title" aria-describedby="mesh-units-message">
+    <form id="mesh-units-panel" class="mircad-dialog-content" method="dialog">
+      <h2 id="mesh-units-title" class="mircad-dialog-title">Import Mesh</h2>
+      <p id="mesh-units-message" class="mircad-dialog-message">An STL file does not say what its units are. Check that the size of <strong id="mesh-units-name"></strong> looks right.</p>
+      <div class="inspector-param-row">
+        <label class="inspector-param-label" for="mesh-units-unit">Units</label>
+        <select id="mesh-units-unit" class="mircad-field">
+          <option value="mm">Millimeters</option>
+          <option value="cm">Centimeters</option>
+          <option value="m">Meters</option>
+          <option value="inch">Inches</option>
+        </select>
+      </div>
+      <div class="inspector-param-row">
+        <span class="inspector-param-label">Up</span>
+        <div id="mesh-units-up" class="mircad-segmented" role="group" aria-label="Up">
+          <button class="mircad-seg-btn active" type="button" data-value="z" aria-pressed="true">Z</button><button class="mircad-seg-btn" type="button" data-value="y" aria-pressed="false">Y</button>
+        </div>
+      </div>
+      <div class="inspector-param-row"><span class="inspector-param-label">Size</span><output id="mesh-units-size"></output></div>
+      <div class="mircad-dialog-actions">
+        <button id="mesh-units-cancel" class="btn-header" type="button">Cancel</button>
+        <button class="btn-header primary" type="submit" autofocus>Import</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="mesh-simplify-dialog" class="mircad-dialog" aria-labelledby="mesh-simplify-title" aria-describedby="mesh-simplify-message">
+    <form id="mesh-simplify-panel" class="mircad-dialog-content" method="dialog" novalidate>
+      <h2 id="mesh-simplify-title" class="mircad-dialog-title">Simplify Mesh</h2>
+      <p id="mesh-simplify-message" class="mircad-dialog-message"><strong id="mesh-simplify-name"></strong> has <span id="mesh-simplify-count"></span> triangles. With fewer, the view turns more smoothly and the document is smaller.</p>
+      <div class="inspector-param-row">
+        <label class="inspector-param-label" for="mesh-simplify-triangles">Triangles</label>
+        <span class="reference-opacity-control">
+          <input id="mesh-simplify-triangles" type="range" min="0" max="100" step="1" value="50">
+          <output id="mesh-simplify-target" for="mesh-simplify-triangles"></output>
+        </span>
+      </div>
+      <div class="inspector-param-row">
+        <label class="inspector-param-label" for="mesh-simplify-tolerance">Tolerance</label>
+        <span class="inspector-value-group mircad-unit-input">
+          <input id="mesh-simplify-tolerance" class="mircad-field" type="number" step="any" min="0" required aria-describedby="mesh-simplify-hint">
+          <span>mm</span>
+        </span>
+      </div>
+      <p id="mesh-simplify-hint" class="mircad-hint">The surface moves by no more than the tolerance, so more triangles may stay than you ask for.</p>
+      <div class="mircad-dialog-actions">
+        <button id="mesh-simplify-cancel" class="btn-header" type="button">Cancel</button>
+        <button id="mesh-simplify-keep" class="btn-header" type="button">Keep All</button>
+        <button id="mesh-simplify-apply" class="btn-header primary" type="submit" autofocus>Simplify</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="bom-dialog" class="mircad-dialog bom-dialog" aria-labelledby="bom-title" aria-describedby="bom-status">
     <form id="bom-panel" class="mircad-dialog-content" method="dialog">
       <h2 id="bom-title" class="mircad-dialog-title">Bill of Materials</h2>

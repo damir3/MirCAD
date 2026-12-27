@@ -445,7 +445,7 @@ class SketchBuilder {
 		if (sketch.constraints.has(id)) {
 			sketch.removeConstraint(id);
 			if (sketch.constraints.has(id)) throw new Error(`${id} belongs to its curve and goes with it.`);
-		} else if (sketch.hasOwnPrimitive(id)) sketch.removeEntity(id);
+		} else if (sketch.hasOwnPrimitive(id) || sketch.getExternalReference(id)) sketch.removeEntity(id);
 		else throw new Error(`There is no ${id} in the sketch.`);
 	}
 
@@ -669,10 +669,13 @@ class SketchBuilder {
 /** Draws a sketch, or goes on with one, from commands. The document stays the caller's to report on. */
 export function buildSketch({ snapshot, links, edges, constructionEdges, commands, names, parameters }: SketchBuildInput): { sketch: SketchDocument; projected: GeoCurve[]; report: SketchBuildReport } {
 	const projection = projectionGeometry(edges, constructionEdges);
-	const start = { ...(snapshot as SketchSnapshot | undefined ?? empty()), parameters: [...parameters].map(([name, value]) => ({ id: name, name, value, expression: String(value) })) };
+	const start = { ...empty(), ...(snapshot as Partial<SketchSnapshot> | undefined), parameters: [...parameters].map(([name, value]) => ({ id: name, name, value, expression: String(value) })) };
 	const sketch = solveLinkedSketch(start, links, edges, projection);
 	const builder = new SketchBuilder(sketch, names);
 	builder.run(commands);
-	return { sketch, projected: projection.curves, report: builder.report() };
+	const kept = edges.filter(({ reference, key }) => !reference || sketch.externalReferences.has(key));
+	const { curves, primitives } = kept.length < edges.length ? projectionGeometry(kept, constructionEdges) : projection;
+	if (curves !== projection.curves) sketch.setFixedReferences(primitives);
+	return { sketch, projected: curves, report: builder.report() };
 }
 

@@ -20,6 +20,17 @@ MirCAD is a browser-based parametric 3D CAD editor for designing solid parts, as
 - **Patterns and symmetry.** Pattern or mirror bodies, faces, features, and construction geometry. Rectangular, circular, and path patterns support suppression of individual instances. Mirrors of solids follow edits to their construction plane. Copies of construction geometry are independent.
 - **Construction and feature history.** Create reference planes, axes, and points. Planes can be offset, angled, midway between two planes, through edges or points, tangent to a round face, perpendicular to a face, or placed along a path. Edit and suppress features, roll the timeline back to inspect or insert operations at an earlier stage, play back the history, and undo or redo changes.
 
+### Modeling after a mesh
+
+Import an STL or 3MF file as a reference and build an exact, editable part after it. A reference belongs to the part but is not a body: it stays out of the timeline and the exported model.
+
+- **Importing.** MirCAD asks for the units and the up direction of an STL file, and offers to simplify a very large mesh. Move, turn, and scale the reference, or use Place to put one of its faces on an origin plane. Each reference has its own opacity.
+- **Recognized geometry.** MirCAD finds the planes, cylinders, cones, and spheres that the triangles stand for. Snap and measure to them, sketch on their flat faces, and put construction planes, axes, and points on them, which follow when the reference moves.
+- **Sections in sketches.** Section shows what the sketch plane cuts out of the mesh as lines, circles, arcs, and splines. Click the curves or whole outlines that the sketch should take.
+- **Comparison.** Compare with Reference colors the bodies or the mesh by how far they are from each other.
+- **Convert to Body.** Turn a closed mesh into a solid, and go on with it as with any other body. MirCAD makes exact flat and round faces where it recognizes the whole shape. Otherwise the solid has a flat face for each facet, and later operations on it can be slow: MirCAD tells you which one you get first.
+- **3D scans.** MirCAD measures the noise of a scan and fits surfaces and section curves through it. Set the tolerance of a reference yourself if you need to.
+
 ### Surface modeling
 
 Switch the workspace selector to **Surface** to work with surfaces in the same part. Both workspaces share its sketches, parameters, bodies, and feature history.
@@ -47,8 +58,8 @@ Switch the workspace selector to **Surface** to work with surfaces in the same p
 | --- | --- |
 | `.mircad` | Open and save an editable project with its parts, assembly, sketches, parameters, materials, imported geometry, feature history, and views. In the Assembly workspace, **Import** adds another project's parts and assembly to the open one. |
 | STEP | Open `.step` or `.stp` files as editable solid base bodies, or **Import** one to add its bodies to the open part as a single STEP Import feature. In the Assembly workspace, **Import** inserts the file's parts as components. A file that places parts as an assembly opens in the Assembly workspace with parts and components. Nested subassemblies are flattened to one level. Export the current solids as STEP AP242; an assembly keeps its parts, components, and body colors. |
-| STL | Export the current solids, or the assembly as positioned, in one binary STL file using millimeter coordinates. |
-| 3MF | Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. Export an assembly as assembled, or as a print plate with every copy of each part laid out on the bed. |
+| STL | Open or **Import** a mesh as a reference to build a part after. STL files do not say their units, so MirCAD asks for them. Export the current solids, or the assembly as positioned, in one binary STL file using millimeter coordinates. |
+| 3MF | Open or **Import** the meshes of a file as references to build a part after, in the units that the file declares. Export the current solids as separate named objects at their modeled positions, with millimeters declared in the file. Export an assembly as assembled, or as a print plate with every copy of each part laid out on the bed. |
 | SVG | Import and export 2D geometry in the embedded sketch editor. |
 
 Surfaces are saved in `.mircad` and STEP files, and open shells in a STEP file open as surfaces. STL and 3MF contain solids only, so MirCAD leaves surfaces out and tells you. Stitch or thicken them first to print them.
@@ -89,19 +100,20 @@ On the first visit, the service worker caches the app, the sketch editor, and bo
 An MCP client on the same computer, such as Claude Code, can work with the document open in MirCAD. It can read the document, build and change its parts, and put them together in an assembly:
 
 - `get_status` reports the open document and the state of the last build.
-- `get_document` describes the parameters, the timeline and bodies of a part, and the assembly with its exploded view. It can also list the bill of materials.
+- `get_document` describes the parameters, the timeline and bodies of a part, its references, and the assembly with its exploded view. It can also list the bill of materials.
 - `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
+- `read_reference` finds the planes, cylinders, cones, and spheres of an imported mesh with their sizes, and gives its section by a plane as lines, circles, arcs, and splines.
 - `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
-- `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
+- `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, with or without references, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
 - `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
 - `try_motion` takes joints through a range of values, without changing the document. It tells whether the mechanism can follow, how far each joint goes, and where chosen points move, and it can compare the motion with formulas.
 - `describe_operations` explains to the agent how to draw sketches, which operations it can add, and how joints work, with examples.
-- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry. It also changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
+- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry, also on a mesh. A sketch can take curves from the section of a mesh. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
 - `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
 - `undo_redo` takes the agent's own changes back, or makes them again.
 - `new_document` starts an empty document.
-- `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, or inserts a file into the assembly.
+- `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, inserts a file into the assembly, or adds an STL or 3MF file as a reference.
 - `save_copy` writes the document to a `.mircad` file.
 - `export_model` writes a part or the assembly to STEP, STL, or 3MF.
 
@@ -131,7 +143,7 @@ With `--headless`, the server keeps the document itself, and no MirCAD tab is ne
 node mcp/dist/mircad-mcp.mjs --headless part.mircad --root models
 ```
 
-The agent has the same tools, except `screenshot`. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder. In a sketch, texts can use only the fonts that come with MirCAD: Arial, Times New Roman, and Courier New.
+The agent has the same tools, except `screenshot`. It can rebuild a part from an STL or 3MF file here too. Only `save_copy` keeps its work: what is in no file is lost when the server stops. The server may read the file you name even if it is not in a `--root` folder. In a sketch, texts can use only the fonts that come with MirCAD: Arial, Times New Roman, and Courier New.
 
 This mode uses the WebAssembly modules of MirCAD, so run `npm run build` in the repository before you build the server.
 
