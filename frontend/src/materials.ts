@@ -1,17 +1,74 @@
 import type { Theme } from '../../vendor/svg-sketcher/src/theme/themes';
 import { resolveColor, VIEWPORT_STYLES } from './styles';
 
-export type BodyTextureId =
+type StandardTextureId =
 	| 'oak-wood'
 	| 'plywood'
 	| 'carbon-fiber'
 	| 'granite'
 	| 'concrete'
 	| 'diamond-plate'
+	| 'brushed-steel'
+	| 'brushed-aluminum'
+	| 'anodized-aluminum'
+	| 'brushed-copper'
+	| 'zinc-coated-iron'
 	| 'leather';
 
+// Retain the original texture IDs so existing documents keep their finish.
+export const POWDER_FINISHES = [
+	{ label: 'Matte', texture: 'powder-painted-iron-black', defaultTileMm: 30, normalStrength: 1, roughness: 0.96, metalness: 0, specularIntensity: 0.45 },
+	{ label: 'Satin', texture: 'powder-satin', defaultTileMm: 32, normalStrength: 0.85, roughness: 0.62, metalness: 0, specularIntensity: 0.65 },
+	{ label: 'Gloss', texture: 'powder-painted-iron', defaultTileMm: 35, normalStrength: 0.8, roughness: 0.32, metalness: 0, specularIntensity: 0.9 },
+	{ label: 'Metallic', texture: 'powder-metallic', defaultTileMm: 28, normalStrength: 1.2, roughness: 0.58, metalness: 0.72, specularIntensity: 0.85 },
+	{ label: 'Hammered', texture: 'powder-hammered', defaultTileMm: 45, normalStrength: 1, roughness: 0.65, metalness: 0.45, specularIntensity: 0.85 },
+	{ label: 'Speckled', texture: 'powder-painted-iron-speckled', defaultTileMm: 40, normalStrength: 0.95, roughness: 0.82, metalness: 0.38, specularIntensity: 0.8 },
+] as const;
+
+type PowderFinish = typeof POWDER_FINISHES[number];
+export type BodyTextureId = StandardTextureId | PowderFinish['texture'];
+
+export const ANODIZED_COLORS = [
+	{ label: 'Natural Silver', color: '#d4d8dd' },
+	{ label: 'Titanium Grey', color: '#818993' },
+	{ label: 'Graphite', color: '#474e58' },
+	{ label: 'Black', color: '#202126' },
+	{ label: 'Champagne', color: '#e1c89e' },
+	{ label: 'Gold', color: '#f4bc53' },
+	{ label: 'Bronze', color: '#98603d' },
+	{ label: 'Orange', color: '#ea630d' },
+	{ label: 'Red', color: '#c1121c' },
+	{ label: 'Violet', color: '#8137b8' },
+	{ label: 'Blue', color: '#0866c6' },
+	{ label: 'Green', color: '#36a334' },
+] as const;
+
+// Screen approximations of the RAL Classic colours, plus the original three coatings.
+export const POWDER_STYLES = [
+	{ label: 'Traffic White', ral: '9016', color: '#f7fbf5', finish: 'Satin' },
+	{ label: 'Light Grey', ral: '7035', color: '#cbd0cc', finish: 'Satin' },
+	{ label: 'Anthracite Grey', ral: '7016', color: '#373f43', finish: 'Matte' },
+	{ label: 'White Aluminium', ral: '9006', color: '#a5a8a6', finish: 'Metallic' },
+	{ label: 'Gentian Blue', ral: '5010', color: '#005387', finish: 'Gloss' },
+	{ label: 'Traffic Red', ral: '3020', color: '#c1121c', finish: 'Gloss' },
+	{ label: 'Signal Yellow', ral: '1003', color: '#f9a800', finish: 'Gloss' },
+	{ label: 'Pure Orange', ral: '2004', color: '#e25304', finish: 'Gloss' },
+	{ label: 'Black', color: '#242426', finish: 'Matte' },
+	{ label: 'Green', color: '#67be32', finish: 'Gloss' },
+	{ label: 'Black / Silver', color: '#ffffff', finish: 'Speckled' },
+] as const satisfies readonly { label: string; ral?: string; color: string; finish: PowderFinish['label'] }[];
+
+export function powderAppearance(finish: PowderFinish, color: string) {
+	const { texture, roughness, metalness, specularIntensity } = finish;
+	return { texture, color, roughness, metalness, specularIntensity };
+}
+
+export function powderStyle(style: typeof POWDER_STYLES[number]) {
+	return powderAppearance(POWDER_FINISHES.find(finish => finish.label === style.finish)!, style.color);
+}
+
 export interface BodyTextureInfo {
-	id: BodyTextureId;
+	id: StandardTextureId;
 	label: string;
 	defaultTileMm: number;
 	normalStrength: number;
@@ -40,13 +97,8 @@ export type MaterialPresetId =
 	| 'copper'
 	| 'rubber'
 	| 'glass'
-	| 'oak-wood'
-	| 'plywood'
-	| 'carbon-fiber'
-	| 'granite'
-	| 'concrete'
-	| 'diamond-plate'
-	| 'leather';
+	| 'powder-coated-steel'
+	| StandardTextureId;
 
 /** A material of the document: what bodies refer to by `id`. */
 export interface DocumentMaterial extends BodyMaterial {
@@ -75,7 +127,44 @@ export const MIN_TEXTURE_SCALE = 0.2;
 export const MAX_TEXTURE_SCALE = 5;
 export const DEFAULT_TEXTURE_SCALE = 1;
 
+const COPPER_COLOR = '#c87551';
+
 export const BODY_TEXTURES: readonly BodyTextureInfo[] = [
+	{
+		id: 'anodized-aluminum',
+		label: 'Anodized Aluminum',
+		defaultTileMm: 18,
+		normalStrength: 0.55,
+		defaultMaterial: { color: ANODIZED_COLORS[0].color, opacity: 1, metalness: 0.8, roughness: 0.5, specularIntensity: 0.9, ior: 1.5, texture: 'anodized-aluminum', textureScale: 1 },
+	},
+	{
+		id: 'brushed-steel',
+		label: 'Brushed Steel',
+		defaultTileMm: 30,
+		normalStrength: 0.8,
+		defaultMaterial: { color: '#b9b9b7', opacity: 1, metalness: 0.94, roughness: 0.65, specularIntensity: 1, ior: 1.5, texture: 'brushed-steel', textureScale: 1 },
+	},
+	{
+		id: 'brushed-aluminum',
+		label: 'Brushed Aluminum',
+		defaultTileMm: 27.5,
+		normalStrength: 0.65,
+		defaultMaterial: { color: '#e2e7eb', opacity: 1, metalness: 0.9, roughness: 0.58, specularIntensity: 1, ior: 1.5, texture: 'brushed-aluminum', textureScale: 1 },
+	},
+	{
+		id: 'brushed-copper',
+		label: 'Brushed Copper',
+		defaultTileMm: 35,
+		normalStrength: 0.9,
+		defaultMaterial: { color: COPPER_COLOR, opacity: 1, metalness: 0.92, roughness: 0.6, specularIntensity: 1, ior: 1.5, texture: 'brushed-copper', textureScale: 1 },
+	},
+	{
+		id: 'zinc-coated-iron',
+		label: 'Galvanized Steel',
+		defaultTileMm: 100,
+		normalStrength: 0.65,
+		defaultMaterial: { color: '#cdd5db', opacity: 1, metalness: 0.8, roughness: 0.7, specularIntensity: 0.85, ior: 1.5, texture: 'zinc-coated-iron', textureScale: 1 },
+	},
 	{
 		id: 'oak-wood',
 		label: 'Oak Wood',
@@ -127,19 +216,27 @@ export const BODY_TEXTURES: readonly BodyTextureInfo[] = [
 	},
 ];
 
-const BODY_TEXTURE_IDS = new Set<string>(BODY_TEXTURES.map(entry => entry.id));
+const BODY_TEXTURE_IDS = new Set<string>([
+	...BODY_TEXTURES.map(entry => entry.id),
+	...POWDER_FINISHES.map(entry => entry.texture),
+]);
 
 export function isBodyTextureId(value: unknown): value is BodyTextureId {
 	return typeof value === 'string' && BODY_TEXTURE_IDS.has(value);
 }
 
-export function bodyTextureInfo(id: BodyTextureId): BodyTextureInfo {
-	return BODY_TEXTURES.find(entry => entry.id === id) ?? BODY_TEXTURES[0];
+export function bodyTextureInfo(id: BodyTextureId): BodyTextureInfo | PowderFinish {
+	return POWDER_FINISHES.find(entry => entry.texture === id) ?? BODY_TEXTURES.find(entry => entry.id === id) ?? BODY_TEXTURES[0];
 }
 
 /** What the textured library materials weigh, in g/cm³. */
-const TEXTURE_DENSITIES: Record<BodyTextureId, number> = {
+const TEXTURE_DENSITIES: Record<StandardTextureId, number> = {
 	'oak-wood': 0.75, plywood: 0.6, 'carbon-fiber': 1.6, granite: 2.7, concrete: 2.4, 'diamond-plate': 7.85, leather: 0.86,
+	'brushed-steel': 7.85,
+	'brushed-aluminum': 2.7,
+	'anodized-aluminum': 2.7,
+	'brushed-copper': 8.96,
+	'zinc-coated-iron': 7.85,
 };
 
 export const MATERIAL_PRESETS: readonly MaterialPreset[] = [
@@ -197,7 +294,7 @@ export const MATERIAL_PRESETS: readonly MaterialPreset[] = [
 		density: 8.96,
 		label: 'Copper',
 		category: 'solid',
-		material: { color: '#c87551', opacity: 1, metalness: 0.92, roughness: 0.26, specularIntensity: 1, ior: 1.5 },
+		material: { color: COPPER_COLOR, opacity: 1, metalness: 0.92, roughness: 0.26, specularIntensity: 1, ior: 1.5 },
 	},
 	{
 		id: 'rubber',
@@ -212,6 +309,13 @@ export const MATERIAL_PRESETS: readonly MaterialPreset[] = [
 		label: 'Glass / Acrylic',
 		category: 'solid',
 		material: { color: '#cfe8f7', opacity: 0.32, metalness: 0, roughness: 0.08, specularIntensity: 1, ior: 1.5 },
+	},
+	{
+		id: 'powder-coated-steel',
+		label: 'Powder Coated Steel',
+		category: 'textured',
+		density: 7.85,
+		material: { ...powderStyle(POWDER_STYLES.find(style => style.label === 'Black')!), opacity: 1, ior: 1.5, textureScale: 1 },
 	},
 	...BODY_TEXTURES.map((entry): MaterialPreset => ({
 		id: entry.id,

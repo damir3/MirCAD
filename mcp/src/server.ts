@@ -110,7 +110,7 @@ const partOperation = z.discriminatedUnion('op', [
 	z.strictObject({
 		op: z.literal('set_sheet_rule'), thickness: ruleNumber, radius: ruleNumber, kFactor: ruleNumber, gap: ruleNumber,
 		corner: z.enum(['miter', 'overlap', 'open']).optional(), cornerRelief: relief, bendRelief: relief,
-		material: materialChoice.optional().describe('What the sheets are made of, as in set_material. Aluminum for a new rule.'),
+		material: materialChoice.optional().describe('What the sheets are made of, as in set_material. Brushed Aluminum for a new rule.'),
 	}).describe('Sheet metal: the material, thickness, bend radius and other values that all sheet metal operations of the part take unless they have their own. describe_operations with kinds ["sheet_metal"] explains them.'),
 	z.strictObject({ op: z.literal('add_nest'), as, name: z.string().optional().describe('What the timeline shows.'), ...nestFields })
 		.describe('Sheet metal: lays flat patterns out on a sheet, as a sketch beside the model. Without parts, each pattern once.'),

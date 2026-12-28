@@ -199,7 +199,7 @@ export const sheetGuide = {
 	set_sheet_rule: {
 		form: '{ "op": "set_sheet_rule", and some of the fields below }. In place of a number, text is an expression: "wall". A part gets a rule with these defaults along with its first sheet metal operation.',
 		thickness: '2 by default.', radius: 'The inner radius of bends, 2.', kFactor: '0.44. It depends on the material and the tools: ask the user when flat sizes matter.', gap: 'Between walls at a corner, 1.',
-		material: 'What the sheets are made of, as in set_material: "aluminum" by default, null for none. New sheets get it, and those that had the material of the rule change with it. It sets the look and the mass, not the radius or the K factor. set_material still changes a single body.',
+		material: 'What the sheets are made of, as in set_material: "brushed-aluminum" by default, null for none. New sheets get it, and those that had the material of the rule change with it. It sets the look and the mass, not the radius or the K factor. set_material still changes a single body.',
 		corner: 'miter (default), overlap or open.', cornerRelief: '{ "shape": "none", "round" or "square", "size": 2 }, where two bends meet; none by default.', bendRelief: 'The same at the ends of a bend.',
 	},
 	nest: {

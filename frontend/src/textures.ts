@@ -26,6 +26,34 @@ import diamondPlateDiffUrl from './assets/textures/diamond_plate_diff.webp?url';
 import diamondPlateRoughUrl from './assets/textures/diamond_plate_rough.webp?url';
 import diamondPlateNormalUrl from './assets/textures/diamond_plate_nor_gl.webp?url';
 
+import brushedSteelDiffUrl from './assets/textures/brushed_steel_diff.webp?url';
+import brushedSteelRoughUrl from './assets/textures/brushed_steel_rough.webp?url';
+import brushedSteelNormalUrl from './assets/textures/brushed_steel_nor_gl.webp?url';
+
+import brushedAluminumDiffUrl from './assets/textures/brushed_aluminum_diff.webp?url';
+import brushedAluminumRoughUrl from './assets/textures/brushed_aluminum_rough.webp?url';
+import brushedAluminumNormalUrl from './assets/textures/brushed_aluminum_nor_gl.webp?url';
+
+import brushedCopperDiffUrl from './assets/textures/brushed_copper_diff.webp?url';
+import brushedCopperRoughUrl from './assets/textures/brushed_copper_rough.webp?url';
+import brushedCopperNormalUrl from './assets/textures/brushed_copper_nor_gl.webp?url';
+
+import zincCoatedIronDiffUrl from './assets/textures/zinc_coated_iron_diff.webp?url';
+import zincCoatedIronRoughUrl from './assets/textures/zinc_coated_iron_rough.webp?url';
+import zincCoatedIronNormalUrl from './assets/textures/zinc_coated_iron_nor_gl.webp?url';
+
+import powderPaintedIronDiffUrl from './assets/textures/powder_painted_iron_diff.webp?url';
+import powderPaintedIronRoughUrl from './assets/textures/powder_painted_iron_rough.webp?url';
+import powderPaintedIronNormalUrl from './assets/textures/powder_painted_iron_nor_gl.webp?url';
+
+import speckledIronDiffUrl from './assets/textures/powder_painted_iron_speckled_diff.webp?url';
+import speckledIronRoughUrl from './assets/textures/powder_painted_iron_speckled_rough.webp?url';
+import speckledIronNormalUrl from './assets/textures/powder_painted_iron_speckled_nor_gl.webp?url';
+
+import hammeredDiffUrl from './assets/textures/powder_hammered_diff.webp?url';
+import hammeredRoughUrl from './assets/textures/powder_hammered_rough.webp?url';
+import hammeredNormalUrl from './assets/textures/powder_hammered_nor_gl.webp?url';
+
 import leatherDiffUrl from './assets/textures/leather_diff.webp?url';
 import leatherRoughUrl from './assets/textures/leather_rough.webp?url';
 import leatherNormalUrl from './assets/textures/leather_nor_gl.webp?url';
@@ -36,6 +64,8 @@ interface TextureUrls {
 	normal: string;
 }
 
+const fineGrainMaps = { diff: powderPaintedIronDiffUrl, rough: powderPaintedIronRoughUrl, normal: powderPaintedIronNormalUrl };
+
 const TEXTURE_URLS: Record<BodyTextureId, TextureUrls> = {
 	'oak-wood': { diff: oakWoodDiffUrl, rough: oakWoodRoughUrl, normal: oakWoodNormalUrl },
 	'plywood': { diff: plywoodDiffUrl, rough: plywoodRoughUrl, normal: plywoodNormalUrl },
@@ -43,6 +73,17 @@ const TEXTURE_URLS: Record<BodyTextureId, TextureUrls> = {
 	'granite': { diff: graniteDiffUrl, rough: graniteRoughUrl, normal: graniteNormalUrl },
 	'concrete': { diff: concreteDiffUrl, rough: concreteRoughUrl, normal: concreteNormalUrl },
 	'diamond-plate': { diff: diamondPlateDiffUrl, rough: diamondPlateRoughUrl, normal: diamondPlateNormalUrl },
+	'brushed-steel': { diff: brushedSteelDiffUrl, rough: brushedSteelRoughUrl, normal: brushedSteelNormalUrl },
+	'brushed-aluminum': { diff: brushedAluminumDiffUrl, rough: brushedAluminumRoughUrl, normal: brushedAluminumNormalUrl },
+	'brushed-copper': { diff: brushedCopperDiffUrl, rough: brushedCopperRoughUrl, normal: brushedCopperNormalUrl },
+	'zinc-coated-iron': { diff: zincCoatedIronDiffUrl, rough: zincCoatedIronRoughUrl, normal: zincCoatedIronNormalUrl },
+	'anodized-aluminum': fineGrainMaps,
+	'powder-satin': fineGrainMaps,
+	'powder-metallic': fineGrainMaps,
+	'powder-hammered': { diff: hammeredDiffUrl, rough: hammeredRoughUrl, normal: hammeredNormalUrl },
+	'powder-painted-iron-black': fineGrainMaps,
+	'powder-painted-iron': fineGrainMaps,
+	'powder-painted-iron-speckled': { diff: speckledIronDiffUrl, rough: speckledIronRoughUrl, normal: speckledIronNormalUrl },
 	'leather': { diff: leatherDiffUrl, rough: leatherRoughUrl, normal: leatherNormalUrl },
 };
 
@@ -58,6 +99,7 @@ export interface TriplanarUniforms {
 	uTriNormalMap: { value: Texture };
 	uTriScale: { value: number };
 	uTriNormalStrength: { value: number };
+	uPreserveChroma: { value: boolean };
 }
 
 function makeSolidTexture(rgba: [number, number, number, number], srgb: boolean): DataTexture {
@@ -134,6 +176,7 @@ export class TriplanarTextureManager {
 			uTriNormalMap: { value: this.fallbacks.normal },
 			uTriScale: { value: 0.01 },
 			uTriNormalStrength: { value: 0.8 },
+			uPreserveChroma: { value: false },
 		};
 		const material = new MeshPhysicalMaterial({ ...VIEWPORT_STYLES.solidMaterial });
 		material.customProgramCacheKey = () => 'mircad-triplanar-v1';
@@ -165,6 +208,7 @@ uniform sampler2D uTriRoughMap;
 uniform sampler2D uTriNormalMap;
 uniform float uTriScale;
 uniform float uTriNormalStrength;
+uniform bool uPreserveChroma;
 varying vec3 vTriPos;
 varying vec3 vTriNormal;
 
@@ -191,6 +235,19 @@ vec4 sampleTriplanar( sampler2D tex, vec3 pos, vec3 n, vec3 w, float scale ) {
 vec3 triN = normalize( vTriNormal );
 vec3 triW = triplanarWeights( triN );
 diffuseColor.rgb *= sampleTriplanar( uTriDiffMap, vTriPos, triN, triW, uTriScale ).rgb;`,
+				)
+				.replace(
+					'#include <tonemapping_fragment>',
+					`#ifdef TONE_MAPPING
+// AgX softens saturated pigments. Keep its shadow detail for near-neutral finishes.
+if ( uPreserveChroma ) {
+	float chroma = max( diffuse.r, max( diffuse.g, diffuse.b ) ) - min( diffuse.r, min( diffuse.g, diffuse.b ) );
+	vec3 lit = gl_FragColor.rgb;
+	gl_FragColor.rgb = mix( toneMapping( lit ), NeutralToneMapping( lit ), smoothstep( 0.03, 0.24, chroma ) );
+} else {
+	#include <tonemapping_fragment>
+}
+#endif`,
 				)
 				.replace(
 					'#include <roughnessmap_fragment>',
@@ -237,5 +294,6 @@ roughnessFactor *= sampleTriplanar( uTriRoughMap, vTriPos, triN, triW, uTriScale
 		uniforms.uTriNormalMap.value = set.normal;
 		uniforms.uTriScale.value = 1 / (info.defaultTileMm * scale);
 		uniforms.uTriNormalStrength.value = info.normalStrength;
+		uniforms.uPreserveChroma.value = spec.texture === 'anodized-aluminum' || 'texture' in info;
 	}
 }

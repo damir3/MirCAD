@@ -50,6 +50,17 @@ const TEXTURE_BASE_COLORS: Record<BodyTextureId, string> = {
 	'granite': '#8d8f93',
 	'concrete': '#9ea2a6',
 	'diamond-plate': '#aeb5bd',
+	'brushed-steel': '#e6e6e6',
+	'brushed-aluminum': '#e6e6e6',
+	'brushed-copper': '#e6e6e6',
+	'zinc-coated-iron': '#dddddd',
+	'anodized-aluminum': '#f1f1f1',
+	'powder-satin': '#f1f1f1',
+	'powder-metallic': '#f1f1f1',
+	'powder-hammered': '#d8d8d8',
+	'powder-painted-iron-black': '#f1f1f1',
+	'powder-painted-iron': '#f1f1f1',
+	'powder-painted-iron-speckled': '#999999',
 	'leather': '#7a4f38',
 };
 

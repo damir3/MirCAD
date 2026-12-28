@@ -2,10 +2,10 @@ import { setBlocked } from './blocked';
 import { draggableDialog } from './dialogDrag';
 import { mircadIcons } from './icons';
 import {
-	BODY_TEXTURES, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE,
+	ANODIZED_COLORS, BODY_TEXTURES, clampIor, clampOpacity, clampTextureScale, clampUnit, DEFAULT_IOR, DEFAULT_SPECULAR_INTENSITY, DEFAULT_TEXTURE_SCALE,
 	isBodyTextureId, MATERIAL_PRESETS, materialNameLimit, materialPresetById, MAX_IOR, MAX_TEXTURE_SCALE,
 	MAX_DENSITY, MIN_BODY_OPACITY, MIN_IOR, MIN_TEXTURE_SCALE, nextMaterialId, normalizeDensity, normalizeHexColor, uniqueMaterialName,
-	type BodyMaterial, type DocumentMaterial,
+	POWDER_FINISHES, POWDER_STYLES, powderAppearance, powderStyle, type BodyMaterial, type DocumentMaterial,
 } from './materials';
 
 export interface MaterialsDialogHandlers {
@@ -81,6 +81,10 @@ export class MaterialsDialog {
 	private readonly density: HTMLInputElement;
 	private readonly preset: HTMLSelectElement;
 	private readonly texture: HTMLSelectElement;
+	private readonly anodized: HTMLSelectElement;
+	private readonly coating: HTMLElement;
+	private readonly style: HTMLSelectElement;
+	private readonly finish: HTMLSelectElement;
 	private readonly scaleRow: HTMLElement;
 	private readonly scale: HTMLInputElement;
 	private readonly scaleValue: HTMLOutputElement;
@@ -132,6 +136,22 @@ export class MaterialsDialog {
 								<span class="inspector-param-label">Texture</span>
 								<select class="mircad-field" data-texture></select>
 							</label>
+							<div data-anodized-row hidden>
+								<label class="inspector-param-row">
+									<span class="inspector-param-label">Anodizing</span>
+									<select class="mircad-field" data-anodized></select>
+								</label>
+							</div>
+							<div data-coating hidden>
+								<label class="inspector-param-row">
+									<span class="inspector-param-label">Coating</span>
+									<select class="mircad-field" data-style></select>
+								</label>
+								<label class="inspector-param-row">
+									<span class="inspector-param-label">Finish</span>
+									<select class="mircad-field" data-finish></select>
+								</label>
+							</div>
 							<label class="inspector-param-row" data-scale-row>
 								<span class="inspector-param-label">Scale</span>
 								<span class="mircad-range-control">
@@ -172,6 +192,10 @@ export class MaterialsDialog {
 		this.density = find<HTMLInputElement>('[data-density]');
 		this.preset = find<HTMLSelectElement>('[data-preset]');
 		this.texture = find<HTMLSelectElement>('[data-texture]');
+		this.anodized = find<HTMLSelectElement>('[data-anodized]');
+		this.coating = find('[data-coating]');
+		this.style = find<HTMLSelectElement>('[data-style]');
+		this.finish = find<HTMLSelectElement>('[data-finish]');
 		this.scaleRow = find('[data-scale-row]');
 		this.scale = find<HTMLInputElement>('[data-scale]');
 		this.scaleValue = this.scale.nextElementSibling as HTMLOutputElement;
@@ -186,7 +210,27 @@ export class MaterialsDialog {
 			optionGroup('Solid', MATERIAL_PRESETS.filter(preset => preset.category === 'solid').map(preset => option(preset.id, preset.label))),
 			optionGroup('Textured', MATERIAL_PRESETS.filter(preset => preset.category === 'textured').map(preset => option(preset.id, preset.label))),
 		);
-		this.texture.append(option('', 'None'), ...BODY_TEXTURES.map(texture => option(texture.id, texture.label)));
+		const powder = materialPresetById('powder-coated-steel')!;
+		this.texture.append(option('', 'None'), option(powder.id, powder.label), ...BODY_TEXTURES.map(texture => option(texture.id, texture.label)));
+		const custom = option('', 'Custom');
+		custom.disabled = true;
+		this.anodized.append(custom.cloneNode(true), ...ANODIZED_COLORS.map(entry => option(entry.color, entry.label)));
+		this.anodized.onchange = () => {
+			const color = normalizeHexColor(this.anodized.value);
+			if (color) this.patch({ color });
+		};
+		this.style.append(custom, ...POWDER_STYLES.map(style =>
+			option(style.color, 'ral' in style ? `RAL ${style.ral} · ${style.label}` : style.label)));
+		this.finish.append(...POWDER_FINISHES.map(finish => option(finish.texture, finish.label)));
+		this.style.onchange = () => {
+			const style = POWDER_STYLES.find(entry => entry.color === this.style.value);
+			if (style) this.patch(powderStyle(style));
+		};
+		this.finish.onchange = () => {
+			const finish = POWDER_FINISHES.find(entry => entry.texture === this.finish.value);
+			const material = this.current();
+			if (finish && material) this.patch(powderAppearance(finish, material.color));
+		};
 		const ranges = find('[data-ranges]');
 		for (const spec of RANGES) {
 			const row = document.createElement('label');
@@ -234,6 +278,10 @@ export class MaterialsDialog {
 			if (!material) return;
 			const { texture: _texture, textureScale: _scale, ...rest } = material;
 			const texture = this.texture.value;
+			if (texture === powder.id) {
+				this.patch({ ...powderAppearance(POWDER_FINISHES[0], material.color), textureScale: material.textureScale ?? DEFAULT_TEXTURE_SCALE });
+				return;
+			}
 			this.replace(material, isBodyTextureId(texture)
 				? { ...rest, texture, textureScale: clampTextureScale(material.textureScale ?? DEFAULT_TEXTURE_SCALE) }
 				: rest);
@@ -400,7 +448,18 @@ export class MaterialsDialog {
 	}
 
 	private renderValues(material: DocumentMaterial): void {
-		this.texture.value = material.texture ?? '';
+		const finish = POWDER_FINISHES.find(entry => entry.texture === material.texture);
+		this.texture.value = finish ? 'powder-coated-steel' : material.texture ?? '';
+		const anodized = material.texture === 'anodized-aluminum';
+		this.anodized.closest<HTMLElement>('[data-anodized-row]')!.hidden = !anodized;
+		if (anodized) this.anodized.value = ANODIZED_COLORS.find(entry => entry.color === material.color)?.color ?? '';
+		this.coating.hidden = !finish;
+		if (finish) {
+			this.finish.value = finish.texture;
+			const matching = material.roughness === finish.roughness && material.metalness === finish.metalness
+				&& material.specularIntensity === finish.specularIntensity;
+			this.style.value = matching ? POWDER_STYLES.find(style => style.color === material.color && style.finish === finish.label)?.color ?? '' : '';
+		}
 		this.scaleRow.hidden = !material.texture;
 		const scale = material.textureScale ?? DEFAULT_TEXTURE_SCALE;
 		this.scale.value = String(scale);

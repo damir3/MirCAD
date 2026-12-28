@@ -2754,6 +2754,36 @@ dialog button:disabled {
   background-image: repeating-linear-gradient(45deg, rgb(0 0 0 / 22%) 0 2px, transparent 2px 5px);
 }
 
+#body-material-appearance .mircad-color-control {
+  cursor: text;
+}
+
+#body-material-color {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+#body-material-palette {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  margin: 5px 2px 8px;
+}
+
+#body-material-palette button {
+  height: 23px;
+  border: 1px solid rgb(0 0 0 / 20%);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+#body-material-palette button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  outline: 2px solid var(--cad-blue);
+  outline-offset: 1px;
+}
+
 .mircad-materials-editor {
   display: flex;
   min-width: 0;

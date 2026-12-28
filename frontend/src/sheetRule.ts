@@ -191,7 +191,7 @@ export function ensureSheetRule(project: Pick<Project, 'features' | 'sheetRule' 
 }
 
 /** The built-in material of a part's first rule. */
-export const defaultSheetMaterial = 'aluminum';
+export const defaultSheetMaterial = 'brushed-aluminum';
 
 /** The rule a part starts with. The document gets its material, unless it has it already. */
 export function firstSheetRule(project: Pick<Project, 'materials'>): SheetRule {

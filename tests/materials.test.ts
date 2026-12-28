@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+	ANODIZED_COLORS, MATERIAL_PRESETS, POWDER_FINISHES, POWDER_STYLES, powderAppearance, powderStyle, bodyTextureInfo,
 	materialPresetById, presetMaterial, readMaterials, resolveBodyMaterials, uniqueMaterialName, type DocumentMaterial,
 } from '../frontend/src/materials';
 
@@ -34,4 +35,63 @@ test('reading materials checks their ids, names and appearance', () => {
 	assert.throws(() => readMaterials({}), /Invalid materials/);
 	assert.deepEqual(readMaterials([{ ...paint(3, 'Steel'), density: 7.85 }]), [{ ...paint(3, 'Steel'), density: 7.85 }]);
 	assert.throws(() => readMaterials([{ ...paint(3, 'Steel'), density: 0 }]), /density/);
+});
+
+test('metal finishes retain their textures and substrate densities when reopened', () => {
+	const materials: DocumentMaterial[] = [];
+	for (const [id, density] of Object.entries({
+		'brushed-steel': 7.85,
+		'brushed-aluminum': 2.7,
+		'anodized-aluminum': 2.7,
+		'brushed-copper': 8.96,
+		'zinc-coated-iron': 7.85,
+	})) {
+		const preset = materialPresetById(id)!;
+		assert.equal(preset.category, 'textured');
+		const material = presetMaterial(materials, preset);
+		assert.equal(material.texture, id);
+		assert.equal(material.density, density);
+	}
+	assert.deepEqual(readMaterials(materials), materials);
+});
+
+test('one powder coating preset supports all colour and finish combinations', () => {
+	const preset = materialPresetById('powder-coated-steel')!;
+	assert.deepEqual(MATERIAL_PRESETS.filter(p => p.label.startsWith('Powder Coated Steel')), [preset]);
+	assert.equal(preset.density, 7.85);
+	assert.equal(POWDER_STYLES.length, 11);
+	assert.equal(POWDER_FINISHES.length, 6);
+	const base = presetMaterial([], preset);
+	for (const style of POWDER_STYLES) {
+		const coating = { ...base, ...powderStyle(style) };
+		assert.deepEqual(readMaterials([coating]), [coating]);
+		for (const finish of POWDER_FINISHES) {
+			const custom = { ...coating, ...powderAppearance(finish, style.color), textureScale: 1.5 };
+			assert.equal(custom.color, style.color);
+			assert.equal(bodyTextureInfo(custom.texture).label, finish.label);
+			assert.deepEqual(readMaterials([custom]), [custom]);
+		}
+	}
+});
+
+test('existing powder coating textures keep their original finishes', () => {
+	for (const [texture, label] of Object.entries({
+		'powder-painted-iron-black': 'Matte',
+		'powder-painted-iron': 'Gloss',
+		'powder-painted-iron-speckled': 'Speckled',
+	})) {
+		const [material] = readMaterials([{ ...paint(1, 'Custom', '#abcdef'), texture }]);
+		assert.equal(bodyTextureInfo(material.texture!).label, label);
+		assert.equal(material.color, '#abcdef');
+	}
+});
+
+test('anodized aluminum retains its finish and density with palette and custom colours', () => {
+	const base = presetMaterial([], materialPresetById('anodized-aluminum')!);
+	assert.equal(base.density, 2.7);
+	assert.equal(base.texture, 'anodized-aluminum');
+	for (const color of [...ANODIZED_COLORS.map(entry => entry.color), '#123456']) {
+		const material = { ...base, color };
+		assert.deepEqual(readMaterials([material]), [material]);
+	}
 });

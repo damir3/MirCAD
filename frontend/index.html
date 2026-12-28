@@ -1384,6 +1384,20 @@
                   <option value="default">Default (Theme)</option>
                 </select>
               </label>
+              <div id="body-material-appearance" hidden>
+                <label class="inspector-param-row">
+                  <span class="inspector-param-label">Color</span>
+                  <span class="mircad-color-control">
+                    <span id="body-material-swatch" class="mircad-material-swatch" aria-hidden="true"></span>
+                    <input id="body-material-color" type="text" class="mircad-color-hex" maxlength="7" autocomplete="off" spellcheck="false" placeholder="#RRGGBB">
+                  </span>
+                </label>
+                <div id="body-material-palette" role="group" aria-label="Color palette" hidden></div>
+                <label id="body-material-finish-row" class="inspector-param-row" hidden>
+                  <span class="inspector-param-label">Finish</span>
+                  <select id="body-material-finish" class="mircad-field"></select>
+                </label>
+              </div>
             </section>
             <form id="extrusion" class="inspector-card" hidden>
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="extrude"></span><span id="extrusion-title">Extrude</span></h2>

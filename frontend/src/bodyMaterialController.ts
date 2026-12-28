@@ -1,8 +1,9 @@
 import { inheritMaterials, partBodyMaterials } from './bodySources';
-import { element, select } from './dom';
+import { element, input, select } from './dom';
 import { getTheme } from '../../vendor/svg-sketcher/src/theme/themeController';
 import {
-	defaultBodyMaterial, materialAppearance, nextMaterialId, presetMaterial,
+	ANODIZED_COLORS, defaultBodyMaterial, materialAppearance, nextMaterialId, normalizeHexColor, POWDER_FINISHES, POWDER_STYLES,
+	powderAppearance, presetMaterial, sameBodyMaterial, type BodyMaterial,
 	uniqueMaterialName, type DocumentMaterial, type MaterialPreset,
 } from './materials';
 import { defaultMaterialValue, materialOption, materialOptions, materialValue, pickedMaterial } from './materialPicker';
@@ -26,6 +27,12 @@ export class BodyMaterialController {
 	private readonly settings = element('body-material-settings');
 	private readonly title = element('body-material-title');
 	private readonly picker = select('body-material-select');
+	private readonly appearance = element('body-material-appearance');
+	private readonly color = input('body-material-color');
+	private readonly swatch = element('body-material-swatch');
+	private readonly palette = element('body-material-palette');
+	private readonly finish = select('body-material-finish');
+	private readonly finishRow = element('body-material-finish-row');
 	private readonly dialog = new MaterialsDialog({
 		preview: materials => this.showMaterials(materials),
 		apply: materials => this.applyMaterials(materials),
@@ -40,6 +47,24 @@ export class BodyMaterialController {
 
 	constructor(private readonly workspace: Workspace) {
 		this.picker.onchange = () => this.pick(this.picker.value);
+		this.finish.append(...POWDER_FINISHES.map(finish => materialOption(finish.texture, finish.label)));
+		this.finish.onchange = () => {
+			const finish = POWDER_FINISHES.find(entry => entry.texture === this.finish.value);
+			if (finish) this.changeAppearance(material => powderAppearance(finish, material.color));
+		};
+		this.color.onchange = () => {
+			const color = normalizeHexColor('#' + this.color.value.trim().replace(/^#/, ''));
+			if (color) this.changeAppearance(() => ({ color }));
+			else this.syncBodyMaterialPanel();
+		};
+		this.color.onkeydown = event => {
+			if (event.key === 'Escape') this.syncBodyMaterialPanel();
+			if (event.key === 'Enter' || event.key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.color.blur();
+			}
+		};
 	}
 
 	get dialogOpen(): boolean {
@@ -79,8 +104,66 @@ export class BodyMaterialController {
 		this.title.textContent = ids.length === 1 ? `${this.workspace.bodyName(ids[0])} Material` : `Material (${ids.length} bodies)`;
 		this.fillPicker(ids.every(id => isFlatPatternBody(this.workspace.documents.project, id)));
 		const current = ids.map(id => this.bodyMaterial(id));
-		this.picker.value = current.some(material => material !== current[0]) ? 'mixed'
+		const mixed = current.some(material => material !== current[0]);
+		this.picker.value = mixed ? 'mixed'
 			: current[0] === undefined ? defaultMaterialValue : materialValue(current[0]);
+		const material = mixed ? undefined : this.workspace.documents.project.materials?.find(entry => entry.id === current[0]);
+		this.appearance.hidden = !material;
+		if (!material) return;
+		this.color.value = material.color;
+		this.swatch.style.backgroundColor = material.color;
+		const finish = POWDER_FINISHES.find(entry => entry.texture === material.texture);
+		this.finishRow.hidden = !finish;
+		this.finish.value = finish?.texture ?? '';
+		const family = finish ? 'powder' : material.texture === 'anodized-aluminum' ? 'anodized' : '';
+		this.palette.hidden = !family;
+		if (!family) return;
+		if (this.palette.dataset.family !== family) {
+			this.palette.dataset.family = family;
+			const shades = finish ? POWDER_STYLES : ANODIZED_COLORS;
+			this.palette.replaceChildren(...shades.map(shade => {
+				const button = document.createElement('button');
+				button.type = 'button';
+				// The speckled preset uses white tint to expose its black and silver texture.
+				button.title = 'ral' in shade ? `RAL ${shade.ral} · ${shade.label}`
+					: 'finish' in shade && shade.finish === 'Speckled' ? 'White (Black / Silver with Speckled)' : shade.label;
+				button.setAttribute('aria-label', button.title);
+				button.style.backgroundColor = shade.color;
+				button.value = shade.color;
+				button.onclick = () => this.changeAppearance(() => ({ color: shade.color }));
+				return button;
+			}));
+		}
+		for (const button of Array.from(this.palette.querySelectorAll('button'))) {
+			button.setAttribute('aria-pressed', String(button.value === material.color));
+		}
+	}
+
+	/** An inspector edit affects the selection only. Preserve materials shared with other bodies or sheet rules. */
+	private changeAppearance(change: (material: DocumentMaterial) => Partial<BodyMaterial>): void {
+		const { documents } = this.workspace;
+		const { project } = documents;
+		const ids = this.workspace.selectedBodyIds();
+		const id = this.selectedMaterial();
+		const source = project.materials?.find(entry => entry.id === id);
+		if (!source || !project.materials || !ids.length || documents.isOpening) return;
+		const next = { ...source, ...change(source) };
+		if (sameBodyMaterial(source, next)) {
+			this.syncBodyMaterialPanel();
+			return;
+		}
+		const before = this.workspace.checkpoint();
+		const shared = (documents.materialUsage().get(source.id) ?? 0) > ids.length
+			|| documents.parts.some(part => (part.id === documents.activePartId ? project : part.project).sheetRule?.material === source.id);
+		if (shared) {
+			next.id = nextMaterialId(project.materials);
+			next.name = uniqueMaterialName(project.materials, source.name);
+			project.materials = [...project.materials, next];
+			for (const body of ids) (project.bodyMaterials ??= {})[body] = next.id;
+		} else {
+			project.materials = project.materials.map(entry => entry.id === source.id ? next : entry);
+		}
+		this.record(before);
 	}
 
 	private showMaterials(materials: readonly DocumentMaterial[] | undefined): void {
