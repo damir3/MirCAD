@@ -6,6 +6,9 @@ import type { Feature, Project } from './project';
 
 export type SheetCorner = 'miter' | 'overlap' | 'open';
 export type ReliefShape = 'none' | 'round' | 'square';
+export const sheetCornerNames: Record<SheetCorner, string> = { miter: 'Mitered', overlap: 'Overlap', open: 'Open' };
+export const reliefNames: Record<ReliefShape, string> = { none: 'None', round: 'Round', square: 'Square' };
+
 export interface Relief {
 	shape: ReliefShape;
 	size: number;

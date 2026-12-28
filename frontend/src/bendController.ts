@@ -1,5 +1,5 @@
 import { setBlocked, waitFor } from './blocked';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented } from './dom';
 import type { FlangeGizmoChange } from './flangeGizmo';
 import { maxFlangeAngle, minFlangeAngle, sketchCurves, sketchPoint } from './modelProtocol';
 import type { BendLinePosition, BendStep, FlangeFrame, ModelResult } from './modelProtocol';
@@ -38,9 +38,9 @@ export class BendController {
 	private readonly radius = new RuleField(this.radiusField, () => this.rule().radius, () => this.ruleSwitched());
 	private readonly kFactor = new RuleField(this.kFactorField, () => this.rule().kFactor, () => this.ruleSwitched());
 	private readonly allowance = element<HTMLOutputElement>('bend-allowance');
-	private readonly position = select('bend-line-position');
-	private readonly otherSide = input('bend-other-side');
-	private readonly flip = input('bend-flip');
+	private readonly position = segmented<BendLinePosition>('bend-line-position');
+	private readonly stationary = segmented<'large' | 'small'>('bend-other-side');
+	private readonly direction = segmented<'default' | 'flipped'>('bend-flip');
 	private editing = false;
 	/** The saved operation being edited. */
 	feature: BendFeature | undefined;
@@ -56,7 +56,7 @@ export class BendController {
 		this.form.querySelector<HTMLButtonElement>('[data-tool-cancel]')!.onclick = () => this.workspace.chooseSketch(this.workspace.currentId);
 		this.clear.onclick = () => this.choose(undefined);
 		for (const field of [this.angle, this.radiusField, this.kFactorField]) field.oninput = () => this.sync();
-		for (const control of [this.position, this.otherSide, this.flip]) control.onchange = () => this.sync();
+		for (const control of [this.position, this.stationary, this.direction]) control.onchange = () => this.sync();
 		this.form.onsubmit = event => {
 			event.preventDefault();
 			this.apply();
@@ -92,12 +92,10 @@ export class BendController {
 		this.line = line;
 		this.body = feature?.body ?? null;
 		this.form.reset();
-		if (feature) {
-			this.angle.value = String(feature.angle);
-			this.position.value = feature.line;
-			this.otherSide.checked = feature.otherSide;
-			this.flip.checked = feature.flip;
-		}
+		if (feature) this.angle.value = String(feature.angle);
+		this.position.value = feature?.line ?? 'center';
+		this.stationary.value = feature?.otherSide ? 'small' : 'large';
+		this.direction.value = feature?.flip ? 'flipped' : 'default';
 		this.radius.load(feature?.radius ?? null);
 		this.kFactor.load(feature?.kFactor ?? null);
 		workspace.restoreFeatureExpressions(feature);
@@ -189,7 +187,7 @@ export class BendController {
 		if (kFactor !== null && !validKFactor(kFactor)) return 'Enter a K factor from 0 to 1.';
 		return {
 			kind: 'bend', id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), body: this.body, ...line, angle, radius,
-			kFactor, line: this.position.value as BendLinePosition, otherSide: this.otherSide.checked, flip: this.flip.checked, suppressed: feature?.suppressed,
+			kFactor, line: this.position.value, otherSide: this.stationary.value === 'small', flip: this.direction.value === 'flipped', suppressed: feature?.suppressed,
 		};
 	}
 

@@ -3,6 +3,7 @@ import { setBlocked, waitFor } from './blocked';
 import { download } from './browserFiles';
 import { button, element, input } from './dom';
 import { flatPatternDxf } from './flatDxf';
+import { mircadIcons } from './icons';
 import { flatPatternStep, sameFace } from './modelInputs';
 import type { BodyPick, FacePick, FlatPattern, FlatPatternStep, ModelResult } from './modelProtocol';
 import type { Feature, FlatPatternFeature } from './project';
@@ -231,7 +232,11 @@ export class FlatPatternController {
 		this.table.hidden = element('flat-pattern-side-note').hidden = !flat.bends.length;
 		this.table.tBodies[0].replaceChildren(...bendRows(flat).map((row, index) => {
 			const line = document.createElement('tr');
-			for (const text of [String(row.number), row.direction, `${shown(row.angle)}°`, shown(row.radius), shown(row.length), shown(row.allowance, 3)]) line.insertCell().textContent = text;
+			line.insertCell().textContent = String(row.number);
+			const side = line.insertCell();
+			side.innerHTML = row.direction === 'Up' ? mircadIcons.bendDirectionDefault : mircadIcons.bendDirectionFlipped;
+			side.append(row.direction);
+			for (const text of [`${shown(row.angle)}°`, shown(row.radius), shown(row.length), shown(row.allowance, 3)]) line.insertCell().textContent = text;
 			line.onpointerenter = () => this.markBend(index);
 			return line;
 		}));

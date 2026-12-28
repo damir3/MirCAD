@@ -3451,6 +3451,23 @@ dialog button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+#flat-pattern-settings .mircad-inspector-actions:has(#flat-pattern-dxf) {
+  flex-wrap: wrap;
+}
+
+#flat-pattern-dxf,
+#flat-pattern-csv {
+  flex: 1 0 auto;
+  padding-inline: 6px;
+}
+
+.bend-table td svg {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  margin-right: 3px;
+}
+
 .bend-table {
   width: 100%;
   margin-top: 6px;

@@ -1,4 +1,4 @@
-import type { ContextMenu } from './contextMenu';
+import type { ContextMenu, ContextMenuAction } from './contextMenu';
 
 function optionName(button: HTMLButtonElement): string {
 	return button.getAttribute('aria-label') ?? button.title;
@@ -6,6 +6,27 @@ function optionName(button: HTMLButtonElement): string {
 
 function optionId(button: HTMLButtonElement): string {
 	return button.dataset.value ?? optionName(button);
+}
+
+/** A field can list fixed tool modes or operations available in the current model. */
+export function bindIconMenu(field: HTMLButtonElement, menu: ContextMenu, label: string, choices: () => ContextMenuAction[]): void {
+	field.setAttribute('aria-haspopup', 'menu');
+	field.setAttribute('aria-expanded', 'false');
+	field.onkeydown = event => {
+		if (event.key === 'Enter') event.stopPropagation();
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			field.click();
+		}
+	};
+	field.onclick = () => {
+		if (field.getAttribute('aria-expanded') === 'true') return menu.close(true);
+		const bounds = field.getBoundingClientRect();
+		menu.open({
+			anchorEl: field, x: bounds.left, y: bounds.bottom + 4, label, focusFirst: true,
+			selectedId: field.value, items: choices(),
+		});
+	};
 }
 
 /** The original buttons own selection, disabled state and the tool's change handler. */
@@ -16,11 +37,10 @@ function createField(group: HTMLElement, menu: ContextMenu) {
 	const field = document.createElement('button');
 	field.type = 'button';
 	field.className = 'mircad-field mircad-icon-field';
-	field.setAttribute('aria-haspopup', 'menu');
-	field.setAttribute('aria-expanded', 'false');
 	const value = document.createElement('span');
 	const sync = () => {
 		const active = selected();
+		field.value = optionId(active);
 		const name = optionName(active);
 		if (value.textContent !== name) {
 			value.textContent = name;
@@ -34,33 +54,18 @@ function createField(group: HTMLElement, menu: ContextMenu) {
 	sync();
 	const changes = new MutationObserver(sync);
 	changes.observe(group, { subtree: true, attributeFilter: ['aria-pressed', 'disabled', 'title'] });
-	field.onkeydown = event => {
-		if (event.key === 'Enter') event.stopPropagation();
-		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-			event.preventDefault();
-			field.click();
-		}
-	};
-	field.onclick = () => {
-		if (field.getAttribute('aria-expanded') === 'true') return menu.close(true);
-		const bounds = field.getBoundingClientRect();
-		menu.open({
-			anchorEl: field, x: bounds.left, y: bounds.bottom + 4, label, focusFirst: true,
-			selectedId: optionId(selected()),
-			items: buttons.map(btn => ({
-				kind: 'action',
-				id: optionId(btn),
-				label: optionName(btn),
-				title: btn.title,
-				icon: btn.querySelector('.mircad-icon')!.innerHTML,
-				blocked: btn.disabled && btn.title,
-				onSelect: () => {
-					field.focus({ preventScroll: true });
-					btn.click();
-				},
-			})),
-		});
-	};
+	bindIconMenu(field, menu, label, () => buttons.map(btn => ({
+		kind: 'action',
+		id: optionId(btn),
+		label: optionName(btn),
+		title: btn.title,
+		icon: btn.querySelector('.mircad-icon')!.innerHTML,
+		blocked: btn.disabled && btn.title,
+		onSelect: () => {
+			field.focus({ preventScroll: true });
+			btn.click();
+		},
+	})));
 	group.after(field);
 	return () => {
 		if (field.getAttribute('aria-expanded') === 'true') menu.close();

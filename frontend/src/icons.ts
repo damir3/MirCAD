@@ -1,6 +1,7 @@
 import type { ConstructionMode } from './construction';
 import type { PatchContinuity, PatternObjectType } from './modelProtocol';
 import type { BoreType, CoilSection, GearType } from './primitives';
+import type { ReliefShape, SheetCorner } from './sheetRule';
 import type { AxisPickSource } from './viewport';
 import box from './assets/icons/box.svg?raw';
 import cylinder from './assets/icons/cylinder.svg?raw';
@@ -196,15 +197,58 @@ import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import surface from './assets/icons/surface.svg?raw';
 import baseFlange from './assets/icons/base-flange.svg?raw';
+import baseFlangeDefault from './assets/icons/base-flange-default.svg?raw';
+import baseFlangeFlipped from './assets/icons/base-flange-flipped.svg?raw';
 import contourFlange from './assets/icons/contour-flange.svg?raw';
+import contourFlangeOne from './assets/icons/contour-flange-one.svg?raw';
+import contourFlangeSymmetric from './assets/icons/contour-flange-symmetric.svg?raw';
+import contourFlangeOuter from './assets/icons/contour-flange-outer.svg?raw';
+import contourFlangeInner from './assets/icons/contour-flange-inner.svg?raw';
 import flange from './assets/icons/flange.svg?raw';
+import flangeMeasureOuter from './assets/icons/flange-measure-outer.svg?raw';
+import flangeMeasureInner from './assets/icons/flange-measure-inner.svg?raw';
+import flangeMeasureWall from './assets/icons/flange-measure-wall.svg?raw';
+import flangePositionInside from './assets/icons/flange-position-inside.svg?raw';
+import flangePositionOutside from './assets/icons/flange-position-outside.svg?raw';
+import flangePositionAdjacent from './assets/icons/flange-position-adjacent.svg?raw';
 import hem from './assets/icons/hem.svg?raw';
+import hemFlat from './assets/icons/hem-flat.svg?raw';
+import hemOpen from './assets/icons/hem-open.svg?raw';
+import hemRolled from './assets/icons/hem-rolled.svg?raw';
+import hemTeardrop from './assets/icons/hem-teardrop.svg?raw';
+import hemRope from './assets/icons/hem-rope.svg?raw';
+import hemPositionInside from './assets/icons/hem-position-inside.svg?raw';
+import hemPositionOutside from './assets/icons/hem-position-outside.svg?raw';
+import hemPositionAdjacent from './assets/icons/hem-position-adjacent.svg?raw';
 import bend from './assets/icons/bend.svg?raw';
+import bendLineStart from './assets/icons/bend-line-start.svg?raw';
+import bendLineCenter from './assets/icons/bend-line-center.svg?raw';
+import bendLineEnd from './assets/icons/bend-line-end.svg?raw';
+import bendFixedLarge from './assets/icons/bend-fixed-large.svg?raw';
+import bendFixedSmall from './assets/icons/bend-fixed-small.svg?raw';
+import bendDirectionDefault from './assets/icons/bend-direction-default.svg?raw';
+import bendDirectionFlipped from './assets/icons/bend-direction-flipped.svg?raw';
 import unfold from './assets/icons/unfold.svg?raw';
+import unfoldAll from './assets/icons/unfold-all.svg?raw';
+import unfoldSelected from './assets/icons/unfold-selected.svg?raw';
 import refold from './assets/icons/refold.svg?raw';
 import flatPattern from './assets/icons/flat-pattern.svg?raw';
+import flatPatternDxf from './assets/icons/flat-pattern-dxf.svg?raw';
+import flatPatternTable from './assets/icons/flat-pattern-table.svg?raw';
 import nest from './assets/icons/nest.svg?raw';
+import nestQuarter from './assets/icons/nest-quarter.svg?raw';
+import nestHalf from './assets/icons/nest-half.svg?raw';
+import nestNone from './assets/icons/nest-none.svg?raw';
 import sheetRule from './assets/icons/sheet-rule.svg?raw';
+import sheetBendReliefNone from './assets/icons/sheet-bend-relief-none.svg?raw';
+import sheetBendReliefRound from './assets/icons/sheet-bend-relief-round.svg?raw';
+import sheetBendReliefSquare from './assets/icons/sheet-bend-relief-square.svg?raw';
+import sheetCornerMiter from './assets/icons/sheet-corner-miter.svg?raw';
+import sheetCornerOverlap from './assets/icons/sheet-corner-overlap.svg?raw';
+import sheetCornerOpen from './assets/icons/sheet-corner-open.svg?raw';
+import sheetCornerReliefNone from './assets/icons/sheet-corner-relief-none.svg?raw';
+import sheetCornerReliefRound from './assets/icons/sheet-corner-relief-round.svg?raw';
+import sheetCornerReliefSquare from './assets/icons/sheet-corner-relief-square.svg?raw';
 import surfaceExtrude from './assets/icons/surface-extrude.svg?raw';
 import surfaceExtrudeOne from './assets/icons/surface-extrude-one.svg?raw';
 import surfaceExtrudeTwo from './assets/icons/surface-extrude-two.svg?raw';
@@ -342,6 +386,18 @@ export const patchContinuityIcons: Record<PatchContinuity, string> = {
 	g2: patchCurvature,
 };
 
+export const sheetCornerIcons: Record<SheetCorner, string> = {
+	miter: sheetCornerMiter, overlap: sheetCornerOverlap, open: sheetCornerOpen,
+};
+
+export const cornerReliefIcons: Record<ReliefShape, string> = {
+	none: sheetCornerReliefNone, round: sheetCornerReliefRound, square: sheetCornerReliefSquare,
+};
+
+export const bendReliefIcons: Record<ReliefShape, string> = {
+	none: sheetBendReliefNone, round: sheetBendReliefRound, square: sheetBendReliefSquare,
+};
+
 export const mircadIcons = {
 	plane,
 	axis,
@@ -352,14 +408,48 @@ export const mircadIcons = {
 	body,
 	surface,
 	baseFlange,
+	baseFlangeDefault,
+	baseFlangeFlipped,
 	contourFlange,
+	contourFlangeOne,
+	contourFlangeSymmetric,
+	contourFlangeOuter,
+	contourFlangeInner,
 	flange,
+	flangeMeasureOuter,
+	flangeMeasureInner,
+	flangeMeasureWall,
+	flangePositionInside,
+	flangePositionOutside,
+	flangePositionAdjacent,
 	hem,
+	hemFlat,
+	hemOpen,
+	hemRolled,
+	hemTeardrop,
+	hemRope,
+	hemPositionInside,
+	hemPositionOutside,
+	hemPositionAdjacent,
 	bend,
+	bendLineStart,
+	bendLineCenter,
+	bendLineEnd,
+	bendFixedLarge,
+	bendFixedSmall,
+	bendDirectionDefault,
+	bendDirectionFlipped,
 	unfold,
+	unfoldAll,
+	unfoldSelected,
 	refold,
 	flatPattern,
+	flatPatternDxf,
+	flatPatternTable,
 	nest,
+	nestQuarter,
+	nestHalf,
+	nestNone,
 	sheetRule,
 	surfaceExtrude,
 	surfaceExtrudeOne,

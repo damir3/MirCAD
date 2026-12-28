@@ -132,8 +132,8 @@ export class SurfaceToolController {
 	private readonly alternate = input('ruled-alternate');
 	private readonly patchSides = element<HTMLOListElement>('patch-side-list');
 	private readonly flangeLength = input('contour-flange-length');
-	private readonly flangeSymmetric = input('contour-flange-symmetric');
-	private readonly flangeFlip = input('contour-flange-flip');
+	private readonly flangeDirection = segmented<'one' | 'symmetric'>('contour-flange-symmetric');
+	private readonly flangeSide = segmented<'outer' | 'inner'>('contour-flange-flip');
 	private readonly flangeThicknessField = input('contour-flange-thickness');
 	private readonly flangeRadiusField = input('contour-flange-radius');
 	private readonly flangeThickness = new RuleField(this.flangeThicknessField, () => this.rule.rule.thickness, () => this.ruleSwitched());
@@ -172,8 +172,8 @@ export class SurfaceToolController {
 		}
 		for (const control of [this.direction, this.extent, this.turnDirection, this.orientation]) control.onchange = () => this.sync();
 		this.alternate.onchange = () => this.sync();
-		this.flangeSymmetric.onchange = () => this.sync();
-		this.flangeFlip.onchange = () => {
+		this.flangeDirection.onchange = () => this.sync();
+		this.flangeSide.onchange = () => {
 			if (this.edit?.savedFlip !== undefined) this.edit.savedFlip = !this.edit.savedFlip;
 			this.sync();
 			this.showHint();
@@ -307,10 +307,10 @@ export class SurfaceToolController {
 			const saved = feature?.kind === 'contour_flange' ? feature : undefined;
 			this.rule.open(this.panels.contourFlange.form, { unfolded: !this.workspace.documents.project.features.some(isSheetMetalFeature) }, () => this.sync());
 			this.flangeLength.value = saved ? String(saved.reverse ? -saved.length : saved.length) : this.flangeLength.defaultValue;
-			this.flangeSymmetric.checked = saved?.symmetric ?? false;
+			this.flangeDirection.value = saved?.symmetric ? 'symmetric' : 'one';
 			this.flangeThickness.load(saved?.thickness ?? null);
 			this.flangeRadius.load(saved?.radius ?? null);
-			this.flangeFlip.checked = false;
+			this.flangeSide.value = 'outer';
 			edit.savedFlip = saved?.flipSide;
 		} else if (tool === 'surfaceExtrude') {
 			const saved = feature?.kind === 'surface_extrusion' ? feature : undefined;
@@ -462,7 +462,7 @@ export class SurfaceToolController {
 
 	dragDistance(side: ExtrudeSide, value: number): void {
 		if (this.edit?.tool === 'contourFlange' && side === 1) {
-			const length = this.flangeSymmetric.checked ? 2 * Math.abs(value) : value;
+			const length = this.flangeDirection.value === 'symmetric' ? 2 * Math.abs(value) : value;
 			this.flangeLength.value = String(Math.round(length * 1000) / 1000);
 			this.sync();
 			return;
@@ -521,10 +521,10 @@ export class SurfaceToolController {
 			const thickness = this.flangeThickness.following ? null : this.workspace.fieldNumber(this.flangeThicknessField);
 			const radius = this.flangeRadius.following ? null : this.workspace.fieldNumber(this.flangeRadiusField);
 			if ([thickness, radius].some(value => value !== null && !validSheetSize(value))) return `Enter a thickness and a bend radius of at least ${minSheetSize} mm.`;
-			const symmetric = this.flangeSymmetric.checked;
+			const symmetric = this.flangeDirection.value === 'symmetric';
 			const feature: ContourFlangeFeature = {
 				kind: 'contour_flange', id, ...common, sketch, curves, thickness, radius, length: Math.abs(length), symmetric,
-				flipSide: edit.savedFlip ?? this.flangeFlip.checked !== this.outward(edit), reverse: length < 0,
+				flipSide: edit.savedFlip ?? (this.flangeSide.value === 'inner') !== this.outward(edit), reverse: length < 0,
 			};
 			return feature;
 		}
@@ -581,7 +581,7 @@ export class SurfaceToolController {
 		if (!edit) return;
 		const draft = this.draft(edit);
 		if (typeof draft === 'string') this.workspace.show(draft);
-		else if (edit.tool === 'contourFlange') this.workspace.show(`The lines are the ${this.flangeFlip.checked ? 'inner' : 'outer'} side of the sheet. Drag the arrow or enter a length.`);
+		else if (edit.tool === 'contourFlange') this.workspace.show(`The lines are the ${this.flangeSide.value} side of the sheet. Drag the arrow or enter a length.`);
 		else if (edit.tool === 'surfaceExtrude') this.workspace.show('Drag the arrow or enter a distance. Click curves to add or remove them.');
 		else if (edit.tool === 'surfaceRevolve') this.workspace.show('Drag the angle handle or enter an angle, then select OK.');
 		else if (edit.tool === 'surfaceLoft') this.workspace.show('Select more profiles, or select OK.');
@@ -639,11 +639,11 @@ export class SurfaceToolController {
 
 		if (edit.tool === 'contourFlange') {
 			if (edit.savedFlip !== undefined && edit.curves.length && flat.length === edit.curves.length) {
-				this.flangeFlip.checked = edit.savedFlip !== this.outward(edit);
+				this.flangeSide.value = edit.savedFlip !== this.outward(edit) ? 'inner' : 'outer';
 				edit.savedFlip = undefined;
 			}
 			this.syncRule();
-			const symmetric = this.flangeSymmetric.checked;
+			const symmetric = this.flangeDirection.value === 'symmetric';
 			const length = this.workspace.fieldNumber(this.flangeLength) || 0;
 			this.showArrow(plane, flat, symmetric ? { direction: 'symmetric', signedDistance: 0.5 * Math.abs(length) } : { direction: 'one', signedDistance: length });
 		} else if (edit.tool === 'surfaceExtrude') this.syncExtrude(plane, flat);

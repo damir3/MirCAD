@@ -1,7 +1,7 @@
 import { flatSize, sheetFileName } from './bendTable';
 import { setBlocked, waitFor } from './blocked';
 import { download } from './browserFiles';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented } from './dom';
 import { sheetDxf } from './flatDxf';
 import type { FlatPattern, SketchPlane } from './modelProtocol';
 import type { NestRunner } from './nestRunner';
@@ -38,7 +38,7 @@ export class NestController {
 	private readonly dxf = button('nest-dxf');
 	private readonly list = element('nest-parts');
 	private readonly fields = { width: input('nest-width'), height: input('nest-height'), gap: input('nest-gap'), margin: input('nest-margin') };
-	private readonly turns = select('nest-turns');
+	private readonly turns = segmented<NestTurns>('nest-turns');
 	private readonly result = element('nest-result');
 	private readonly leftover = element('nest-leftover');
 	private editing = false;
@@ -141,7 +141,7 @@ export class NestController {
 		const { workspace, fields } = this;
 		const [width, height, gap, margin] = [fields.width, fields.height, fields.gap, fields.margin].map(field => workspace.fieldNumber(field));
 		const parts = this.rows.map(({ pattern, quantity }) => ({ pattern, quantity: quantity.valueAsNumber }));
-		const nest = { parts, size: [width, height] as [number, number], gap, margin, turns: this.turns.value as NestTurns };
+		const nest = { parts, size: [width, height] as [number, number], gap, margin, turns: this.turns.value };
 		const wanted = parts.filter(({ quantity }) => quantity > 0);
 		return nestProblem(nest, this.pattern, id => workspace.bodyName(id)) ?? { nest: { ...nest, parts: wanted }, flats: wanted.map(({ pattern }) => this.pattern(pattern)!) };
 	}

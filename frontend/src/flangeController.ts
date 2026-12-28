@@ -1,14 +1,14 @@
 import { setBlocked, waitFor } from './blocked';
-import { button, element, input, select } from './dom';
+import { button, element, iconOptions, input, segmented, type SegmentedControl } from './dom';
 import type { FlangeGizmoChange, FlangeGizmoState } from './flangeGizmo';
-import { mircadIcons } from './icons';
+import { bendReliefIcons, cornerReliefIcons, mircadIcons, sheetCornerIcons } from './icons';
 import { flangeStep, hemStep } from './modelInputs';
 import { defaultHemAngle, maxFlangeAngle, maxHemAngle, minFlangeAngle, minHemAngle, sameEdgePick } from './modelProtocol';
 import type { EdgePick, FlangeFrame, FlangeMeasure, FlangePosition, FlangeStep, HemType, ModelResult } from './modelProtocol';
 import type { Feature, FlangeFeature, HemFeature } from './project';
 import { RuleField } from './ruleField';
 import { ensureSheetRule, minSheetSize, resolveSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validSheetSize, withSheetRule } from './sheetRule';
-import type { Relief, ReliefShape, SheetCorner } from './sheetRule';
+import { reliefNames, sheetCornerNames, type Relief, type ReliefShape, type SheetCorner } from './sheetRule';
 import type { SelectionMode } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -20,32 +20,33 @@ type Workspace = Pick<WorkspaceBindings,
 >;
 
 const prompt = 'Select straight edges of the flat faces of a sheet.';
-const ruleOption = 'rule';
 const titles = { flange: 'Flange', hem: 'Hem' } as const;
 
 /** A choice an operation leaves to the rule with its first option, which tells what the rule has now. */
-class RuleSelect {
-	private readonly control: HTMLSelectElement;
-	private readonly followed: HTMLOptionElement;
+class RuleSelect<T extends SheetCorner | ReliefShape> {
+	private readonly control: SegmentedControl<T | 'rule'>;
+	private readonly followed: HTMLButtonElement;
 
-	constructor(id: string, changed: () => void) {
-		this.control = select(id);
-		this.followed = this.control.querySelector<HTMLOptionElement>(`option[value="${ruleOption}"]`)!;
+	constructor(id: string, private readonly names: Record<T, string>, icons: Record<T, string>, changed: () => void) {
+		this.control = iconOptions<T | 'rule'>(id, { rule: 'Rule', ...names }, { rule: mircadIcons.sheetRule, ...icons });
+		this.followed = this.control.element.querySelector<HTMLButtonElement>('[data-value="rule"]')!;
 		this.control.onchange = changed;
 	}
 
 	/** What is chosen, or `null` for what the rule has. */
-	get value(): string | null {
-		return this.control.value === ruleOption ? null : this.control.value;
+	get value(): T | null {
+		return this.control.value === 'rule' ? null : this.control.value;
 	}
 
-	set value(value: string | null) {
-		this.control.value = value ?? ruleOption;
+	set value(value: T | null) {
+		this.control.value = value ?? 'rule';
 	}
 
-	refresh(ruleValue: string): void {
-		const label = Array.from(this.control.options).find(option => option.value === ruleValue)?.textContent ?? ruleValue;
-		this.followed.textContent = `Rule: ${label}`;
+	refresh(ruleValue: T): void {
+		const label = `Rule: ${this.names[ruleValue]}`;
+		if (this.followed.title === label) return;
+		this.followed.title = label;
+		this.followed.setAttribute('aria-label', label);
 	}
 }
 
@@ -57,26 +58,27 @@ export class FlangeController {
 	private readonly ok = button('flange-ok');
 	private readonly status = element('flange-edge-status');
 	private readonly clear = button('flange-clear-edges');
-	private readonly hemType = select('flange-hem-type');
+	private readonly hemType = segmented<HemType>('flange-hem-type');
 	private readonly length = input('flange-length');
-	private readonly measure = select('flange-measure');
+	private readonly measure = segmented<FlangeMeasure>('flange-measure');
 	private readonly angle = input('flange-angle');
-	private readonly position = select('flange-position');
-	private readonly flip = input('flange-flip');
+	private readonly position = segmented<FlangePosition>('flange-position');
+	private readonly hemPosition = segmented<FlangePosition>('hem-position');
+	private readonly direction = segmented<'default' | 'flipped'>('flange-flip');
 	private readonly offsets = [input('flange-offset-start'), input('flange-offset-end')] as const;
 	private readonly radiusField = input('flange-radius');
 	private readonly gapField = input('flange-gap');
 	private readonly radius = new RuleField(this.radiusField, () => this.rule().radius, () => this.ruleSwitched());
 	private readonly gap = new RuleField(this.gapField, () => this.rule().gap, () => this.ruleSwitched());
-	private readonly corner = new RuleSelect('flange-corner', () => this.sync());
-	private readonly cornerRelief = new RuleSelect('flange-corner-relief', () => this.ruleSwitched());
+	private readonly corner = new RuleSelect('flange-corner', sheetCornerNames, sheetCornerIcons, () => this.sync());
+	private readonly cornerRelief = new RuleSelect('flange-corner-relief', reliefNames, cornerReliefIcons, () => this.ruleSwitched());
 	private readonly cornerReliefSize = input('flange-corner-relief-size');
-	private readonly bendRelief = new RuleSelect('flange-bend-relief', () => this.ruleSwitched());
+	private readonly bendRelief = new RuleSelect('flange-bend-relief', reliefNames, bendReliefIcons, () => this.ruleSwitched());
 	private readonly bendReliefSize = input('flange-bend-relief-size');
 	/** What only matters where two walls meet. */
 	private readonly cornerRows = ['flange-corner-row', 'flange-gap-row', 'flange-corner-relief-row'].map(id => element(id));
 	/** What a Hem has no say in. */
-	private readonly wallRows = ['flange-measure-row', 'flange-bend-relief-row'].map(id => element(id));
+	private readonly wallRows = ['flange-measure-row', 'flange-position-row', 'flange-bend-relief-row'].map(id => element(id));
 	private editing: keyof typeof titles | undefined;
 	/** The saved operation being edited. */
 	feature: FlangeFeature | HemFeature | undefined;
@@ -99,7 +101,7 @@ export class FlangeController {
 		for (const field of [this.length, this.angle, this.radiusField, this.gapField, ...this.offsets, this.cornerReliefSize, this.bendReliefSize]) {
 			field.oninput = () => this.sync();
 		}
-		for (const control of [this.hemType, this.measure, this.position, this.flip]) control.onchange = () => this.sync();
+		for (const control of [this.hemType, this.measure, this.position, this.hemPosition, this.direction]) control.onchange = () => this.sync();
 		this.form.onsubmit = event => {
 			event.preventDefault();
 			this.apply();
@@ -143,6 +145,7 @@ export class FlangeController {
 		for (const row of this.wallRows) row.hidden = tool === 'hem';
 		const wall = feature?.kind === 'flange' ? feature : undefined;
 		element('flange-hem-type-row').hidden = tool !== 'hem';
+		element('hem-position-row').hidden = tool !== 'hem';
 		const [min, max] = tool === 'hem' ? [minHemAngle, maxHemAngle] : [minFlangeAngle, maxFlangeAngle];
 		this.angle.min = String(min);
 		this.angle.max = String(max);
@@ -150,13 +153,14 @@ export class FlangeController {
 			this.length.value = '10';
 			this.angle.value = String(defaultHemAngle);
 		}
-		if (wall) this.measure.value = wall.measure;
-		if (feature?.kind === 'hem') this.hemType.value = feature.type;
+		this.measure.value = wall?.measure ?? 'outer';
+		this.position.value = wall?.position ?? 'inside';
+		this.hemType.value = feature?.kind === 'hem' ? feature.type : 'open';
+		this.hemPosition.value = feature?.kind === 'hem' ? feature.position : 'inside';
+		this.direction.value = feature?.flip ? 'flipped' : 'default';
 		if (feature) {
 			this.angle.value = String(feature.angle);
 			this.length.value = String(feature.length);
-			this.position.value = feature.position;
-			this.flip.checked = feature.flip;
 			this.offsets.forEach((field, end) => { field.value = String(feature.offsets[end]); });
 		}
 		this.radius.load(feature?.radius ?? null);
@@ -168,16 +172,16 @@ export class FlangeController {
 		workspace.updateInspector();
 	}
 
-	private loadRelief(shape: RuleSelect, size: HTMLInputElement, own: Relief | null, rule: Relief): void {
+	private loadRelief(shape: RuleSelect<ReliefShape>, size: HTMLInputElement, own: Relief | null, rule: Relief): void {
 		shape.value = own?.shape ?? null;
 		size.value = String((own ?? rule).size);
 	}
 
 	/** A relief of the operation's own. One that is off keeps a size, but that must not stop the operation. */
-	private readRelief(shape: RuleSelect, size: HTMLInputElement, rule: Relief): Relief | null {
+	private readRelief(shape: RuleSelect<ReliefShape>, size: HTMLInputElement, rule: Relief): Relief | null {
 		if (shape.value === null) return null;
 		const width = this.workspace.fieldNumber(size);
-		return { shape: shape.value as ReliefShape, size: shape.value === 'none' && !validSheetSize(width) ? rule.size : width };
+		return { shape: shape.value, size: shape.value === 'none' && !validSheetSize(width) ? rule.size : width };
 	}
 
 	private ready(): boolean {
@@ -219,7 +223,7 @@ export class FlangeController {
 		const hem = this.editing === 'hem';
 		const cornerRelief = this.readRelief(this.cornerRelief, this.cornerReliefSize, rule.cornerRelief);
 		const bendRelief = this.readRelief(this.bendRelief, this.bendReliefSize, rule.bendRelief);
-		const type = hem ? this.hemType.value as HemType : undefined;
+		const type = hem ? this.hemType.value : undefined;
 		// What the type has no use for is not shown, so it must not stop the operation.
 		if (type === 'rolled' && !validSheetSize(length)) length = 10;
 		if (type && type !== 'rolled' && !validHemAngle(angle)) angle = defaultHemAngle;
@@ -235,13 +239,14 @@ export class FlangeController {
 			gap = null;
 		}
 		const common = {
-			id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), edges: this.edges, length, position: this.position.value as FlangePosition,
+			id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), edges: this.edges, length,
+			position: hem ? this.hemPosition.value : this.position.value, flip: this.direction.value === 'flipped',
 		};
-		if (type) return { kind: 'hem', ...common, type, angle, radius, flip: this.flip.checked, offsets, gap, suppressed: feature?.suppressed };
+		if (type) return { kind: 'hem', ...common, type, angle, radius, offsets, gap, suppressed: feature?.suppressed };
 		if ([cornerRelief, bendRelief].some(relief => relief && !validSheetSize(relief.size))) return `Enter a relief size of at least ${minSheetSize} mm.`;
 		return {
-			kind: 'flange', ...common, measure: this.measure.value as FlangeMeasure, angle, radius,
-			flip: this.flip.checked, offsets, gap, corner: this.corner.value as SheetCorner | null, cornerRelief, bendRelief, suppressed: feature?.suppressed,
+			kind: 'flange', ...common, measure: this.measure.value, angle, radius,
+			offsets, gap, corner: this.corner.value, cornerRelief, bendRelief, suppressed: feature?.suppressed,
 		};
 	}
 
@@ -273,7 +278,7 @@ export class FlangeController {
 		const { workspace } = this;
 		if (workspace.tool !== this.editing || workspace.documents.isOpening) return this.close();
 		const hem = this.editing === 'hem';
-		const type = hem ? this.hemType.value as HemType : undefined;
+		const type = hem ? this.hemType.value : undefined;
 		const ready = this.ready();
 		if (ready) this.dropMissingEdges();
 
@@ -288,7 +293,7 @@ export class FlangeController {
 		element('flange-angle-row').hidden = hem && type !== 'rolled';
 		element('flange-radius-row').hidden = type === 'flat';
 		for (const row of this.cornerRows) row.hidden = count < 2 || (hem && row.id !== 'flange-gap-row');
-		const sized = (relief: RuleSelect) => relief.value !== null && relief.value !== 'none';
+		const sized = (relief: RuleSelect<ReliefShape>) => relief.value !== null && relief.value !== 'none';
 		element('flange-corner-relief-size-row').hidden = hem || count < 2 || !sized(this.cornerRelief);
 		element('flange-bend-relief-size-row').hidden = hem || !sized(this.bendRelief);
 		this.status.textContent = count ? `${count} selected` : 'Select in 3D';
@@ -313,7 +318,7 @@ export class FlangeController {
 
 	private syncGizmo(): void {
 		const { placed, workspace } = this;
-		const type = this.editing === 'hem' ? this.hemType.value as HemType : undefined;
+		const type = this.editing === 'hem' ? this.hemType.value : undefined;
 		const rolled = type === 'rolled';
 		// A handle stands on the hem that is shown, which may still be one of another type.
 		const shown = placed && (!type || rolled === !placed.frame.fold);

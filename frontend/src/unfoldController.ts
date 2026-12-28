@@ -1,6 +1,8 @@
 import { setBlocked, waitFor } from './blocked';
-import { button, element, input, select } from './dom';
+import { button, element, input, segmented } from './dom';
 import { defaultFeatureName } from './featureName';
+import { mircadIcons } from './icons';
+import { bindIconMenu } from './inspectorIconFields';
 import { refoldStep, sameFace, unfoldStep } from './modelInputs';
 import type { BodyPick, EdgeToolPreviewBody, FacePick, ModelResult, RefoldStep, UnfoldStep } from './modelProtocol';
 import { openUnfolds, type Feature, type RefoldFeature, type UnfoldFeature } from './project';
@@ -147,6 +149,7 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 	private readonly ok = button('unfold-ok');
 	private readonly status = element('unfold-face-status');
 	private readonly clear = button('unfold-clear-face');
+	private readonly bendMode = segmented<'all' | 'selected'>('unfold-bend-mode');
 	private readonly bendStatus = element('unfold-bends-status');
 	private readonly clearBends = button('unfold-clear-bends');
 	private readonly kFactorField = input('unfold-k-factor');
@@ -166,8 +169,13 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 			this.face = undefined;
 			workspace.updateInspector(false);
 		};
+		this.bendMode.onchange = () => {
+			if (this.bendMode.value === 'all') this.bends = [];
+			workspace.updateInspector(false);
+		};
 		this.clearBends.onclick = () => {
 			this.bends = [];
+			this.bendMode.value = 'all';
 			workspace.updateInspector(false);
 		};
 		this.kFactorField.oninput = () => this.sync();
@@ -192,6 +200,7 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 		this.bends = [];
 		if (feature) [this.face, ...this.bends] = picked;
 		else for (const pick of picked) this.choose(pick);
+		this.bendMode.value = this.bends.length ? 'selected' : 'all';
 		this.form.reset();
 		this.kFactor.load(feature?.kFactor ?? null);
 		workspace.restoreFeatureExpressions(feature);
@@ -217,7 +226,9 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 		if (!this.editing || !this.ready() || pick.face === undefined) return;
 		const face = this.workspace.modelBuild.bodies.find(body => body.id === pick.body)?.faceKeys[pick.face];
 		if (!face) return;
+		const hadBends = this.bends.length > 0;
 		this.choose({ body: pick.body, face });
+		if (hadBends || this.bends.length) this.bendMode.value = this.bends.length ? 'selected' : 'all';
 		this.workspace.updateInspector(false);
 	}
 
@@ -246,6 +257,7 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 	private draft(): UnfoldFeature | string {
 		const { workspace, feature, face, bends } = this;
 		if (!face) return prompt;
+		if (this.bendMode.value === 'selected' && !bends.length) return 'Select bends in 3D or choose All Bends.';
 		const kFactor = this.kFactor.following ? null : workspace.fieldNumber(this.kFactorField);
 		if (kFactor !== null && !validKFactor(kFactor)) return 'Enter a K factor from 0 to 1.';
 		return { kind: 'unfold', id: feature?.id ?? workspace.newId(), ...(feature?.name ? { name: feature.name } : {}), face, bends: bends.length ? bends : null, kFactor, suppressed: feature?.suppressed };
@@ -264,7 +276,9 @@ export class UnfoldController extends SheetFolding<UnfoldFeature> {
 		this.status.textContent = !face ? 'Select in 3D' : faceMissing ? 'Missing' : workspace.bodyName(face.body);
 		this.status.classList.toggle('empty', !face || faceMissing);
 		this.clear.hidden = !face;
-		this.bendStatus.textContent = !bends.length ? 'All' : missing && !faceMissing ? 'Missing' : `${bends.length} selected`;
+		element('unfold-selection-row').hidden = this.bendMode.value === 'all';
+		this.bendStatus.textContent = !bends.length ? 'Select in 3D' : missing && !faceMissing ? 'Missing' : `${bends.length} selected`;
+		this.bendStatus.classList.toggle('empty', !bends.length);
 		this.clearBends.hidden = !bends.length;
 
 		const draft = this.draft();
@@ -293,13 +307,20 @@ export class RefoldController extends SheetFolding<RefoldFeature> {
 	readonly toolButton = button('refold-tool');
 	readonly form = element<HTMLFormElement>('refold-settings');
 	private readonly ok = button('refold-ok');
-	private readonly unfold = select('refold-unfold');
+	private readonly unfold = button('refold-unfold');
 
-	constructor(workspace: Workspace) {
+	constructor(workspace: Workspace & Pick<WorkspaceBindings, 'treeContextMenu'>) {
 		super(workspace, 'refold');
 		this.toolButton.onclick = () => this.begin();
 		this.form.querySelector<HTMLButtonElement>('[data-tool-cancel]')!.onclick = () => workspace.chooseSketch(workspace.currentId);
-		this.unfold.onchange = () => this.sync();
+		bindIconMenu(this.unfold, workspace.treeContextMenu, 'Bend Back', () => this.choices().map(choice => ({
+			kind: 'action', ...this.option(choice),
+			onSelect: () => {
+				this.selectUnfold(choice);
+				this.unfold.focus({ preventScroll: true });
+				this.sync();
+			},
+		})));
 		this.form.onsubmit = event => {
 			event.preventDefault();
 			this.apply();
@@ -312,6 +333,24 @@ export class RefoldController extends SheetFolding<RefoldFeature> {
 		return openUnfolds(project, this.feature ? project.features.indexOf(this.feature as Feature) : timeline.timelineActiveCount());
 	}
 
+	private option(choice: UnfoldFeature) {
+		const { documents: { project }, bodyName } = this.workspace;
+		const name = choice.name ?? defaultFeatureName(choice, project.features.indexOf(choice as Feature));
+		return {
+			id: String(choice.id), label: `${name} (${bodyName(choice.face.body)})`,
+			icon: choice.bends?.length ? mircadIcons.unfoldSelected : mircadIcons.unfoldAll,
+		};
+	}
+
+	private selectUnfold(choice?: UnfoldFeature): void {
+		const { id, label, icon } = choice ? this.option(choice) : { id: '', label: 'Select Unfold', icon: mircadIcons.unfold };
+		this.unfold.value = id;
+		this.unfold.title = label;
+		this.unfold.setAttribute('aria-label', `Bend Back: ${label}`);
+		this.unfold.firstElementChild!.innerHTML = icon;
+		this.unfold.lastElementChild!.textContent = label;
+	}
+
 	begin(feature?: RefoldFeature): void {
 		const { workspace } = this;
 		if (!workspace.modelTools.canOpen('refold', Boolean(feature)) || (workspace.tool === 'refold' && this.feature === feature)) return;
@@ -319,10 +358,8 @@ export class RefoldController extends SheetFolding<RefoldFeature> {
 		if (this.editing) this.close();
 		this.open(feature);
 		const choices = this.choices();
-		const { project } = workspace.documents;
-		this.unfold.replaceChildren(...choices.map(choice => new Option(`${choice.name ?? defaultFeatureName(choice, project.features.indexOf(choice as Feature))} (${workspace.bodyName(choice.face.body)})`, String(choice.id))));
 		const chosen = feature ? choices.find(({ id }) => id === feature.unfold) : choices.findLast(({ face }) => picked.has(face.body)) ?? choices.at(-1);
-		this.unfold.value = chosen ? String(chosen.id) : '';
+		this.selectUnfold(chosen);
 		workspace.updateInspector();
 	}
 

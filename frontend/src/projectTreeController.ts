@@ -1183,8 +1183,9 @@ export class ProjectTreeController {
 			if (flat) {
 				const { flatPatterns } = this.workspace;
 				const blocked = flatPatterns.fileBlocked(target.id);
+				const icons = { dxf: mircadIcons.flatPatternDxf, csv: mircadIcons.flatPatternTable, step: mircadIcons.export };
 				const save = (kind: 'dxf' | 'csv' | 'step', label: string, title: string) => ({
-					kind: 'action' as const, id: `save-flat-${kind}`, label, title, icon: mircadIcons.export, blocked, onSelect: () => flatPatterns.saveBody(kind, target.id),
+					kind: 'action' as const, id: `save-flat-${kind}`, label, title, icon: icons[kind], blocked, onSelect: () => flatPatterns.saveBody(kind, target.id),
 				});
 				items.push(
 					save('dxf', 'Export DXF', 'The outline and the bend lines, to cut the part from a sheet'),

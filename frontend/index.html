@@ -1462,10 +1462,13 @@
                   <button class="mircad-seg-btn" type="button" data-value="intersect" title="Intersect" aria-label="Intersect" aria-pressed="false"><span class="mircad-icon" data-icon="opIntersect"></span></button>
                 </div>
               </div>
-              <label id="base-flange-flip-row" class="inspector-param-row" for="base-flange-flip" hidden>
-                <span class="inspector-param-label">Flip Side</span>
-                <input id="base-flange-flip" type="checkbox">
-              </label>
+              <div id="base-flange-flip-row" class="inspector-param-row" hidden>
+                <span class="inspector-param-label">Side</span>
+                <div id="base-flange-flip" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Side">
+                  <button class="mircad-seg-btn active" type="button" data-value="default" title="Default" aria-label="Default" aria-pressed="true"><span class="mircad-icon" data-icon="baseFlangeDefault"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="flipped" title="Flipped" aria-label="Flipped" aria-pressed="false"><span class="mircad-icon" data-icon="baseFlangeFlipped"></span></button>
+                </div>
+              </div>
               <label id="extrusion-target-row" class="inspector-param-row" for="extrusion-target" hidden>
                 <span class="inspector-param-label">Target Body</span>
                 <select id="extrusion-target" class="mircad-field"></select>
@@ -1662,10 +1665,13 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="contour-flange-symmetric">
-                <span class="inspector-param-label">Symmetric</span>
-                <input id="contour-flange-symmetric" type="checkbox">
-              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="contour-flange-symmetric" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="one" title="One Side" aria-label="One Side" aria-pressed="true"><span class="mircad-icon" data-icon="contourFlangeOne"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="symmetric" title="Symmetric" aria-label="Symmetric" aria-pressed="false"><span class="mircad-icon" data-icon="contourFlangeSymmetric"></span></button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <label class="inspector-param-label" for="contour-flange-thickness">Thickness</label>
                 <button id="contour-flange-thickness-rule" class="mircad-rule-link" type="button" aria-label="Thickness from the rule" aria-pressed="false">Rule</button>
@@ -1682,10 +1688,13 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="contour-flange-flip">
-                <span class="inspector-param-label">Flip Side</span>
-                <input id="contour-flange-flip" type="checkbox">
-              </label>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Sketch Side</span>
+                <div id="contour-flange-flip" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Sketch Side">
+                  <button class="mircad-seg-btn active" type="button" data-value="outer" title="Outer" aria-label="Outer" aria-pressed="true"><span class="mircad-icon" data-icon="contourFlangeOuter"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="inner" title="Inner" aria-label="Inner" aria-pressed="false"><span class="mircad-icon" data-icon="contourFlangeInner"></span></button>
+                </div>
+              </div>
               <div class="mircad-inspector-actions">
                 <button id="contour-flange-ok" class="btn-header primary" type="submit" disabled>OK</button>
                 <button class="btn-header" type="button" data-tool-cancel>Cancel</button>
@@ -1701,16 +1710,16 @@
                     title="Clear edges" aria-label="Clear edges" hidden>&times;</button>
                 </span>
               </div>
-              <label id="flange-hem-type-row" class="inspector-param-row" for="flange-hem-type" hidden>
+              <div id="flange-hem-type-row" class="inspector-param-row" hidden>
                 <span class="inspector-param-label">Type</span>
-                <select id="flange-hem-type" class="mircad-field">
-                  <option value="flat">Flat</option>
-                  <option value="open" selected>Open</option>
-                  <option value="rolled">Rolled</option>
-                  <option value="teardrop">Teardrop</option>
-                  <option value="rope">Rope</option>
-                </select>
-              </label>
+                <div id="flange-hem-type" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Type">
+                  <button class="mircad-seg-btn" type="button" data-value="flat" title="Flat" aria-label="Flat" aria-pressed="false"><span class="mircad-icon" data-icon="hemFlat"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="open" title="Open" aria-label="Open" aria-pressed="true"><span class="mircad-icon" data-icon="hemOpen"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="rolled" title="Rolled" aria-label="Rolled" aria-pressed="false"><span class="mircad-icon" data-icon="hemRolled"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="teardrop" title="Teardrop" aria-label="Teardrop" aria-pressed="false"><span class="mircad-icon" data-icon="hemTeardrop"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="rope" title="Rope" aria-label="Rope" aria-pressed="false"><span class="mircad-icon" data-icon="hemRope"></span></button>
+                </div>
+              </div>
               <div id="flange-length-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-length">Length</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1718,14 +1727,14 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label id="flange-measure-row" class="inspector-param-row" for="flange-measure">
+              <div id="flange-measure-row" class="inspector-param-row">
                 <span class="inspector-param-label">Measured From</span>
-                <select id="flange-measure" class="mircad-field">
-                  <option value="outer">Outer Side</option>
-                  <option value="inner">Inner Side</option>
-                  <option value="wall">End of Bend</option>
-                </select>
-              </label>
+                <div id="flange-measure" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Measured From">
+                  <button class="mircad-seg-btn active" type="button" data-value="outer" title="Outer Side" aria-label="Outer Side" aria-pressed="true"><span class="mircad-icon" data-icon="flangeMeasureOuter"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="inner" title="Inner Side" aria-label="Inner Side" aria-pressed="false"><span class="mircad-icon" data-icon="flangeMeasureInner"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="wall" title="End of Bend" aria-label="End of Bend" aria-pressed="false"><span class="mircad-icon" data-icon="flangeMeasureWall"></span></button>
+                </div>
+              </div>
               <div id="flange-angle-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-angle">Angle</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1741,18 +1750,29 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label id="flange-position-row" class="inspector-param-row" for="flange-position">
+              <div id="flange-position-row" class="inspector-param-row">
                 <span class="inspector-param-label">Bend Position</span>
-                <select id="flange-position" class="mircad-field">
-                  <option value="inside">Inside</option>
-                  <option value="outside">Outside</option>
-                  <option value="adjacent">Adjacent</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="flange-flip">
-                <span class="inspector-param-label">Flip</span>
-                <input id="flange-flip" type="checkbox">
-              </label>
+                <div id="flange-position" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Bend Position">
+                  <button class="mircad-seg-btn active" type="button" data-value="inside" title="Inside" aria-label="Inside" aria-pressed="true"><span class="mircad-icon" data-icon="flangePositionInside"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="outside" title="Outside" aria-label="Outside" aria-pressed="false"><span class="mircad-icon" data-icon="flangePositionOutside"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="adjacent" title="Adjacent" aria-label="Adjacent" aria-pressed="false"><span class="mircad-icon" data-icon="flangePositionAdjacent"></span></button>
+                </div>
+              </div>
+              <div id="hem-position-row" class="inspector-param-row" hidden>
+                <span class="inspector-param-label">Bend Position</span>
+                <div id="hem-position" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Bend Position">
+                  <button class="mircad-seg-btn active" type="button" data-value="inside" title="Inside" aria-label="Inside" aria-pressed="true"><span class="mircad-icon" data-icon="hemPositionInside"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="outside" title="Outside" aria-label="Outside" aria-pressed="false"><span class="mircad-icon" data-icon="hemPositionOutside"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="adjacent" title="Adjacent" aria-label="Adjacent" aria-pressed="false"><span class="mircad-icon" data-icon="hemPositionAdjacent"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="flange-flip" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="default" title="Default" aria-label="Default" aria-pressed="true"><span class="mircad-icon" data-icon="bendDirectionDefault"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="flipped" title="Flipped" aria-label="Flipped" aria-pressed="false"><span class="mircad-icon" data-icon="bendDirectionFlipped"></span></button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-offset-start">Start Offset</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1767,15 +1787,10 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label id="flange-corner-row" class="inspector-param-row" for="flange-corner">
+              <div id="flange-corner-row" class="inspector-param-row">
                 <span class="inspector-param-label">Corner</span>
-                <select id="flange-corner" class="mircad-field">
-                  <option value="rule">Rule</option>
-                  <option value="miter">Mitered</option>
-                  <option value="overlap">Overlap</option>
-                  <option value="open">Open</option>
-                </select>
-              </label>
+                <div id="flange-corner" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Corner"></div>
+              </div>
               <div id="flange-gap-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-gap">Miter Gap</label>
                 <button id="flange-gap-rule" class="mircad-rule-link" type="button" aria-label="Miter Gap from the rule" aria-pressed="false">Rule</button>
@@ -1784,15 +1799,10 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label id="flange-corner-relief-row" class="inspector-param-row" for="flange-corner-relief">
+              <div id="flange-corner-relief-row" class="inspector-param-row">
                 <span class="inspector-param-label">Corner Relief</span>
-                <select id="flange-corner-relief" class="mircad-field">
-                  <option value="rule">Rule</option>
-                  <option value="none">None</option>
-                  <option value="round">Round</option>
-                  <option value="square">Square</option>
-                </select>
-              </label>
+                <div id="flange-corner-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Corner Relief"></div>
+              </div>
               <div id="flange-corner-relief-size-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-corner-relief-size">Corner Relief Size</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1800,15 +1810,10 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label id="flange-bend-relief-row" class="inspector-param-row" for="flange-bend-relief">
+              <div id="flange-bend-relief-row" class="inspector-param-row">
                 <span class="inspector-param-label">Bend Relief</span>
-                <select id="flange-bend-relief" class="mircad-field">
-                  <option value="rule">Rule</option>
-                  <option value="none">None</option>
-                  <option value="round">Round</option>
-                  <option value="square">Square</option>
-                </select>
-              </label>
+                <div id="flange-bend-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Bend Relief"></div>
+              </div>
               <div id="flange-bend-relief-size-row" class="inspector-param-row">
                 <label class="inspector-param-label" for="flange-bend-relief-size">Bend Relief Size</label>
                 <span class="inspector-value-group mircad-unit-input">
@@ -1846,22 +1851,28 @@
                   <span>mm</span>
                 </span>
               </div>
-              <label class="inspector-param-row" for="bend-line-position">
+              <div class="inspector-param-row">
                 <span class="inspector-param-label">Line Position</span>
-                <select id="bend-line-position" class="mircad-field">
-                  <option value="start">Start of Bend</option>
-                  <option value="center" selected>Center of Bend</option>
-                  <option value="end">End of Bend</option>
-                </select>
-              </label>
-              <label class="inspector-param-row" for="bend-other-side">
-                <span class="inspector-param-label">Other Side Stationary</span>
-                <input id="bend-other-side" type="checkbox">
-              </label>
-              <label class="inspector-param-row" for="bend-flip">
-                <span class="inspector-param-label">Flip</span>
-                <input id="bend-flip" type="checkbox">
-              </label>
+                <div id="bend-line-position" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Line Position">
+                  <button class="mircad-seg-btn" type="button" data-value="start" title="Start of Bend" aria-label="Start of Bend" aria-pressed="false"><span class="mircad-icon" data-icon="bendLineStart"></span></button>
+                  <button class="mircad-seg-btn active" type="button" data-value="center" title="Center of Bend" aria-label="Center of Bend" aria-pressed="true"><span class="mircad-icon" data-icon="bendLineCenter"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="end" title="End of Bend" aria-label="End of Bend" aria-pressed="false"><span class="mircad-icon" data-icon="bendLineEnd"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Stationary Side</span>
+                <div id="bend-other-side" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Stationary Side">
+                  <button class="mircad-seg-btn active" type="button" data-value="large" title="Larger Side" aria-label="Larger Side" aria-pressed="true"><span class="mircad-icon" data-icon="bendFixedLarge"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="small" title="Smaller Side" aria-label="Smaller Side" aria-pressed="false"><span class="mircad-icon" data-icon="bendFixedSmall"></span></button>
+                </div>
+              </div>
+              <div class="inspector-param-row">
+                <span class="inspector-param-label">Direction</span>
+                <div id="bend-flip" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Direction">
+                  <button class="mircad-seg-btn active" type="button" data-value="default" title="Default" aria-label="Default" aria-pressed="true"><span class="mircad-icon" data-icon="bendDirectionDefault"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="flipped" title="Flipped" aria-label="Flipped" aria-pressed="false"><span class="mircad-icon" data-icon="bendDirectionFlipped"></span></button>
+                </div>
+              </div>
               <div class="inspector-param-row">
                 <label class="inspector-param-label" for="bend-k-factor">K Factor</label>
                 <button id="bend-k-factor-rule" class="mircad-rule-link" type="button" aria-label="K Factor from the rule" aria-pressed="false">Rule</button>
@@ -1889,8 +1900,15 @@
               </div>
               <div class="inspector-param-row">
                 <span class="inspector-param-label" title="Select bends in 3D to unfold only these">Bends</span>
+                <div id="unfold-bend-mode" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Bends">
+                  <button class="mircad-seg-btn active" type="button" data-value="all" title="All Bends" aria-label="All Bends" aria-pressed="true"><span class="mircad-icon" data-icon="unfoldAll"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="selected" title="Selected Bends" aria-label="Selected Bends" aria-pressed="false"><span class="mircad-icon" data-icon="unfoldSelected"></span></button>
+                </div>
+              </div>
+              <div id="unfold-selection-row" class="inspector-param-row" hidden>
+                <span class="inspector-param-label">Selection</span>
                 <span class="mircad-profile-picker">
-                  <span id="unfold-bends-status" class="mircad-profile-status" aria-live="polite">All</span>
+                  <span id="unfold-bends-status" class="mircad-profile-status empty" aria-live="polite">Select in 3D</span>
                   <button id="unfold-clear-bends" class="mircad-clear-btn" type="button"
                     title="Unfold all bends" aria-label="Unfold all bends" hidden>&times;</button>
                 </span>
@@ -1911,7 +1929,9 @@
               <h2 class="inspector-card-title"><span class="mircad-icon" data-icon="refold"></span>Refold</h2>
               <div class="inspector-param-row">
                 <label class="inspector-param-label" for="refold-unfold">Bend Back</label>
-                <select id="refold-unfold" class="mircad-field"></select>
+                <button id="refold-unfold" type="button" class="mircad-field mircad-icon-field">
+                  <span class="mircad-icon"></span><span></span>
+                </button>
               </div>
               <div class="mircad-inspector-actions">
                 <button id="refold-ok" class="btn-header primary" type="submit" disabled>OK</button>
@@ -1975,8 +1995,8 @@
                 <p id="flat-pattern-warnings" class="flat-pattern-warnings" role="status" hidden></p>
               </div>
               <div class="mircad-inspector-actions">
-                <button id="flat-pattern-dxf" class="btn-header" type="button" disabled>Export DXF</button>
-                <button id="flat-pattern-csv" class="btn-header" type="button" disabled>Bend Table</button>
+                <button id="flat-pattern-dxf" class="btn-header" type="button" disabled><span class="mircad-icon" data-icon="flatPatternDxf"></span>Export DXF</button>
+                <button id="flat-pattern-csv" class="btn-header" type="button" disabled><span class="mircad-icon" data-icon="flatPatternTable"></span>Bend Table</button>
               </div>
               <div class="mircad-inspector-actions">
                 <button id="flat-pattern-ok" class="btn-header primary" type="submit" disabled>OK</button>
@@ -2018,12 +2038,12 @@
                 </span>
               </div>
               <div class="inspector-param-row">
-                <label class="inspector-param-label" for="nest-turns">Rotation</label>
-                <select id="nest-turns" class="mircad-field">
-                  <option value="quarter">By 90°</option>
-                  <option value="half">By 180°</option>
-                  <option value="none">None</option>
-                </select>
+                <span class="inspector-param-label">Rotation</span>
+                <div id="nest-turns" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Rotation">
+                  <button class="mircad-seg-btn active" type="button" data-value="quarter" title="By 90°" aria-label="By 90°" aria-pressed="true"><span class="mircad-icon" data-icon="nestQuarter"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="half" title="By 180°" aria-label="By 180°" aria-pressed="false"><span class="mircad-icon" data-icon="nestHalf"></span></button>
+                  <button class="mircad-seg-btn" type="button" data-value="none" title="None" aria-label="None" aria-pressed="false"><span class="mircad-icon" data-icon="nestNone"></span></button>
+                </div>
               </div>
               <div class="inspector-param-row flat-pattern-result">
                 <span class="inspector-param-label">Result</span>
@@ -2031,7 +2051,7 @@
               </div>
               <p id="nest-leftover" class="flat-pattern-warnings" role="status" hidden></p>
               <div class="mircad-inspector-actions">
-                <button id="nest-dxf" class="btn-header" type="button" disabled>Export DXF</button>
+                <button id="nest-dxf" class="btn-header" type="button" disabled><span class="mircad-icon" data-icon="flatPatternDxf"></span>Export DXF</button>
               </div>
               <div class="mircad-inspector-actions">
                 <button id="nest-ok" class="btn-header primary" type="submit" disabled>OK</button>
@@ -2083,22 +2103,14 @@
                         <span>mm</span>
                       </span>
                     </div>
-                    <label class="inspector-param-row" for="sheet-rule-corner">
+                    <div class="inspector-param-row">
                       <span class="inspector-param-label">Corner</span>
-                      <select id="sheet-rule-corner" class="mircad-field">
-                        <option value="miter">Mitered</option>
-                        <option value="overlap">Overlap</option>
-                        <option value="open">Open</option>
-                      </select>
-                    </label>
-                    <label class="inspector-param-row" for="sheet-rule-corner-relief">
+                      <div id="sheet-rule-corner" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Corner"></div>
+                    </div>
+                    <div class="inspector-param-row">
                       <span class="inspector-param-label">Corner Relief</span>
-                      <select id="sheet-rule-corner-relief" class="mircad-field">
-                        <option value="none">None</option>
-                        <option value="round">Round</option>
-                        <option value="square">Square</option>
-                      </select>
-                    </label>
+                      <div id="sheet-rule-corner-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Corner Relief"></div>
+                    </div>
                     <div id="sheet-rule-corner-relief-size-row" class="inspector-param-row">
                       <label class="inspector-param-label" for="sheet-rule-corner-relief-size">Corner Relief Size</label>
                       <span class="inspector-value-group mircad-unit-input">
@@ -2106,14 +2118,10 @@
                         <span>mm</span>
                       </span>
                     </div>
-                    <label class="inspector-param-row" for="sheet-rule-bend-relief">
+                    <div class="inspector-param-row">
                       <span class="inspector-param-label">Bend Relief</span>
-                      <select id="sheet-rule-bend-relief" class="mircad-field">
-                        <option value="none">None</option>
-                        <option value="round">Round</option>
-                        <option value="square">Square</option>
-                      </select>
-                    </label>
+                      <div id="sheet-rule-bend-relief" class="mircad-segmented mircad-segmented-icons" role="group" aria-label="Bend Relief"></div>
+                    </div>
                     <div id="sheet-rule-bend-relief-size-row" class="inspector-param-row">
                       <label class="inspector-param-label" for="sheet-rule-bend-relief-size">Bend Relief Size</label>
                       <span class="inspector-value-group mircad-unit-input">

@@ -36,7 +36,7 @@ export class ExtrusionController {
 	readonly extrude = button('extrude');
 	readonly extrudeTool = button('extrude-tool');
 	readonly baseFlangeTool = button('base-flange-tool');
-	private readonly flip = input('base-flange-flip');
+	private readonly baseSide = segmented<'default' | 'flipped'>('base-flange-flip');
 	/** The depth of a Base Flange, which is the thickness of the rule until it is given its own. */
 	private readonly thickness = new RuleField(this.depth,
 		() => this.rule.rule.thickness,
@@ -67,7 +67,7 @@ export class ExtrusionController {
 		return this.baseFlange || (this.workspace.documents.toolset === 'sheet' && !this.tapered);
 	}
 	get extrudeDragHint(): string {
-		return this.baseFlange ? 'Drag the arrow or enter a thickness. Flip Side turns the sheet over.'
+		return this.baseFlange ? 'Drag the arrow or enter a thickness. Choose Flipped to turn the sheet over.'
 			: this.straight ? 'Drag an arrow or enter a distance.'
 			: 'Drag an arrow for distance or a semicircle handle for taper angle.';
 	}
@@ -77,7 +77,7 @@ export class ExtrusionController {
 	constructor(private readonly workspace: Workspace) {
 		this.extrudeTool.onclick = () => this.beginNewExtrude(false);
 		this.baseFlangeTool.onclick = () => this.beginNewExtrude(true);
-		this.flip.onchange = this.syncExtrusionInputs.bind(this);
+		this.baseSide.onchange = this.syncExtrusionInputs.bind(this);
 		button('cancel-extrude').onclick = () => {
 			this.workspace.profileRequestSeq++;
 			this.extrudeFeatureId = undefined;
@@ -128,7 +128,7 @@ export class ExtrusionController {
 			profiles,
 			direction: this.extrudeDirection.value as ExtrudeDirection,
 			straight: this.straight,
-			signedDistance: (this.workspace.fieldNumber(this.depth) || 0) * (this.baseFlange && this.flip.checked ? -1 : 1),
+			signedDistance: (this.workspace.fieldNumber(this.depth) || 0) * (this.baseFlange && this.baseSide.value === 'flipped' ? -1 : 1),
 			distance2: Math.max(0, this.workspace.fieldNumber(this.extrudeDistance2) || 0),
 			taperAngle: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.taperAngle) || 0)),
 			taperAngle2: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.extrudeTaper2) || 0)),
@@ -159,7 +159,7 @@ export class ExtrusionController {
 		const rounded = Math.round(value * 1000) / 1000;
 		if (this.baseFlange) {
 			const thickness = Math.max(minSheetSize, Math.abs(rounded));
-			this.flip.checked = rounded < 0;
+			this.baseSide.value = rounded < 0 ? 'flipped' : 'default';
 			if (this.ruleShown) return this.rule.set('sheet-rule-thickness', thickness);
 			this.thickness.release();
 			field.value = String(thickness);
@@ -314,7 +314,7 @@ export class ExtrusionController {
 		if (baseFlange) {
 			this.openRule(!this.workspace.documents.project.features.some(isSheetMetalFeature));
 			this.thickness.load(null);
-			this.flip.checked = false;
+			this.baseSide.value = 'default';
 		} else this.depth.value = this.depth.defaultValue;
 		this.extrudeDirection.value = 'one';
 		this.extrudeDistance2.value = this.extrudeDistance2.defaultValue;
@@ -351,7 +351,7 @@ export class ExtrusionController {
 		if (feature.sheet) {
 			this.openRule(false);
 			this.thickness.load(feature.sheet === 'rule' ? null : feature.depth);
-			this.flip.checked = feature.reverse;
+			this.baseSide.value = feature.reverse ? 'flipped' : 'default';
 		} else this.depth.value = String(isNegative ? -feature.depth : feature.depth);
 		this.taperAngle.value = String(feature.taperAngle ?? 0);
 		this.extrudeDirection.value = feature.direction ?? 'one';
@@ -392,7 +392,7 @@ export class ExtrusionController {
 		const op = this.baseFlange ? 'new' : this.operation.value as Operation;
 		const sheet = !this.baseFlange ? undefined : this.thickness.following ? 'rule' as const : 'own' as const;
 		const extents = this.readExtrusionExtents();
-		const reverseDir = this.baseFlange ? this.flip.checked : (this.workspace.fieldNumber(this.depth) < 0) !== (op === 'cut');
+		const reverseDir = this.baseFlange ? this.baseSide.value === 'flipped' : (this.workspace.fieldNumber(this.depth) < 0) !== (op === 'cut');
 		const target = op === 'new' ? null : Number(this.extrusionTarget.value);
 		const sources = this.workspace.selectedProfileSources();
 		const first = sources[0];

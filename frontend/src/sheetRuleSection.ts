@@ -1,12 +1,12 @@
-import { button, element, input, select } from './dom';
+import { button, element, iconOptions, input, select } from './dom';
 import { controlExpression } from './featureParameters';
-import { mircadIcons } from './icons';
+import { bendReliefIcons, cornerReliefIcons, mircadIcons, sheetCornerIcons } from './icons';
 import { defaultMaterialValue, materialOptions, materialValue, pickedMaterial, presetOption } from './materialPicker';
 import { materialPresetById, presetMaterial } from './materials';
 import type { Feature } from './project';
 import {
 	defaultSheetMaterial, defaultSheetRule, isSheetMetalFeature, resolveSheetRule, setSheetMaterial, sheetRuleError, sheetRuleFields, sheetRuleSummary, withSheetRule,
-	type ReliefShape, type SheetCorner, type SheetRule,
+	reliefNames, sheetCornerNames, type SheetRule,
 } from './sheetRule';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -25,9 +25,9 @@ export class SheetRuleSection {
 	private readonly toggle = button('sheet-rule-toggle');
 	private readonly moreToggle = button('sheet-rule-more-toggle');
 	private readonly material = select('sheet-rule-material');
-	private readonly corner = select('sheet-rule-corner');
-	private readonly cornerRelief = select('sheet-rule-corner-relief');
-	private readonly bendRelief = select('sheet-rule-bend-relief');
+	private readonly corner = iconOptions('sheet-rule-corner', sheetCornerNames, sheetCornerIcons);
+	private readonly cornerRelief = iconOptions('sheet-rule-corner-relief', reliefNames, cornerReliefIcons);
+	private readonly bendRelief = iconOptions('sheet-rule-bend-relief', reliefNames, bendReliefIcons);
 	private changed: () => void = () => undefined;
 	/** The rule as the panel got it, to tell whether it has been edited. */
 	private loaded = '';
@@ -48,9 +48,10 @@ export class SheetRuleSection {
 			this.more = !this.more;
 			this.refresh();
 		};
-		for (const control of [...sheetRuleFields.map(({ id }) => input(id)), this.material, this.corner, this.cornerRelief, this.bendRelief]) {
+		for (const control of [...sheetRuleFields.map(({ id }) => input(id)), this.material]) {
 			control.oninput = control.onchange = () => this.refresh();
 		}
+		for (const control of [this.corner, this.cornerRelief, this.bendRelief]) control.onchange = () => this.refresh();
 	}
 
 	/**
@@ -178,9 +179,9 @@ export class SheetRuleSection {
 			if (expression) expressions[id] = expression;
 			set(rule, this.workspace.fieldNumber(input(id)));
 		}
-		rule.corner = this.corner.value as SheetCorner;
-		rule.cornerRelief.shape = this.cornerRelief.value as ReliefShape;
-		rule.bendRelief.shape = this.bendRelief.value as ReliefShape;
+		rule.corner = this.corner.value;
+		rule.cornerRelief.shape = this.cornerRelief.value;
+		rule.bendRelief.shape = this.bendRelief.value;
 		return Object.keys(expressions).length ? { ...rule, expressions } : rule;
 	}
 
