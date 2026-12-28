@@ -62,7 +62,7 @@ pub(super) struct SheetChange {
 }
 
 impl Part {
-    /// The bodies a step on surfaces would make, for a preview: a part of them alone.
+    /// The bodies a step on surfaces or sheets would make, for a preview: a part of them alone.
     pub fn preview_sheets(&self, step: &Step) -> Result<Part, String> {
         self.check_solids(step)?;
         let mut part = Part::default();
@@ -74,7 +74,38 @@ impl Part {
             (part.bodies, part.fill_cells) = self.fill_preview(step)?;
             return Ok(part);
         }
-        part.change_sheets(self.changed_sheets(step)?);
+        if let Step::Flange(step) = step {
+            let flanged = self.flange(step)?.ok_or(MISSING_SHEET_EDGE)?;
+            part.bodies = flanged.bodies;
+            part.flange_frame = Some(flanged.frame);
+            return Ok(part);
+        }
+        if let Step::Bend(step) = step {
+            let (body, frame) = self.bend(step)?;
+            part.bodies.push(body);
+            part.flange_frame = Some(frame);
+            return Ok(part);
+        }
+        if let Step::FlatPattern(step) = step {
+            match self.flat_pattern(step) {
+                Ok((body, pattern)) => {
+                    part.flat_patterns.insert(body.id, pattern);
+                    part.bodies.push(body);
+                }
+                Err(trouble) => part.flat_trouble = Some(trouble),
+            }
+            return Ok(part);
+        }
+        let folded = match step {
+            Step::Unfold(step) => Some(self.unfold(step).map(|(body, _)| body)),
+            Step::Refold(step) => Some(self.refold(step)),
+            _ => None,
+        };
+        match folded {
+            Some(Ok(body)) => part.bodies.push(body),
+            Some(Err(trouble)) => part.flat_trouble = Some(trouble),
+            None => part.change_sheets(self.changed_sheets(step)?),
+        }
         Ok(part)
     }
 
@@ -602,12 +633,23 @@ impl Label {
         }
     }
 
+    /// The label of something that is from several entries.
+    pub(super) fn several(run: u64, mut from: Vec<usize>) -> Self {
+        from.sort_unstable();
+        Self { run, from }
+    }
+
     /// The one entry this names, if `run` attached it.
     pub(super) fn only(&self, run: u64) -> Option<usize> {
         match self.from.as_slice() {
             [from] if self.run == run => Some(*from),
             _ => None,
         }
+    }
+
+    /// All the entries this names, if `run` attached it, in ascending order.
+    pub(super) fn all(&self, run: u64) -> &[usize] {
+        if self.run == run { &self.from } else { &[] }
     }
 
     /// `self` joined to what an entity carries.

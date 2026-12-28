@@ -1,6 +1,7 @@
 //! Timeline tests by step family, and the helpers they share.
 
 mod analysis;
+mod bend;
 mod blends;
 mod boundary_fill;
 mod cells;
@@ -8,6 +9,8 @@ mod combine;
 mod draft_pull;
 mod emboss;
 mod extrude;
+mod flange;
+mod flat_pattern;
 mod loft;
 mod mirror;
 mod naming;
@@ -17,6 +20,7 @@ mod projection;
 mod remove;
 mod revolve;
 mod sheet_edits;
+mod sheet_metal;
 mod sheets;
 mod shell;
 mod split_body;
@@ -27,6 +31,7 @@ mod surface_form;
 mod sweep;
 mod transform;
 mod trims;
+mod unfold;
 
 use solidcore_ops::Body;
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};

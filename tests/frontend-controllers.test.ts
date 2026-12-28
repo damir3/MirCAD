@@ -520,6 +520,9 @@ test('completing an obsolete build plan leaves the latest geometry and worker re
 
 	const body = { id: 1, faces: [], faceKeys: [], faceAxes: [], edges: [], straightEdges: [] };
 	model.receive({ type: 'mesh', revision: model.revision, bodies: [body], placements: [], blockedFillets: [], lostEdges: [] });
+	const flat = { source: 1 } as never;
+	model.receive({ type: 'mesh', revision: model.revision, bodies: [body, { ...body, id: 2, flat }], placements: [], blockedFillets: [], lostEdges: [] });
+	assert.deepEqual(model.bodies.map(built => built.flat), [undefined, flat], 'the page learns which body is a flat pattern');
 	const exported = { type: 'exported', revision: model.revision, format: '3mf', contents: new ArrayBuffer(16) } as const;
 	model.exportModel('3mf', { 1: 'Part' });
 	assert.deepEqual(sent.at(-1), { type: 'export', revision: model.revision, format: '3mf', names: { 1: 'Part' } });

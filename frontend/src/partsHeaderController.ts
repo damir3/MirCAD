@@ -5,10 +5,10 @@ import type { DocumentController } from './documentController';
 import { mircadIcons } from './icons';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 
-/** An entry of the workspace selector. Model and Surface show the same part with other tools. */
-export type WorkspaceChoice = 'model' | 'surface' | 'assembly';
+/** An entry of the workspace selector. Model, Surface and Sheet Metal show the same part with other tools. */
+export type WorkspaceChoice = 'model' | 'surface' | 'sheet' | 'assembly';
 
-const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', assembly: 'Assembly' };
+const workspaceLabels: Record<WorkspaceChoice, string> = { model: 'Model', surface: 'Surface', sheet: 'Sheet Metal', assembly: 'Assembly' };
 
 export interface PartsHeaderElements {
 	mode: HTMLButtonElement;
@@ -75,7 +75,7 @@ export class PartsHeaderController {
 			anchorEl: this.elements.mode,
 			label: 'Workspace',
 			focusFirst: true,
-			items: (['model', 'surface', 'assembly'] as const).map(mode => ({
+			items: (['model', 'surface', 'sheet', 'assembly'] as const).map(mode => ({
 				kind: 'action' as const,
 				id: mode,
 				label: workspaceLabels[mode],

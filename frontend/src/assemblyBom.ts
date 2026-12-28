@@ -1,4 +1,5 @@
 import type { Occurrence } from './assembly';
+import { csv } from './csv';
 import type { DocumentMaterial } from './materials';
 import type { BodySize } from './modelProtocol';
 
@@ -62,13 +63,6 @@ export function bom(occurrences: readonly Pick<Occurrence, 'part'>[], parts: rea
 	}
 	return rows;
 }
-
-function csvField(value: string | number): string {
-	const text = String(value);
-	return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
-const csv = (lines: readonly string[][]) => lines.map(line => line.map(csvField).join(',')).join('\r\n') + '\r\n';
 
 /** The BOM as CSV, volumes in mm³ and masses in grams to 3 decimals; with areas in mm² when parts have surfaces. */
 export function bomCsv(rows: readonly BomRow[]): string {

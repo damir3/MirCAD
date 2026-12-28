@@ -19,8 +19,8 @@ test('a client connects a tab with the link and sees the document', async contex
 	const file = pairingFile(context);
 	const { client, call } = await launch(context, ['--pairing', file]);
 	const { tools } = await client.listTools();
-	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_document', 'edit_part', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'new_document', 'open_file', 'read_reference', 'save_copy', 'screenshot', 'try_motion', 'undo_redo']);
-	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_document', 'edit_part', 'export_model', 'new_document', 'open_file', 'save_copy', 'undo_redo']);
+	assert.deepEqual(tools.map(({ name }) => name).sort(), ['check', 'describe_operations', 'edit_assembly', 'edit_document', 'edit_part', 'export_model', 'find_geometry', 'get_document', 'get_status', 'measure', 'new_document', 'open_file', 'read_reference', 'save_copy', 'screenshot', 'set_view', 'try_motion', 'undo_redo']);
+	assert.deepEqual(tools.filter(({ annotations }) => !annotations?.readOnlyHint).map(({ name }) => name).sort(), ['edit_assembly', 'edit_document', 'edit_part', 'export_model', 'new_document', 'open_file', 'save_copy', 'set_view', 'undo_redo']);
 
 	const before = await call('get_status');
 	assert.equal(before.isError, false);
@@ -206,10 +206,12 @@ test('files go through the server, in the allowed folders only', async context =
 	assert.deepEqual([...readFileSync(join(folder, 'copy.mircad'))], [0, 255, 7]);
 	assert.equal((await call('export_model', { path: 'out.3MF', assembly: true, plate: true })).isError, false);
 	assert.equal((await call('export_model', { path: 'out.stp', bodies: [4] })).isError, false);
+	assert.equal((await call('export_model', { path: 'flat.dxf', item: 9, overwrite: true })).isError, false);
+	rmSync(join(folder, 'flat.dxf'));
 	writeFileSync(join(folder, 'scan.STL'), 'solid');
 	assert.equal((await call('open_file', { path: 'scan.STL', as: 'reference', units: 'inch', maxTriangles: 5000 })).isError, false);
 	assert.equal((await call('read_reference', { kind: 'surfaces', reference: 3, radius: 6 })).isError, false);
-	assert.deepEqual(asked.splice(4), [
+	assert.deepEqual(asked.splice(5), [
 		['openFile', { name: 'scan.STL', data: Buffer.from('solid').toString('base64'), use: 'reference', units: 'inch', maxTriangles: 5000 }],
 		['readReference', { kind: 'surfaces', reference: 3, radius: { min: 6, max: 6 } }],
 	]);
@@ -219,6 +221,7 @@ test('files go through the server, in the allowed folders only', async context =
 		['saveCopy', undefined],
 		['exportModel', { format: '3mf', assembly: true, plate: true }],
 		['exportModel', { format: 'step', assembly: false, bodies: [4], plate: false }],
+		['exportModel', { format: 'dxf', item: 9, assembly: false, plate: false }],
 	]);
 
 	// The tab is not asked for what cannot be written.
@@ -229,7 +232,7 @@ test('files go through the server, in the allowed folders only', async context =
 	];
 	assert.deepEqual(refusals.map(({ value }) => value.error), ['file_exists', 'not_allowed', 'invalid_request', 'not_found', 'not_allowed', 'not_found', 'invalid_request', 'invalid_request', 'invalid_request']);
 	assert.deepEqual(refusals[5].value.filesThere, ['bracket.step', 'copy.mircad', 'out.stp']);
-	assert.equal(asked.length, 4);
+	assert.equal(asked.length, 5);
 	assert.equal((await call('save_copy', { path: 'copy.mircad', overwrite: true })).isError, false);
 	assert.deepEqual(readdirSync(folder).sort(), ['bracket.step', 'copy.mircad', 'out.3MF', 'out.stp']);
 	assert.deepEqual((await call('get_status')).value.folders, [folder]);

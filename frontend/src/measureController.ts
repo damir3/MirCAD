@@ -4,7 +4,7 @@ import type { MeasurePick, MeasureReport, MeasureTarget } from './measureProtoco
 import { MeasurePanel, measureSlots as slots, type MeasureSlot as Slot, type MeasureSlotView } from './measurePanel';
 import { sameEdge, type BodyPick } from './modelProtocol';
 import { faceIndices, sameFace } from './modelInputs';
-import { resolveBodyMaterials } from './materials';
+import { partBodyMaterials } from './bodySources';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -214,7 +214,7 @@ export class MeasureController {
 	private render(): void {
 		if (!this.active) return;
 		const { project } = this.workspace.documents;
-		const materials = resolveBodyMaterials(project.bodyMaterials, project.materials);
+		const materials = partBodyMaterials(project);
 		const view = (target: MeasureTarget | undefined): MeasureSlotView | undefined => target && {
 			name: this.name(target),
 			body: target.kind === 'body',

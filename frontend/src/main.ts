@@ -25,6 +25,7 @@ import { RevolveController } from './revolveController';
 import { LoftController } from './loftController';
 import { PrimitiveController } from './primitiveController';
 import { SheetToolController } from './sheetToolController';
+import { SheetRuleController } from './sheetRuleController';
 import { SurfaceToolController } from './surfaceToolController';
 import { SweepController } from './sweepController';
 import { ConstructionController } from './constructionController';
@@ -45,6 +46,12 @@ import { BodyMaterialController } from './bodyMaterialController';
 import { button, input, element } from './dom';
 import { installInspectorIconFields } from './inspectorIconFields';
 import { EdgeToolController } from './edgeToolController';
+import { BendController } from './bendController';
+import { FlangeController } from './flangeController';
+import { FlatPatternController } from './flatPatternController';
+import { NestController } from './nestController';
+import { NestRunner } from './nestRunner';
+import { RefoldController, UnfoldController } from './unfoldController';
 import { RemoveController } from './removeController';
 import { PullController } from './pullController';
 import { ShellController } from './shellController';
@@ -85,7 +92,7 @@ import { canAskWhereToSave } from '../../vendor/svg-sketcher/src/ui/fileSave';
 import { ICONS } from '../../vendor/svg-sketcher/src/ui/icons';
 import { mircadIcons } from './icons';
 import { UNRESOLVED_REFERENCE, type ImportedStepBody, type ModelStep, type Point3 } from './modelProtocol';
-import { nextItemId, withoutCoveredSurfaces, type Feature, type Project } from './project';
+import { materialBodies, nextItemId, withoutFlatPatterns, type Feature, type Project } from './project';
 import { type HistoryDirection, type HistoryEntry } from './projectHistory';
 import { ConfirmDialog } from './confirmDialog';
 import { ContextMenu, type ContextMenuEntry } from './contextMenu';
@@ -106,7 +113,8 @@ import { AgentConnection } from './automation/agentConnection';
 import { AgentPanel } from './automation/agentPanel';
 import { createCommands } from './automation/commands';
 import type { DocumentSource, PartGeometry, PartSource } from './automation/documentReport';
-import { AgentError, type AgentStatus, type Screenshot, type ScreenshotOptions, type ScreenshotView, type SectionCut } from './automation/protocol';
+import { AgentError, type AgentStatus, type Screenshot, type ScreenshotOptions, type SectionCut, type ViewWorkspace } from './automation/protocol';
+import { viewDirections, type LayerChange } from './automation/viewEdit';
 
 const parametersButton = button('project-parameters');
 parametersButton.innerHTML = ICONS.parameters;
@@ -288,7 +296,7 @@ const partsHeader = new PartsHeaderController({
 	menu: treeContextMenu,
 	confirmDialog,
 	available: () => sketchSession.isReady && sketchSession.phase === 'model' && !documents.isOpening && !documents.isSaving,
-	mode: () => shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : 'model',
+	mode: () => shownMode === 'assembly' ? 'assembly' : documents.toolset === 'solid' ? 'model' : documents.toolset,
 	setMode: choice => void chooseWorkspace(choice),
 	show,
 });
@@ -359,7 +367,7 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 		pruneEdgeSelection: () => { selection.selectedEdges = selection.selectedEdges.filter(selection.hasEdge.bind(selection)); },
 		clearScene: () => view?.clear(),
 		showBodies: bodies => {
-			bodyMaterials.inheritSplitMaterials(bodies);
+			bodyMaterials.inherit(bodies);
 			view?.update(bodies);
 			if (fitImportedBodies && bodies.length) {
 				fitImportedBodies = false;
@@ -375,8 +383,8 @@ const modelBuild: ModelBuildCoordinator = new ModelBuildCoordinator(
 			construction.refreshConstruction();
 			sections.refreshSections();
 		},
-		downloadModel: (format, contents) => {
-			const name = format === 'step' ? 'part' : documentNameLabel.textContent?.trim() || 'part';
+		downloadModel: (format, contents, fileName) => {
+			const name = fileName ?? (format === 'step' ? 'part' : documentNameLabel.textContent?.trim() || 'part');
 			download(contents, `${name}.${format}`, exportFormats[format]);
 		},
 	},
@@ -558,7 +566,8 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 	switch (selection.tool) {
 		case 'primitive': primitives.dragPoint(translation); break;
 		case 'extrude': extrusion.handleExtrudeDistance(1, translation[2]); break;
-		case 'surfaceExtrude': surfaceTools.dragDistance(1, translation[2]); break;
+		case 'surfaceExtrude':
+		case 'contourFlange': surfaceTools.dragDistance(1, translation[2]); break;
 		case 'construct': construction.dragPlacement(translation); break;
 		case 'section': sections.dragGizmo({ translation, rotation }, commit); break;
 		case 'reference': references.dragGizmo(translation, rotation); break;
@@ -569,7 +578,8 @@ function handleTransformChange({ translation, rotation }: { translation: Point3;
 
 const workspaceViewport = new WorkspaceViewport(
 	() => view, modelBuild, sketchSession,
-	() => documents.project.sketches.filter(sketch => !timeline.isItemRolledBackByMarker(sketch.id)),
+	// While a nest is laid out again, only its preview shows.
+	() => documents.project.sketches.filter(sketch => !timeline.isItemRolledBackByMarker(sketch.id) && !(selection.tool === 'nest' && nests.sketch === sketch)),
 	() => selection.tool === 'select'
 		? selection.currentUnion ?? documents.project.features.find(feature => feature.id === selection.selectedFeatureId)
 		: undefined,
@@ -620,6 +630,12 @@ const workspace: WorkspaceBindings = {
 	get documents() { return documents; },
 	get draftToolController() { return draftToolController; },
 	get edgeTools() { return edgeTools; },
+	get flanges() { return flanges; },
+	get bends() { return bends; },
+	get flatPatterns() { return flatPatterns; },
+	get nests() { return nests; },
+	get unfolds() { return unfolds; },
+	get refolds() { return refolds; },
 	editFeature: (...args) => featureEditingController.editFeature(...args),
 	editingFeatureId: (...args) => featureEditingController.editingFeatureId(...args),
 	editingFeatureIndex: (...args) => featureEditingController.editingFeatureIndex(...args),
@@ -780,6 +796,7 @@ const workspace: WorkspaceBindings = {
 	get sheetTools() { return sheetTools; },
 	get trimTool() { return trimTool; },
 	get boundaryFill() { return boundaryFill; },
+	get sheetRules() { return sheetRules; },
 	get surfaceTools() { return surfaceTools; },
 	get sweeping() { return sweeping; },
 	get sweepOperationManual() { return sweeping.sweepOperationManual; },
@@ -822,6 +839,7 @@ const lofting: LoftController = new LoftController(workspace);
 const primitives: PrimitiveController = new PrimitiveController(workspace);
 const sweeping: SweepController = new SweepController(workspace);
 const surfaceTools: SurfaceToolController = new SurfaceToolController(workspace);
+const sheetRules: SheetRuleController = new SheetRuleController(workspace);
 const sheetTools: SheetToolController = new SheetToolController(workspace);
 const trimTool: TrimToolController = new TrimToolController(workspace);
 const boundaryFill: BoundaryFillController = new BoundaryFillController(workspace);
@@ -843,6 +861,13 @@ const featureValueControls = createFeatureValueControls(
 );
 
 const edgeTools = new EdgeToolController(workspace);
+const flanges = new FlangeController(workspace);
+const bends = new BendController(workspace);
+const flatPatterns = new FlatPatternController(workspace);
+const startNesting = () => new Worker(new URL('./nestWorker.ts', import.meta.url), { type: 'module' });
+const nests = new NestController(workspace, new NestRunner(startNesting), sketchResolver);
+const unfolds = new UnfoldController(workspace);
+const refolds = new RefoldController(workspace);
 const removeToolController = new RemoveController(workspace);
 const pullToolController = new PullController(workspace);
 const shellToolController = new ShellController(workspace);
@@ -885,17 +910,22 @@ try {
 		(...args) => { if (!surfaceTools.dragAngle(...args)) revolution.handleRevolveAngle(...args); },
 		(target, mode) => {
 			if (selection.tool === 'extend' || selection.tool === 'untrim') sheetTools.pickEdge(target, mode);
-			else if (!modelTools.refuses(target.body)) edgeTools.pickFilletEdge(target, mode);
+			else if (modelTools.refuses(target.body)) return;
+			else if (selection.tool === 'flange' || selection.tool === 'hem') flanges.pickEdge(target, mode);
+			else edgeTools.pickFilletEdge(target, mode);
 		},
 		edgeTools.handleChamferChange.bind(edgeTools),
 		edgeTools.handleFilletChange.bind(edgeTools),
-		target => { if (!surfaceTools.pickCurve(target)) sweeping.pickSweepPath(target); },
+		change => { if (!bends.handleGizmo(change)) flanges.handleGizmo(change); },
+		target => { if (!surfaceTools.pickCurve(target) && !bends.pickLine(target)) sweeping.pickSweepPath(target); },
 		pullToolController.handlePullChange.bind(pullToolController),
 		(target, mode) => {
 			if (modelTools.refuses(target.body, true)) return;
 			if (mode === 'pull') pullToolController.pickPullFace(target);
 			else if (mode === 'shell') shellToolController.pickShellFace(target);
 			else if (mode === 'moveFace') moveToolController.pickMoveFace(target);
+			else if (mode === 'flatPattern') flatPatterns.pickFace(target);
+			else if (mode === 'unfold') unfolds.pickFace(target);
 			else draftToolController.pickDraftFace(target);
 		},
 		shellToolController.handleShellChange.bind(shellToolController),
@@ -908,7 +938,7 @@ try {
 			else draftToolController.pickDraftNeutral(target);
 		},
 		handleTransformChange,
-		moveToolController.pickMoveBody.bind(moveToolController),
+		pick => { if (!modelTools.refuses(pick.body)) moveToolController.pickMoveBody(pick); },
 		(point, reference, movedPreview) => {
 			if (selection.tool === 'scale') scaleToolController.pickScalePoint(point, reference);
 			else if (selection.tool === 'cellGrid') cellGridToolController.pickAnchor(point, reference);
@@ -1087,6 +1117,23 @@ modelWorker.connect(data => {
 		pathPatternToolController.receiveSamplePath(data);
 		return;
 	}
+	if (data.type === 'flange-preview') {
+		flanges.receivePreview(data);
+		return;
+	}
+	if (data.type === 'bend-preview') {
+		bends.receivePreview(data);
+		return;
+	}
+	if (data.type === 'flat-pattern-preview') {
+		flatPatterns.receivePreview(data);
+		return;
+	}
+	if (data.type === 'unfold-preview') {
+		unfolds.receivePreview(data);
+		refolds.receivePreview(data);
+		return;
+	}
 	if (data.type === 'fillet-preview') {
 		edgeTools.receiveFilletPreview(data);
 		return;
@@ -1161,6 +1208,11 @@ modelWorker.connect(data => {
 	shellToolController.workerFailed();
 	combine.workerFailed();
 	edgeTools.workerFailed();
+	flanges.workerFailed();
+	bends.workerFailed();
+	flatPatterns.workerFailed();
+	unfolds.workerFailed();
+	refolds.workerFailed();
 	revolution.workerFailed();
 	lofting.workerFailed();
 	sweeping.workerFailed();
@@ -1212,7 +1264,7 @@ function closeModelTool(): boolean {
 	return selection.tool === 'select' && featureEditingController.editingFeatureId() === undefined;
 }
 
-/** Show the tools for solids or those of Surface. The part, its view and the selection stay. */
+/** Show the tools for solids, those of Surface or those of Sheet Metal. The part, its view and the selection stay. */
 function showToolset(toolset: Toolset): void {
 	if (documents.toolset === toolset) return;
 	documents.toolset = toolset;
@@ -1227,7 +1279,7 @@ function syncToolset(): void {
 async function chooseWorkspace(choice: WorkspaceChoice): Promise<void> {
 	if (choice === 'assembly') return setWorkspaceMode('assembly');
 	if (!canSwitchWorkspace()) return;
-	const toolset = choice === 'surface' ? 'surface' : 'solid';
+	const toolset = choice === 'model' ? 'solid' : choice;
 	if (shownMode === 'model' && toolset !== documents.toolset && !closeModelTool()) {
 		show('Finish or cancel the current tool before changing the workspace.', true);
 		return;
@@ -1254,7 +1306,7 @@ async function setWorkspaceMode(mode: WorkspaceMode): Promise<void> {
 	if (!documents.assembly) {
 		// The first visit places the active part, or a part for each of its bodies.
 		let parts = [documents.activePartId];
-		const bodies = withoutCoveredSurfaces(modelBuild.bodies, modelBuild.builtSteps).map(body => body.id);
+		const bodies = materialBodies(modelBuild.bodies, modelBuild.builtSteps).map(body => body.id);
 		if (bodies.length > 1 && bodyPartCommands.canCopy(bodies)) {
 			const name = documents.activePartName;
 			const answer = await confirmDialog.ask({
@@ -1363,6 +1415,12 @@ const surfaceShortcuts = new Map<string, HTMLButtonElement>([
 	...commonShortcuts,
 ]);
 
+const sheetShortcuts = new Map<string, HTMLButtonElement>([
+	['KeyE', extrusion.extrudeTool], ['KeyC', edgeTools.chamferTool], ['KeyF', flanges.toolButton],
+	['KeyU', unfolds.toolButton],
+	...commonShortcuts,
+]);
+
 bindWorkspaceKeyboard({
 	documentCommands,
 	documentBlocked: () => keyboardBlocked() || fileMenu.disabled,
@@ -1389,7 +1447,7 @@ bindWorkspaceKeyboard({
 	fit: () => workspaceViewport.fit(),
 	toggleHidden: () => projectTree.toggleSelectionHidden(),
 	resetSelection,
-	shortcuts: () => documents.toolset === 'surface' ? surfaceShortcuts : solidShortcuts,
+	shortcuts: () => documents.toolset === 'surface' ? surfaceShortcuts : documents.toolset === 'sheet' ? sheetShortcuts : solidShortcuts,
 });
 
 parametersButton.onclick = documentCommands.parameters;
@@ -1582,10 +1640,10 @@ function agentStatus(): AgentStatus {
 	const busy = agentBlock();
 	return {
 		document: { name: documentNameLabel.textContent ?? '', version: agentVersion(), unsavedChanges: history.dirty },
-		workspace: shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : 'model',
+		workspace: agentWorkspace(),
 		...(busy ? { busy } : {}),
 		parts: documents.parts.map(({ id, name }) => ({ id, name, ...(id === activePartId ? { active: true as const } : {}) })),
-		activePart: { sketches: project.sketches.length, features: project.features.length, bodies: modelBuild.bodies.length },
+		activePart: { sketches: project.sketches.length, features: project.features.length, bodies: withoutFlatPatterns(modelBuild.bodies).length },
 		build: {
 			state: shownMode === 'assembly' ? assembly?.buildState ?? 'empty'
 				: building ? 'building' : !project.features.length ? 'empty' : failed ? 'failed' : 'ready',
@@ -1595,10 +1653,6 @@ function agentStatus(): AgentStatus {
 		tabVisible: document.visibilityState === 'visible',
 	};
 }
-
-const agentViews: Record<Exclude<ScreenshotView, 'current'>, Point3> = {
-	home: [1, -1, 1], front: [0, -1, 0], back: [0, 1, 0], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 0, 1], bottom: [0, 0, -1],
-};
 
 /** The cut an agent asked for, seen from `viewer`. Its normal points to the side that stays. */
 function agentSection({ plane, offset, flip }: SectionCut, viewer: Point3): ResolvedSection {
@@ -1618,7 +1672,7 @@ function agentScreenshot({ view: side, fit, maxSize, only, hide, frame, section,
 	if (unknown !== undefined) {
 		throw new AgentError('not_found', `There is no ${inAssembly ? 'component' : 'body'} ${unknown} in the ${inAssembly ? 'Assembly' : 'Model'} workspace, which is on screen.`);
 	}
-	const options = { direction: side === 'current' ? undefined : agentViews[side], fit, maxSize };
+	const options = { direction: side === 'current' ? undefined : viewDirections[side], fit, maxSize };
 	const camera = view?.captureCamera();
 	const [x, y, z] = [0, 1, 2].map(axis => camera ? camera.position[axis] - camera.target[axis] : 0);
 	const viewer = options.direction ?? [x, y, z];
@@ -1639,6 +1693,24 @@ async function agentShow(mode: WorkspaceMode): Promise<void> {
 		if (mode !== shownMode) throw new AgentError('unavailable', `The ${mode === 'assembly' ? 'Assembly' : 'Model'} workspace cannot be opened now.`);
 	}
 	await (mode === 'assembly' ? assembly?.whenBuilt() : modelBuild.whenBuilt());
+}
+
+/** The workspace that is open, with the tools it shows. */
+function agentWorkspace(): ViewWorkspace {
+	return shownMode === 'assembly' ? 'assembly' : documents.toolset === 'surface' ? 'surface' : documents.toolset === 'sheet' ? 'sheet_metal' : 'model';
+}
+
+async function agentOpenWorkspace(workspace: ViewWorkspace): Promise<void> {
+	await agentShow(workspace === 'assembly' ? 'assembly' : 'model');
+	if (workspace !== 'assembly') showToolset(workspace === 'model' ? 'solid' : workspace === 'sheet_metal' ? 'sheet' : workspace);
+}
+
+function agentSetLayers(changes: readonly LayerChange[]): void {
+	for (const { layer, hidden, chosen } of changes) {
+		Object.assign(sceneVisibility.visibility[layer], { group: true, hidden });
+		if (layer === 'sketches') for (const id of chosen) sceneVisibility.sketchVisibilityOverrides.add(id);
+	}
+	sceneVisibility.updateVisibility();
 }
 
 function agentDocument(): DocumentSource {
@@ -1677,15 +1749,21 @@ async function agentGeometry({ id, project, marker }: PartSource): Promise<PartG
 		await modelBuild.whenBuilt();
 		const revision = modelBuild.solidRevision;
 		if (revision !== undefined && documents.project === project) {
-			return { bodies: modelBuild.displayBodies, records: ids => modelWorker.bodyRecords(revision, [...ids]), problems: agentProblems() };
+			return {
+				bodies: withoutFlatPatterns(modelBuild.displayBodies), flats: new Map(modelBuild.bodies.flatMap(({ id, flat }) => flat ? [[id, flat] as const] : [])),
+				records: ids => modelWorker.bodyRecords(revision, [...ids]), problems: agentProblems(),
+			};
 		}
 	}
 	return agentBuild(project, marker);
 }
 
+/** Apart from the one of the Nest panel, which gives up its question for the next. */
+const agentNests = new NestRunner(startNesting);
+
 async function agentBuild(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
-	const { bodies, records, failure, problems } = await partBuilds.build(project, marker);
-	return { bodies, records: async ids => ids.map(body => records?.get(body)), failure, problems };
+	const { bodies, flats, records, failure, problems } = await partBuilds.build(project, marker);
+	return { bodies, flats, records: async ids => ids.map(body => records?.get(body)), failure, problems };
 }
 
 /** Waits until what the workspace shows is built: the active part, and the placed parts in Assembly. */
@@ -1726,6 +1804,10 @@ const agentConnection = new AgentConnection({
 		showWorkspace: agentShow,
 		whenShown: () => references.whenLoaded(),
 		screenshot: agentScreenshot,
+		view: () => ({ workspace: agentWorkspace(), layers: sceneVisibility.visibility }),
+		openWorkspace: agentOpenWorkspace,
+		setLayers: agentSetLayers,
+		lookFrom: (direction, frame) => view?.look(direction, frame && shownMode === 'assembly' ? assemblyView?.bounds(frame) : frame) ?? false,
 		meshes: { operations: meshWorker, get: hash => documents.meshes.get(hash), set: (hash, data) => documents.meshes.set(hash, data) },
 		unreadable: () => !sketchSession.isReady ? 'MirCAD is still loading.' : documents.isOpening ? 'A document is opening.' : undefined,
 		document: agentDocument,
@@ -1738,6 +1820,7 @@ const agentConnection = new AgentConnection({
 		projectFace: (...args) => partBuilds.projectFace(...args),
 		pieces: (...args) => partBuilds.pieces(...args),
 		buildSketch: input => sketchEditor.buildSketch(input),
+		nest: input => agentNests.run(input),
 		sizes: records => modelWorker.bodySizes(records),
 		apply: change => agentChange(() => documents.applyProject(change)),
 		changeDocument: async (change, label) => {

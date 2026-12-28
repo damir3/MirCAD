@@ -195,6 +195,16 @@ import shellBoth from './assets/icons/shell-both.svg?raw';
 import sketch from './assets/icons/sketch.svg?raw';
 import splitBody from './assets/icons/split-body.svg?raw';
 import surface from './assets/icons/surface.svg?raw';
+import baseFlange from './assets/icons/base-flange.svg?raw';
+import contourFlange from './assets/icons/contour-flange.svg?raw';
+import flange from './assets/icons/flange.svg?raw';
+import hem from './assets/icons/hem.svg?raw';
+import bend from './assets/icons/bend.svg?raw';
+import unfold from './assets/icons/unfold.svg?raw';
+import refold from './assets/icons/refold.svg?raw';
+import flatPattern from './assets/icons/flat-pattern.svg?raw';
+import nest from './assets/icons/nest.svg?raw';
+import sheetRule from './assets/icons/sheet-rule.svg?raw';
 import surfaceExtrude from './assets/icons/surface-extrude.svg?raw';
 import surfaceExtrudeOne from './assets/icons/surface-extrude-one.svg?raw';
 import surfaceExtrudeTwo from './assets/icons/surface-extrude-two.svg?raw';
@@ -341,6 +351,16 @@ export const mircadIcons = {
 	newPart,
 	body,
 	surface,
+	baseFlange,
+	contourFlange,
+	flange,
+	hem,
+	bend,
+	unfold,
+	refold,
+	flatPattern,
+	nest,
+	sheetRule,
 	surfaceExtrude,
 	surfaceExtrudeOne,
 	surfaceExtrudeTwo,

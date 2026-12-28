@@ -1,4 +1,4 @@
-import type { SceneVisibility } from './visibility';
+import { hidesItsSketches, type SceneVisibility } from './visibility';
 import { splitBodyOwner, type BodyPick, type ModelStep } from './modelProtocol';
 import { coveredBodies, featureSketchIds, isSurfaceBody } from './project';
 import type { Project, ProjectScene } from './project';
@@ -94,12 +94,12 @@ export class SceneVisibilityController {
 	}
 
 	private syncExtrudedSketches(steps: readonly ModelStep[]): void {
-		const extrusions = new Set(steps.filter(step => step.kind === 'extrusion' || step.kind === 'surface_extrusion').map(step => step.id));
+		const extrusions = new Set(steps.filter(hidesItsSketches).map(step => step.id));
 		const applied = new Map<number, Set<number>>();
 		const usedSketches = new Set<number>();
 		const hidden = this.visibility.sketches.hidden;
 		for (const feature of this.workspace.documents.project.features) {
-			if ((feature.kind !== 'extrusion' && feature.kind !== 'surface_extrusion') || !extrusions.has(feature.id)) continue;
+			if (!hidesItsSketches(feature) || !extrusions.has(feature.id)) continue;
 			const sketches = featureSketchIds(feature);
 			applied.set(feature.id, sketches);
 			for (const sketch of sketches) {

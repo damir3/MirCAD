@@ -5,7 +5,7 @@ import type { BodyPick, BodySummary, EdgePick, FaceKey, FacePick, Point3 } from 
 import { sameEdge } from './modelProtocol';
 import type { Feature, ProjectItem, UnionFeature } from './project';
 import { isSheetTool } from './sheetToolController';
-import { type SelectionMode, type ModelSelectionTarget, type SketchRegionSelection } from './viewport';
+import type { SelectionMode, ModelSelectionTarget, SketchRegionSelection } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
@@ -40,11 +40,12 @@ export class ModelSelectionController {
 		return this.tool === 'select' && !this.sceneSelection.length && !this.currentUnion ? this.currentId : undefined;
 	}
 
-	selectedBodyIds(): number[] {
+	/** The bodies picked, whole or by their faces; with `changing`, without flat patterns, which no operation changes. */
+	selectedBodyIds(changing = false): number[] {
 		const seen = new Set<number>();
 		const ids: number[] = [];
 		for (const pick of this.sceneSelection) {
-			if (seen.has(pick.body) || !this.workspace.modelBuild.bodies.some(body => body.id === pick.body)) continue;
+			if (seen.has(pick.body) || !this.workspace.modelBuild.bodies.some(body => body.id === pick.body && !(changing && body.flat))) continue;
 			seen.add(pick.body);
 			ids.push(pick.body);
 		}
@@ -465,11 +466,12 @@ export class ModelSelectionController {
 		return Boolean(body && faceIndices(body, ref.face).length);
 	}
 
-	/** The selected faces of solids: no tool works on some faces of a surface. */
+	/** The selected faces of solids: no tool works on some faces of a surface or of a flat pattern. */
 	selectedFaceRefs(bodyId?: number): FacePick[] {
 		return this.sceneSelection.flatMap(({ body, face }) => {
 			if (face === undefined || this.isSurface(body) || (bodyId !== undefined && body !== bodyId)) return [];
-			const key = this.workspace.modelBuild.bodies.find(entry => entry.id === body)?.faceKeys[face];
+			const picked = this.workspace.modelBuild.bodies.find(entry => entry.id === body);
+			const key = picked?.flat ? undefined : picked?.faceKeys[face];
 			return key ? [{ body, face: key }] : [];
 		});
 	}

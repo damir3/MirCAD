@@ -289,7 +289,7 @@ export class AssemblyDraft {
 			const absent = async () => { throw new Error('Joints do not take sketches.'); };
 			const { places } = new References({
 				project: source.project, geometry: async () => ({ bodies: build.bodies, records: absent, failure: build.failure, problems: build.problems }),
-				sketch: absent, projectFace: absent, pieces: absent, sketchNames: () => undefined, mesh: new MeshReader(this.host.meshes),
+				sketch: absent, projectFace: absent, pieces: absent, unfolds: () => [], sketchNames: () => undefined, mesh: new MeshReader(this.host.meshes),
 			});
 			// A ref that find_geometry gave for this component names the same face in the part.
 			const { component: from, part: _part, ...named } = place;

@@ -48,7 +48,7 @@ Chrome guards your computer from sites on the web, so the live editor may connec
 
 ## MirCAD skill
 
-The optional [skill](../skills/mircad/SKILL.md) guides the agent through modeling, rebuilding parts from meshes, checking dimensions, working with assemblies, and exporting files. It works in both modes and needs the MCP server.
+The optional [skill](../skills/mircad/SKILL.md) guides the agent through modeling, making sheet metal parts, rebuilding parts from meshes, checking dimensions, working with assemblies, and exporting files. It works in both modes and needs the MCP server.
 
 Copy the `skills/mircad` folder into your agent's skills directory. From the repository root on macOS or Linux, for Claude Code:
 
@@ -78,22 +78,23 @@ Add them to the arguments of the server.
 ## Tools
 
 - `get_status` reports the open document and the state of the last build.
-- `get_document` describes the parameters, the timeline and bodies of a part, its references, and the assembly with its exploded view. It can also list the bill of materials.
+- `get_document` describes the parameters, the timeline and bodies of a part, its references, and the assembly with its exploded view. It gives the sheet metal rule and the size and bends of flat patterns, and can list the bill of materials.
 - `find_geometry` finds faces and edges by type, direction, radius, operation, or nearness to a point.
 - `read_reference` finds the planes, cylinders, cones, and spheres of an imported mesh with their sizes, and gives its section by a plane as lines, circles, arcs, and splines.
 - `measure` gives exact sizes, distances, angles, volume, mass, and center of mass.
 - `screenshot` returns a picture of the 3D view, from any side, of some bodies or components only, with or without references, close to a face, an edge, or a point, or cut open. If the agent asks for it, MirCAD opens the Model or Assembly workspace first.
 - `check` finds bodies or components that share material or touch, and tells where. It can try the assembly with its joints in other positions, without changing the document. It also shows how smoothly faces meet along their edges.
 - `try_motion` takes joints through a range of values, without changing the document. It tells whether the mechanism can follow, how far each joint goes, and where chosen points move, and it can compare the motion with formulas.
-- `describe_operations` explains to the agent how to draw sketches, which operations it can add, and how joints work, with examples.
-- `edit_part` draws sketches with constraints and dimensions, and adds any solid or surface operation of MirCAD, and construction geometry, also on a mesh. A sketch can take curves from the section of a mesh. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
+- `describe_operations` explains to the agent how to draw sketches, which operations it can add, how to make sheet metal parts, and how joints work, with examples.
+- `edit_part` draws sketches with constraints and dimensions, and adds any solid, surface, or sheet metal operation of MirCAD, and construction geometry, also on a mesh. A sketch can take curves from the section of a mesh. It sets the sheet metal rule and lays flat patterns out on a sheet. It puts references in place, changes parameters, sketches, materials, and the settings of operations, moves the timeline marker, and suppresses, renames, or deletes items. One edit can build a whole part. If the part is not the active one, MirCAD opens it first.
 - `edit_document` adds, copies, renames, and deletes parts, and opens one for `edit_part`.
 - `edit_assembly` places parts as components and joins them, sets limits and values of joints, adds motion links and rigid groups, and makes the steps of the exploded view.
 - `undo_redo` takes the agent's own changes back, or makes them again.
+- `set_view` opens the Model, Surface, Sheet Metal, or Assembly workspace, turns the camera and frames the model, and shows or hides bodies, sketches, construction geometry, sections, and references. Files written with `save_copy` open the same way, except that they do not keep which construction geometry is hidden.
 - `new_document` starts an empty document.
 - `open_file` opens a MirCAD or STEP file, adds a STEP file's bodies to the part, inserts a file into the assembly, or adds an STL or 3MF file as a reference.
 - `save_copy` writes the document to a `.mircad` file.
-- `export_model` writes a part or the assembly to STEP, STL, or 3MF.
+- `export_model` writes a part or the assembly to STEP, STL, or 3MF, a flat pattern or a nest to DXF, and a bend table to CSV.
 
 ## Access and files
 

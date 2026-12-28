@@ -1,5 +1,5 @@
 import { needsTarget, setBlocked, waitFor } from './blocked';
-import { featureToolset, isSheetFeature, isSurfaceFeature, solidIdsBefore } from './project';
+import { featureToolsets, isCurveFeature, isSheetFeature, solidIdsBefore } from './project';
 import type { Feature } from './project';
 import { button, select, element } from './dom';
 import { isSheetTool } from './sheetToolController';
@@ -9,7 +9,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyOptions' | 'checkpoint' | 'circularPatternToolController' | 'combine' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'edgeTools' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
+	| 'edgeTools' | 'flanges' | 'bends' | 'flatPatterns' | 'unfolds' | 'refolds' | 'extrusion' | 'featureIndexById' | 'history' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'lofting' | 'mirrorToolController' | 'modelBuild' | 'moveToolController' | 'patternToolController'
 	| 'primaryScenePick' | 'primitives' | 'profiles' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedFeatureId' | 'scaleToolController' | 'alignToolController' | 'shellToolController' | 'show' | 'showToolset' | 'sketchFeatureIndex'
 	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchPlaneEdit' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'tool' | 'updateInspector'
@@ -69,6 +69,11 @@ export class FeatureEditingController {
 		if (this.workspace.tool === 'boundaryFill') return this.workspace.boundaryFill.feature?.id;
 		if (isSheetTool(this.workspace.tool)) return this.workspace.sheetTools.feature?.id;
 		if (this.workspace.tool === 'primitive') return this.workspace.primitives.primitiveDraft?.feature?.id;
+		if (this.workspace.tool === 'bend') return this.workspace.bends.feature?.id;
+		if (this.workspace.tool === 'flange' || this.workspace.tool === 'hem') return this.workspace.flanges.feature?.id;
+		if (this.workspace.tool === 'flatPattern') return this.workspace.flatPatterns.feature?.id;
+		if (this.workspace.tool === 'unfold') return this.workspace.unfolds.feature?.id;
+		if (this.workspace.tool === 'refold') return this.workspace.refolds.feature?.id;
 		if (this.workspace.tool === 'fillet') return this.workspace.edgeTools.filletFeature?.id;
 		if (this.workspace.tool === 'chamfer') return this.workspace.edgeTools.chamferFeature?.id;
 		if (this.workspace.tool === 'pull') return this.workspace.pullToolController.pullFeature?.id;
@@ -100,11 +105,16 @@ export class FeatureEditingController {
 		if (feature.kind === 'extrusion') return this.workspace.tool === 'extrude' && this.workspace.extrusion.extrudeFeatureId === feature.id;
 		if (feature.kind === 'revolution') return this.workspace.tool === 'revolve' && this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft') return this.workspace.tool === 'loft' && this.workspace.lofting.loftFeatureId === feature.id;
-		if (isSurfaceFeature(feature)) return this.workspace.surfaceTools.feature === feature;
+		if (isCurveFeature(feature)) return this.workspace.surfaceTools.feature === feature;
 		if (feature.kind === 'trim') return this.workspace.trimTool.feature === feature;
 		if (feature.kind === 'boundary_fill') return this.workspace.boundaryFill.feature === feature;
 		if (isSheetFeature(feature)) return this.workspace.sheetTools.feature === feature;
 		if (feature.kind === 'sweep') return this.workspace.tool === 'sweep' && this.workspace.sweeping.sweepFeatureId === feature.id;
+		if (feature.kind === 'bend') return this.workspace.tool === 'bend' && this.workspace.bends.feature === feature;
+		if (feature.kind === 'flange' || feature.kind === 'hem') return this.workspace.tool === feature.kind && this.workspace.flanges.feature === feature;
+		if (feature.kind === 'flat_pattern') return this.workspace.tool === 'flatPattern' && this.workspace.flatPatterns.feature === feature;
+		if (feature.kind === 'unfold') return this.workspace.tool === 'unfold' && this.workspace.unfolds.feature === feature;
+		if (feature.kind === 'refold') return this.workspace.tool === 'refold' && this.workspace.refolds.feature === feature;
 		if (feature.kind === 'chamfer') return this.workspace.tool === 'chamfer' && this.workspace.edgeTools.chamferFeature === feature;
 		if (feature.kind === 'pull') return this.workspace.tool === 'pull' && this.workspace.pullToolController.pullFeature === feature;
 		if (feature.kind === 'shell') return this.workspace.tool === 'shell' && this.workspace.shellToolController.shellFeature === feature;
@@ -133,9 +143,9 @@ export class FeatureEditingController {
 			this.workspace.show('Roll the timeline marker past this feature to edit it.');
 			return;
 		}
-		const toolset = featureToolset(feature);
-		if (toolset) this.workspace.showToolset(toolset);
-		if (isSurfaceFeature(feature)) {
+		const toolsets = featureToolsets(feature);
+		if (!toolsets.includes(this.workspace.documents.toolset)) this.workspace.showToolset(toolsets[0]);
+		if (isCurveFeature(feature)) {
 			this.workspace.surfaceTools.editFeature(feature);
 		} else if (feature.kind === 'trim') {
 			this.workspace.trimTool.begin(feature);
@@ -159,6 +169,16 @@ export class FeatureEditingController {
 			if (!this.featureEditing(feature)) this.workspace.primitives.beginPrimitive(this.workspace.primitives.primitiveKind(feature), feature);
 		} else if (feature.kind === 'fillet') {
 			this.workspace.edgeTools.beginFillet(feature);
+		} else if (feature.kind === 'flange' || feature.kind === 'hem') {
+			this.workspace.flanges.editFeature(feature);
+		} else if (feature.kind === 'bend') {
+			this.workspace.bends.begin(feature);
+		} else if (feature.kind === 'flat_pattern') {
+			this.workspace.flatPatterns.begin(feature);
+		} else if (feature.kind === 'unfold') {
+			this.workspace.unfolds.begin(feature);
+		} else if (feature.kind === 'refold') {
+			this.workspace.refolds.begin(feature);
 		} else if (feature.kind === 'chamfer') {
 			this.workspace.edgeTools.beginChamfer(feature);
 		} else if (feature.kind === 'pull') {

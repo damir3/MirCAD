@@ -1,13 +1,17 @@
 import { Box3 } from 'three';
 import { occurrenceName, poseMatrix } from '../assembly';
 import { besideOffset, insertDocument, moveComponents, type Insertion, type InsertTarget } from '../documentInsert';
-import { resolveBodyMaterials } from '../materials';
+import { partBodyMaterials } from '../bodySources';
 import type { MircadDocument } from '../mircadDocument';
 import { exportColor, exportSpec, type ExportPart } from '../modelExport';
-import type { AssemblyExportFormat, AssemblyExportSpec, ExportedModel, ImportedStepBody } from '../modelProtocol';
+import { bendTableCsv } from '../bendTable';
+import { flatPatternDxf, sheetDxf } from '../flatDxf';
+import { laidPatterns, nestInput } from '../nestSketch';
+import type { AssemblyExportFormat, AssemblyExportSpec, ExportedModel, FlatPattern, ImportedStepBody } from '../modelProtocol';
 import { toBase64 } from './base64';
 import { bodyNames, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds } from './geometryQuery';
+import { flatPatternReport, isOutdated, layoutReport } from './sheetReport';
 import { filePlacement, meshUnits, simplifyTolerance } from '../referenceFile';
 import { simplifyAbove } from '../meshSimplify';
 import type { AssemblyHost } from './assemblyEdit';
@@ -189,14 +193,45 @@ async function exportPart(part: PartSource, wanted: readonly number[] | undefine
 	const lost = kept.find((_, index) => !read[index]);
 	if (lost) throw new AgentError('unavailable', `Body ${lost.id} of ${part.name} cannot be exported.`);
 	const name = bodyNames(part, bodies);
-	const materials = resolveBodyMaterials(part.project.bodyMaterials, part.project.materials);
+	const materials = partBodyMaterials(part.project);
 	return {
 		part: { id: part.id, name: part.name, bodies: kept.map(({ id }, index) => ({ record: read[index]!, name: name(id), ...exportColor(materials?.[id]) })) },
 		problems: [...problems ?? part.problems ?? []].map(([id, problem]) => ({ id, problem })),
 	};
 }
 
-export async function exportModel(host: FileHost, { format, part: wantedPart, assembly = false, bodies, plate = false }: ExportRequest, partSource: (id: number) => PartSource, geometry: Geometry): Promise<MadeFile> {
+/** A flat pattern or a nest as DXF, or the bend table of a flat pattern as CSV. */
+async function exportFlat(host: FileHost, format: 'dxf' | 'csv', source: PartSource, item: number | undefined, geometry: Geometry): Promise<MadeFile> {
+	const { version } = host.document();
+	const { bodies, flats = new Map<number, FlatPattern>(), failure } = await geometry(source);
+	if (failure) throw new AgentError('build_failed', `${source.name} does not build, so it cannot be exported: ${failure}`);
+	const name = bodyNames(source, bodies);
+	const nests = format === 'dxf' ? source.project.sketches.filter(({ nest }) => nest) : [];
+	const known = [...[...flats.keys()].map(id => `${id} (${name(id)})`), ...nests.map(({ id, name }) => `${id} (${name})`)];
+	if (!known.length) throw new AgentError('not_found', `${source.name} has no flat pattern. Add a flat_pattern with edit_part first.`);
+	const id = item ?? (known.length === 1 ? [...flats.keys(), ...nests.map(({ id }) => id)][0] : undefined);
+	if (id === undefined) throw new AgentError('invalid_request', `Say which with item: ${known.join(', ')}.`);
+	const flat = flats.get(id), sketch = nests.find(entry => entry.id === id);
+	const report = (contents: string, of: Record<string, unknown>) => {
+		if (host.document().version !== version) throw new AgentError('version_conflict', 'The document changed while it was exported. Nothing was written. Try again.');
+		return made(contents, { version, part: { id: source.id, name: source.name }, ...of });
+	};
+	if (flat) {
+		if (format === 'csv' && !flat.bends.length) throw new AgentError('invalid_operation', `${name(id)} has no bends to list.`);
+		return report(format === 'csv' ? bendTableCsv(flat) : flatPatternDxf(flat), { flatPattern: flatPatternReport(id, name(id), flat, partBodyMaterials(source.project)) });
+	}
+	if (!sketch?.nest) throw new AgentError('not_found', `There is no ${format === 'csv' ? 'flat pattern' : 'flat pattern or nest'} ${id}. There are: ${known.join(', ')}.`);
+	const { nest } = sketch;
+	const laid = nest.parts.flatMap(({ pattern }) => flats.get(pattern) ?? []);
+	if (laid.length !== nest.parts.length) throw new AgentError('invalid_operation', `Flat patterns of ${sketch.name} are not built now, so it cannot be exported.`);
+	if (isOutdated(sketch, flats)) throw new AgentError('invalid_operation', `${sketch.name} is outdated: the part has changed since. Lay it out anew with edit_nest first.`);
+	const layout = await host.nest(nestInput(nest, laid));
+	if (!layout) throw new AgentError('failed', 'The layout was given up. Try again.');
+	return report(sheetDxf(laidPatterns(layout.places, laid), nest.size), { nest: { id, name: sketch.name, size: nest.size, ...layoutReport(nest, layout) } });
+}
+
+export async function exportModel(host: FileHost, { format, part: wantedPart, assembly = false, bodies, plate = false, item }: ExportRequest, partSource: (id: number) => PartSource, geometry: Geometry): Promise<MadeFile> {
+	if (format === 'dxf' || format === 'csv') return exportFlat(host, format, partSource(wantedPart ?? host.document().activePart), item, geometry);
 	const document = host.document();
 	const { version } = document;
 	const placed = assembly ? document.assembly?.occurrences ?? [] : [];

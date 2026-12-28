@@ -1,16 +1,17 @@
 import { constructionModes, type ConstructionItem, type ConstructionKind } from './construction';
 import { alignSnapLabel } from './align';
-import { resolveFeature } from './featureParameters';
+import { resolvePartFeature } from './featureParameters';
 import { holeDiameter } from './holeParameters';
 import { threadEntryForWall } from './threadCatalog';
 import { defaultPlane } from './modelInputs';
 import { embossRaises, type ChamferParameters, type FilletParameters, type LostEdges, type RemovePick } from './modelProtocol';
 import type { PrimitiveTool } from './primitives';
 import { revolutionAngles, type Feature, type SketchFeature, type SplitBodyFeatureTool } from './project';
+import type { SheetRule } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
 
 export type TimelineIconName =
-	| 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
+	| 'extrude' | 'baseFlange' | 'contourFlange' | 'flange' | 'hem' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'surfaceLoft' | 'surfaceSweep' | 'ruled' | 'patch' | 'stitch' | 'unstitch' | 'reverseNormal' | 'thicken' | 'boundaryFill' | 'offsetSurface' | 'trim' | 'extend' | 'untrim' | 'loft' | 'sweep' | 'new' | 'fillet' | 'chamfer'
 	| 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'rectangularPattern'
 	| 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'removeFeature' | 'combine' | 'body'
 	| ConstructionKind | PrimitiveTool;
@@ -26,6 +27,8 @@ export interface TimelineItemPresentation {
 }
 
 export interface FeaturePresentationContext {
+	/** The rule of the part, whose numbers its sheet metal operations show. */
+	sheetRule?: SheetRule;
 	parameterValues: ReadonlyMap<string, number>;
 	number: Intl.NumberFormat;
 	featureName: (feature: Feature, index: number) => string;
@@ -38,7 +41,6 @@ export interface FeaturePresentationContext {
 	warningMessage: (feature: Feature) => string | undefined;
 }
 
-/** What to say of a fillet or chamfer built without some of its edges, which were not found. */
 /** What Split and Trim cut with. */
 function toolDetail(tool: SplitBodyFeatureTool, { bodyName, constructionName }: Pick<FeaturePresentationContext, 'bodyName' | 'constructionName'>): string {
 	switch (tool.kind) {
@@ -51,8 +53,9 @@ function toolDetail(tool: SplitBodyFeatureTool, { bodyName, constructionName }: 
 	}
 }
 
+/** What to say of an operation built without some of its edges, which were not found. */
 export function lostEdgesMessage(feature: Feature, { missing, total }: LostEdges): string {
-	const tool = feature.kind === 'chamfer' ? 'chamfer' : 'fillet';
+	const tool = feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem' ? feature.kind : 'fillet';
 	const edges = `${missing} of ${total} ${total === 1 ? 'edge' : 'edges'}`;
 	return `${edges} ${missing === 1 ? 'was' : 'were'} not found and left out. Edit the ${tool} to select ${missing === 1 ? 'it' : 'them'} again.`;
 }
@@ -62,7 +65,7 @@ export function describeFeature(
 	index: number,
 	context: FeaturePresentationContext,
 ): TimelineItemPresentation {
-	const feature = resolveFeature(saved, context.parameterValues).feature;
+	const feature = resolvePartFeature(context, saved, context.parameterValues).feature;
 	const label = context.featureName(saved, index);
 	const blockedReason = context.blockedMessage(feature);
 	const warning = saved.suppressed || blockedReason ? undefined : context.warningMessage(feature);
@@ -176,6 +179,26 @@ export function describeFeature(
 		icon = feature.kind === 'pipe' ? 'pipe' : feature.shape.type;
 	} else if (feature.kind === 'sweep') {
 		icon = 'sweep';
+	} else if (feature.kind === 'flange') {
+		icon = 'flange';
+		detail = `${context.number.format(feature.length)} mm · ${context.number.format(feature.angle)}°`;
+	} else if (feature.kind === 'hem') {
+		icon = 'hem';
+		detail = `${feature.type[0].toUpperCase()}${feature.type.slice(1)} · ${feature.type === 'rolled' ? `${context.number.format(feature.angle)}°` : `${context.number.format(feature.length)} mm`}`;
+	} else if (feature.kind === 'bend') {
+		icon = 'bend';
+		detail = `${context.number.format(feature.angle)}°`;
+	} else if (feature.kind === 'unfold') {
+		icon = 'unfold';
+		detail = !feature.bends ? 'All bends' : feature.bends.length === 1 ? '1 bend' : `${feature.bends.length} bends`;
+	} else if (feature.kind === 'refold') {
+		icon = 'refold';
+	} else if (feature.kind === 'flat_pattern') {
+		icon = 'flatPattern';
+		detail = `K ${context.number.format(feature.kFactor ?? 0)}`;
+	} else if (feature.kind === 'contour_flange') {
+		icon = 'contourFlange';
+		detail = `${context.number.format(feature.length)} mm`;
 	} else if (feature.kind === 'surface_extrusion') {
 		icon = 'surfaceExtrude';
 		detail = `${context.number.format(feature.depth)} mm`;
@@ -216,7 +239,7 @@ export function describeFeature(
 		icon = 'untrim';
 		detail = feature.mode === 'manual' ? `${feature.edges.length} edges` : `${feature.faces.length} faces`;
 	} else {
-		icon = 'extrude';
+		icon = feature.sheet ? 'baseFlange' : 'extrude';
 		detail = feature.taperAngle
 			? `${context.number.format(feature.depth)} mm · ${context.number.format(feature.taperAngle)}°`
 			: `${context.number.format(feature.depth)} mm`;
@@ -238,6 +261,7 @@ export function describeSketch(
 	state: SketchState | undefined,
 	hidden: boolean,
 	lostFace = false,
+	outdated = false,
 ): TimelineItemPresentation {
 	const plane = sketch.plane ?? defaultPlane;
 	const detail = sketch.support ? 'Face'
@@ -249,11 +273,12 @@ export function describeSketch(
 		: state?.projectionError;
 	const status = lostFace ? 'Missing reference' : blockedReason ? 'Projection error' : hidden ? 'Hidden' : undefined;
 	return {
-		icon: 'new',
+		icon: sketch.nest ? 'nest' : 'new',
 		label: sketch.name,
 		detail,
 		status,
 		blockedReason,
+		warning: outdated ? 'The part has changed since it was laid out. Double-click to lay it out again.' : undefined,
 	};
 }
 

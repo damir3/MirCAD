@@ -93,7 +93,7 @@ export class ScaleController {
 	beginScale(feature?: ScaleFeature): void {
 		if (!this.workspace.modelTools.canOpen('scale', Boolean(feature))
 			|| (this.workspace.tool === 'scale' && this.scaleEdit?.feature === feature)) return;
-		const preselected = feature ? [] : this.workspace.selectedBodyIds();
+		const preselected = feature ? [] : this.workspace.selectedBodyIds(true);
 		const scaleType: ScaleType = feature?.scaleType ?? 'uniform';
 		this.scaleEdit = {
 			feature,

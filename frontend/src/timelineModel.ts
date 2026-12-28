@@ -204,14 +204,6 @@ export function placeAfterReferences(project: Project, sketch: SketchFeature): v
 	if (referenceDependencies(sketch).some(id => order.indexOf(id) > index)) project.timelineOrder = deriveTimelineOrder(project);
 }
 
-export function insertTimelineOrderId(project: Project, id: number, slotIndex: number): void {
-	const entries = resolveTimelineEntries(project);
-	const order = entries.map(entry => entry.id).filter(existing => existing !== id);
-	const clamped = Math.max(0, Math.min(order.length, slotIndex));
-	order.splice(clamped, 0, id);
-	project.timelineOrder = order;
-}
-
 /** How many entries are before a marker as the timeline keeps it: undefined is the end, null is before the first entry. */
 export function timelineSlot(entries: readonly Pick<TimelineEntry, 'id'>[], marker: number | null | undefined): number {
 	if (marker === null) return 0;
@@ -234,7 +226,8 @@ export function insertTimelineItem(project: Project, entry: NewTimelineItem, slo
 	const before = entries.slice(0, slot).filter(({ kind }) => kind === entry.kind).length;
 	const inside = slot < entries.length;
 	list.splice(inside ? before : list.length, 0, entry.item);
-	insertTimelineOrderId(project, entry.item.id, slot);
+	// The order as it was: with the new item in the project, the saved one no longer fits it.
+	project.timelineOrder = entries.map(({ id }) => id).toSpliced(slot, 0, entry.item.id);
 	return inside;
 }
 
@@ -322,8 +315,11 @@ export function resolveFeatureHoverGeometry(
 	// whose resulting faces retain earlier Feature FaceKeys.
 	const liveBodyIds = new Set(bodies.map(body => body.id));
 	const tracked = new Set<number>(
-		feature.kind === 'fillet' || feature.kind === 'chamfer'
+		feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 			? feature.edges.map(edge => edge.body)
+			: feature.kind === 'flat_pattern' ? [feature.id]
+			: feature.kind === 'unfold' ? [feature.face.body]
+			: feature.kind === 'bend' || feature.kind === 'refold' ? [feature.body]
 			: feature.kind === 'pull' || feature.kind === 'thread'
 				? feature.faces.map(face => face.body)
 				: feature.kind === 'move'

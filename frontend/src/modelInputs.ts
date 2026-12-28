@@ -1,10 +1,11 @@
 import { Vector3, type Matrix4 } from 'three';
 import type { ModelCameraState } from './camera';
 import type { PointAnchor, PointReference } from './construction';
-import { expandSketchTangentChain, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
-import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate } from './modelProtocol';
+import { expandSketchTangentChain, maxFlangeAngle, sketchCurveWorldEndpoints, sketchCurves, sketchPoint } from './modelProtocol';
+import type { BoundaryFillStep, FillStepTool, ProfilePlane, CircularPatternStep, ModelStep, DatumAxis, DatumPlane, DraftStep, EdgePick, FaceKey, FlangeStep, FlatPatternStep, FaceProjection, MirrorStep, MoveStep, Point3, RectangularPatternStep, RefoldStep, RemoveStep, ScaleStep, SheetStep, ShellStep, SketchPlane, SplitBodyStepTool, SweepPathStep, TrimStep, WorldCurveCandidate, UnfoldStep } from './modelProtocol';
 import { featurePointInputs, featureSketchIds, hasSketchInputs } from './project';
-import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature } from './project';
+import type { AlignFeature, BoundaryFillFeature, CircularPatternFeature, Project, DraftFeature, FlangeFeature, FlatPatternFeature, HemFeature, MirrorFeature, MoveFeature, RectangularPatternFeature, RefoldFeature, RemoveFeature, ScaleFeature, SheetFeature, ShellFeature, SketchFeature, SplitBodyFeatureTool, SweepPathRef, TrimFeature, UnfoldFeature } from './project';
+import type { Relief } from './sheetRule';
 import type { SketchState } from './sketchProtocol';
 
 export const defaultPlane: DatumPlane = { axis: 'XY', offset: 0 };
@@ -280,6 +281,39 @@ export function boundaryFillStep({ kind, id, tools, cells, operation, target, re
 		resolved.push({ kind: 'frame', plane, ...(tool.name ? { name: tool.name } : {}) });
 	}
 	return { kind, id, tools: resolved, cells, operation, target, removeTools };
+}
+
+/** A Flange as the kernel builds it: `withSheetRule` has filled in what the part's rule gives it. */
+export function flangeStep(feature: FlangeFeature): FlangeStep {
+	const { kind, id, edges, length, measure, angle, radius, position, flip, offsets, gap, corner, cornerRelief, bendRelief } = feature;
+	if (radius === null || gap === null || !corner || !cornerRelief || !bendRelief) throw new Error('A Flange without its sheet metal rule.');
+	return { kind, id, edges, length, measure, angle, radius, position, flip, offsets, gap, corner, cornerRelief, bendRelief };
+}
+
+/** A Hem as the kernel builds it: a Flange folded over the sheet. */
+export function hemStep({ id, edges, type, length, angle, radius, position, flip, offsets, gap }: HemFeature): FlangeStep {
+	if (radius === null || gap === null) throw new Error('A Hem without its sheet metal rule.');
+	const none: Relief = { shape: 'none', size: 1 };
+	return {
+		kind: 'flange', id, edges, length, measure: 'wall', angle: type === 'rolled' ? angle : maxFlangeAngle, radius, position, flip, offsets, gap,
+		corner: 'miter', cornerRelief: none, bendRelief: none, hem: type,
+	};
+}
+
+/** An Unfold as the kernel builds it: `withSheetRule` has filled in the K factor of the part's rule. */
+export function unfoldStep({ kind, id, face, bends, kFactor }: UnfoldFeature): UnfoldStep {
+	if (kFactor === null) throw new Error('An Unfold without its sheet metal rule.');
+	return { kind, id, face, bends, kFactor };
+}
+
+export function refoldStep({ kind, id, unfold }: RefoldFeature): RefoldStep {
+	return { kind, id, unfold };
+}
+
+/** A Flat Pattern as the kernel builds it: `withSheetRule` has filled in the K factor of the part's rule. */
+export function flatPatternStep({ kind, id, face, kFactor, offset }: FlatPatternFeature): FlatPatternStep {
+	if (kFactor === null) throw new Error('A Flat Pattern without its sheet metal rule.');
+	return { kind, id, face, kFactor, offset };
 }
 
 export function sketchFeatureIndex(project: Project, sketch: number | undefined): number {

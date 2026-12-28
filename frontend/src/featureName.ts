@@ -43,6 +43,14 @@ export function defaultFeatureName(feature: Feature, index: number): string {
 	if (feature.kind === 'offset_surface') return `Offset Surface ${index + 1}`;
 	if (feature.kind === 'sweep') return `Sweep ${index + 1}`;
 	if (feature.kind === 'primitive' || feature.kind === 'pipe') return `${primitiveNames[feature.kind === 'pipe' ? 'pipe' : feature.shape.type]} ${index + 1}`;
+	if (feature.kind === 'flange') return `Flange ${index + 1}`;
+	if (feature.kind === 'hem') return `Hem ${index + 1}`;
+	if (feature.kind === 'bend') return `Bend ${index + 1}`;
+	if (feature.kind === 'unfold') return `Unfold ${index + 1}`;
+	if (feature.kind === 'refold') return `Refold ${index + 1}`;
+	if (feature.kind === 'flat_pattern') return `Flat Pattern ${index + 1}`;
+	if (feature.kind === 'contour_flange') return `Contour Flange ${index + 1}`;
+	if (feature.sheet) return `Base Flange ${index + 1}`;
 	const opLabel = feature.operation === 'join' ? 'Join'
 		: feature.operation === 'cut' ? 'Cut'
 		: feature.operation === 'intersect' ? 'Intersect'

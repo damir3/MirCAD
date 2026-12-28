@@ -11,7 +11,7 @@ import { resolveFeature } from '../frontend/src/featureParameters';
 import { datumFrame } from '../frontend/src/modelInputs';
 import { sketchCurves, type BodySummary, type EdgeKey, type ModelRequest, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
-import { emptyProject, featureSketchIds, featureToolset, isSurfaceBody, planDeletion, readProject, type Feature, type PatchFeature, type Project, type RuledFeature, type SketchFeature, type SurfaceLoftFeature, type SurfaceSweepFeature, type SweepPathRef } from '../frontend/src/project';
+import { emptyProject, featureSketchIds, featureToolsets, isSurfaceBody, planDeletion, readProject, type Feature, type PatchFeature, type Project, type RuledFeature, type SketchFeature, type SurfaceLoftFeature, type SurfaceSweepFeature, type SweepPathRef } from '../frontend/src/project';
 import type { SketchState } from '../frontend/src/sketchProtocol';
 import { RevolveController } from '../frontend/src/revolveController';
 import { SurfaceToolController } from '../frontend/src/surfaceToolController';
@@ -177,7 +177,7 @@ test('a project file keeps free-form surfaces and refuses broken ones', async ()
 	for (const feature of all) {
 		same(feature);
 		assert.ok(isSurfaceBody(readProject(saved(feature)), 9));
-		assert.equal(featureToolset(feature), 'surface');
+		assert.deepEqual(featureToolsets(feature), ['surface']);
 	}
 	const broken: unknown[] = [
 		{ ...all[0], profiles: [refs(1, low.curves)] }, { ...all[0], profiles: [refs(1, low.curves), []] },

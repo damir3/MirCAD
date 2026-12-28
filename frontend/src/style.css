@@ -416,6 +416,19 @@ dialog button:disabled {
   flex-shrink: 0;
 }
 
+/* The rule keeps its name whole: its values are in the tooltip too. */
+#model-shell #sheet-rule-tree .tree-item-info {
+  flex: none;
+}
+
+#model-shell #sheet-rule-tree .tree-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tree-rename-row {
   display: flex;
   flex: 1;
@@ -2798,6 +2811,97 @@ dialog button:disabled {
   box-shadow: 0 2px 8px color-mix(in srgb, var(--text-primary) 15%, transparent);
 }
 
+/* The sheet metal rule in the panel of an operation, folded into a line until it is wanted. */
+.mircad-rule-section:not(.mircad-rule-alone) {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-color);
+}
+
+.mircad-rule-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: var(--inspector-control-height, 28px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mircad-rule-toggle[hidden] {
+  display: none;
+}
+
+#sheet-rule-name {
+  font-weight: 600;
+}
+
+.mircad-rule-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-align: end;
+  text-overflow: ellipsis;
+}
+
+.mircad-rule-chevron {
+  display: flex;
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.mircad-rule-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mircad-rule-toggle[aria-expanded="false"] .mircad-rule-chevron {
+  transform: rotate(-90deg);
+}
+
+/* Whether a value is the sheet metal rule's: pressed while it is. */
+.mircad-rule-link {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.mircad-rule-link[hidden] {
+  display: none;
+}
+
+.mircad-rule-link:hover {
+  border-color: var(--cad-blue);
+  color: var(--text-primary);
+}
+
+.mircad-rule-link[aria-pressed="true"] {
+  border-color: var(--cad-blue-border);
+  background: var(--cad-blue-soft);
+  color: var(--cad-blue);
+}
+
+.mircad-from-rule .inspector-value-display strong {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
 .mircad-value-control .mircad-value-error strong {
   color: var(--cad-red);
 }
@@ -2807,6 +2911,40 @@ dialog button:disabled {
 .mircad-tool-popup .tool-popup-row.mircad-computed .dim-eval-preview,
 .mircad-tool-popup .tool-popup-row:not(:focus-within) .dim-eval-preview {
   display: none;
+}
+
+/* It is dragged by its labels and by what is between its fields. The bar tells of it. */
+.mircad-tool-popup,
+.mircad-tool-popup .tool-popup-label {
+  cursor: grab;
+}
+
+.mircad-tool-popup {
+  transition: opacity 0.12s;
+}
+
+.mircad-tool-popup::before {
+  content: '';
+  flex: none;
+  align-self: center;
+  width: 28px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+/* Held down, it shows what is under it. Dragged, it also has to show where it goes. */
+.mircad-tool-popup.mircad-popup-pressed {
+  opacity: 0.22;
+}
+
+.mircad-tool-popup.mircad-popup-dragging {
+  opacity: 0.5;
+}
+
+.mircad-tool-popup.mircad-popup-dragging,
+.mircad-tool-popup.mircad-popup-dragging * {
+  cursor: grabbing;
 }
 
 /* As in the sidebar, it hangs under the field: the popup neither grows nor moves with it. */
@@ -3010,9 +3148,10 @@ dialog button:disabled {
   display: none !important;
 }
 
-/* Surface: other tools for the same part. */
-#model-shell:not([data-toolset="surface"]) .surface-only,
-#model-shell[data-toolset="surface"] .solid-only {
+/* Surface and Sheet Metal: other tools for the same part. */
+#model-shell[data-toolset="solid"] [data-toolsets]:not([data-toolsets~="solid"]),
+#model-shell[data-toolset="surface"] [data-toolsets]:not([data-toolsets~="surface"]),
+#model-shell[data-toolset="sheet"] [data-toolsets]:not([data-toolsets~="sheet"]) {
   display: none !important;
 }
 
@@ -3276,6 +3415,103 @@ dialog button:disabled {
 
 .mircad-agent[data-state='connected']::before {
   background: var(--canvas-constrained);
+}
+
+.flat-pattern-result output {
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bend-table[hidden] {
+  display: none;
+}
+
+.bend-table th,
+.bend-table td {
+  padding: 4px 3px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bend-table th {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.bend-table :is(th, td):nth-child(-n + 2) {
+  text-align: left;
+}
+
+.bend-table tbody tr:hover {
+  background: color-mix(in srgb, var(--cad-blue) 10%, transparent);
+}
+
+.nest-parts {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+}
+
+.nest-parts legend {
+  padding: 0 0 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+#nest-parts {
+  max-height: 180px;
+  overflow: auto;
+}
+
+.nest-part {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.nest-part-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nest-part-size {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nest-part .mircad-field {
+  flex: none;
+  width: 60px;
+  font-size: 12px;
+  text-align: right;
+}
+
+.flat-pattern-result .mircad-hint {
+  margin-top: 8px;
+}
+
+.flat-pattern-warnings {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .bom-scroll {

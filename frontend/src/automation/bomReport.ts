@@ -1,5 +1,5 @@
 import { bom } from '../assemblyBom';
-import { resolveBodyMaterials } from '../materials';
+import { partBodyMaterials } from '../bodySources';
 import type { DocumentSource, PartGeometry, PartSource } from './documentReport';
 import { sizedBodies, type EditHost } from './partEdit';
 
@@ -16,7 +16,7 @@ export async function bomReport(host: Pick<EditHost, 'sizes'>, { assembly }: Doc
 		if (built.failure) failures.push(`${part.name}: ${built.failure}`);
 		const sized = await sizedBodies(host, part, built);
 		parts.push({
-			id, name: part.name, bodies: [...sized.keys()], materials: resolveBodyMaterials(part.project.bodyMaterials, part.project.materials),
+			id, name: part.name, bodies: [...sized.keys()], materials: partBodyMaterials(part.project),
 			sizes: new Map([...sized].map(([body, { size }]) => [body, size ?? null])),
 		});
 	}

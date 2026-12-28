@@ -23,6 +23,8 @@ export interface ExtrudeGizmoState {
 	direction: ExtrudeDirection;
 	signedDistance: number;
 	distance2: number;
+	/** Leaves out the dials of the taper. */
+	straight?: boolean;
 	taperAngle: number;
 	taperAngle2: number;
 	offset: number;
@@ -468,6 +470,13 @@ export function createExtrudeGizmo(
 			if (!previewHeld) previewGroup.visible = false;
 			return;
 		}
+		svg.classList.toggle('is-cut', state.operation === 'cut');
+		svg.classList.toggle('is-intersect', state.operation === 'intersect');
+		if (state.straight) {
+			taperDials[1].update(undefined);
+			taperDials[2].update(undefined);
+			return;
+		}
 		const camera = getCamera();
 		camera.updateMatrixWorld();
 		const endAt = (distance: number) => anchor3D.clone().addScaledVector(normal3D, state!.offset + distance);
@@ -477,8 +486,6 @@ export function createExtrudeGizmo(
 		const up = second && first.clone().project(camera).y < second.clone().project(camera).y ? -1 : 1;
 		taperDials[1].update(taperDial(1, first, up));
 		taperDials[2].update(second && taperDial(2, second, -up));
-		svg.classList.toggle('is-cut', state.operation === 'cut');
-		svg.classList.toggle('is-intersect', state.operation === 'intersect');
 	}
 
 	function distanceHandle(side: ExtrudeSide): TransformGizmoState | undefined {

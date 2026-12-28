@@ -8,7 +8,9 @@ interface ToolShortcut {
 	blocked?: string;
 }
 
-interface ToolControl extends ToolShortcut {
+interface ToolControl extends Omit<ToolShortcut, 'button'> {
+	/** A panel that opens from elsewhere has no button. */
+	button?: HTMLButtonElement;
 	panel: HTMLElement;
 	showPanel?: boolean;
 }
@@ -44,7 +46,7 @@ export class InspectorView {
 
 	render(state: InspectorState): void {
 		for (const tool of state.tools) {
-			this.updateButton(tool, state.documentAvailable);
+			if (tool.button) this.updateButton({ ...tool, button: tool.button }, state.documentAvailable);
 			tool.panel.hidden = !(tool.showPanel ?? tool.active);
 		}
 		for (const tool of state.shortcuts) this.updateButton(tool, state.documentAvailable);

@@ -1,5 +1,6 @@
 import { createDimensionPopup } from './sketcherPopup.js';
 import { input } from './dom';
+import { makePopupDraggable, type PopupPlace } from './popupDrag';
 import { createPopupValue } from './popupValue';
 
 export interface PopupField { id: string; label: string; unit: string }
@@ -9,6 +10,8 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 	let values: ReturnType<typeof createPopupValue>[] = [];
 	let layout = '';
 	let placed: { host: HTMLElement; origin: { x: number; y: number } | undefined; hostWidth: number; atRight: boolean } | undefined;
+	/** Where the user dragged the popup to, from the corner of the viewport. It no longer follows the gizmo then. */
+	let moved: PopupPlace | undefined;
 	let resized: ResizeObserver | undefined;
 	/** The viewport whose gizmo leaves its values to the popup, unless the pointer is on it. */
 	let marked: HTMLElement | undefined;
@@ -26,9 +29,11 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 		popup = undefined;
 	}
 
-	function hide(): void {
+	/** `returning` keeps the place that the user gave the popup, for when it is only out of sight for a while. */
+	function hide(returning = false): void {
 		close();
 		placed = undefined;
+		if (!returning) moved = undefined;
 		mark(undefined);
 	}
 
@@ -46,6 +51,12 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 				field.value = editor.getInputElement(id).value;
 				field.dispatchEvent(new Event('input', { bubbles: true }));
 			};
+			makePopupDraggable(editor.container, ({ left, top }) => {
+				if (!placed) return;
+				const rect = placed.host.getBoundingClientRect();
+				moved = { left: left - rect.left, top: top - rect.top };
+				place(placed.host, placed.origin);
+			});
 			popup = editor;
 			resized = new ResizeObserver(() => placed && place(placed.host, placed.origin));
 			resized.observe(editor.container);
@@ -93,6 +104,13 @@ export function createToolPopup(parameters: () => ReadonlyMap<string, number>, c
 			// Where neither side has room for it, the wider one keeps more of the gizmo in sight.
 			: fitsRight || (!fitsLeft && origin.x <= rect.width / 2 + 1);
 		placed = { host, origin: same ? last!.origin : { x: origin.x, y: origin.y }, hostWidth: rect.width, atRight };
+		if (moved) {
+			// It may be put over the panels too, to clear the whole view, but stays in the window.
+			const within = (value: number, size: number, room: number) => Math.round(Math.max(margin, Math.min(value, room - size - margin))) + 'px';
+			element.style.left = within(rect.left + moved.left, width, window.innerWidth);
+			element.style.top = within(rect.top + moved.top, height, window.innerHeight);
+			return;
+		}
 		element.style.left = Math.round(rect.left + Math.max(margin, Math.min(atRight ? right : left, rect.width - width - margin))) + 'px';
 		element.style.top = Math.round(rect.top + Math.max(margin, Math.min(origin.y - height / 2, rect.height - height - margin))) + 'px';
 	}

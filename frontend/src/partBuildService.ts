@@ -1,13 +1,13 @@
 import { buildPercent, timelineSize, type BuildProgress } from './buildProgress';
 import { contentKey } from './contentKey';
 import type { ConstructionItem } from './construction';
-import type { DisplayBody, FaceProjection, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane } from './modelProtocol';
+import type { DisplayBody, FaceProjection, FlatPattern, LostEdges, ModelStep, ProjectionSupport, SeamReport, SheetPiece, SheetPieceStep, SketchPlane } from './modelProtocol';
 import { datumFrame, sketchProjectionSteps } from './modelInputs';
 import { prepareModelSteps, type Placement } from './modelStepPlanner';
 import type { ModelWorkerClient } from './modelWorkerClient';
 import { parameterGraph, usedParameters } from './parameters';
 import type { MeshPlacement } from './meshReference';
-import { usesMeshes, withoutCoveredSurfaces, type Project } from './project';
+import { materialBodies, usesMeshes, withoutFlatPatterns, type Project } from './project';
 import type { ResolvedSketch } from './sketchResolver';
 import type { PointLink, ProjectedEdge, SketchState } from './sketchProtocol';
 import { needsProjection, projectionSupport, sketchResolver, staticPlane } from './sketchReferences';
@@ -15,6 +15,10 @@ import { countActiveFeatures, resolveTimelineEntries, timelineSlot } from './tim
 
 export interface PartBuild {
 	bodies: DisplayBody[];
+	/** What there is to know of the flat patterns, which are not among the bodies. */
+	flats?: ReadonlyMap<number, FlatPattern>;
+	/** The flat patterns as they lie beside the part. */
+	flatBodies?: DisplayBody[];
 	/** Each body's native record by body id, for interference checks. */
 	records?: ReadonlyMap<number, Uint8Array>;
 	failure?: string;
@@ -86,7 +90,8 @@ export function activeFeatureCount(project: Project, marker: TimelineMarker): nu
 
 /** The part as a build reads it: without names and appearance, and with only the parameters it uses. */
 function buildInputs(project: Project): Omit<Project, 'bodyNames' | 'bodyMaterials' | 'materials'> {
-	const { bodyNames: _names, bodyMaterials: _refs, materials: _materials, parameters, references, ...data } = project;
+	const { bodyNames: _names, bodyMaterials: _refs, materials: _materials, sheetRule, parameters, references, ...rest } = project;
+	const data = { ...rest, ...(sheetRule ? { sheetRule: { ...sheetRule, material: undefined } } : {}) };
 	// Of a mesh, only where it stands can matter, and only to what is made on it.
 	const meshes = usesMeshes(project) ? references?.map(({ id, mesh, pose, scale }) => ({ id, name: '', mesh, pose, scale })) : undefined;
 	return { ...data, ...(meshes ? { references: meshes } : {}), parameters: usedParameters(data, parameters) };
@@ -285,11 +290,12 @@ export class PartBuildService {
 			if (record) records.set(body.id, record);
 		});
 		// After a failure the solid that would cover a surface may be missing.
-		const bodies = built.failure ? built.bodies : withoutCoveredSurfaces(built.bodies, steps);
+		const bodies = built.failure ? withoutFlatPatterns(built.bodies) : materialBodies(built.bodies, steps);
+		const flats = new Map(built.bodies.flatMap(({ id, flat }) => flat ? [[id, flat] as const] : []));
 		for (const [id, problem] of kernelProblems(built.blockedFillets ?? [], built.lostEdges ?? [])) problems.set(id, problem);
 		// The operation a build stopped at.
 		const stopped = /^Operation (\d+): (.*)/s.exec(built.failure ?? '');
 		if (stopped) problems.set(Number(stopped[1]), stopped[2]);
-		return { bodies, records, failure: built.failure ?? incomplete, problems, splitBodies };
+		return { bodies, flats, flatBodies: built.bodies.filter(({ flat }) => flat), records, failure: built.failure ?? incomplete, problems, splitBodies };
 	}
 }

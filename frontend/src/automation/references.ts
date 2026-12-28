@@ -1,7 +1,8 @@
 import { holeLocalPoint } from '../holeParameters';
-import type { DisplayBody, EdgeKey, EdgePick, FaceKey, FacePick, FaceProjection, Point3, PatternAxis, CircularAxis, ProjectionSupport, SheetPiece, SketchPlane } from '../modelProtocol';
+import { sketchCurves, type DisplayBody, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FaceProjection, type Point3, type PatternAxis, type CircularAxis, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
 import type { PlacedSketch } from '../partBuildService';
-import { regionReference, type Feature, type MirrorFeature, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef } from '../project';
+import { regionReference, type Feature, type MirrorFeature, type ProfileSourceRef, type Project, type RevolutionFeature, type SweepPathRef, type UnfoldFeature } from '../project';
+import { outwardFlip } from '../surfaceCurves';
 import type { Coordinates } from '../sketchProtocol';
 import type { PartGeometry } from './documentReport';
 import { findGeometry } from './geometryQuery';
@@ -23,6 +24,8 @@ export interface ModelBefore {
 	mesh: MeshReader;
 	/** What a Trim or a Boundary Fill in this place could take away or fill. */
 	pieces(feature: Feature): Promise<SheetPiece[]>;
+	/** The sheets that are unfolded in this place. */
+	unfolds(): UnfoldFeature[];
 	/** The curves, points and constraints of a sketch that this edit gave a name. */
 	sketchNames(id: number): Readonly<Record<string, string>> | undefined;
 }
@@ -61,6 +64,8 @@ function resultBody(feature: Feature | undefined): number | undefined {
 	if ('bodies' in feature && feature.bodies.length === 1) return feature.bodies[0];
 	if ('faces' in feature && feature.faces.length && 'body' in feature.faces[0]) return feature.faces[0].body;
 	if ('features' in feature && feature.features.length) return feature.features[0];
+	if (feature.kind === 'bend' || feature.kind === 'refold') return feature.body;
+	if (feature.kind === 'unfold') return feature.face.body;
 }
 
 function describe(entry: Fields): string {
@@ -99,6 +104,21 @@ export class References {
 		const curves = state.drawing.paths.filter(({ construction, id = '' }) => !construction && !id.startsWith('projection:')).flatMap(({ id, lineId }) => id ?? lineId ?? []);
 		if (!curves.length) throw new Error(`Sketch ${sketch} has no curves for ${what}.`);
 		return curves;
+	}
+
+	/** Whether a sheet on the outer side of curves, seen from where they turn to, lies on their right. */
+	async outerSide(sketch: number, ids: readonly string[]): Promise<boolean> {
+		const { state, projection } = await this.model.sketch(sketch);
+		const curves = sketchCurves(state.drawing, projection);
+		return outwardFlip(ids.flatMap(id => curves.get(id) ?? []));
+	}
+
+	/** The unfold given, or the only one that is not bent back, with its body. */
+	unfolded(value?: unknown): { unfold: number; body: number } {
+		const open = this.model.unfolds();
+		const found = value === undefined || value === null ? open.length === 1 ? open[0] : undefined : open.find(({ id }) => id === value);
+		if (found) return { unfold: found.id, body: found.face.body };
+		throw new Error(!open.length ? 'There is no unfolded sheet to bend back here. Add an unfold first.' : `Say which with unfold: ${open.map(({ id }) => id).join(', ')}.`);
 	}
 
 	private async bodyList(): Promise<readonly DisplayBody[]> {

@@ -307,7 +307,13 @@ impl Wrap {
 
     /// Lays the sketch with its axes along `x` and `y`, which are tangent to `wall` at `place`,
     /// and its origin `origin` from there.
-    fn laid(wall: &Wall, place: Vec3, [x, y]: [Vec3; 2], origin: Vec3, open: f64) -> Option<Self> {
+    pub(crate) fn laid(
+        wall: &Wall,
+        place: Vec3,
+        [x, y]: [Vec3; 2],
+        origin: Vec3,
+        open: f64,
+    ) -> Option<Self> {
         let laid = match *wall {
             Wall::Flat { normal, .. } => Laid::Flat(
                 Plane {
@@ -744,7 +750,7 @@ fn wall_between(a: &Wrapped, b: &Wrapped) -> Result<Body, String> {
 /// its ends as `on` does. The steps are the parameter's, not the length's, so that the same
 /// segment laid at two lifts gives two curves whose points at one parameter lie on one normal.
 /// With it, how far it is from `on` in the middle of its steps, where it is furthest.
-fn spline(count: usize, on: impl Fn(f64) -> Vec3) -> (RecordCurve, f64) {
+pub(crate) fn spline(count: usize, on: impl Fn(f64) -> Vec3) -> (RecordCurve, f64) {
     let step = 1.0 / count as f64;
     let points: Vec<Vec3> = (0..=count).map(|i| on(i as f64 * step)).collect();
     let mut rates = vec![Vec3::ZERO; count + 1];

@@ -3,6 +3,7 @@ import { constructionExample, constructionGuide } from './constructionInputs';
 import { featureInputs, operationKinds } from './featureInputs';
 import { meshAxisForms, meshPlaneForms, meshPointForms } from './meshPlaces';
 import { AgentError, type PartOperation } from './protocol';
+import { sheetGuide } from './sheetInputs';
 
 const place = '[x, y], or the name of a point that is there, such as "base.start"';
 
@@ -90,7 +91,7 @@ const common = {
 	add_feature: '{ "op": "add_feature", "kind", "as": a name for later operations of this edit, "name": what the timeline shows, and the fields of the kind }. A new body has the id of the operation that made it.',
 	names: '"$name" stands for the id of what an operation before it in the same edit made with "as": "name", and for its body.',
 	others: 'set_material { "bodies", "material" } takes the id or name of a material of the document, a built-in one such as "aluminum", "steel" or "matte-plastic", or a new one: { "name", "color": "#c8a165", "density": g/cm³, "base": a built-in one for the rest }. '
-		+ 'set_marker { "after" } rolls the timeline back to an item, for the operations after it to go in there; "end" brings it forward.',
+		+ 'set_sheet_rule, add_nest and edit_nest are for sheet metal: see kinds ["sheet_metal"]. set_marker { "after" } rolls the timeline back to an item, for the operations after it to go in there; "end" brings it forward.',
 	expressions: 'In place of a number, text is an expression: "width / 2".',
 	geometry: 'Faces and edges are given by a ref of find_geometry, or by a filter. For edges: body, face (the edges around it), type, parallelTo, radius, feature. For faces: body, type, normal, parallelTo, radius, side, feature. '
 		+ 'parallelTo means straight edges, unless type or radius asks for round ones: then it is their axis. near: [x, y, z] takes the nearest one, or as many as limit says. Directions are X, -Z or three numbers. The edit returns what a filter chose, under chosen: check it. An operation follows the faces and edges it was given when the model changes. A ref can change with the model, so find it again after an edit.',
@@ -103,7 +104,7 @@ export const guideKinds = ['sketch', 'construction', ...operationKinds];
 export function describeOperations(kinds: readonly string[] = []): Record<string, unknown> {
 	if (!kinds.length) {
 		return {
-			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, reference: referenceGuide.summary, assembly: assemblyGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
+			kinds: { sketch: sketchGuide.summary, construction: constructionGuide.summary, reference: referenceGuide.summary, assembly: assemblyGuide.summary, sheet_metal: sheetGuide.summary, ...Object.fromEntries(operationKinds.map(kind => [kind, featureInputs[kind].summary])) },
 			...common, next: 'Call again with kinds for their fields and examples.',
 		};
 	}
@@ -113,8 +114,9 @@ export function describeOperations(kinds: readonly string[] = []): Record<string
 			if (kind === 'sketch') return [kind, sketchGuide];
 			if (kind === 'reference') return [kind, referenceGuide];
 			if (kind === 'assembly') return [kind, assemblyGuide];
+			if (kind === 'sheet_metal') return [kind, sheetGuide];
 			if (kind === 'construction') return [kind, { ...constructionGuide, example: constructionExample() }];
-			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, reference, assembly.`);
+			if (!operationKinds.includes(kind)) throw new AgentError('not_found', `There is no description of "${kind}". These are described: ${guideKinds.join(', ')}, reference, assembly, sheet_metal.`);
 			const { summary, fields, needed, notes, example } = featureInputs[kind];
 			return [kind, { summary, needs: needed.map(group => group.filter(key => key in fields).join(' or ')), fields, ...(notes ? { notes } : {}), example }];
 		})),

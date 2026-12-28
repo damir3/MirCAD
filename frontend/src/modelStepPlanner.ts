@@ -4,17 +4,17 @@ import { resolveConstruction, type PointReference, type SnapPointReference } fro
 import { profileMeshCenter, resolveSketchPoint } from './constructionSnap';
 import { sameModelStep } from './modelStepEncoding';
 import { coplanarPlanes, profileToWorldGeometry, reprojectProfile } from './extrudeGizmo';
-import { resolveFeature } from './featureParameters';
+import { resolvePartFeature } from './featureParameters';
 import { holeError, holeStep } from './holeParameters';
 import { threadError, threadStep } from './threadParameters';
 import { LOST_SKETCH_FACE, cellGridAnchor, sketchCurves, sketchPoint, splitBodyId, splitBodyOwner } from './modelProtocol';
 import type { DisplaySketch, FaceKey, FaceProjection, LoftProfileStep, ModelStep, PointSource, PointSourceResult, ProfilePlane, ProjectionSupport, RevolveAxis, SketchPlane, SplitBodyStepTool } from './modelProtocol';
-import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep } from './modelInputs';
+import { alignStep, boundaryFillStep, circularPatternStep, datumFrame, draftStep, flangeStep, flatPatternStep, hemStep, mirrorStep, moveReferenceTransform, moveStep, rectangularPatternStep, refoldStep, removeStep, resolveSweepPath, scaleStep, sheetStep, shellStep, sketchProjectionSteps, trimStep, unfoldStep } from './modelInputs';
 import { sketchParameterResults } from './parameters';
 import { primitiveStepShape, type GearShape } from './primitives';
-import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isSheetFeature, isSurfaceFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
+import { FeatureChain, featurePointInputs, featurePointReferences, featureSketchIds, featureSupports, hasSketchInputs, isCurveFeature, isSheetFeature, originAxisLine, profileSources, reanchorRegion, resolvedRegion, resolvedRegions, revolutionAngles, sketchAxis } from './project';
 import type { Feature, Project, RegionRef, SketchFeature } from './project';
-import { surfaceStep } from './surfaceCurves';
+import { bendStep, surfaceStep } from './surfaceCurves';
 import { needsProjection, projectionSupport, referencedSketchIds, staticPlane, type ReferencedSketch } from './sketchReferences';
 import { MISSING_REFERENCES } from './sketchProtocol';
 import type { NamedCircle, NamedCurve, NamedSide, PointLink, Profile, ProjectedEdge, Region, SketchState } from './sketchProtocol';
@@ -73,7 +73,7 @@ export async function prepareModelSteps(
 	let resolvingProjection = false;
 	let resolvingSplitBodies = false;
 	const sketchResults = new Map(project.sketches.map(sketch => [sketch.id, sketchParameterResults(sketch.snapshot, context.parameters())]));
-	const validateGeometry = project.features.some(feature => feature.expressions)
+	const validateGeometry = project.features.some(feature => feature.expressions) || Boolean(project.sheetRule?.expressions)
 		|| [...sketchResults.values()].some(results => results.length > 0);
 	let validatedPrefix = steps.length;
 	const block = (feature: Feature, message: string) => {
@@ -274,7 +274,7 @@ export async function prepareModelSteps(
 		return step?.kind === 'primitive' && step.shape.type === 'gear' ? step.shape : undefined;
 	};
 	features: for (const saved of targetFeatures) {
-		const resolved = resolveFeature(saved, context.parameters());
+		const resolved = resolvePartFeature(project, saved, context.parameters());
 		let feature = resolved.feature;
 		const points = featurePointReferences(feature);
 		const supports = featureSupports(project, feature);
@@ -581,6 +581,18 @@ export async function prepareModelSteps(
 			if (!context.isCurrent()) return;
 			continue;
 		}
+		if (feature.kind === 'unfold' || feature.kind === 'refold') {
+			steps.push(feature.kind === 'unfold' ? unfoldStep(feature) : refoldStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
+		if (feature.kind === 'flange' || feature.kind === 'hem' || feature.kind === 'flat_pattern') {
+			steps.push(feature.kind === 'flange' ? flangeStep(feature) : feature.kind === 'hem' ? hemStep(feature) : flatPatternStep(feature));
+			await acceptFeature(feature);
+			if (!context.isCurrent()) return;
+			continue;
+		}
 		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'pull') {
 			if (feature.kind === 'fillet') {
 				const { kind, id, edges, parameters, tangentChain, cornerType } = feature;
@@ -603,7 +615,7 @@ export async function prepareModelSteps(
 			if (!context.isCurrent()) return;
 			continue;
 		}
-		if (isSurfaceFeature(feature)) {
+		if (isCurveFeature(feature) || feature.kind === 'bend') {
 			const placed = new Map<number, { state: SketchState; frame: SketchPlane; projection?: FaceProjection }>();
 			let failure: string | undefined;
 			let lost = false;
@@ -632,7 +644,8 @@ export async function prepareModelSteps(
 				placed.set(id, { state, projection, frame: projection?.frame ?? staticPlane(sketch) });
 			}
 			if (failure === undefined) {
-				const step = surfaceStep(feature, id => placed.get(id));
+				const place = (id: number) => placed.get(id);
+				const step = feature.kind === 'bend' ? bendStep(feature, place) : surfaceStep(feature, place);
 				if (typeof step === 'string') failure = `Operation ${feature.id}: ${step}`;
 				else steps.push(step);
 			}

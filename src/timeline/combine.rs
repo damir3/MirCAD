@@ -460,15 +460,53 @@ pub(super) fn split_body_id(primary: BodyId, feature: u32, index: usize) -> Body
     }
 }
 
-pub(super) fn separate_solids(
-    body: &Body,
-    previous: Option<(&ModelBody, &History)>,
-) -> Result<Vec<(Body, Option<History>)>, String> {
+/// One of the solids of a body, and the faces and edges of that body its own come from.
+pub(super) struct SolidPart {
+    pub body: Body,
+    pub faces: Vec<usize>,
+    pub edges: Vec<usize>,
+}
+
+pub(super) fn solid_parts(body: &Body) -> Result<Vec<SolidPart>, String> {
     let (record, _) = body.to_record().map_err(at("Read solid components"))?;
     let regions = record.material_regions();
     if regions.is_empty() || regions.len() as u64 > SPLIT_BODY_STRIDE {
         return Err("The operation returned an invalid number of solids.".into());
     }
+    regions
+        .into_iter()
+        .map(|region| {
+            let part = record
+                .part(&[region])
+                .map_err(at("Separate solid component"))?;
+            let (body, imported) =
+                Body::from_record(&part.brep, true).map_err(at("Build solid component"))?;
+            let (_, order) = body
+                .to_record()
+                .map_err(at("Read solid component topology"))?;
+            let faces: HashMap<_, _> = imported.faces.into_iter().zip(part.faces).collect();
+            let edges: HashMap<_, _> = imported.edges.into_iter().zip(part.edges).collect();
+            Ok(SolidPart {
+                faces: order
+                    .faces
+                    .iter()
+                    .map(|face| faces[face] as usize)
+                    .collect(),
+                edges: order
+                    .edges
+                    .iter()
+                    .map(|edge| edges[edge] as usize)
+                    .collect(),
+                body,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn separate_solids(
+    body: &Body,
+    previous: Option<(&ModelBody, &History)>,
+) -> Result<Vec<(Body, Option<History>)>, String> {
     let face_uses = previous.map(|(source, history)| {
         let mut uses = vec![0; source.faces.len()];
         for entry in &history.faces {
@@ -478,24 +516,14 @@ pub(super) fn separate_solids(
         }
         uses
     });
-    let mut solids = Vec::with_capacity(regions.len());
-    for region in regions {
-        let part = record
-            .part(&[region])
-            .map_err(at("Separate solid component"))?;
-        let (solid, imported) =
-            Body::from_record(&part.brep, true).map_err(at("Build solid component"))?;
+    let mut solids = Vec::new();
+    for part in solid_parts(body)? {
         let history = if let (Some((_, history)), Some(face_uses)) = (previous, &face_uses) {
-            let (_, order) = solid
-                .to_record()
-                .map_err(at("Read solid component topology"))?;
-            let source_faces: HashMap<_, _> = imported.faces.into_iter().zip(part.faces).collect();
-            let source_edges: HashMap<_, _> = imported.edges.into_iter().zip(part.edges).collect();
-            let faces = order
+            let faces = part
                 .faces
                 .iter()
-                .map(|face| {
-                    let mut entry = history.faces[source_faces[face] as usize].clone();
+                .map(|&face| {
+                    let mut entry = history.faces[face].clone();
                     if let [FaceOrigin::Face(source)] = entry.origins.as_slice() {
                         if face_uses[*source] > 1 {
                             entry.origins.clear();
@@ -504,15 +532,16 @@ pub(super) fn separate_solids(
                     entry
                 })
                 .collect();
-            let edges = order
+            let edges = part
                 .edges
                 .iter()
-                .map(|edge| history.edges[source_edges[edge] as usize].clone())
+                .map(|&edge| history.edges[edge].clone())
                 .collect();
             Some(History { faces, edges })
         } else {
             None
         };
+        let solid = part.body;
         let (min, max) = solid.bounds().map_err(at("Measure solid component"))?;
         solids.push((min, max, solid, history));
     }

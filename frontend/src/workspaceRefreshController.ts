@@ -9,12 +9,12 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Workspace = Pick<WorkspaceBindings,
 	| 'bodyMaterials' | 'bom' | 'circularPatternToolController' | 'combine' | 'construction' | 'currentId' | 'currentSketch' | 'currentUnion' | 'documents'
 	| 'pathPatternToolController' | 'threadToolController'
-	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis' | 'comparison'
+	| 'draftToolController' | 'edgeTools' | 'editingFeatureId' | 'flanges' | 'bends' | 'flatPatterns' | 'nests' | 'unfolds' | 'refolds' | 'extrusion' | 'featureValueControls' | 'holeToolController' | 'cellGridToolController' | 'embossToolController' | 'inspector' | 'interference' | 'surfaceAnalysis' | 'comparison'
 	| 'lofting' | 'measurements' | 'mirrorToolController' | 'modelBuild' | 'modelTools' | 'moveToolController' | 'newSketch' | 'newSketchSettings' | 'patternToolController' | 'pickedFace'
 	| 'primitives' | 'references' | 'profiles' | 'projectTree' | 'pullToolController' | 'removeToolController' | 'revolution'
 	| 'sceneSelection' | 'selectedEdges' | 'selectedRegions' | 'selectedSketch' | 'selectedSketchLine'
 	| 'scaleToolController' | 'alignToolController' | 'sections' | 'shellToolController' | 'sketchFeatureIndex' | 'sketchPlaneEdit' | 'sketchPlaneFrame' | 'sketchProjection'
-	| 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
+	| 'sheetRules' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'sketchSession' | 'splitBodyToolController' | 'surfaceTools' | 'sweeping' | 'timeline' | 'timelineBar' | 'tool' | 'updateHistoryButtons' | 'updateSketchViewport' | 'updateUnionButton'
 	| 'view' | 'visibility'
 >;
 
@@ -93,7 +93,11 @@ export class WorkspaceRefreshController {
 			tools: [
 				{ button: this.workspace.newSketch, panel: this.workspace.newSketchSettings, active: pickingSketchPlane && !this.workspace.sketchPlaneEdit,
 					blocked: blocked('sketch'), showPanel: pickingSketchPlane && !this.workspace.documents.isOpening },
-				tool('extrude', this.workspace.extrusion.extrudeTool, this.workspace.extrusion.extrusionSettings),
+				// Base Flange is Extrude for a sheet, with a button of its own.
+				{ ...tool('extrude', this.workspace.extrusion.extrudeTool, this.workspace.extrusion.extrusionSettings),
+					active: this.workspace.tool === 'extrude' && !this.workspace.extrusion.baseFlange, showPanel: this.workspace.tool === 'extrude' },
+				// The rule opens from its row in the browser.
+				{ panel: this.workspace.sheetRules.form, active: this.workspace.tool === 'sheetRule' },
 				tool('revolve', this.workspace.revolution.revolveTool, this.workspace.revolution.revolutionSettings),
 				tool('loft', this.workspace.lofting.loftTool, this.workspace.lofting.loftSettings),
 				tool('sweep', this.workspace.sweeping.sweepTool, this.workspace.sweeping.sweepSettings),
@@ -105,6 +109,13 @@ export class WorkspaceRefreshController {
 				tool('pattern', this.workspace.patternToolController.patternTool, this.workspace.patternToolController.patternSettings),
 				tool('circularPattern', this.workspace.circularPatternToolController.circularPatternTool, this.workspace.circularPatternToolController.circularPatternSettings),
 				tool('pathPattern', this.workspace.pathPatternToolController.pathPatternTool, this.workspace.pathPatternToolController.pathPatternSettings),
+				// Hem is Flange with less to choose, and has a button of its own.
+				{ ...tool('flange', this.workspace.flanges.toolButton, this.workspace.flanges.form), showPanel: this.workspace.tool === 'flange' || this.workspace.tool === 'hem' },
+				tool('bend', this.workspace.bends.toolButton, this.workspace.bends.form),
+				tool('unfold', this.workspace.unfolds.toolButton, this.workspace.unfolds.form),
+				tool('refold', this.workspace.refolds.toolButton, this.workspace.refolds.form),
+				tool('flatPattern', this.workspace.flatPatterns.toolButton, this.workspace.flatPatterns.form),
+				tool('nest', this.workspace.nests.toolButton, this.workspace.nests.form),
 				tool('fillet', this.workspace.edgeTools.filletTool, this.workspace.edgeTools.filletSettings),
 				tool('chamfer', this.workspace.edgeTools.chamferTool, this.workspace.edgeTools.chamferSettings),
 				tool('pull', this.workspace.pullToolController.pullTool, this.workspace.pullToolController.pullSettings),
@@ -132,6 +143,8 @@ export class WorkspaceRefreshController {
 					showPanel: this.workspace.tool === 'compare' && !this.workspace.documents.isOpening },
 			],
 			shortcuts: [
+				{ button: this.workspace.flanges.hemTool, active: this.workspace.tool === 'hem', blocked: blocked('hem') },
+				{ button: this.workspace.extrusion.baseFlangeTool, active: this.workspace.tool === 'extrude' && this.workspace.extrusion.baseFlange, blocked: blocked('baseFlange') },
 				...this.workspace.primitives.primitiveTools.map(({ control, tool, isActive }) => ({ button: control, active: isActive(), blocked: blocked(tool) })),
 				...this.workspace.construction.constructionToolButtons.map((button, index) => ({
 					button, active: constructing && constructionKind === this.workspace.construction.constructionTools[index], blocked: blocked('construct'),
@@ -159,6 +172,7 @@ export class WorkspaceRefreshController {
 		}
 		this.workspace.view?.setEdgeSelection(
 			this.workspace.tool === 'fillet' ? this.workspace.edgeTools.filletEdges
+				: this.workspace.tool === 'flange' || this.workspace.tool === 'hem' ? this.workspace.flanges.edges
 				: this.workspace.tool === 'chamfer' ? this.workspace.edgeTools.chamferEdges
 				: this.workspace.tool === 'pattern' ? this.workspace.patternToolController.selectedAxisEdges()
 				: this.workspace.tool === 'circularPattern' ? this.workspace.circularPatternToolController.selectedAxisEdges()
@@ -196,11 +210,18 @@ export class WorkspaceRefreshController {
 		this.workspace.sweeping.syncSweep();
 		this.workspace.primitives.syncPrimitive();
 		this.workspace.surfaceTools.sync();
+		this.workspace.sheetRules.sync();
 		this.workspace.sheetTools.sync();
 		this.workspace.trimTool.sync();
 		this.workspace.boundaryFill.sync();
 		this.workspace.edgeTools.syncFillet();
 		this.workspace.edgeTools.syncChamfer();
+		this.workspace.flanges.sync();
+		this.workspace.bends.sync();
+		this.workspace.flatPatterns.sync();
+		this.workspace.nests.sync();
+		this.workspace.unfolds.sync();
+		this.workspace.refolds.sync();
 		this.workspace.pullToolController.syncPull();
 		this.workspace.shellToolController.syncShell();
 		this.workspace.draftToolController.syncDraft();
@@ -248,8 +269,15 @@ export class WorkspaceRefreshController {
 			case 'analysis':
 			case 'compare': return 'patternBody';
 			case 'fillet':
-			case 'chamfer': return 'edge';
+			case 'chamfer':
+			case 'flange':
+			case 'hem': return 'edge';
+			case 'bend': return 'sweepPath';
 			case 'revolve': return this.workspace.revolution.pickingAxis ? 'axis' : 'revolve';
+			case 'refold': return 'refold';
+			case 'nest':
+			case 'sheetRule': return 'none';
+			case 'contourFlange':
 			case 'surfaceExtrude':
 			case 'surfaceRevolve':
 			case 'surfaceLoft':

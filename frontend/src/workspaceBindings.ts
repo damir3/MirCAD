@@ -12,6 +12,7 @@ import type { PrimitiveController, PrimitiveDraft } from './primitiveController'
 import type { SheetTool, SheetToolController } from './sheetToolController';
 import type { TrimToolController } from './trimToolController';
 import type { BoundaryFillController } from './boundaryFillController';
+import type { SheetRuleController } from './sheetRuleController';
 import type { SurfaceTool, SurfaceToolController } from './surfaceToolController';
 import type { SweepController } from './sweepController';
 import type { ConstructionController } from './constructionController';
@@ -24,6 +25,11 @@ import type { SurfaceAnalysisController } from './surfaceAnalysisController';
 import type { BomController } from './bomController';
 import type { BodyMaterialController } from './bodyMaterialController';
 import type { EdgeToolController } from './edgeToolController';
+import type { BendController } from './bendController';
+import type { FlangeController } from './flangeController';
+import type { FlatPatternController } from './flatPatternController';
+import type { NestController } from './nestController';
+import type { RefoldController, UnfoldController } from './unfoldController';
 import type { RemoveController } from './removeController';
 import type { PullController } from './pullController';
 import type { ShellController } from './shellController';
@@ -88,6 +94,12 @@ export interface WorkspaceBindings {
 	readonly documents: DocumentController;
 	readonly draftToolController: DraftController;
 	readonly edgeTools: EdgeToolController;
+	readonly flanges: FlangeController;
+	readonly bends: BendController;
+	readonly flatPatterns: FlatPatternController;
+	readonly nests: NestController;
+	readonly unfolds: UnfoldController;
+	readonly refolds: RefoldController;
 	readonly editFeature: (feature: Feature) => void;
 	readonly editingFeatureId: () => number | undefined;
 	readonly editingFeatureIndex: () => number;
@@ -187,7 +199,7 @@ export interface WorkspaceBindings {
 	readonly saveFeatureExpressions: (feature: Feature) => void;
 	sceneSelection: readonly BodyPick[];
 	readonly selectedBody: () => BodySummary | undefined;
-	readonly selectedBodyIds: () => number[];
+	readonly selectedBodyIds: (changing?: boolean) => number[];
 	readonly selectedConstructionId: number | undefined;
 	selectedEdges: EdgePick[];
 	readonly selectedFaceRefs: (bodyId?: number) => FacePick[];
@@ -209,7 +221,7 @@ export interface WorkspaceBindings {
 	readonly setTimelineMarkerCount: (nextCount: number) => void;
 	readonly shellToolController: ShellController;
 	readonly show: (message: string, error?: boolean) => void;
-	/** Show the tools that work on solids or those that make surfaces. */
+	/** Show the tools for solids, those of Surface or those of Sheet Metal. */
 	readonly showToolset: (toolset: Toolset) => void;
 	readonly showProfileHint: () => void;
 	readonly sidebarTreePane: HTMLElement;
@@ -223,6 +235,7 @@ export interface WorkspaceBindings {
 	readonly startInlineRename: (target?: ProjectItem | undefined) => void;
 	readonly straightBodyEdge: ({ body, edge }: EdgePick) => [Point3, Point3] | undefined;
 	readonly sweepFeatureId: number | undefined;
+	readonly sheetRules: SheetRuleController;
 	readonly sheetTools: SheetToolController;
 	readonly trimTool: TrimToolController;
 	readonly boundaryFill: BoundaryFillController;
@@ -235,7 +248,7 @@ export interface WorkspaceBindings {
 	readonly timelineBar: TimelineBarController;
 	readonly timelineActiveCount: () => number;
 	readonly toggleFeatureSuppression: (feature: Feature) => void;
-	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference' | 'analysis' | 'compare' | 'reference';
+	tool: 'select' | 'primitive' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'sheetRule' | 'flange' | 'hem' | 'bend' | 'unfold' | 'refold' | 'flatPattern' | 'nest' | SurfaceTool | SheetTool | 'trim' | 'boundaryFill' | 'fillet' | 'chamfer' | 'pull' | 'shell' | 'hole' | 'cellGrid' | 'emboss' | 'thread' | 'draft' | 'mirror' | 'splitBody' | 'pattern' | 'circularPattern' | 'pathPattern' | 'move' | 'align' | 'scale' | 'remove' | 'combine' | 'sketch' | 'construct' | 'section' | 'measure' | 'interference' | 'analysis' | 'compare' | 'reference';
 	readonly treeContextMenu: ContextMenu;
 	readonly updateDraftProjection: () => Promise<void>;
 	readonly updateHistoryButtons: () => void;

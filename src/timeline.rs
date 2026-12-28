@@ -11,6 +11,7 @@ mod emboss_faces;
 mod extend;
 mod extrude;
 mod face_edits;
+mod flat_pattern;
 mod holes;
 mod loft;
 mod math;
@@ -22,6 +23,7 @@ mod projection;
 mod revolve;
 mod ruled;
 mod sheet_blend;
+mod sheet_metal;
 mod sheets;
 mod skins;
 mod smooth;
@@ -30,6 +32,7 @@ mod surfaces;
 mod sweep;
 mod transform;
 mod trims;
+mod unfold;
 
 #[cfg(test)]
 mod tests;
@@ -43,26 +46,32 @@ use crate::hole::MISSING_HOLE_REFERENCE;
 use crate::model::{Solid, at, write_step};
 use crate::move_copy::MoveObject;
 use crate::primitive::{self, PrimitiveStep};
+use crate::sheet_metal::Trouble;
+use crate::sheet_metal::flange::FlangeFrame;
 use crate::split_body::MISSING_SPLIT_TOOL;
 use crate::thread::{MISSING_THREAD_REFERENCE, ThreadStep};
 
 use combine::{SPLIT_BODY_BASE, SPLIT_BODY_STRIDE, split_body_id};
 use emboss::MISSING_EMBOSS_FACE;
 use face_edits::{PulledBody, RoundedBody};
+use flat_pattern::MISSING_FLAT_FACE;
+use unfold::{Followed, MISSING_UNFOLD_FACE, OpenSheet};
 
 pub(crate) use axes::FaceAxis;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use axes::{RoundSurface, edge_arc_normal, round_surface};
+pub(crate) use emboss_faces::face_wall;
+pub(crate) use flat_pattern::FlatPattern;
 pub(crate) use math::{cross, dot, magnitude, rotation_mat, unit};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use naming::open_edges;
 pub(crate) use naming::{BodyKind, surface_plane};
+pub(crate) use profile::{normalize_region, reverse_seg2, seg_point};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use projection::edge_arc_center;
+pub(crate) use projection::editable_segments;
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) use projection::{
-    FaceProjection, ProjectedEdge, editable_segments, straight_edge_points,
-};
+pub(crate) use projection::{FaceProjection, ProjectedEdge, straight_edge_points};
 pub(crate) use sheets::surface_parts;
 pub use steps::{
     ChamferStep, CombineOperation, CombineStep, DatumAxis, DatumPlane, EdgeKey, EmbossEffect,
@@ -100,6 +109,14 @@ pub struct Part {
     pub(crate) trim_pieces: Vec<trims::TrimPiece>,
     /// What each body of a Boundary Fill preview is, in the order of the bodies.
     pub(crate) fill_cells: Vec<boundary_fill::FillCell>,
+    /// Where the last wall of a Flange preview is, or the bend of a Bend preview.
+    pub(crate) flange_frame: Option<FlangeFrame>,
+    /// What there is to know of each body that is a flat pattern.
+    pub(crate) flat_patterns: HashMap<BodyId, FlatPattern>,
+    /// The sheets laid flat and not folded back yet, in the order they were.
+    open_sheets: Vec<OpenSheet>,
+    /// Why a Flat Pattern, Unfold or Refold preview has no body.
+    pub(crate) flat_trouble: Option<Trouble>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) split_seam_edges: HashMap<BodyId, Vec<usize>>,
 }
@@ -213,8 +230,13 @@ impl Part {
             return Err(format!("Duplicate operation {id}"));
         }
         let import = matches!(step, Step::NativeImport { .. });
+        let followed = Followed::of(&step);
         self.check_solids(&step)
-            .and_then(|()| self.apply(step, built))
+            .and_then(|()| self.open_marks(&followed))
+            .and_then(|marks| {
+                self.apply(step, built)?;
+                self.follow_open_sheets(&followed, marks)
+            })
             .map_err(|message| format!("Operation {id}: {message}"))?;
         self.used_ids.insert(id);
         if !import {
@@ -232,9 +254,9 @@ impl Part {
 
     /// The bodies operations on material may take by themselves.
     fn solids(&self) -> impl Iterator<Item = &ModelBody> {
-        self.bodies
-            .iter()
-            .filter(|body| body.kind == BodyKind::Solid)
+        self.bodies.iter().filter(|body| {
+            body.kind == BodyKind::Solid && !self.flat_patterns.contains_key(&body.id)
+        })
     }
 
     fn support(&self, key: &FaceKey) -> Result<(&ModelBody, usize, NamedFace), String> {
@@ -251,9 +273,21 @@ impl Part {
         }
     }
 
+    /// The model without its flat patterns, which are not material.
     pub fn step(&self) -> Result<String, String> {
-        let names = self
-            .bodies
+        self.write_bodies(|body| !self.flat_patterns.contains_key(&body.id))
+    }
+
+    /// One body alone.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn body_step(&self, id: BodyId) -> Result<String, String> {
+        self.body(id)?;
+        self.write_bodies(|body| body.id == id)
+    }
+
+    fn write_bodies(&self, written: impl Fn(&ModelBody) -> bool) -> Result<String, String> {
+        let bodies: Vec<_> = self.bodies.iter().filter(|body| written(body)).collect();
+        let names = bodies
             .iter()
             .map(|body| {
                 if body.id <= u32::MAX.into() {
@@ -270,7 +304,7 @@ impl Part {
             .collect::<Vec<_>>();
         let bodies = names
             .iter()
-            .zip(&self.bodies)
+            .zip(bodies)
             .map(|(name, body)| (name.as_str(), &body.solid.body))
             .collect::<Vec<_>>();
         write_step(&bodies, "MirCAD part")
@@ -314,6 +348,54 @@ impl Part {
                     return Ok(());
                 }
                 results.pop().unwrap()
+            }
+            Step::ContourFlange(step) => self.contour_flange(step)?,
+            Step::Flange(step) => {
+                let Some(flanged) = self.flange(&step)? else {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                };
+                if flanged.missing > 0 {
+                    let total = step.edges.len();
+                    self.lost_edges.push((step.id, flanged.missing, total));
+                }
+                for flanged in flanged.bodies {
+                    let target = self
+                        .bodies
+                        .iter_mut()
+                        .find(|body| body.id == flanged.id)
+                        .unwrap();
+                    *target = flanged;
+                }
+                return Ok(());
+            }
+            Step::Bend(step) => self.bend(&step)?.0,
+            Step::FlatPattern(step) => match self.flat_pattern(&step) {
+                Ok((body, pattern)) => {
+                    self.flat_patterns.insert(body.id, pattern);
+                    body
+                }
+                Err(trouble) if trouble.message == MISSING_FLAT_FACE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(trouble) => return Err(trouble.message),
+            },
+            Step::Unfold(step) => match self.unfold(&step) {
+                Ok((body, open)) => {
+                    self.open_sheets.push(open);
+                    body
+                }
+                Err(trouble) if trouble.message == MISSING_UNFOLD_FACE => {
+                    self.blocked_fillets.push(step.id);
+                    return Ok(());
+                }
+                Err(trouble) => return Err(trouble.message),
+            },
+            Step::Refold(step) => {
+                let body = self.refold(&step).map_err(|trouble| trouble.message)?;
+                self.open_sheets.retain(|sheet| !sheet.is_of(step.unfold));
+                body
             }
             Step::SurfaceExtrusion(step) => self.extrude_surface(step)?,
             Step::SurfaceRevolution(step) => self.revolve_surface(step)?,

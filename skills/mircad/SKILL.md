@@ -1,6 +1,6 @@
 ---
 name: mircad
-description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid and surface modeling, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, editable .mircad projects, and STEP, STL or 3MF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
+description: Create and edit parametric 3D CAD parts and assemblies with MirCAD. Use for solid, surface and sheet metal modeling, flat patterns with bend tables, constrained sketches that drive features, STEP import, rebuilding an exact part from an STL or 3MF mesh or a 3D scan, joint motion and interference checks, editable .mircad projects, and STEP, STL, 3MF or DXF export. For standalone 2D SVG or DXF drafting, use SVG Sketcher.
 license: MATL-1.0 (see LICENSE)
 ---
 
@@ -34,6 +34,30 @@ For a 60 × 40 × 5 mm plate with a centered Ø12 through hole, send the followi
 ]
 ```
 
+## Make a sheet metal part
+
+Use the sheet metal operations for anything cut and bent from sheet: enclosures, brackets, trays, chassis. An extruded and shelled box has no bends and cannot be laid flat. Call `describe_operations` with kinds `["sheet_metal"]` for the workflow, then with the operations you need.
+
+1. Set material, thickness, inner bend radius and K factor with `set_sheet_rule` before the first operation. Without a material, the sheets are aluminum. The material sets the look and the mass, not the K factor. All operations follow the rule, so one change updates the part. Flat sizes depend on the K factor of the shop's material and tools: say which one you used, and ask when the size matters.
+2. Start with `base_flange` or `contour_flange`. Add walls with `flange`, folded edges with `hem`, and folds along a sketch line with `bend`. A wall goes to the side that its edges face: take edges of the top face for walls that go up.
+3. Cut holes in flat areas directly. A sketch on a wall has its own axes, so give its points as `[x, y, z]` of the part. A cut that misses the sheet is no error: compare the volume. For a cut across a bend, use `unfold`, cut, then `refold`.
+4. Finish with `flat_pattern`. Give the face that stays by a point on it with `near`, as small faces at the corners share its direction. Check its `size`, its `bends` and its `warnings`, and report the warnings.
+5. Write the flat pattern with `export_model` to a `.dxf` path, and its bend table to `.csv`. `add_nest` lays several flat patterns out on one sheet, which exports to DXF too.
+
+For a 100 × 60 mm tray with 25 mm walls, send the following operations in an empty part.
+
+```json
+[
+  {"op":"set_sheet_rule","thickness":2,"radius":2,"kFactor":0.44},
+  {"op":"add_sketch","as":"base","plane":"XY","geometry":[{"rect":{"from":[0,0],"to":[100,60]}}]},
+  {"op":"add_feature","as":"tray","kind":"base_flange","profile":{"sketch":"$base"}},
+  {"op":"add_feature","kind":"flange","edges":{"face":{"body":"$tray","normal":"Z"}},"length":25},
+  {"op":"add_feature","kind":"flat_pattern","face":{"body":"$tray","near":[50,30,0]}}
+]
+```
+
+The flat pattern is 143.05 × 103.05 mm with four bends.
+
 ## Rebuild a part from a mesh
 
 An STL or 3MF file is a reference to draw after, not a body. Call `describe_operations` with kinds `["reference"]` for the full syntax.
@@ -50,4 +74,6 @@ Use `edit_document` for parts and `edit_assembly` for component instances, joint
 
 Inspect build failures, body count and bounds. Verify critical sizes and volumes with `measure`. For the example, the expected volume is (width × 40 − π × 6²) × 5 mm³. In a connected tab, `screenshot` can show a section or close-up. Headless mode has no screenshots.
 
-Use `save_copy` for the editable `.mircad` project before ending a headless session. Use `export_model` for a separate STEP, STL or 3MF file. Select the requested part or assembly. STL and 3MF omit open surfaces. Verify solids before promising a printable model. Overwrite files only when requested and report the resulting paths and any export warnings.
+Before you write a project for someone to open, use `set_view`: choose the workspace, a `view` that shows the model well, and hide what is in the way. The file opens that way.
+
+Use `save_copy` for the editable `.mircad` project before ending a headless session. Use `export_model` for a separate STEP, STL, 3MF or DXF file. Select the requested part or assembly. STL and 3MF omit open surfaces. Verify solids before promising a printable model. Overwrite files only when requested and report the resulting paths and any export warnings.

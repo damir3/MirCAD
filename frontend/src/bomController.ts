@@ -1,8 +1,9 @@
 import { bodyBom, bodyBomCsv, type BodyBomRow } from './assemblyBom';
 import { bomArea, bomMass, bomVolume, type BomDialog } from './bomDialog';
 import { button } from './dom';
-import { resolveBodyMaterials } from './materials';
+import { partBodyMaterials } from './bodySources';
 import type { BodySize } from './modelProtocol';
+import { withoutFlatPatterns } from './project';
 import { setToolButton } from './toolAvailability';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -43,7 +44,7 @@ export class BomController {
 	refresh(): void {
 		const { modelBuild, modelTools } = this.workspace;
 		const { solidRevision } = modelBuild;
-		const ready = solidRevision !== undefined && solidRevision === modelBuild.revision && modelBuild.bodies.length > 0;
+		const ready = solidRevision !== undefined && solidRevision === modelBuild.revision && this.bodies.length > 0;
 		setToolButton(this.toolButton, { ready: modelTools.ready, active: this.open, blocked: modelTools.blocked('bom') });
 		this.toolButton.setAttribute('aria-pressed', String(this.open));
 		if (!this.open) return;
@@ -70,10 +71,15 @@ export class BomController {
 		});
 	}
 
+	/** The bodies to list: a flat pattern is one of them once more. */
+	private get bodies() {
+		return withoutFlatPatterns(this.workspace.modelBuild.bodies);
+	}
+
 	private rows(): BodyBomRow[] {
 		const { project } = this.workspace.documents;
-		const materials = resolveBodyMaterials(project.bodyMaterials, project.materials);
-		return bodyBom(this.workspace.modelBuild.bodies.map(({ id }) => ({
+		const materials = partBodyMaterials(project);
+		return bodyBom(this.bodies.map(({ id }) => ({
 			name: this.workspace.bodyName(id), material: materials?.[id], size: this.measured?.sizes?.get(id),
 		})));
 	}
@@ -81,8 +87,8 @@ export class BomController {
 	private async measure(revision: number): Promise<void> {
 		const measured: typeof this.measured = { revision };
 		this.measured = measured;
-		const { modelBuild, modelWorker } = this.workspace;
-		const ids = modelBuild.bodies.map(body => body.id);
+		const { modelWorker } = this.workspace;
+		const ids = this.bodies.map(body => body.id);
 		let sizes: (BodySize | null)[] = [];
 		try {
 			sizes = await modelWorker.bodySizes(await modelWorker.bodyRecords(revision, ids));

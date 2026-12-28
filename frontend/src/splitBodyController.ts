@@ -86,7 +86,7 @@ export class SplitBodyController {
 	beginSplitBody(feature?: SplitBodyFeature): void {
 		if (!this.workspace.modelTools.canOpen('splitBody', Boolean(feature))
 			|| (this.workspace.tool === 'splitBody' && this.splitEdit?.feature === feature)) return;
-		const preselected = feature ? [] : this.workspace.selectedBodyIds();
+		const preselected = feature ? [] : this.workspace.selectedBodyIds(true);
 		this.splitEdit = {
 			feature,
 			bodies: feature ? [...feature.bodies] : preselected,

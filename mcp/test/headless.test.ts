@@ -41,6 +41,32 @@ const plate = [
 ];
 const plateVolume = (width: number) => (width * 40 - Math.PI * 36) * 5;
 
+test('without a browser, a tray is bent from sheet and written flat', options, async context => {
+	const folder = folderOf(context);
+	const { call, ok, edit } = await start(context, folder);
+	assert.ok((await ok('describe_operations', { kinds: ['sheet_metal'] })).kinds.sheet_metal.steps.length);
+	const report = await edit([
+		{ op: 'set_sheet_rule', thickness: 2, radius: 2, kFactor: 0.44, gap: 0, corner: 'open' },
+		{ op: 'add_sketch', as: 'base', plane: 'XY', geometry: [{ rect: { from: [0, 0], to: [100, 60] } }] },
+		{ op: 'add_feature', as: 'tray', kind: 'base_flange', profile: { sketch: '$base' } },
+		{ op: 'add_feature', kind: 'flange', edges: { face: { body: '$tray', normal: 'Z' } }, length: 25 },
+		{ op: 'add_feature', as: 'flat', kind: 'flat_pattern', face: { body: '$tray', normal: '-Z' } },
+	]);
+	near(report.bodies.added[0].volume, 24_378.336);
+	const [flat] = report.flatPatterns;
+	near(flat.size[0], 143.048);
+	near(flat.size[1], 103.048);
+	assert.equal(flat.bends.length, 4);
+
+	assert.deepEqual((await ok('export_model', { path: 'tray.dxf' })).flatPattern, flat);
+	assert.match(readFileSync(join(folder, 'tray.dxf'), 'utf8'), /BEND_/);
+	await ok('export_model', { path: 'tray.csv' });
+	const { created: [nest] } = await edit([{ op: 'add_nest', parts: [{ pattern: flat.id, quantity: 4 }] }]);
+	assert.equal(nest.placed, 4);
+	assert.match(String((await call('export_model', { path: 'sheet.dxf' })).value.message), /item/);
+	assert.equal((await ok('export_model', { path: 'sheet.dxf', item: nest.id })).nest.placed, 4);
+});
+
 test('without a browser, a part is built, changed, undone, saved and opened again', options, async context => {
 	const folder = folderOf(context);
 	const { client, call, ok, edit } = await start(context, folder);

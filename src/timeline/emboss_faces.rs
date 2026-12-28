@@ -77,7 +77,8 @@ struct Walls<'a> {
     reach: f64,
 }
 
-fn face_wall(record: &Brep, index: usize) -> Option<Wall> {
+/// The flat, cylindrical or conical surface of a face; none for any other.
+pub(crate) fn face_wall(record: &Brep, index: usize) -> Option<Wall> {
     let face = &record.faces[index];
     if let Some((origin, normal)) = surface_plane(&face.surface) {
         let normal = unit(normal)?;

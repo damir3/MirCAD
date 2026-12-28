@@ -8,6 +8,8 @@ import { AgentError, maxFileSize } from '../../frontend/src/automation/protocol'
 export const documentExtensions = ['.mircad'] as const;
 export const stepExtensions = ['.step', '.stp'] as const;
 export const meshExtensions = ['.stl', '.3mf'] as const;
+/** What is written of flat patterns. */
+export const flatExtensions = ['.dxf', '.csv'] as const;
 
 const listedFiles = 20;
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;

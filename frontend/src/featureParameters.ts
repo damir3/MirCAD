@@ -1,9 +1,11 @@
-import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxStitchTolerance, validExtendDistance, validOffsetDistance, validRuled, validStitchTolerance, validThickness } from './modelProtocol';
+import { defaultFeatureName } from './featureName';
+import { cellGridHasCorners, cellGridSettingsError, embossSettingsError, maxFlangeAngle, maxHemAngle, maxStitchTolerance, minFlangeAngle, minHemAngle, validExtendDistance, validOffsetDistance, validRuled, validStitchTolerance, validThickness } from './modelProtocol';
 import { activeDimensions, dimensionId, validPipe, validShape, type PrimitiveDimension } from './primitives';
 import { bodyOwner, computeCircularPatternInstances, computePathPatternInstances, computePatternInstances, defaultBodyName, hasMoveMotion, maxPatternQuantity, maxPatternSpacing, maxScaleFactor, minScaleFactor, resolvedScaleFactors, splitBodyIndex, splitBodyOwner, validChamferParameters, validCircularQuantity, validCircularTotalAngle, validDraftAngle, validExtrudeDistances, validFilletParameters, validMoveVector, validPathPatternQuantity, validPathPatternSpacing, validPathStartDistance, validPathStartFraction, validPatternQuantity, validPatternSpacing, validPullDistance, validScaleFactors, validShellThickness, type Point3 } from './modelProtocol';
 import { maxAlignAngle, maxAlignOffset } from './align';
 import { errorMessage, isNumericLiteral, numericValue } from './parameters';
 import { activeHoleFields, holeError, holeNumericFields } from './holeParameters';
+import { minSheetSize, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validSheetSize, withSheetRule } from './sheetRule';
 import { threadError } from './threadParameters';
 import { revolutionAngles, sheetSources, type CircularPatternFeature, type Feature, type PathPatternFeature, type Project, type RectangularPatternFeature } from './project';
 
@@ -33,6 +35,8 @@ export function featureInputs(feature: Feature): NumericInput[] {
 			...(feature.settings.fit === 'custom' ? [scalar('thread-diameter-offset', feature.settings, 'diameterOffset', 0)] : []),
 		];
 		case 'extrusion':
+			// A Base Flange has one number, its thickness, unless that is the rule's.
+			if (feature.sheet) return feature.sheet === 'own' ? [scalar('depth', feature, 'depth', minSheetSize)] : [];
 			return [
 				{ id: 'depth', assign: value => {
 					feature.depth = Math.abs(value);
@@ -44,6 +48,44 @@ export function featureInputs(feature: Feature): NumericInput[] {
 					scalar('extrude-distance-2', feature, 'depth2', 0),
 					scalar('extrude-taper-2', feature, 'taperAngle2', -89, 89),
 				] : []),
+			];
+		case 'contour_flange':
+			return [
+				{ id: 'contour-flange-length', assign: value => {
+					feature.length = Math.abs(value);
+					feature.reverse = value < 0;
+				} },
+				...(feature.thickness === null ? [] : [scalar('contour-flange-thickness', feature, 'thickness', minSheetSize)]),
+				...(feature.radius === null ? [] : [scalar('contour-flange-radius', feature, 'radius', minSheetSize)]),
+			];
+		case 'flange':
+			return [
+				scalar('flange-length', feature, 'length', minSheetSize),
+				scalar('flange-angle', feature, 'angle', minFlangeAngle, maxFlangeAngle),
+				...(feature.radius === null ? [] : [scalar('flange-radius', feature, 'radius', minSheetSize)]),
+				...(['flange-offset-start', 'flange-offset-end'] as const).map((id, end): NumericInput => ({ id, min: 0, assign: value => { feature.offsets[end] = value; } })),
+				...(feature.gap === null ? [] : [scalar('flange-gap', feature, 'gap', 0)]),
+				...(feature.cornerRelief ? [scalar('flange-corner-relief-size', feature.cornerRelief, 'size', minSheetSize)] : []),
+				...(feature.bendRelief ? [scalar('flange-bend-relief-size', feature.bendRelief, 'size', minSheetSize)] : []),
+			];
+		case 'hem':
+			return [
+				...(feature.type === 'rolled' ? [scalar('flange-angle', feature, 'angle', minHemAngle, maxHemAngle)] : [scalar('flange-length', feature, 'length', minSheetSize)]),
+				...(feature.radius === null || feature.type === 'flat' ? [] : [scalar('flange-radius', feature, 'radius', minSheetSize)]),
+				...(['flange-offset-start', 'flange-offset-end'] as const).map((id, end): NumericInput => ({ id, min: 0, assign: value => { feature.offsets[end] = value; } })),
+				...(feature.gap === null ? [] : [scalar('flange-gap', feature, 'gap', 0)]),
+			];
+		case 'bend':
+			return [
+				scalar('bend-angle', feature, 'angle', minFlangeAngle, maxFlangeAngle),
+				...(feature.radius === null ? [] : [scalar('bend-radius', feature, 'radius', minSheetSize)]),
+				...(feature.kFactor === null ? [] : [scalar('bend-k-factor', feature, 'kFactor', 0, 1)]),
+			];
+		case 'unfold': return feature.kFactor === null ? [] : [scalar('unfold-k-factor', feature, 'kFactor', 0, 1)];
+		case 'flat_pattern':
+			return [
+				...(feature.kFactor === null ? [] : [scalar('flat-pattern-k-factor', feature, 'kFactor', 0, 1)]),
+				...(['flat-pattern-offset-x', 'flat-pattern-offset-y'] as const).map((id, axis): NumericInput => ({ id, assign: value => { feature.offset[axis] = value; } })),
 			];
 		case 'surface_extrusion':
 			return [
@@ -228,6 +270,18 @@ function invalidDimensions(feature: Feature): string | undefined {
 		case 'extend': return validExtendDistance(feature.distance, feature.mode) ? undefined
 			: feature.mode === 'perpendicular' ? 'The distance must not be zero.' : 'The distance must be more than zero.';
 		case 'offset_surface': return validOffsetDistance(feature.distance) ? undefined : 'Invalid Offset distance.';
+		case 'contour_flange': return validSheetSize(feature.length) && (feature.thickness === null || validSheetSize(feature.thickness))
+			&& (feature.radius === null || validSheetSize(feature.radius)) ? undefined : 'Invalid Contour Flange dimensions.';
+		case 'unfold': return feature.kFactor === null || validKFactor(feature.kFactor) ? undefined : 'Invalid Unfold parameters.';
+		case 'flat_pattern': return (feature.kFactor === null || validKFactor(feature.kFactor)) && feature.offset.every(Number.isFinite)
+			? undefined : 'Invalid Flat Pattern parameters.';
+		case 'hem': return validSheetSize(feature.length) && validHemAngle(feature.angle) && feature.offsets.every(validFlangeOffset)
+			&& (feature.radius === null || validSheetSize(feature.radius)) && (feature.gap === null || validFlangeOffset(feature.gap)) ? undefined : 'Invalid Hem dimensions.';
+		case 'bend': return validFlangeAngle(feature.angle) && (feature.radius === null || validSheetSize(feature.radius))
+			&& (feature.kFactor === null || validKFactor(feature.kFactor)) ? undefined : 'Invalid Bend dimensions.';
+		case 'flange': return validSheetSize(feature.length) && validFlangeAngle(feature.angle) && feature.offsets.every(validFlangeOffset)
+			&& (feature.radius === null || validSheetSize(feature.radius)) && (feature.gap === null || validFlangeOffset(feature.gap))
+			&& [feature.cornerRelief, feature.bendRelief].every(relief => !relief || validSheetSize(relief.size)) ? undefined : 'Invalid Flange dimensions.';
 		case 'extrusion':
 		case 'surface_extrusion':
 			if (!validExtrudeDistances(feature.depth, feature.direction === 'two' ? feature.depth2 ?? 0 : 0)) return 'Invalid extrusion distances.';
@@ -306,6 +360,12 @@ export function resolveFeature(feature: Feature, values: ReadonlyMap<string, num
 	return error ? { feature, error } : { feature: resolved };
 }
 
+/** An operation with its expressions worked out and the numbers it leaves to the part's sheet metal rule. */
+export function resolvePartFeature(project: Pick<Project, 'sheetRule'>, feature: Feature, values: ReadonlyMap<string, number>): { feature: Feature; error?: string } {
+	const resolved = resolveFeature(feature, values);
+	return resolved.error ? resolved : withSheetRule(resolved.feature, project.sheetRule, values);
+}
+
 export interface BodyNameContext {
 	activeFeatureIds?: ReadonlySet<number>;
 	bodies?: readonly { id: number; sourceBody?: number }[];
@@ -354,6 +414,8 @@ export function projectDefaultBodyName(
 		baseName = `${sourceBase}-${pieceNumber}`;
 	} else if (ownerFeature && (ownerFeature.kind === 'rectangular_pattern' || ownerFeature.kind === 'circular_pattern' || ownerFeature.kind === 'path_pattern')) {
 		baseName = patternBodyName(project, ownerFeature, id, parameterValues, seen, context);
+	} else if (ownerFeature?.kind === 'flat_pattern') {
+		baseName = ownerFeature.name ?? defaultFeatureName(ownerFeature, ownerIndex);
 	} else {
 		baseName = defaultBodyName(id);
 	}

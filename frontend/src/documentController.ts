@@ -525,15 +525,17 @@ export class DocumentController {
 	}
 
 	/**
-	 * Take the bodies of the parts besides the active one, whose project the caller changes, off the
+	 * Take the bodies and rules of the parts besides the active one, whose project the caller changes, off the
 	 * given materials. Part of the caller's undo step: it takes the checkpoint and records it.
 	 */
 	removeMaterialReferences(materials: ReadonlySet<number>): void {
 		if (!materials.size) return;
 		this.storedParts = this.storedParts.map(part => {
-			const refs = part.project.bodyMaterials;
-			if (part.id === this.activeId || !refs || !Object.values(refs).some(material => materials.has(material))) return part;
+			const { bodyMaterials: refs = {}, sheetRule } = part.project;
+			const ruled = sheetRule?.material !== undefined && materials.has(sheetRule.material);
+			if (part.id === this.activeId || !(ruled || Object.values(refs).some(material => materials.has(material)))) return part;
 			const project = structuredClone(part.project);
+			if (ruled) delete project.sheetRule!.material;
 			const kept = Object.entries(refs).filter(([, material]) => !materials.has(material));
 			if (kept.length) project.bodyMaterials = Object.fromEntries(kept.map(([body, material]) => [Number(body), material]));
 			else delete project.bodyMaterials;

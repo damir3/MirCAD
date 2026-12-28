@@ -1,9 +1,10 @@
 import { ParametersDialog } from './parametersDialog';
-import { controlExpression, resolveFeature } from './featureParameters';
+import { controlExpression, resolvePartFeature } from './featureParameters';
 import { parameterGraph, renameExpression, mapSketchExpressions, sketchParameterResults, type ProjectParameter } from './parameters';
 import type { Region, SketchState } from './sketchProtocol';
 import { resolveSectionValues } from './section';
 import { resolvedRegions } from './project';
+import { followsSheetRule } from './sheetRule';
 import { dependentSketches, needsProjection } from './sketchReferences';
 import type { WorkspaceBindings } from './workspaceBindings';
 
@@ -74,12 +75,20 @@ export class ProjectParametersController {
 		const { sketches } = this.workspace.documents.project;
 		let needsRebuild = solved.some(({ id }) => [id, ...dependentSketches(sketches, id).map(sketch => sketch.id)]
 			.some(used => this.workspace.sketchFeatureIndex(used) >= 0));
-		for (const feature of this.workspace.documents.project.features) {
-			if (!feature.expressions) continue;
-			const previous = resolveFeature(feature, this.workspace.documents.parameterValues);
-			feature.expressions = Object.fromEntries(Object.entries(feature.expressions)
+		const { sheetRule } = this.workspace.documents.project;
+		const ruleBefore = { sheetRule: structuredClone(sheetRule) };
+		if (sheetRule?.expressions) {
+			sheetRule.expressions = Object.fromEntries(Object.entries(sheetRule.expressions)
 				.map(([field, expression]) => [field, renameExpression(expression, renames)]));
-			const next = resolveFeature(feature, values);
+		}
+		for (const feature of this.workspace.documents.project.features) {
+			if (!feature.expressions && !(sheetRule?.expressions && followsSheetRule(feature))) continue;
+			const previous = resolvePartFeature(ruleBefore, feature, this.workspace.documents.parameterValues);
+			if (feature.expressions) {
+				feature.expressions = Object.fromEntries(Object.entries(feature.expressions)
+					.map(([field, expression]) => [field, renameExpression(expression, renames)]));
+			}
+			const next = resolvePartFeature({ sheetRule }, feature, values);
 			const key = (result: typeof next) => JSON.stringify([result.error, { ...result.feature, expressions: undefined }]);
 			if (!feature.suppressed && key(previous) !== key(next)) needsRebuild = true;
 		}

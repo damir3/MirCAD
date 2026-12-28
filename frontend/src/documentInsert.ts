@@ -55,8 +55,8 @@ function renameAll(expressions: Expressions | undefined, renames: ReadonlyMap<st
 export function renameDocumentParameters(parts: readonly PartRecord[], assembly: Assembly | undefined, renames: ReadonlyMap<string, string>) {
 	const mentions = (value: unknown) => usedParameters(value, [...renames.keys()].map(name => ({ name, expression: '' }))).length > 0;
 	const renamedParts = parts.map(part => {
-		const { features, sections, sketches } = part.project;
-		return renames.size && mentions({ features, sections, sketches })
+		const { features, sections, sketches, sheetRule } = part.project;
+		return renames.size && mentions({ features, sections, sketches, sheetRule })
 			? partRecord(part.id, part.name, renamedProject(part.project, renames), part.scene) : part;
 	});
 	let renamedAssembly = assembly;
@@ -79,6 +79,7 @@ export function renamedProject(project: Project, renames: ReadonlyMap<string, st
 	for (const section of copy.sections ?? []) {
 		if (section.expressions) section.expressions = renameAll(section.expressions, renames);
 	}
+	if (copy.sheetRule?.expressions) copy.sheetRule.expressions = renameAll(copy.sheetRule.expressions, renames);
 	for (const sketch of copy.sketches) {
 		sketch.snapshot = mapSketchExpressions(sketch.snapshot, expression => renameExpression(expression, renames));
 	}
@@ -136,8 +137,14 @@ function mergeMaterials(target: readonly DocumentMaterial[], source: readonly Do
 	return { materials, ids };
 }
 
-/** A part's project with its bodies referring to the materials by their ids here. */
-function remapMaterials(project: Project, ids: ReadonlyMap<number, number>): Project {
+/** A part's project with its bodies and its sheet metal rule referring to the materials by their ids here. */
+function remapMaterials(source: Project, ids: ReadonlyMap<number, number>): Project {
+	let project = source;
+	if (source.sheetRule?.material !== undefined) {
+		const { material, ...rule } = source.sheetRule;
+		const id = ids.get(material);
+		project = { ...source, sheetRule: { ...rule, ...(id === undefined ? {} : { material: id }) } };
+	}
 	if (!project.bodyMaterials) return project;
 	const refs = Object.entries(project.bodyMaterials).flatMap(([body, material]) => {
 		const id = ids.get(material);

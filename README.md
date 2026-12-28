@@ -12,7 +12,7 @@ Open the [live demo](https://damir3.github.io/MirCAD/), or [run MirCAD locally](
 2. Click **Finish Sketch**, then choose **Extrude** and select the profile in the 3D view.
 3. To build an assembly, switch the workspace selector in the header from **Model** to **Assembly**.
 
-For ready-made models, open the `.mircad` files in [`tests/assets`](./tests/assets), such as a [hinged box](./tests/assets/hinged-box.mircad), a [gear train](./tests/assets/gear-train.mircad), an [excavator](./tests/assets/excavator.mircad), or a [vase](./tests/assets/vase.mircad) made from surfaces.
+For ready-made models, open the `.mircad` files in [`tests/assets`](./tests/assets), such as a [hinged box](./tests/assets/hinged-box.mircad), a [gear train](./tests/assets/gear-train.mircad), an [excavator](./tests/assets/excavator.mircad), a [vase](./tests/assets/vase.mircad) made from surfaces, a [sheet metal enclosure](./tests/assets/sheet-metal-box.mircad), or a [tool holder](./tests/assets/sheet-metal-holder.mircad) bent from one side profile.
 
 ## Features
 
@@ -22,6 +22,7 @@ For ready-made models, open the `.mircad` files in [`tests/assets`](./tests/asse
 - **Feature history.** Edit, suppress, or insert operations at any step of the timeline.
 - **Modeling after a mesh.** Import an STL, 3MF, or 3D scan, and build an exact part after its recognized faces and sections.
 - **Surface modeling.** Create, trim, stitch, and thicken surfaces, and check how smoothly they meet.
+- **Sheet metal.** Bend flanges, hems, and folds that follow one rule for thickness and radius, then save flat patterns and nested sheets as DXF.
 - **Assemblies.** Connect components with joints and motion links, drag mechanisms, and make exploded views.
 - **Inspection.** Measure sizes and masses, cut sections, find interference, and export a bill of materials.
 - **AI agents.** Let an agent that supports [MCP](https://modelcontextprotocol.io) [build and check models](#connect-an-ai-agent) in the open document, or work on files without a browser.
@@ -35,6 +36,7 @@ The [feature guide](./docs/features.md) describes each of them in detail.
 | `.mircad` | Editable project | Editable project |
 | STEP | Solids, surfaces, and assemblies | Solids, surfaces, and assemblies |
 | STL, 3MF | Meshes as references to build after | Solids for 3D printing |
+| DXF | – | Flat patterns and nests of sheet metal parts |
 | SVG | 2D geometry in a sketch | 2D geometry of a sketch |
 
 Keep the `.mircad` project as your working file: only it stores the parameters and the feature history. See [file format details](./docs/features.md#file-formats).

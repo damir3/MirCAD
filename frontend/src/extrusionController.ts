@@ -1,5 +1,8 @@
 import { needsSolid, needsTarget, setBlocked, waitFor } from './blocked';
 import { button, input, segmented, select, element } from './dom';
+import { mircadIcons } from './icons';
+import { RuleField } from './ruleField';
+import { giveSheetMaterial, isSheetMetalFeature, minSheetSize, validSheetSize } from './sheetRule';
 import type { ProfileSelectionItem } from './profileSelection';
 import type { FaceKey, ModelResult, Operation } from './modelProtocol';
 import { validExtrudeDistances, type ExtrudeDirection, type ExtrusionExtents, type ExtrusionStep } from './modelProtocol';
@@ -9,11 +12,11 @@ import type { ExtrusionFeature, Feature } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents'
-	| 'featureExpressions' | 'featureIndexById' | 'fieldNumber' | 'findBodyPickForFace' | 'history' | 'holdToolPreview'
+	| 'addSelectedProfileFaces' | 'addSketchProfiles' | 'bodyMaterials' | 'bodyOptions' | 'checkpoint' | 'currentUnion' | 'documents'
+	| 'featureExpressions' | 'featureIndexById' | 'featureValueControls' | 'fieldNumber' | 'findBodyPickForFace' | 'history' | 'holdToolPreview'
 	| 'insertFeature' | 'loadProfileSelection' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'profileRequestSeq'
 	| 'profileSelection' | 'nextRequest' | 'restoreFeatureExpressions' | 'sceneSelection' | 'selectedFeatureId'
-	| 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'show'
+	| 'selectedProfileFaces' | 'selectedProfileSources' | 'selectedRegions' | 'selectedSketch' | 'sheetRules' | 'show'
 	| 'sketchSession' | 'timelineActiveCount' | 'tool' | 'updateInspector' | 'view'
 >;
 
@@ -32,18 +35,49 @@ export class ExtrusionController {
 	private readonly extrudeOperationStatus = element('extrude-operation-status');
 	readonly extrude = button('extrude');
 	readonly extrudeTool = button('extrude-tool');
+	readonly baseFlangeTool = button('base-flange-tool');
+	private readonly flip = input('base-flange-flip');
+	/** The depth of a Base Flange, which is the thickness of the rule until it is given its own. */
+	private readonly thickness = new RuleField(this.depth,
+		() => this.rule.rule.thickness,
+		() => {
+			this.workspace.featureValueControls.refresh();
+			this.syncExtrusionInputs();
+		});
+	/** Whether the panel is that of Base Flange: an extrusion of a sheet, always a new body, with a thickness for its depth. */
+	baseFlange = false;
 	readonly extrusionSettings = element<HTMLFormElement>('extrusion');
 	extrudeFeatureId: number | undefined;
+	/** Whether the operation being edited had a taper when it was opened. */
+	private tapered = false;
 	private extrudeOperationManual = false;
 	private extrusionCheck: { key: string; request: number; step: ExtrusionStep; done: boolean; failed?: boolean } | undefined;
 	private extrusionCheckInFlight = false;
 	private extrusionCheckTimer: number | undefined;
-	readonly extrudeDragHint = 'Drag an arrow for distance or a semicircle handle for taper angle.';
+	/** The part's rule, in the panel of Base Flange. */
+	private get rule() {
+		return this.workspace.sheetRules.section;
+	}
+	/** Whether the rule in the panel shows the thickness in place of the field of the operation. */
+	private get ruleShown(): boolean {
+		return this.baseFlange && this.thickness.following && this.rule.shown;
+	}
+	/** Sheets are cut square to their faces, so Sheet Metal has no taper, except to see and take away one that is there. */
+	private get straight(): boolean {
+		return this.baseFlange || (this.workspace.documents.toolset === 'sheet' && !this.tapered);
+	}
+	get extrudeDragHint(): string {
+		return this.baseFlange ? 'Drag the arrow or enter a thickness. Flip Side turns the sheet over.'
+			: this.straight ? 'Drag an arrow or enter a distance.'
+			: 'Drag an arrow for distance or a semicircle handle for taper angle.';
+	}
 	readonly currentExtrusion = () => this.workspace.documents.project.features.find((feature): feature is ExtrusionFeature =>
 		feature.kind === 'extrusion' && feature.id === this.extrudeFeatureId);
 
 	constructor(private readonly workspace: Workspace) {
-		this.extrudeTool.onclick = this.beginNewExtrude.bind(this);
+		this.extrudeTool.onclick = () => this.beginNewExtrude(false);
+		this.baseFlangeTool.onclick = () => this.beginNewExtrude(true);
+		this.flip.onchange = this.syncExtrusionInputs.bind(this);
 		button('cancel-extrude').onclick = () => {
 			this.workspace.profileRequestSeq++;
 			this.extrudeFeatureId = undefined;
@@ -72,7 +106,7 @@ export class ExtrusionController {
 	}
 
 	syncExtrudeGizmo(): void {
-		if (!this.workspace.view || this.workspace.tool === 'surfaceExtrude') return;
+		if (!this.workspace.view || this.workspace.tool === 'surfaceExtrude' || this.workspace.tool === 'contourFlange') return;
 		if (this.workspace.tool !== 'extrude' || !this.workspace.profileSelection.length || this.workspace.documents.isOpening) {
 			this.workspace.view.setExtrudeGizmo(undefined);
 			if (this.workspace.tool !== 'move' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view.setTransformGizmo(undefined);
@@ -93,7 +127,8 @@ export class ExtrusionController {
 			plane: basePlane,
 			profiles,
 			direction: this.extrudeDirection.value as ExtrudeDirection,
-			signedDistance: this.workspace.fieldNumber(this.depth) || 0,
+			straight: this.straight,
+			signedDistance: (this.workspace.fieldNumber(this.depth) || 0) * (this.baseFlange && this.flip.checked ? -1 : 1),
 			distance2: Math.max(0, this.workspace.fieldNumber(this.extrudeDistance2) || 0),
 			taperAngle: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.taperAngle) || 0)),
 			taperAngle2: Math.max(-89, Math.min(89, this.workspace.fieldNumber(this.extrudeTaper2) || 0)),
@@ -105,7 +140,7 @@ export class ExtrusionController {
 	}
 
 	setDefaultsForFirstExtrudePick(preferredBodyId: number | undefined): void {
-		if (this.extrudeFeatureId !== undefined) return;
+		if (this.extrudeFeatureId !== undefined || this.baseFlange) return;
 		const candidates = this.extrusionTargets();
 		if (!this.extrudeOperationManual) {
 			this.operation.value = candidates.length ? 'join' : 'new';
@@ -121,7 +156,14 @@ export class ExtrusionController {
 		if (side === 2 && this.extrudeDirection.value !== 'two') return;
 		const field = side === 1 ? this.depth : this.extrudeDistance2;
 		const value = side === 1 ? distance : Math.max(0, distance);
-		field.value = String(Math.round(value * 1000) / 1000);
+		const rounded = Math.round(value * 1000) / 1000;
+		if (this.baseFlange) {
+			const thickness = Math.max(minSheetSize, Math.abs(rounded));
+			this.flip.checked = rounded < 0;
+			if (this.ruleShown) return this.rule.set('sheet-rule-thickness', thickness);
+			this.thickness.release();
+			field.value = String(thickness);
+		} else field.value = String(rounded);
 		this.syncExtrusionInputs();
 	}
 
@@ -133,6 +175,7 @@ export class ExtrusionController {
 	}
 
 	private extrudeInputsValid(): boolean {
+		if (this.baseFlange) return validSheetSize(this.workspace.fieldNumber(this.depth)) && !this.rule.error;
 		const twoSides = this.extrudeDirection.value === 'two';
 		return validExtrudeDistances(this.workspace.fieldNumber(this.depth), twoSides ? this.workspace.fieldNumber(this.extrudeDistance2) : 0)
 			&& Number.isFinite(this.workspace.fieldNumber(this.taperAngle))
@@ -198,13 +241,20 @@ export class ExtrusionController {
 	}
 
 	updateExtrudeButton(): void {
+		if (this.baseFlange && this.workspace.tool === 'extrude') {
+			this.rule.sync();
+			this.rule.inPopup(...this.ruleShown ? ['sheet-rule-thickness'] as const : []);
+			this.thickness.refresh();
+		}
+		this.depth.closest<HTMLElement>('.inspector-param-row')!.hidden = this.ruleShown;
 		const targetRequired = this.operation.value !== 'new';
 		this.extrusionTargetRow.hidden = !targetRequired;
 		const twoSides = this.extrudeDirection.value === 'two';
-		element('extrude-distance-label').textContent = twoSides ? 'Distance 1' : 'Distance';
+		element('extrude-distance-label').textContent = this.baseFlange ? 'Thickness' : twoSides ? 'Distance 1' : 'Distance';
 		element('extrude-taper-label').textContent = twoSides ? 'Taper Angle 1' : 'Taper Angle';
 		element('extrude-distance-2-row').hidden = this.extrudeDistance2.disabled = !twoSides;
-		element('extrude-taper-2-row').hidden = this.extrudeTaper2.disabled = !twoSides;
+		element('extrude-taper-row').hidden = this.straight;
+		element('extrude-taper-2-row').hidden = this.extrudeTaper2.disabled = !twoSides || this.straight;
 		const checking = this.autoExtrudeOperation() && this.extrudeInputsValid()
 			&& (this.workspace.modelBuild.preparedSequence !== this.workspace.modelBuild.buildSequence || this.extrusionCheck?.done === false);
 		this.extrudeOperationStatus.textContent = checking ? 'Checking for intersecting bodies…'
@@ -212,7 +262,7 @@ export class ExtrusionController {
 		this.extrudeOperationStatus.hidden = !this.extrudeOperationStatus.textContent;
 		setBlocked(this.extrude, this.workspace.documents.isOpening ? waitFor.document
 			: !this.workspace.profileSelection.length ? 'Select one or more sketch profiles or planar faces.'
-			: !this.extrudeInputsValid() ? 'Enter a distance other than zero, and valid angles and offset.'
+			: !this.extrudeInputsValid() ? this.baseFlange ? this.rule.error ?? `Enter a thickness of at least ${minSheetSize} mm.` : 'Enter a distance other than zero, and valid angles and offset.'
 			: checking ? 'Wait for the check for intersecting bodies.'
 			: targetRequired && this.extrusionTarget.value === '' ? needsTarget : undefined);
 	}
@@ -228,27 +278,52 @@ export class ExtrusionController {
 		this.workspace.bodyOptions(this.extrusionTarget, candidates, target, 'Choose a target');
 	}
 
-	private beginNewExtrude(): void {
-		if (!this.workspace.modelTools.canOpen('extrude') || (this.workspace.tool === 'extrude' && this.extrudeFeatureId === undefined)) return;
+	/** Shows the panel as that of Extrude or of Base Flange. */
+	private showPanel(baseFlange: boolean): void {
+		this.baseFlange = baseFlange;
+		const { extrusionSettings: form } = this;
+		element('extrusion-title').textContent = baseFlange ? 'Base Flange' : 'Extrude';
+		form.querySelector('.inspector-card-title .mircad-icon')!.innerHTML = baseFlange ? mircadIcons.baseFlange : mircadIcons.extrude;
+		for (const id of ['extrude-direction-row', 'extrude-offset-row', 'extrude-operation-row']) element(id).hidden = baseFlange;
+		element('base-flange-flip-row').hidden = !baseFlange;
+		if (!baseFlange) {
+			this.thickness.unload();
+			this.rule.close(form);
+		}
+	}
+
+	private openRule(unfolded: boolean): void {
+		this.rule.open(this.extrusionSettings, { unfolded }, () => this.syncExtrusionInputs());
+	}
+
+	private beginNewExtrude(baseFlange: boolean): void {
+		if (!this.workspace.modelTools.canOpen(baseFlange ? 'baseFlange' : 'extrude')
+			|| (this.workspace.tool === 'extrude' && this.baseFlange === baseFlange && this.extrudeFeatureId === undefined)) return;
 		const sketchId = this.workspace.selectedSketch();
 		const regions = this.workspace.selectedRegions;
 		const preselected = this.workspace.selectedProfileFaces();
 		this.workspace.profileRequestSeq++;
 		this.workspace.tool = 'extrude';
+		this.tapered = false;
+		this.showPanel(baseFlange);
 		this.workspace.sceneSelection = [];
 		this.workspace.selectedFeatureId = undefined;
 		this.workspace.currentUnion = undefined;
 		this.extrudeFeatureId = undefined;
 		this.workspace.profileSelection = [];
-		this.depth.value = this.depth.defaultValue;
+		if (baseFlange) {
+			this.openRule(!this.workspace.documents.project.features.some(isSheetMetalFeature));
+			this.thickness.load(null);
+			this.flip.checked = false;
+		} else this.depth.value = this.depth.defaultValue;
 		this.extrudeDirection.value = 'one';
 		this.extrudeDistance2.value = this.extrudeDistance2.defaultValue;
 		this.extrudeTaper2.value = this.extrudeTaper2.defaultValue;
 		this.extrudeOffset.value = this.extrudeOffset.defaultValue;
-		this.extrudeOperationManual = false;
+		this.extrudeOperationManual = baseFlange;
 		this.taperAngle.value = this.taperAngle.defaultValue;
 		const candidates = this.extrusionTargets();
-		this.operation.value = candidates.length ? 'join' : 'new';
+		this.operation.value = candidates.length && !baseFlange ? 'join' : 'new';
 		this.setExtrusionTargets(candidates, candidates.length === 1 ? candidates[0] : undefined);
 		const addedProfiles = sketchId !== undefined && regions !== undefined && this.workspace.addSketchProfiles(sketchId, regions);
 		this.workspace.updateInspector();
@@ -265,6 +340,7 @@ export class ExtrusionController {
 	async editExtrusionFeature(feature: ExtrusionFeature): Promise<void> {
 		const seq = ++this.workspace.profileRequestSeq;
 		this.workspace.tool = 'extrude';
+		this.showPanel(feature.sheet !== undefined);
 		this.workspace.sceneSelection = [];
 		this.workspace.selectedFeatureId = feature.id;
 		this.workspace.currentUnion = undefined;
@@ -272,13 +348,19 @@ export class ExtrusionController {
 		this.workspace.profileSelection = [];
 		this.extrudeOperationManual = true;
 		const isNegative = (feature.operation === 'cut') !== feature.reverse;
-		this.depth.value = String(isNegative ? -feature.depth : feature.depth);
+		if (feature.sheet) {
+			this.openRule(false);
+			this.thickness.load(feature.sheet === 'rule' ? null : feature.depth);
+			this.flip.checked = feature.reverse;
+		} else this.depth.value = String(isNegative ? -feature.depth : feature.depth);
 		this.taperAngle.value = String(feature.taperAngle ?? 0);
 		this.extrudeDirection.value = feature.direction ?? 'one';
 		this.extrudeDistance2.value = String(feature.depth2 ?? 0);
 		this.extrudeTaper2.value = String(feature.taperAngle2 ?? 0);
 		this.extrudeOffset.value = String(feature.offset ?? 0);
 		this.workspace.restoreFeatureExpressions(feature);
+		// An expression counts, whatever it works out to.
+		this.tapered = [this.taperAngle, this.extrudeTaper2].some(field => Number(field.value) !== 0);
 		const candidates = this.extrusionTargets();
 		this.operation.value = feature.operation;
 		this.setExtrusionTargets(candidates, feature.target);
@@ -289,6 +371,9 @@ export class ExtrusionController {
 	}
 
 	private readExtrusionExtents(): ExtrusionExtents {
+		if (this.baseFlange) {
+			return { depth: this.workspace.fieldNumber(this.depth), taperAngle: undefined, direction: undefined, depth2: undefined, taperAngle2: undefined, offset: undefined };
+		}
 		const taper = this.workspace.fieldNumber(this.taperAngle);
 		const direction = this.extrudeDirection.value as ExtrudeDirection;
 		const taper2 = this.workspace.fieldNumber(this.extrudeTaper2);
@@ -304,9 +389,10 @@ export class ExtrusionController {
 
 	applyExtrusion(): void {
 		if (!this.workspace.profileSelection.length || this.extrude.disabled) return;
-		const op = this.operation.value as Operation;
+		const op = this.baseFlange ? 'new' : this.operation.value as Operation;
+		const sheet = !this.baseFlange ? undefined : this.thickness.following ? 'rule' as const : 'own' as const;
 		const extents = this.readExtrusionExtents();
-		const reverseDir = (this.workspace.fieldNumber(this.depth) < 0) !== (op === 'cut');
+		const reverseDir = this.baseFlange ? this.flip.checked : (this.workspace.fieldNumber(this.depth) < 0) !== (op === 'cut');
 		const target = op === 'new' ? null : Number(this.extrusionTarget.value);
 		const sources = this.workspace.selectedProfileSources();
 		const first = sources[0];
@@ -317,12 +403,17 @@ export class ExtrusionController {
 		const feature = this.currentExtrusion();
 
 		const expressions = this.workspace.featureExpressions({ ...(feature ?? { kind: 'extrusion', id: 0, region: null }),
-			...primaryFields, ...extents, operation: op, target, reverse: reverseDir });
+			...primaryFields, ...extents, sheet, operation: op, target, reverse: reverseDir });
+		const { project } = this.workspace.documents;
+		const ruled = this.baseFlange && this.rule.edited;
+		/** Whether the rule changes the other operations too. */
+		let others = false;
 		let changed = true;
 		let created: Feature | undefined;
 		if (feature) {
 			const prevSources = profileSources(feature);
 			changed = JSON.stringify((feature as Feature).expressions) !== JSON.stringify(expressions)
+				|| feature.sheet !== sheet
 				|| feature.operation !== op
 				|| feature.target !== target
 				|| feature.depth !== extents.depth
@@ -333,11 +424,13 @@ export class ExtrusionController {
 				|| feature.taperAngle2 !== extents.taperAngle2
 				|| feature.offset !== extents.offset
 				|| JSON.stringify(prevSources) !== JSON.stringify(sources);
-			if (changed) {
+			if (changed || ruled) {
 				const before = this.workspace.checkpoint();
+				if (ruled) others = this.rule.save();
 				Object.assign(feature, {
 					...primaryFields,
 					sources: extraSources,
+					...(sheet ? { sheet } : {}),
 					operation: op,
 					target,
 					...extents,
@@ -349,12 +442,14 @@ export class ExtrusionController {
 			this.workspace.selectedFeatureId = feature.id;
 		} else {
 			const before = this.workspace.checkpoint();
+			if (ruled) others = this.rule.save();
 			const id = this.workspace.newId();
 			created = {
 				kind: 'extrusion',
 				id,
 				...primaryFields,
 				...(extraSources ? { sources: extraSources } : {}),
+				...(sheet ? { sheet } : {}),
 				operation: op,
 				target,
 				...extents,
@@ -362,16 +457,19 @@ export class ExtrusionController {
 				expressions,
 			};
 			this.workspace.insertFeature(created);
+			giveSheetMaterial(project, created);
 			this.workspace.history.record(before);
 			this.workspace.selectedFeatureId = id;
 		}
+		if (this.baseFlange) this.workspace.bodyMaterials.syncViewportBodyMaterials();
+		changed ||= others;
 		const wasRolledBack = this.workspace.modelBuild.rolledBackFeatureId !== undefined;
 		if (changed || wasRolledBack) this.workspace.holdToolPreview('extrude');
 		this.workspace.tool = 'select';
 		this.extrudeFeatureId = undefined;
 		this.workspace.profileSelection = [];
 		this.workspace.updateInspector();
-		if (changed && !wasRolledBack) void this.workspace.modelBuild.rebuild(feature ? undefined : created);
+		if (changed && !wasRolledBack) void this.workspace.modelBuild.rebuild(feature || others ? undefined : created);
 	}
 
 	private syncExtrusionInputs(): void {

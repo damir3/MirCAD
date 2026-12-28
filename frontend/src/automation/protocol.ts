@@ -35,7 +35,7 @@ export interface AgentStatus {
 		unsavedChanges: boolean;
 	};
 	/** What is on screen; absent when there is no screen. */
-	workspace?: 'model' | 'surface' | 'assembly';
+	workspace?: 'model' | 'surface' | 'sheet_metal' | 'assembly';
 	/** Why the document cannot be changed right now; absent when it can. */
 	busy?: string;
 	parts: { id: number; name: string; active?: true }[];
@@ -73,6 +73,36 @@ export interface ScreenshotOptions {
 	/** False leaves out the meshes that the part is drawn after; true shows them beside `only` too. */
 	references?: boolean;
 	section?: SectionCut;
+}
+
+export const viewWorkspaces = ['model', 'surface', 'sheet_metal', 'assembly'] as const;
+export type ViewWorkspace = typeof viewWorkspaces[number];
+
+/** What can be hidden in a part. Components of the assembly are hidden with `editAssembly`. */
+export const viewLayers = ['bodies', 'sketches', 'construction', 'sections', 'references'] as const;
+export type ViewLayer = typeof viewLayers[number];
+export type LayerItems = Partial<Record<ViewLayer, number[] | 'all'>>;
+
+export type StandardView = Exclude<ScreenshotView, 'current'>;
+
+/** How the document looks, for the user and in the files that are written of it. It is no step of Undo. */
+export interface ViewChange {
+	workspace?: ViewWorkspace;
+	/** The side to look from, or the way from the model to the viewer. Frames everything that shows, or `frame`. */
+	view?: StandardView | Triple;
+	/** Frame everything that shows, without turning. */
+	fit?: boolean;
+	/** Bodies, or components in Assembly, to frame. */
+	frame?: number[];
+	/** Items of the active part. `all` comes first, and the ids of the other list are then taken out of it. */
+	show?: LayerItems;
+	hide?: LayerItems;
+}
+
+export interface ViewState {
+	workspace: ViewWorkspace;
+	/** Of the active part. A layer whose `group` is off does not show at all. */
+	layers: Record<ViewLayer, { group: boolean; hidden: ReadonlySet<number> }>;
 }
 
 /** A face, an edge, a body or a point, in the coordinates of what the picture shows. */
@@ -232,12 +262,38 @@ export type PartOperation =
 	| ({ op: 'edit_reference'; id: ItemRef } & ReferenceFields)
 	/** A material of the document, a built-in one, or a new one; none with null. */
 	| { op: 'set_material'; bodies: ItemRef[]; material: MaterialChoice }
+	/** What the sheet metal operations of the part share. Text in the place of a number is an expression. */
+	| ({ op: 'set_sheet_rule' } & SheetRuleFields)
+	/** Flat patterns laid out on a sheet, as a sketch. */
+	| ({ op: 'add_nest'; as?: string; name?: string } & NestFields)
+	/** Lays a nest out anew, also with nothing else to change. */
+	| ({ op: 'edit_nest'; id: ItemRef } & NestFields)
 	/** Rolls the timeline back to just after an item, to its start with null, or forward to the end. */
 	| { op: 'set_marker'; after: ItemRef | null | 'end' }
 	| { op: 'suppress'; ids: ItemRef[]; suppressed?: boolean }
 	| { op: 'rename'; kind: ItemKind; id: ItemRef; name: string }
 	/** With `cascade`, also what depends on the item. */
 	| { op: 'delete'; kind: ItemKind; id: ItemRef; cascade?: boolean };
+
+export interface SheetRuleFields {
+	/** What new sheets are made of, as in `set_material`. */
+	material?: MaterialChoice;
+	thickness?: number | string;
+	radius?: number | string;
+	kFactor?: number | string;
+	gap?: number | string;
+	corner?: string;
+	cornerRelief?: { shape?: string; size?: number | string };
+	bendRelief?: { shape?: string; size?: number | string };
+}
+
+export interface NestFields {
+	parts?: { pattern: ItemRef; quantity?: number }[];
+	size?: [number, number];
+	gap?: number;
+	margin?: number;
+	turns?: string;
+}
 
 export interface ReferenceFields {
 	/** Millimeters in a unit of the file. The middle of the mesh stays where it is. */
@@ -481,7 +537,7 @@ export interface FileToOpen {
 	maxTriangles?: number;
 }
 
-export const exportFormats = ['step', 'stl', '3mf'] as const;
+export const exportFormats = ['step', 'stl', '3mf', 'dxf', 'csv'] as const;
 
 export interface ExportRequest {
 	format: typeof exportFormats[number];
@@ -492,6 +548,8 @@ export interface ExportRequest {
 	bodies?: number[];
 	/** 3MF only: each part flat on the print bed, one beside another. */
 	plate?: boolean;
+	/** DXF and CSV only: a Flat Pattern, or for DXF a nest. The only one when left out. */
+	item?: number;
 }
 
 /** A file made in the tab, for the server to write. The other fields are for the agent. */
@@ -501,6 +559,7 @@ export type MadeFile = { data: string } & Record<string, unknown>;
 export interface AgentCommands {
 	status: { params: undefined; result: AgentStatus };
 	screenshot: { params: ScreenshotOptions; result: Screenshot };
+	setView: { params: ViewChange; result: Record<string, unknown> };
 	document: { params: DocumentQuery; result: Record<string, unknown> };
 	findGeometry: { params: GeometryQuery; result: Record<string, unknown> };
 	measure: { params: { targets: MeasureTargetRef[] }; result: Record<string, unknown> };

@@ -32,6 +32,9 @@ import { OutlinedLineSegments, type OutlinedLineStyle } from './outlinedLines';
 import { anchorCameraOrbit, applySketchTransitionCamera, cameraDirectionFrom, captureModelCameraFrame, captureSketchCameraFrame, fitCamera, interpolateCameraFit, interpolateCameraOrbit, setOrthographicFrustum, setPerspectiveFrustum, worldPerPixelAt, type CameraProjection, type CameraTransitionFrame, type FitPositions, type ModelCameraState, type SketchTransitionTarget, type ViewportCamera } from './camera';
 import { coplanarPlanes, createExtrudeGizmo, profileToWorldGeometry, type ExtrudeGizmoState, type ExtrudeSide } from './extrudeGizmo';
 import type { ArrowControl } from './arrowGizmo';
+import { BendLines, NestLines } from './flatDisplay';
+import type { DrawnPattern } from './flatDxf';
+import { createFlangeGizmo, type FlangeGizmoChange, type FlangeGizmoState } from './flangeGizmo';
 import { createChamferGizmo, type ChamferGizmoState } from './chamferGizmo';
 import { createCircularPatternGizmo, type CircularPatternGizmoState } from './circularPatternGizmo';
 import { createPathPatternGizmo, type PathPatternGizmoState } from './pathPatternGizmo';
@@ -54,7 +57,7 @@ import { createComparisonLayer, signedDistance, type ComparisonView } from './co
 import { createAnalysisLayer, type AnalysisView } from './analysisLayer';
 import { applyViewportCssStyles, operationColor, resolveColor, resolveNumber, VIEWPORT_STYLES } from './styles';
 import { isSheetTool, type SheetTool } from './sheetToolController';
-import { faceAxisSegment, globalAxisDirection, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type GlobalAxis, type MirrorPreviewBody, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
+import { faceAxisSegment, globalAxisDirection, maxShellThickness, sameEdge, sameEdgePick, sketchAxisLines, sketchCurves, sketchPoint, type BodyPick, type ChamferParameters, type CombineOperation, type DatumAxis, type DisplayBody, type DisplaySketch, type EdgeKey, type EdgePick, type EdgeToolPreviewBody, type FaceAxis, type FilletParameters, type FlatPattern, type GlobalAxis, type MirrorPreviewBody, type ModelMesh, type Operation, type Point3, type PullPreviewBody, type ShellSide, type SketchPlane, type SplitBodyPreviewBody } from './modelProtocol';
 import { edgePathCurve, smoothChain, type Path, type PathCurve } from './pathCurve';
 import { pathSnapAt } from './pathTrack';
 import { createSurfaceProbe } from './surfaceProbe';
@@ -79,8 +82,8 @@ export type { FilletGizmoState } from './filletGizmo';
 export type { PullGizmoState } from './pullGizmo';
 export type { RevolveGizmoState } from './revolveGizmo';
 export type { TransformGizmoState } from './transformGizmo';
-export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody';
-type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread';
+export type ToolPreviewKind = 'extrude' | 'revolve' | 'loft' | 'sweep' | 'primitive' | 'fillet' | 'combine' | 'splitBody' | 'mirror' | 'pattern' | 'faceTool' | 'moveBody' | 'flatPattern';
+type FaceTool = 'pull' | 'shell' | 'draft' | 'moveFace' | 'hole' | 'thread' | 'flatPattern' | 'unfold';
 
 /**
  * Content shown instead of the part, such as the assembly. While an overlay is set the part's
@@ -133,9 +136,14 @@ export type ReferenceTarget =
 	| { kind: 'select'; id: number; mode: SelectionMode; open: boolean }
 	| { kind: 'pick'; pick: ReferencePick };
 
-export type ViewportPickMode = 'none' | 'reference' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
+export type ViewportPickMode = 'none' | 'refold' | 'reference' | 'select' | 'sketch' | 'extrude' | 'cellGrid' | 'emboss' | 'revolve' | 'loft' | 'sweep' | 'sweepPath' | 'axis' | 'edge' | 'pull' | 'shell' | 'thread' | 'draft' | 'flatPattern' | 'unfold' | 'draftPlane' | 'mirror' | 'mirrorFace' | 'mirrorConstruction' | 'mirrorPlane' | 'splitBody' | 'splitTool' | 'trimPiece' | 'fillCell' | 'openEdge' | SheetTool | 'section' | 'sectionPlane' | 'measure' | 'patternBody' | 'patternFace' | 'patternConstruction' | 'patternAxis' | 'circularAxis' | 'patternPath' | 'moveBody' | 'moveFace' | 'movePoint' | 'scaleBody' | 'scalePoint' | 'align' | 'alignBody' | 'alignSnap' | 'cellGridPoint' | 'remove' | 'combine' | 'construction' | HoleViewportMode;
 
 /** The modes whose arrows and rings are those of the transform gizmo. */
+/** The modes in which a body is shown as a tool on its edges would leave it: Bend is one too, and picks its line as a path. */
+const showsEdgeTool = (mode: ViewportPickMode): boolean => mode === 'edge' || mode === 'sweepPath';
+/** Refold shows how the sheet will be, but there is nothing to pick on it. */
+const picksNothing = (mode: ViewportPickMode): boolean => mode === 'none' || mode === 'refold';
+const showsEdgeToolPreview = (mode: ViewportPickMode): boolean => showsEdgeTool(mode) || mode === 'refold';
 const transformArrowModes: ReadonlySet<ViewportPickMode> = new Set(['moveBody', 'moveFace', 'construction', 'extrude', 'sweepPath', 'section', 'sectionPlane', 'emboss', 'reference']);
 
 function hasTransformArrows(mode: ViewportPickMode): boolean {
@@ -314,6 +322,7 @@ export function createViewport(
 	onEdgePick: (target: EdgePick, mode: SelectionMode) => void,
 	onChamferChange: (parameters: ChamferParameters, commit: boolean) => void,
 	onFilletChange: (parameters: FilletParameters, commit: boolean) => void,
+	onFlangeChange: (change: FlangeGizmoChange, commit: boolean) => void,
 	onSweepPathPick: (target: SweepPathPick) => void,
 	onPullChange: (distance: number, commit: boolean) => void,
 	onFaceToolPick: (pick: BodyPick, mode: FaceTool) => void,
@@ -337,7 +346,7 @@ export function createViewport(
 	onReference?: (target: ReferenceTarget) => void,
 ) {
 	const popupOrigins: Partial<Record<PopupTool, Point3>> = {};
-	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [] };
+	const faceToolFaces: Record<FaceTool, readonly BodyPick[]> = { pull: [], shell: [], draft: [], moveFace: [], hole: [], thread: [], flatPattern: [], unfold: [] };
 	let holeFace: BodyPick | undefined;
 	let holeEdges: readonly EdgePick[] = [];
 	let holePoints: readonly Point3[] = [];
@@ -404,7 +413,7 @@ export function createViewport(
 		if (isHoleMode()) return 'hole';
 		if (pickMode === 'thread') return 'thread';
 		if (pickMode === 'draftPlane') return 'draft';
-		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') return pickMode;
+		if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') return pickMode;
 	};
 	const isMirrorMode = () => pickMode === 'mirror' || pickMode === 'mirrorFace' || pickMode === 'mirrorConstruction' || pickMode === 'mirrorPlane';
 	const isPatternMode = (mode: ViewportPickMode = pickMode): boolean =>
@@ -538,6 +547,9 @@ export function createViewport(
 		toneMapped: false,
 	});
 	const sheetMaterials = new SheetMaterials(theme);
+	const bendLines = new BendLines(theme);
+	const nestLines = new NestLines(theme);
+	scene.add(nestLines.group);
 	const threadPreviews = new Map<number, LineSegments>();
 	const cosmeticThreadPreviews = new Map<number, ThreadGuide[]>();
 	const selectedMaterial = material.clone();
@@ -792,6 +804,12 @@ export function createViewport(
 	const primitivePreviewEdgeMaterial = new LineBasicMaterial({
 		transparent: true, opacity: VIEWPORT_STYLES.previews.sweep.edgeOpacity, toneMapped: false,
 	});
+	/** A sheet as it will lie flat where it is, over the bent one: the sides they share are those of the bent one. */
+	const unfoldPreviewMaterial = new MeshPhysicalMaterial({
+		...VIEWPORT_STYLES.solidMaterial, side: DoubleSide, transparent: true, opacity: VIEWPORT_STYLES.previews.unfold.opacity, depthWrite: false,
+		polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+	});
+	const unfoldPreviewEdgeMaterial = new LineBasicMaterial({ transparent: true, opacity: VIEWPORT_STYLES.previews.unfold.edgeOpacity, toneMapped: false });
 	let primitivePreview: ReturnType<typeof makeSolidPreview> | undefined;
 	let primitivePreviewOperation: Operation = 'new';
 	let filletAutomatic: readonly { body: number; indices: number[] }[] = [];
@@ -818,6 +836,8 @@ export function createViewport(
 		VIEWPORT_STYLES.previews.splitSeam.opacity,
 	);
 	let combinePreview: { target: number; meshes: ReturnType<typeof makeSolidPreview>[] } | undefined;
+	let flatPreview: { surface: Mesh; edges: LineSegments; flat?: FlatPattern } | undefined;
+	let markedBend: LineSegments2 | undefined;
 	let splitBodyPreview: { hiddenBodies: number[]; meshes: { id: number; surface: Mesh; edges: LineSegments; featureEdges?: LineSegments2 }[] } | undefined;
 	/** The pieces of a surface that Trim removes, and the one under the pointer. */
 	let trimmedPieces: ReadonlySet<number> = new Set();
@@ -1113,6 +1133,10 @@ export function createViewport(
 		onChange: onFilletChange,
 		requestRender: render,
 	});
+	const flangeGizmo = createFlangeGizmo(host, gizmoScene, getCamera, controls, {
+		onChange: onFlangeChange,
+		requestRender: render,
+	});
 	const pullGizmo = createPullGizmo(host, gizmoScene, getCamera, controls, {
 		onChange: onPullChange,
 		requestRender: render,
@@ -1154,6 +1178,7 @@ export function createViewport(
 	const arrowGizmos: readonly { gizmo: ArrowControl<unknown>; takesPointer: (mode: ViewportPickMode) => boolean }[] = [
 		{ gizmo: chamferGizmo, takesPointer: mode => mode === 'edge' },
 		{ gizmo: filletGizmo, takesPointer: mode => mode === 'edge' },
+		{ gizmo: flangeGizmo, takesPointer: showsEdgeTool },
 		{ gizmo: pullGizmo, takesPointer: mode => mode === 'pull' },
 		{ gizmo: coilGizmo, takesPointer: mode => mode === 'construction' },
 		{ gizmo: transformGizmo, takesPointer: hasTransformArrows },
@@ -1311,7 +1336,7 @@ export function createViewport(
 		}
 		const interactive = (pickMode === 'sketch' && (hoveredPlane !== undefined || hovered !== undefined || hoveredSketchPlane !== undefined))
 			|| (pickMode === 'measure' && (hovered !== undefined || measureHover !== undefined))
-			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || isSheetTool(pickMode) || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
+			|| ((pickMode === 'extrude' || pickMode === 'revolve' || pickMode === 'loft' || pickMode === 'sweep' || pickMode === 'cellGrid' || pickMode === 'emboss' || pickMode === 'combine' || pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'flatPattern' || pickMode === 'unfold' || pickMode === 'draftPlane' || pickMode === 'mirror' || pickMode === 'mirrorPlane' || pickMode === 'splitBody' || pickMode === 'splitTool' || isSheetTool(pickMode) || pickMode === 'sectionPlane' || pickMode === 'patternBody' || pickMode === 'patternFace' || pickMode === 'mirrorFace' || pickMode === 'circularAxis' || pickMode === 'moveBody' || pickMode === 'moveFace' || pickMode === 'scaleBody' || pickMode === 'alignBody') && hovered !== undefined)
 			|| (pickMode === 'alignSnap' && alignHover !== undefined)
 			|| (pickMode === 'remove' && hovered !== undefined)
 			|| hoveredReference !== undefined || referenceHover !== undefined
@@ -3140,10 +3165,10 @@ export function createViewport(
 	}
 
 	function scheduleHover(): void {
-		if (overlay || pickMode === 'none' || gizmoDragging() || !hoverPosition || hoverFrame) return;
+		if (overlay || picksNothing(pickMode) || gizmoDragging() || !hoverPosition || hoverFrame) return;
 		hoverFrame = requestAnimationFrame(() => {
 			hoverFrame = 0;
-			if (pickMode === 'none' || gizmoDragging() || !hoverPosition) return;
+			if (picksNothing(pickMode) || gizmoDragging() || !hoverPosition) return;
 			const { x, y } = hoverPosition;
 			const altKey = altHeld;
 			let alignHoverChanged = false;
@@ -3274,7 +3299,7 @@ export function createViewport(
 				hovered = hit?.target.kind === 'face' ? hit.target.pick : undefined;
 				hoveredSweepCurve = hit?.points;
 				constructionGizmo.setMarkers([], undefined, hit?.target.kind === 'construction' ? hit.target.id : undefined);
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') {
 				hoveredPlane = hoveredProfile = undefined;
 				hovered = overArrow ? undefined : pickFaceToolFaceAt(x, y);
 				if (pickMode === 'moveFace') constructionGizmo.setMarkers([]);
@@ -3550,7 +3575,7 @@ export function createViewport(
 			hoverPosition = { x: event.clientX, y: event.clientY };
 			scheduleHover();
 		}
-		if (overlay || pickMode === 'none' || !start || start.id !== event.pointerId) return;
+		if (overlay || picksNothing(pickMode) || !start || start.id !== event.pointerId) return;
 		if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 4) {
 			if (pickMode === 'construction') {
 				if (start.construction) onConstructionPick?.(start.construction);
@@ -3611,7 +3636,7 @@ export function createViewport(
 			} else if (pickMode === 'splitTool') {
 				const hit = pickSplitToolAt(event.clientX, event.clientY, event.altKey, event.pointerType === 'touch' ? 18 : 9);
 				if (hit) onSplitToolPick?.(hit.target);
-			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace') {
+			} else if (pickMode === 'pull' || pickMode === 'shell' || pickMode === 'draft' || pickMode === 'moveFace' || pickMode === 'flatPattern' || pickMode === 'unfold') {
 				const pick = pickFaceToolFaceAt(event.clientX, event.clientY);
 				if (pick) onFaceToolPick(pick, pickMode);
 			} else if (pickMode === 'sweepPath' || pickMode === 'patternPath') {
@@ -3836,9 +3861,9 @@ export function createViewport(
 		};
 		for (const [id, preview] of filletPreviews) {
 			const model = models.get(id);
-			const visible = (pickMode === 'edge' || heldPreviews.has('fillet')) && Boolean(model?.surface.visible);
+			const visible = (showsEdgeToolPreview(pickMode) || heldPreviews.has('fillet')) && Boolean(model?.surface.visible);
 			preview.surface.visible = preview.edges.visible = visible;
-			if (preview.featureEdges) preview.featureEdges.visible = visible && pickMode === 'edge';
+			if (preview.featureEdges) preview.featureEdges.visible = visible && showsEdgeToolPreview(pickMode);
 			if (visible) hideOriginal(model);
 		}
 		for (const [id, preview] of faceToolPreviews) {
@@ -3865,6 +3890,7 @@ export function createViewport(
 				for (const bodyId of mirrorPreview.hiddenBodies) hideOriginal(models.get(bodyId));
 			}
 		}
+		if (flatPreview) flatPreview.surface.visible = flatPreview.edges.visible = pickMode === 'flatPattern' || pickMode === 'unfold' || heldPreviews.has('flatPattern');
 		if (splitBodyPreview) {
 			const active = showsSplitPreview();
 			const visible = active || heldPreviews.has('splitBody');
@@ -4090,6 +4116,8 @@ export function createViewport(
 			sweepPreviewEdges.material,
 			primitivePreviewMaterial,
 			primitivePreviewEdgeMaterial,
+			unfoldPreviewMaterial,
+			unfoldPreviewEdgeMaterial,
 			...trimmedPieceMaterials, cellMaterial, hoveredCellMaterial, filledCellMaterial, hoveredFilledCellMaterial,
 		];
 		for (const entry of bodyMaterials.values()) {
@@ -4097,6 +4125,7 @@ export function createViewport(
 		}
 		for (const target of targets) target.clippingPlanes = planes;
 		sheetMaterials.setClippingPlanes(planes);
+		bendLines.setClippingPlanes(planes);
 		analysis.setClippingPlanes(planes);
 		comparison.setClippingPlanes(planes);
 		references.setClippingPlanes(planes);
@@ -4399,6 +4428,8 @@ export function createViewport(
 		if (overlay) return framePositions(boxPositions(overlay.bounds()), direction);
 		const positions: FitPositions[] = [];
 		for (const { surface } of models.values()) appendFitPositions(positions, surface);
+		if (flatPreview) appendFitPositions(positions, flatPreview.surface);
+		for (const lines of nestLines.group.children) appendFitPositions(positions, lines as LineSegments2);
 		for (const sketch of sketches.values()) {
 			if (sketch.group.visible) appendSketchPositions(positions, sketch);
 		}
@@ -4415,6 +4446,9 @@ export function createViewport(
 			if (!(selected && framePositions(boxPositions(selected), direction)) && !fitScene(direction) && direction) orientCamera(direction);
 			return;
 		}
+		// The part and its flat pattern side by side.
+		if (flatPreview && pickMode === 'flatPattern' && fitScene(direction)) return;
+		if (nestLines.group.children.length && fitScene(direction)) return;
 		const overlap = overlaps.focusBounds() ?? analysis.focusBounds();
 		if (overlap && framePositions(boxPositions(overlap), direction)) return;
 		const positions: FitPositions[] = [];
@@ -4447,6 +4481,23 @@ export function createViewport(
 		if (!framePositions(positions, direction) && !fitScene(direction) && direction) orientCamera(direction);
 	}
 
+	/** Turns to a side and frames bodies, a box or everything at once, without an animation. */
+	function aimCamera(direction?: Point3, frame?: readonly number[] | Box3): void {
+		const looking = direction && new Vector3(...direction).normalize();
+		const positions = frame instanceof Box3 ? boxPositions(frame)
+			: frame?.flatMap(id => models.get(id)?.surface.geometry.getAttribute('position') ?? []);
+		if (!(positions?.length && framePositions(positions, looking)) && !fitScene(looking) && looking) orientCamera(looking);
+		endCameraAnimation?.();
+	}
+
+	/** Looks from a side for good. False while a sketch is open or the view has no size. */
+	function look(direction?: Point3, frame?: readonly number[] | Box3): boolean {
+		if (sketchView || sketchTransition || !host.clientWidth || !host.clientHeight) return false;
+		endCameraAnimation?.();
+		aimCamera(direction, frame);
+		return true;
+	}
+
 	/**
 	 * What the 3D view shows, over its background: without the grid and labels, which are not part
 	 * of its canvas. `direction` looks at it from another side, `fit` frames everything and `frame`
@@ -4474,11 +4525,7 @@ export function createViewport(
 				}
 			}
 			if (before) {
-				const looking = direction && new Vector3(...direction).normalize();
-				const positions = frame instanceof Box3 ? boxPositions(frame)
-					: frame?.flatMap(id => models.get(id)?.surface.geometry.getAttribute('position') ?? []);
-				if (!(positions?.length && framePositions(positions, looking)) && !fitScene(looking) && looking) orientCamera(looking);
-				endCameraAnimation?.();
+				aimCamera(direction, frame);
 			} else {
 				render();
 			}
@@ -4717,7 +4764,7 @@ export function createViewport(
 			sweepPreviewEdges.geometry.dispose();
 			sweepPreviewEdges.geometry = new BufferGeometry();
 		}
-		if (pickMode !== 'edge' && (filletPreviews.size || filletAutomatic.length)) {
+		if (!showsEdgeToolPreview(pickMode) && (filletPreviews.size || filletAutomatic.length)) {
 			filletAutomatic = [];
 			for (const preview of filletPreviews.values()) releaseFilletPreview(preview);
 			filletPreviews.clear();
@@ -4733,6 +4780,10 @@ export function createViewport(
 		if (!showsSplitPreview() && splitBodyPreview) {
 			splitBodyPreview.meshes.forEach(releaseFilletPreview);
 			splitBodyPreview = undefined;
+		}
+		if (pickMode !== 'flatPattern' && pickMode !== 'unfold' && flatPreview) {
+			releaseSolidPreview(flatPreview);
+			flatPreview = markedBend = undefined;
 		}
 		if (!isPatternMode()) releasePatternPreview();
 		if (!activeFaceTool() && (faceToolPreviews.size || cosmeticThreadPreviews.size)) {
@@ -4767,7 +4818,7 @@ export function createViewport(
 		showAlignPoints(undefined);
 		const kept = new Map(snapBodies.map(body => [body.id, body.mesh]));
 		snapBodies = bodies.map(body => body.mesh ? body : { ...body, mesh: kept.get(body.id) });
-		for (const { id, kind, openEdges, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, arcNormals, roundCenters, roundSurfaces, edges: edgeKeys, threads } of bodies) {
+		for (const { id, kind, flat, openEdges, mesh, faces, faceKeys, faceAxes, faceEdges, straightEdges, arcCenters, arcNormals, roundCenters, roundSurfaces, edges: edgeKeys, threads } of bodies) {
 			if (!mesh) continue;
 			const geometry = new BufferGeometry();
 			geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
@@ -4791,6 +4842,7 @@ export function createViewport(
 				if (face) namedPlanarFaces.add(index);
 			});
 			if (kind === 'surface') addOpenEdges(edges, { mesh, openEdges }, sheetMaterials);
+			if (flat) bendLines.add(edges, flat);
 			models.set(id, { surface, edges, mesh, sheet: kind === 'surface', faceTriangles, faceBoundaries: new Map(), faceCenters: new Map(), edgeFaces: faceEdges ?? [], snapPoints: new Map(), holeSnapPoints: new Map(), straightEdges, arcCenters: arcCenters ?? [], arcNormals: arcNormals ?? [], roundCenters: roundCenters ?? [], roundSurfaces: roundSurfaces ?? [], namedPlanarFaces, faceKeys, faceAxes, edgeKeys, threads });
 			scene.add(surface, edges);
 		}
@@ -5064,7 +5116,7 @@ export function createViewport(
 			constructionGizmo.setMarkers([]);
 		}
 		if (mode !== 'sweepPath' && mode !== 'patternPath' && mode !== 'splitTool' && mode !== 'construction') hoveredSweepCurve = undefined;
-		if (mode === 'none' || picksEdges(mode) || mode === 'sweepPath' || mode === 'patternPath' || mode === 'section') hovered = undefined;
+		if (picksNothing(mode) || picksEdges(mode) || mode === 'sweepPath' || mode === 'patternPath' || mode === 'section') hovered = undefined;
 		syncEdgeHighlights();
 		if ((mode === 'sketch' || mode === 'extrude' || mode === 'revolve' || mode === 'loft' || mode === 'sweep') && !isPlanarFace(hovered)) hovered = undefined;
 		syncOriginPlaneStyles();
@@ -5079,7 +5131,7 @@ export function createViewport(
 		extrudeGizmo.setState(state);
 		const handle = extrudeGizmo.distanceHandle(1);
 		popupOrigins.extrude = state?.anchor ? undefined : handle?.origin;
-		popupOrigins.surfaceExtrude = state?.anchor ? handle?.origin : undefined;
+		popupOrigins.surfaceExtrude = popupOrigins.contourFlange = state?.anchor ? handle?.origin : undefined;
 		if (state) transformGizmo.setState(handle);
 		extrudeDistance2Gizmo.setState(extrudeGizmo.distanceHandle(2));
 		syncSelection();
@@ -5115,6 +5167,13 @@ export function createViewport(
 	function setFilletGizmo(state: FilletGizmoState | undefined): void {
 		filletGizmo.setState(state);
 		popupOrigins.fillet = state?.frame.origin;
+		syncCursor();
+		render();
+	}
+
+	function setFlangeGizmo(state: FlangeGizmoState | undefined): void {
+		flangeGizmo.setState(state);
+		popupOrigins.flange = popupOrigins.hem = popupOrigins.bend = state?.frame.center;
 		syncCursor();
 		render();
 	}
@@ -5329,6 +5388,9 @@ export function createViewport(
 		} else if (kind === 'mirror') {
 			if (!mirrorPreview) return;
 			heldPreviews.add('mirror');
+		} else if (kind === 'flatPattern') {
+			if (!flatPreview) return;
+			heldPreviews.add('flatPattern');
 		} else if (kind === 'splitBody') {
 			if (!splitBodyPreview) return;
 			heldPreviews.add('splitBody');
@@ -5361,7 +5423,7 @@ export function createViewport(
 			else cosmeticThreadPreviews.set(body, [...(models.get(body)?.threads ?? []), guide]);
 		}
 		for (const { id, mesh, faceMap } of bodies) {
-			const base = makeSolidPreview(mesh);
+			const base = makeSolidPreview(mesh, surfaceMaterialFor(id));
 			if (cosmeticThreadPreviews.has(id)) base.surface.geometry.computeBoundingBox();
 			const faceTriangles = new Map<number, number[]>();
 			mesh.faces.forEach((face, triangle) => {
@@ -5541,6 +5603,35 @@ export function createViewport(
 		render();
 	}
 
+	/** Shows a sheet as it will lie flat: beside the model with its bend lines, or where it is. */
+	function setFlatPreview(mesh?: ModelMesh, flat?: FlatPattern): void {
+		if (!flatPreview && !mesh) return;
+		if (flatPreview) releaseSolidPreview(flatPreview);
+		flatPreview = markedBend = undefined;
+		if (mesh) {
+			flatPreview = { ...(flat ? makeSolidPreview(mesh, bodyMaterials.get(flat.source)?.material) : makeSolidPreview(mesh, unfoldPreviewMaterial, unfoldPreviewEdgeMaterial)), flat };
+			if (flat) bendLines.add(flatPreview.edges, flat);
+		}
+		render();
+	}
+
+	/** Shows a sheet with the parts laid out on it, or nothing. */
+	function setNestPreview(plane?: SketchPlane, size: readonly [number, number] = [0, 0], patterns: readonly DrawnPattern[] = []): void {
+		if (plane) nestLines.show(plane, size, patterns);
+		else if (!nestLines.group.children.length) return;
+		else nestLines.clear();
+		render();
+	}
+
+	/** Marks a bend of the flat pattern shown as a preview, or none. */
+	function markBend(index?: number): void {
+		if (!flatPreview?.flat || (index === undefined && !markedBend)) return;
+		markedBend?.removeFromParent();
+		const bend = index === undefined ? undefined : flatPreview.flat.bends[index];
+		markedBend = bend && bendLines.mark(flatPreview.edges, flatPreview.flat, bend);
+		render();
+	}
+
 	function setSplitBodyPreview(bodies: readonly SplitBodyPreviewBody[] = [], hiddenBodies: readonly number[] = []): void {
 		if (!splitBodyPreview && !bodies.length) return;
 		splitBodyPreview?.meshes.forEach(releaseFilletPreview);
@@ -5702,8 +5793,9 @@ export function createViewport(
 		render();
 	}
 
-	function makeFilletPreview({ mesh, featureEdges: edgeIndices, openEdges }: EdgeToolPreviewBody) {
-		const base = makeSolidPreview(mesh, openEdges ? sheetMaterials.of(material) : material);
+	function makeFilletPreview({ id, mesh, featureEdges: edgeIndices, openEdges }: EdgeToolPreviewBody) {
+		const fill = surfaceMaterialFor(id);
+		const base = makeSolidPreview(mesh, openEdges ? sheetMaterials.of(fill) : fill);
 		if (openEdges) addOpenEdges(base.edges, { mesh, openEdges }, sheetMaterials);
 		const positions: number[] = [];
 		for (const index of edgeIndices) {
@@ -5995,6 +6087,10 @@ export function createViewport(
 		material.color.set(resolveColor(VIEWPORT_STYLES.body.surface.color, theme));
 		edgeMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.edges.color, theme));
 		sheetMaterials.setTheme(theme);
+		bendLines.setTheme(theme);
+		nestLines.setTheme(theme);
+		unfoldPreviewMaterial.color.set(resolveColor(VIEWPORT_STYLES.previews.unfold.color, theme));
+		unfoldPreviewEdgeMaterial.color.copy(unfoldPreviewMaterial.color);
 		references.setTheme(theme);
 		selectedMaterial.color.set(resolveColor(VIEWPORT_STYLES.body.highlight.color, theme));
 		selectedMaterial.emissive.copy(selectedMaterial.color);
@@ -6312,5 +6408,5 @@ export function createViewport(
 		render();
 	}
 
-	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
+	return { openEdges, setOverlay, overlayContext, setMeasure, setOverlaps, setAnalysis, setComparison, setReferences, setReferencePick, setSketchSection, referenceBounds: references.bounds, edgeSegments, bodyPositions, measureConstructionPoint, setConstruction, setExternalHover, setSections, visibleBodyBounds, resolveSnapPoint, faceCenter, bodyCenter, bodyBottomCenter, sketchCenter, edgeEndpoints, edgeCurve, edgeSmoothChain, clear, fit, homeView: navigationCube.homeView, isNavigationCubeVisible: () => navigationCubeVisible, setNavigationCubeVisible, captureCamera, look, captureImage, restoreCamera, resetCamera, getProjection: () => projection, setProjection, getAmbientOcclusion: () => gtao.isEnabled(), setAmbientOcclusion, setGridVisible, setSketchView, pickSketchReference, enterSketchTransition, leaveSketchTransition, update, updateSketches, setSelection, setCombineTools, setCombinePreview, setSplitBodyState, setSplitBodyPreview, setFlatPreview, setNestPreview, markBend, setTrimmedPieces, setFilledCells, setFillPlanes, setMirrorState, setMirrorPreview, setPatternGizmos, setCircularPatternGizmo, setPathPatternGizmo, setPathPickFilter, setPatternAxisLine, setPatternCheckboxes, setPatternFaces, setPatternAxes, setPatternPreview, setExtrudeGizmo, setRevolveGizmo, setChamferGizmo, setFlangeGizmo, setFilletGizmo, setPullGizmo, setTransformGizmo, setMoveBodyPreview, setMovePointOverlay, setAlignState, showAlignHover, alignSources, setShellGizmos, setCoilGizmo, setDraftState, setHolePlacement, setCellGridPreview, setEmbossPreview, setThreadGuides, setFaceToolSelection, setFaceToolPreview, holdToolPreview, releaseHeldPreviews, setAxisPickSource, setPathEdgesFirst, setRevolveSelection, setRevolvePreview, setLoftSelection, setLoftPreview, setSweepSelection, setSweepPreview, setPrimitivePreview, setFilletPreview, setEdgeSelection, setVisibility, setBodyMaterials, setTheme };
 }

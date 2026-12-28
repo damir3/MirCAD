@@ -26,7 +26,19 @@ const JOIN: f64 = 1e-3;
 impl Part {
     /// Refuses a step that would change a surface as if it were a solid. Surfaces can be moved,
     /// scaled, copied and removed whole; their edges and faces can place other geometry.
+    ///
+    /// A flat pattern follows its part, so nothing changes or copies one.
     pub(super) fn check_solids(&self, step: &Step) -> Result<(), String> {
+        if !self.flat_patterns.is_empty()
+            && let Some(id) = moved_or_cut(step)
+                .into_iter()
+                .chain(changed_solids(step))
+                .find(|id| self.flat_patterns.contains_key(id))
+        {
+            return Err(format!(
+                "Body #{id} is a flat pattern. Change the part that it is made from."
+            ));
+        }
         let surface = changed_solids(step).into_iter().find(|&id| {
             self.bodies
                 .iter()
@@ -302,17 +314,26 @@ pub(super) struct Chain {
 impl Chain {
     /// The segments of its curves in the order and the way it runs.
     pub(super) fn segments(&self, curves: &[CurveSide]) -> Vec<Seg2> {
-        self.links
-            .iter()
-            .flat_map(|link| {
-                let segments = curves[link.curve].segments.iter().copied();
+        self.walk(curves).map(|(_, _, segment)| segment).collect()
+    }
+
+    /// As [`Self::segments`], each with its curve and its place in that curve.
+    pub(super) fn walk<'a>(
+        &'a self,
+        curves: &'a [CurveSide],
+    ) -> impl Iterator<Item = (&'a CurveSide, usize, Seg2)> {
+        self.links.iter().flat_map(move |link| {
+            let curve = &curves[link.curve];
+            let count = curve.segments.len();
+            (0..count).map(move |place| {
                 if link.reversed {
-                    segments.rev().map(reverse_seg2).collect::<Vec<_>>()
+                    let place = count - 1 - place;
+                    (curve, place, reverse_seg2(curve.segments[place]))
                 } else {
-                    segments.collect()
+                    (curve, place, curve.segments[place])
                 }
             })
-            .collect()
+        })
     }
 }
 
@@ -406,6 +427,26 @@ pub(super) fn chain(curves: &[CurveSide], act: &str) -> Result<Chain, String> {
     Ok(Chain { links, stops })
 }
 
+/// The bodies `step` moves, copies or cuts, whether solids or surfaces.
+fn moved_or_cut(step: &Step) -> Vec<BodyId> {
+    match step {
+        Step::Flange(step) => step.edges.iter().map(|pick| pick.body).collect(),
+        Step::Bend(step) => step.body.into_iter().collect(),
+        Step::FlatPattern(step) => vec![step.face.body],
+        Step::Unfold(step) => vec![step.face.body],
+        Step::Fillet(step) => step.edges.iter().map(|pick| pick.body).collect(),
+        Step::Chamfer(step) => step.edges.iter().map(|pick| pick.body).collect(),
+        Step::SplitBody(step) => step.bodies.clone(),
+        Step::Scale(step) => step.bodies.clone(),
+        Step::Move(step) => step.bodies.clone(),
+        Step::Mirror(step) => step.bodies.clone(),
+        Step::RectangularPattern(step) => step.bodies.clone(),
+        Step::CircularPattern(step) => step.bodies.clone(),
+        Step::PathPattern(step) => step.bodies.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// The bodies `step` changes or combines as solids.
 fn changed_solids(step: &Step) -> Vec<BodyId> {
     let target = |operation: Operation, target: Option<BodyId>| {
@@ -428,6 +469,12 @@ fn changed_solids(step: &Step) -> Vec<BodyId> {
     };
     match step {
         Step::NativeImport { .. }
+        | Step::ContourFlange(_)
+        | Step::Flange(_)
+        | Step::Bend(_)
+        | Step::FlatPattern(_)
+        | Step::Unfold(_)
+        | Step::Refold(_)
         | Step::SurfaceExtrusion(_)
         | Step::SurfaceRevolution(_)
         | Step::Patch(_)

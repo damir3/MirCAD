@@ -1,6 +1,6 @@
 import { needsWebGL, setBlocked, waitFor } from './blocked';
 import { constructionModes } from './construction';
-import { bodyIdsBefore, isSurfaceBody } from './project';
+import { bodyIdsBefore, isFlatPatternBody, isSurfaceBody, openUnfolds } from './project';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 /*
@@ -14,6 +14,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
  * 5. A disabled button says why in its title, also while it only has to wait.
  * 6. Tools that work on material need solids: they start without surfaces and refuse them. Those that
  *    work on surfaces alone refuse solids.
+ * 7. A flat pattern is not material. It can be looked at, measured, drawn after and removed, not changed.
  *
  * The button, its shortcut and the tool itself all ask here. To add a tool, add its needs below.
  */
@@ -22,7 +23,7 @@ import type { WorkspaceBindings } from './workspaceBindings';
 type Need<Item extends string> = Partial<Record<Item, number>>;
 type Contents<Item extends string> = Readonly<Record<Item, number>>;
 
-type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints' | 'references';
+type ModelItem = 'bodies' | 'solidBodies' | 'surfaces' | 'builtBodies' | 'sketches' | 'construction' | 'constructionPoints' | 'references' | 'unfolded' | 'flatPatterns';
 type AssemblyItem = 'components' | 'solids' | 'motions' | 'selected';
 
 /** What the active part has before the timeline marker. */
@@ -36,7 +37,7 @@ export interface AssemblyContents extends Contents<AssemblyItem> {
 	exploded: boolean;
 }
 
-export type ModelTool = Exclude<WorkspaceBindings['tool'], 'select'> | 'pipe' | 'bom';
+export type ModelTool = Exclude<WorkspaceBindings['tool'], 'select'> | 'pipe' | 'baseFlange' | 'bom';
 
 /** What a tool needs to start: every entry of its list. */
 const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
@@ -49,6 +50,16 @@ const modelNeeds: Record<ModelTool, readonly Need<ModelItem>[]> = {
 	revolve: [{ sketches: 1, bodies: 1 }],
 	sweep: [{ sketches: 1, bodies: 1 }],
 	pipe: [{ sketches: 1, bodies: 1 }],
+	baseFlange: [{ sketches: 1, bodies: 1 }],
+	contourFlange: [{ sketches: 1 }],
+	flange: [{ solidBodies: 1 }],
+	hem: [{ solidBodies: 1 }],
+	bend: [{ sketches: 1 }, { solidBodies: 1 }],
+	unfold: [{ solidBodies: 1 }],
+	refold: [{ unfolded: 1 }],
+	flatPattern: [{ solidBodies: 1 }],
+	nest: [{ flatPatterns: 1 }],
+	sheetRule: [],
 	// A surface needs only curves, not a closed profile.
 	surfaceExtrude: [{ sketches: 1 }],
 	surfaceRevolve: [{ sketches: 1 }],
@@ -142,6 +153,8 @@ const itemNames: Record<ModelItem | AssemblyItem, readonly [string, string]> = {
 	sketches: ['a sketch', 'two sketches'],
 	construction: ['construction geometry', 'two construction items'],
 	constructionPoints: ['a construction point', 'two construction points'],
+	unfolded: ['a sheet laid flat with Unfold', 'two sheets laid flat with Unfold'],
+	flatPatterns: ['a flat pattern', 'two flat patterns'],
 	references: ['a mesh from an STL or 3MF file', 'two meshes'],
 	components: ['a component', 'two components'],
 	solids: ['a component with a body', 'two components with bodies'],
@@ -155,7 +168,8 @@ function firstUnmet<Item extends string>(needs: readonly Need<Item>[], contents:
 
 function needReason(need: Need<ModelItem | AssemblyItem>): string {
 	const names = (Object.entries(need) as [ModelItem | AssemblyItem, number][]).map(([item, count]) => itemNames[item][count > 1 ? 1 : 0]);
-	return `Needs ${names.join(' or ')}.`;
+	// A flat pattern looks like an unfolded sheet, but there is nothing to bend back in it.
+	return `Needs ${names.join(' or ')}.${need.unfolded ? ' A flat pattern stays flat.' : ''}`;
 }
 
 /** Whether a tool works on material, and so refuses surfaces. */
@@ -168,10 +182,17 @@ export function takesSurfacesOnly(tool: WorkspaceBindings['tool']): boolean {
 	return tool !== 'select' && tool !== 'trim' && modelNeeds[tool].some(need => need.surfaces);
 }
 
+/** The tools that leave the bodies picked for them as they are, or remove them whole. */
+const flatPatternTools: ReadonlySet<WorkspaceBindings['tool']> = new Set([
+	'select', 'sketch', 'construct', 'primitive', 'extrude', 'revolve', 'loft', 'sweep', 'ruled', 'patch', 'surfaceLoft', 'surfaceSweep',
+	'section', 'measure', 'analysis', 'compare', 'remove',
+]);
+export const flatPatternRefusal = 'This is a flat pattern. Change the part that it is made from.';
+
 /** Why a tool cannot start on what the part has, or undefined when it can. */
 export function modelToolBlock(tool: ModelTool, contents: ModelContents): string | undefined {
 	const need = firstUnmet(modelNeeds[tool], contents);
-	return need && (contents.failed && (need.bodies || need.solidBodies || need.surfaces) ? failedReason : needReason(need));
+	return need && (contents.failed && (need.bodies || need.solidBodies || need.surfaces || need.unfolded || need.flatPatterns) ? failedReason : needReason(need));
 }
 
 /** Why a tool cannot start on what the assembly has, or undefined when it can. */
@@ -220,12 +241,18 @@ export class ModelTools {
 	}
 
 	/** The part's bodies: those built, or while the model builds, those the timeline will give. */
-	private bodies(): { all: number; solid: number } {
+	private bodies(): { all: number; solid: number; surfaces: number; flat: number } {
 		const { documents, modelBuild, timeline } = this.workspace;
 		const current = modelBuild.solidRevision === modelBuild.revision && modelBuild.preparedSequence === modelBuild.buildSequence;
-		if (current) return { all: modelBuild.bodies.length, solid: modelBuild.bodies.filter(body => body.kind !== 'surface').length };
+		if (current) {
+			const surfaces = modelBuild.bodies.filter(body => body.kind === 'surface').length;
+			const flat = modelBuild.bodies.filter(body => body.flat).length;
+			return { all: modelBuild.bodies.length, solid: modelBuild.bodies.length - surfaces - flat, surfaces, flat };
+		}
 		const ids = bodyIdsBefore(documents.project, timeline.timelineActiveCount(), modelBuild.splitBodiesByFeature);
-		return { all: ids.length, solid: ids.filter(id => !isSurfaceBody(documents.project, id, timeline.timelineActiveCount(), modelBuild.bodies)).length };
+		const surfaces = ids.filter(id => isSurfaceBody(documents.project, id, timeline.timelineActiveCount(), modelBuild.bodies)).length;
+		const flat = ids.filter(id => isFlatPatternBody(documents.project, id)).length;
+		return { all: ids.length, solid: ids.length - surfaces - flat, surfaces, flat };
 	}
 
 	contents(): ModelContents {
@@ -234,11 +261,12 @@ export class ModelTools {
 		const count = (kind: 'sketch' | 'construction') => entries.filter(entry => entry.kind === kind).length;
 		const active = new Set(entries.map(entry => entry.id));
 		const { failed } = modelBuild;
-		const { all: bodies, solid: solidBodies } = failed ? { all: 0, solid: 0 } : this.bodies();
+		const { all: bodies, solid: solidBodies, surfaces, flat: flatPatterns } = failed ? { all: 0, solid: 0, surfaces: 0, flat: 0 } : this.bodies();
 		return {
-			failed, bodies, solidBodies, surfaces: bodies - solidBodies, builtBodies: failed ? modelBuild.bodies.length : bodies,
+			failed, bodies, solidBodies, surfaces, flatPatterns, builtBodies: failed ? modelBuild.bodies.length : bodies,
 			sketches: count('sketch'), construction: count('construction'),
 			constructionPoints: documents.project.construction.filter(item => active.has(item.id) && constructionModes[item.mode].kind === 'point').length,
+			unfolded: failed ? 0 : openUnfolds(documents.project, timeline.timelineActiveCount()).length,
 			references: documents.project.references?.length ?? 0,
 		};
 	}
@@ -250,10 +278,14 @@ export class ModelTools {
 		return modelToolBlock(tool, contents);
 	}
 
-	/** Whether the open tool cannot take a body, or its faces alone, because of what it is: a surface or a solid. Says why. */
+	/** Whether the open tool cannot take a body, or its faces alone, because of what it is: a surface, a solid or a flat pattern. Says why. */
 	refuses(body: number, faces = false): boolean {
 		const { modelBuild, show, tool } = this.workspace;
-		const kind = modelBuild.bodies.find(entry => entry.id === body)?.kind;
+		const { kind, flat } = modelBuild.bodies.find(entry => entry.id === body) ?? {};
+		if (flat && !flatPatternTools.has(tool)) {
+			show(flatPatternRefusal, true);
+			return true;
+		}
 		if (kind === 'solid' && takesSurfacesOnly(tool)) {
 			show('This tool works on surfaces. Select a surface.', true);
 			return true;

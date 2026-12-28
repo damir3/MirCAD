@@ -14,11 +14,15 @@ import { isMaterialId, type DocumentMaterial } from './materials';
 import { isMeshInput } from './meshInputs';
 import { readMeshReferences, type MeshReference } from './meshReference';
 import { readItemGroups, type ItemGroup } from './itemGroups';
+import { maxNestParts, nestTurns, type NestSheet, type NestTurns } from './nesting';
+import type { Toolset } from './mircadDocument';
+import { copySources } from './bodySources';
+import { defaultSheetRule, followsSheetRule, isSheetMetalFeature, readFromRule, readReliefFromRule, readSheetRule, validFlangeAngle, validFlangeOffset, validHemAngle, validKFactor, validSheetSize, type FromRule, type Relief, type SheetCorner, type SheetRule } from './sheetRule';
 import { bodyOwner, globalAxisDirection, splitBodyId, defaultShellThickness, hasMoveMotion, maxShellThickness, resolvedScaleFactors, validScaleFactor, validScaleFactors, validShellThickness, validDraftAngle, validMoveVector, type DraftNeutralPlane, type DraftStep, type MoveObject, type MoveStep, type MoveType, type ShellStep, defaultBodyName, readBodyId, sameEdgePick, sameFacePick, sketchAxisLines, splitBodyOwner, validChamferParameters, validFilletParameters, validPullDistance, type ChamferCornerType, type ChamferParameters, type ChamferStep, type CombineStep, type ProfilePlane, type Point3, type EdgeKey, type EdgePick, type FaceKey, type FacePick, type FilletCornerType, type FilletParameters, type FilletStep, type FaceProjection, type GlobalAxis, type ModelStep, type Operation, type PullStep, type RevolveAxis, type RevolveOperation, type SweepOrientation } from './modelProtocol';
 import type { Coordinates, PointLink, Region, SketchState } from './sketchProtocol';
 import { featureInputIds } from './featureParameters';
 import { mergeParameters, readExpressions, readParameters, type Expressions, type ProjectParameter } from './parameters';
-import { isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist } from './modelProtocol';
+import { defaultHemAngle, isFlangePosition, isHemType, isTopologySignature, sameRemovePick, validExtrudeDistances, type ExtrusionExtents, type BendStep, type ContourFlangeStep, type CurveStep, type FlangeStep, type FlatPatternStep, type HemType, type PatchContinuity, type PatchSideSettings, type RemovePick, type RemoveStep, type RuledStep, type SurfaceExtrusionStep, type SurfaceStep, type SurfaceSweepStep, validPatchWeight, validRuled, validSweepScale, validSweepTwist, type RefoldStep, type UnfoldStep } from './modelProtocol';
 import type { ModelCameraState } from './camera';
 
 export interface RegionRef {
@@ -67,6 +71,25 @@ export interface SketchFeature {
 	snapshot: unknown;
 	links: PointLink[];
 	constructionEdges: string[];
+	/** Set on a sketch that Nest made: what it shows, to be laid out again when the part changes. */
+	nest?: Nest;
+}
+
+/** Flat patterns laid out on a sheet. */
+export interface Nest extends NestSheet {
+	/** The Flat Pattern operations, and how many of each to lay out. */
+	parts: { pattern: number; quantity: number }[];
+	/** The patterns as they were when they were laid out (see `nestStamp`). */
+	made: string;
+}
+
+/** Forgets the flat patterns that the part no longer has. A nest without any is a plain sketch. */
+export function pruneNests({ sketches, features }: Pick<Project, 'sketches' | 'features'>): void {
+	for (const sketch of sketches) {
+		if (!sketch.nest) continue;
+		sketch.nest.parts = sketch.nest.parts.filter(({ pattern }) => features.some(({ id, kind }) => id === pattern && kind === 'flat_pattern'));
+		if (!sketch.nest.parts.length) delete sketch.nest;
+	}
 }
 
 export type ProfileSourceRef =
@@ -85,6 +108,8 @@ export interface ExtrusionFeature extends ExtrusionExtents {
 	target: number | null;
 	reverse: boolean;
 	region: RegionRef | null;
+	/** Set on a Base Flange, which makes a plate of a sheet: whether its depth is the thickness of the part's rule or its own. */
+	sheet?: 'rule' | 'own';
 }
 
 /** Curves of a sketch extruded into a surface: a body of its own, with no volume. */
@@ -151,6 +176,77 @@ export interface SurfaceSweepFeature extends Omit<SurfaceSweepStep, 'support' | 
 	path: SweepPathRef[];
 }
 
+/** A sheet bent along curves of a sketch. */
+export interface ContourFlangeFeature extends Omit<ContourFlangeStep, 'support' | 'plane' | 'curves' | 'thickness' | 'radius'> {
+	name?: string;
+	suppressed?: boolean;
+	sketch: number;
+	/** As those of `SurfaceExtrusionFeature`. */
+	curves: string[];
+	thickness: FromRule;
+	radius: FromRule;
+}
+
+/** Walls bent up from edges of a sheet. */
+export interface FlangeFeature extends Omit<FlangeStep, 'radius' | 'gap' | 'corner' | 'cornerRelief' | 'bendRelief'> {
+	name?: string;
+	suppressed?: boolean;
+	radius: FromRule;
+	gap: FromRule;
+	corner: SheetCorner | null;
+	cornerRelief: Relief | null;
+	bendRelief: Relief | null;
+}
+
+/** Edges of a sheet folded over it. */
+export interface HemFeature extends Pick<FlangeStep, 'id' | 'edges' | 'length' | 'position' | 'flip' | 'offsets'> {
+	kind: 'hem';
+	type: HemType;
+	/** How far round a rolled one goes. The others keep it for when they are made one. */
+	angle: number;
+	name?: string;
+	suppressed?: boolean;
+	radius: FromRule;
+	gap: FromRule;
+}
+
+/** A sheet bent along a sketch line on it. */
+export interface BendFeature extends Omit<BendStep, 'body' | 'support' | 'plane' | 'curves' | 'radius' | 'kFactor'> {
+	name?: string;
+	suppressed?: boolean;
+	body: number;
+	sketch: number;
+	/** As those of `SurfaceExtrusionFeature`. */
+	curve: string;
+	radius: FromRule;
+	kFactor: FromRule;
+}
+
+/** A sheet laid flat beside the model. Its body is not material of the part. */
+export interface FlatPatternFeature extends Omit<FlatPatternStep, 'kFactor'> {
+	name?: string;
+	suppressed?: boolean;
+	kFactor: FromRule;
+}
+
+/** Bends of a sheet laid flat where it is, to be cut across. */
+export interface UnfoldFeature extends Omit<UnfoldStep, 'kFactor'> {
+	name?: string;
+	suppressed?: boolean;
+	kFactor: FromRule;
+}
+
+/** A sheet bent back as it was before an Unfold. */
+export interface RefoldFeature extends RefoldStep {
+	name?: string;
+	suppressed?: boolean;
+	/** The body that the Unfold is of. */
+	body: number;
+}
+
+/** An operation that makes a body from curves alone. */
+export type CurveFeature = SurfaceFeature | ContourFlangeFeature;
+
 export type SurfaceFeature = SurfaceExtrusionFeature | SurfaceRevolutionFeature | PatchFeature | RuledFeature | SurfaceLoftFeature | SurfaceSweepFeature;
 
 const surfaceKinds: ReadonlySet<string> = new Set<SurfaceFeature['kind']>(['surface_extrusion', 'surface_revolution', 'patch', 'ruled', 'surface_loft', 'surface_sweep']);
@@ -165,6 +261,13 @@ export function isSurfaceFeature(feature: Feature): feature is SurfaceFeature;
 export function isSurfaceFeature(feature: Feature | ModelStep): feature is SurfaceFeature | SurfaceStep;
 export function isSurfaceFeature(feature: Feature | ModelStep): boolean {
 	return surfaceKinds.has(feature.kind);
+}
+
+/** Whether an operation makes a body from curves alone: a surface, or a sheet bent along them. */
+export function isCurveFeature(feature: Feature): feature is CurveFeature;
+export function isCurveFeature(feature: Feature | ModelStep): feature is CurveFeature | CurveStep;
+export function isCurveFeature(feature: Feature | ModelStep): boolean {
+	return feature.kind === 'contour_flange' || isSurfaceFeature(feature);
 }
 
 export type StitchFeature = StitchStep & { name?: string; suppressed?: boolean };
@@ -219,6 +322,35 @@ export function coveredBodies(step: ModelStep): number[] {
 	return step.kind === 'boundary_fill' && !step.removeTools ? fillBodies(step.tools) : [];
 }
 
+/** The built bodies without flat patterns, which only show how to cut the part out of a sheet. */
+export function withoutFlatPatterns<T extends Pick<BodySummary, 'flat'>>(bodies: readonly T[]): T[] {
+	return bodies.filter(({ flat }) => !flat);
+}
+
+/** Whether a body is a flat pattern: these take the id of their operation. */
+export function isFlatPatternBody(project: Pick<Project, 'features'>, id: number): boolean {
+	return project.features.some(feature => feature.kind === 'flat_pattern' && feature.id === id);
+}
+
+/** The sheets that the operations before `end` leave unfolded, each as its last Unfold did. */
+export function openUnfolds(project: Pick<Project, 'features'>, end = project.features.length): UnfoldFeature[] {
+	const open: UnfoldFeature[] = [];
+	for (const feature of project.features.slice(0, end)) {
+		if (feature.suppressed) continue;
+		if (feature.kind === 'unfold') open.push(feature);
+		else if (feature.kind === 'refold') {
+			const index = open.findIndex(({ id }) => id === feature.unfold);
+			if (index >= 0) open.splice(index, 1);
+		}
+	}
+	return open.filter((unfold, index) => !open.slice(index + 1).some(later => later.face.body === unfold.face.body));
+}
+
+/** The bodies a part is made of: those built, without flat patterns and the surfaces that solids were made from. */
+export function materialBodies<T extends Pick<BodySummary, 'id' | 'kind' | 'flat'>>(bodies: readonly T[], steps: readonly ModelStep[]): T[] {
+	return withoutCoveredSurfaces(withoutFlatPatterns(bodies), steps);
+}
+
 /** The built bodies without the surfaces that solids were made from. */
 export function withoutCoveredSurfaces<T extends Pick<BodySummary, 'id' | 'kind'>>(bodies: readonly T[], steps: readonly ModelStep[]): T[] {
 	const covered = new Set(steps.flatMap(coveredBodies));
@@ -242,9 +374,10 @@ export function sheetResults(feature: SheetFeature | SheetStep): number[] {
 	return 'operation' in feature ? [feature.target ?? feature.id] : sheetSources(feature);
 }
 
-/** The toolset an operation is edited in, or undefined when both have its tool. */
-export function featureToolset(feature: Feature): 'solid' | 'surface' | undefined {
-	if (isSurfaceFeature(feature)) return 'surface';
+/** The toolsets an operation can be edited in, the one it belongs to first. */
+export function featureToolsets(feature: Feature): readonly Toolset[] {
+	if (isSurfaceFeature(feature)) return ['surface'];
+	if (isSheetMetalFeature(feature)) return ['sheet'];
 	switch (feature.kind) {
 		case 'stitch':
 		case 'unstitch':
@@ -252,9 +385,13 @@ export function featureToolset(feature: Feature): 'solid' | 'surface' | undefine
 		case 'trim':
 		case 'extend':
 		case 'untrim':
-		case 'offset_surface': return 'surface';
+		case 'offset_surface': return ['surface'];
 		case 'thicken':
 		case 'boundary_fill':
+		case 'scale': return ['solid', 'surface'];
+		case 'extrusion':
+		case 'hole':
+		case 'combine': return ['solid', 'sheet'];
 		case 'fillet':
 		case 'chamfer':
 		case 'split_body':
@@ -264,10 +401,9 @@ export function featureToolset(feature: Feature): 'solid' | 'surface' | undefine
 		case 'path_pattern':
 		case 'move':
 		case 'align':
-		case 'scale':
 		case 'remove':
-		case 'step_import': return undefined;
-		default: return 'solid';
+		case 'step_import': return ['solid', 'surface', 'sheet'];
+		default: return ['solid'];
 	}
 }
 
@@ -481,21 +617,22 @@ export type StepImportFeature = StepImportStep & { name?: string; suppressed?: b
 export const maxImportSolids = 2 ** 20;
 type PatternFeature = MirrorFeature | RectangularPatternFeature | CircularPatternFeature | PathPatternFeature;
 
-export type Feature = (ProfileFeature | SurfaceFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
+export type Feature = (ProfileFeature | CurveFeature | SheetFeature | PrimitiveFeature | PipeFeature | UnionFeature | CombineFeature | SplitBodyFeature | FlangeFeature | HemFeature | BendFeature | FlatPatternFeature | UnfoldFeature | RefoldFeature | FilletFeature | ChamferFeature | PullFeature | ShellFeature | HoleFeature | ThreadFeature | DraftFeature | MoveFeature | AlignFeature | ScaleFeature | PatternFeature | RemoveFeature | StepImportFeature | CellGridFeature | EmbossFeature) & { expressions?: Expressions };
 
-export function hasSketchInputs(feature: Feature): feature is ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature {
+export function hasSketchInputs(feature: Feature): feature is ProfileFeature | CurveFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature | BendFeature {
 	return feature.kind === 'extrusion' || feature.kind === 'revolution' || feature.kind === 'loft' || feature.kind === 'cell_grid' || feature.kind === 'emboss'
-		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern' || isSurfaceFeature(feature)
+		|| feature.kind === 'sweep' || feature.kind === 'pipe' || feature.kind === 'path_pattern' || feature.kind === 'bend' || isCurveFeature(feature)
 		|| ((feature.kind === 'split_body' || feature.kind === 'trim') && feature.tool.kind === 'sketch')
 		|| (feature.kind === 'hole' && holeCenterReferences(feature.position).some(point => point.kind === 'sketchPoint'));
 }
 
-export function featureSketchIds(feature: ProfileFeature | SurfaceFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature): Set<number> {
+export function featureSketchIds(feature: ProfileFeature | CurveFeature | PipeFeature | PathPatternFeature | SplitBodyFeature | TrimFeature | HoleFeature | CellGridFeature | EmbossFeature | BendFeature): Set<number> {
+	if (feature.kind === 'bend') return new Set([feature.sketch]);
 	if (feature.kind === 'hole') return new Set(holeCenterReferences(feature.position).flatMap(point => point.kind === 'sketchPoint' ? [point.id] : []));
 	if (feature.kind === 'split_body' || feature.kind === 'trim') {
 		return new Set(feature.tool.kind === 'sketch' ? [feature.tool.sketch] : []);
 	}
-	if (isSurfaceFeature(feature)) {
+	if (isCurveFeature(feature)) {
 		const axis = surfaceAxis(feature);
 		return new Set([
 			...('sketch' in feature ? [feature.sketch] : []),
@@ -523,6 +660,8 @@ export interface Project {
 	features: Feature[];
 	construction: ConstructionItem[];
 	sections?: SectionItem[];
+	/** What the part's sheet metal operations share. A part has none until it has such an operation or is given one. */
+	sheetRule?: SheetRule;
 	/** The meshes the part is drawn after. The document's store holds their triangles. */
 	references?: MeshReference[];
 	timelineOrder?: number[];
@@ -612,11 +751,11 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 		for (const feature of project.features) {
 			if (removedFeatures.has(feature.id)) continue;
 			const usesSketches = hasSketchInputs(feature);
-			const createsBody = feature.kind === 'step_import' || isSurfaceFeature(feature) || cellGridCreatesBody(feature)
-				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'trim' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss' && !isSurfaceFeature(feature)) || feature.kind === 'primitive') && feature.operation === 'new')
+			const createsBody = feature.kind === 'step_import' || isCurveFeature(feature) || cellGridCreatesBody(feature)
+				|| (((usesSketches && feature.kind !== 'path_pattern' && feature.kind !== 'split_body' && feature.kind !== 'trim' && feature.kind !== 'hole' && feature.kind !== 'cell_grid' && feature.kind !== 'emboss' && feature.kind !== 'bend' && !isCurveFeature(feature)) || feature.kind === 'primitive') && feature.operation === 'new')
 				|| (feature.kind === 'move' && feature.object === 'bodies' && feature.createCopy)
 				|| (feature.kind === 'align' && feature.createCopy)
-				|| ((feature.kind === 'thicken' || feature.kind === 'boundary_fill') && feature.operation === 'new') || feature.kind === 'offset_surface'
+				|| ((feature.kind === 'thicken' || feature.kind === 'boundary_fill') && feature.operation === 'new') || feature.kind === 'offset_surface' || feature.kind === 'flat_pattern'
 				|| (feature.kind === 'mirror' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'rectangular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
 				|| (feature.kind === 'circular_pattern' && feature.object === 'bodies' && feature.operation === 'new')
@@ -631,8 +770,12 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 				? selection.bodies.some(missing)
 				: selection.object === 'faces' ? selection.faces.some(face => missing(face.body))
 					: selection.features.some(id => removedFeatures.has(id));
-			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer'
+			const missingBody = feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 				? feature.edges.some(edge => missing(edge.body))
+				: feature.kind === 'flat_pattern' ? missing(feature.face.body)
+				: feature.kind === 'unfold' ? [feature.face, ...feature.bends ?? []].some(pick => missing(pick.body))
+				: feature.kind === 'refold' ? removedFeatures.has(feature.unfold) || missing(feature.body)
+				: feature.kind === 'bend' ? missing(feature.body)
 				: feature.kind === 'pull' || feature.kind === 'remove' || feature.kind === 'thread'
 					? (feature.kind === 'remove' ? feature.selection : feature.faces).some(pick => missing(pick.body))
 					: feature.kind === 'move'
@@ -661,7 +804,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 											|| (feature.target != null && missing(feature.target))
 										: feature.kind === 'cell_grid'
 											? feature.targets.some(missing)
-											: isSurfaceFeature(feature)
+											: isCurveFeature(feature)
 											? surfaceInputBodies(feature).some(missing)
 											: isSheetFeature(feature)
 											? sheetInputs(feature).some(missing)
@@ -704,7 +847,7 @@ export function planDeletion(project: Project, item: ProjectItem, splitBodiesByF
 }
 
 /** The curves a surface refers to one by one: all of them, or its path when the rest are of one sketch. */
-function surfaceCurveRefs(feature: SurfaceFeature): readonly SweepPathRef[] {
+function surfaceCurveRefs(feature: CurveFeature): readonly SweepPathRef[] {
 	switch (feature.kind) {
 		case 'patch': return feature.boundary;
 		case 'ruled': return feature.edges;
@@ -714,17 +857,17 @@ function surfaceCurveRefs(feature: SurfaceFeature): readonly SweepPathRef[] {
 	}
 }
 
-function surfaceAxis(feature: SurfaceFeature): AxisRef | undefined {
+function surfaceAxis(feature: CurveFeature): AxisRef | undefined {
 	return feature.kind === 'surface_revolution' || feature.kind === 'ruled' ? feature.axis : undefined;
 }
 
 /** What the curves of `surfaceCurveRefs` are to the surface. */
-const surfaceCurveRole: Record<SurfaceFeature['kind'], string> = {
-	surface_extrusion: 'Curve', surface_revolution: 'Curve', patch: 'Boundary', ruled: 'Edge', surface_loft: 'Profile', surface_sweep: 'Path',
+const surfaceCurveRole: Record<CurveFeature['kind'], string> = {
+	contour_flange: 'Curve', surface_extrusion: 'Curve', surface_revolution: 'Curve', patch: 'Boundary', ruled: 'Edge', surface_loft: 'Profile', surface_sweep: 'Path',
 };
 
 /** The bodies whose edges a surface is made on. */
-function surfaceInputBodies(feature: SurfaceFeature): number[] {
+function surfaceInputBodies(feature: CurveFeature): number[] {
 	const axis = surfaceAxis(feature);
 	return [...surfaceCurveRefs(feature).flatMap(item => item.kind === 'edge' ? [item.body] : []), ...(axis?.kind === 'edge' ? [axis.body] : [])];
 }
@@ -738,6 +881,7 @@ export class FeatureChain {
 	private inputBodies(feature: Feature): number[] {
 		switch (feature.kind) {
 			case 'step_import': return [];
+			case 'contour_flange':
 			case 'surface_extrusion':
 			case 'surface_revolution':
 			case 'patch':
@@ -754,7 +898,13 @@ export class FeatureChain {
 			case 'untrim':
 			case 'offset_surface': return sheetInputs(feature);
 			case 'fillet':
+			case 'flange':
+			case 'hem':
 			case 'chamfer': return feature.edges.map(pick => pick.body);
+			case 'flat_pattern': return [feature.face.body];
+			case 'unfold': return [feature.face.body];
+			case 'refold':
+			case 'bend': return [feature.body];
 			case 'pull':
 			case 'thread': return feature.faces.map(pick => pick.body);
 			case 'remove': return feature.selection.map(pick => pick.body);
@@ -803,6 +953,8 @@ export class FeatureChain {
 		let outputs: number[];
 		switch (feature.kind) {
 			case 'step_import':
+			case 'contour_flange':
+			case 'flat_pattern':
 			case 'surface_extrusion':
 			case 'surface_revolution':
 			case 'patch':
@@ -826,6 +978,11 @@ export class FeatureChain {
 			case 'path_pattern': outputs = feature.object === 'bodies' && feature.operation === 'new' ? [] : (feature.object === 'bodies' ? (feature.target != null ? [feature.target] : feature.bodies) : feature.object === 'faces' ? feature.faces.map(pick => pick.body) : []); break;
 			case 'fillet':
 			case 'chamfer':
+			case 'flange':
+			case 'hem':
+			case 'bend':
+			case 'unfold':
+			case 'refold':
 			case 'pull':
 			case 'thread':
 			case 'remove': outputs = this.inputBodies(feature); break;
@@ -851,9 +1008,13 @@ export class FeatureChain {
 				return `Supporting operation #${support.feature} is unavailable.`;
 			}
 		}
-		if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
+		if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem') {
 			const missing = feature.edges.find(({ body }) => !this.bodies.has(body));
 			return missing && `Target ${defaultBodyName(missing.body)} is unavailable.`;
+		}
+		if (feature.kind === 'bend' || feature.kind === 'refold') return this.bodies.has(feature.body) ? undefined : `Target ${defaultBodyName(feature.body)} is unavailable.`;
+		if (feature.kind === 'flat_pattern' || feature.kind === 'unfold') {
+			return this.bodies.has(feature.face.body) ? undefined : `${defaultBodyName(feature.face.body)} is unavailable.`;
 		}
 		if (feature.kind === 'pull' || feature.kind === 'remove' || feature.kind === 'thread') {
 			const missing = (feature.kind === 'remove' ? feature.selection : feature.faces).find(({ body }) => !this.bodies.has(body));
@@ -933,7 +1094,7 @@ export class FeatureChain {
 			const missing = feature.targets.find(body => !this.bodies.has(body));
 			return missing === undefined ? undefined : `Target ${defaultBodyName(missing)} is unavailable.`;
 		}
-		if (isSurfaceFeature(feature)) {
+		if (isCurveFeature(feature)) {
 			const missing = surfaceInputBodies(feature).find(body => !this.bodies.has(body));
 			if (missing === undefined) return undefined;
 			const role = surfaceCurveRefs(feature).some(item => item.kind === 'edge' && item.body === missing) ? surfaceCurveRole[feature.kind] : 'Axis';
@@ -985,7 +1146,7 @@ export class FeatureChain {
 			if (cellGridCreatesBody(feature)) this.bodies.add(feature.id);
 		} else if (feature.kind === 'step_import') {
 			feature.records.forEach((_, index) => this.bodies.add(splitBodyId(feature.id, index)));
-		} else if (isSurfaceFeature(feature) || feature.kind === 'offset_surface' || ('operation' in feature && feature.operation === 'new')) {
+		} else if (isCurveFeature(feature) || feature.kind === 'offset_surface' || feature.kind === 'flat_pattern' || ('operation' in feature && feature.operation === 'new')) {
 			this.bodies.add(feature.id);
 		}
 		if (feature.kind === 'boundary_fill' && feature.removeTools) {
@@ -1045,8 +1206,15 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 				...feature.remove.flatMap(piece => [...piece.faces, ...piece.borders.map(border => border.face)])] : []),
 		];
 	}
-	if (feature.kind === 'fillet' || feature.kind === 'chamfer') {
+	if (feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem') {
 		return feature.edges.flatMap(({ edge }) => edgeSupports(edge));
+	}
+	if (feature.kind === 'flat_pattern') return [feature.face.face];
+	if (feature.kind === 'unfold') return [feature.face, ...feature.bends ?? []].map(pick => pick.face);
+	if (feature.kind === 'refold') return [{ feature: feature.unfold, role: '' }];
+	if (feature.kind === 'bend') {
+		const support = project.sketches.find(sketch => sketch.id === feature.sketch)?.support;
+		return support ? [support] : [];
 	}
 	if (feature.kind === 'shell') return feature.faces;
 	if (feature.kind === 'thread') return feature.faces.flatMap(({ face, startEdge }) => [face, ...(startEdge ? edgeSupports(startEdge) : [])]);
@@ -1098,7 +1266,7 @@ function geometrySupports(project: Project, feature: Feature): FaceKey[] {
 	}
 	if (feature.kind === 'primitive') return feature.support ? [feature.support] : [];
 	if (feature.kind === 'step_import') return [];
-	if (isSurfaceFeature(feature)) {
+	if (isCurveFeature(feature)) {
 		const keys = [...featureSketchIds(feature)].flatMap(id => project.sketches.find(sketch => sketch.id === id)?.support ?? []);
 		const axis = surfaceAxis(feature);
 		for (const item of [...surfaceCurveRefs(feature), ...(axis ? [axis] : [])]) {
@@ -1193,13 +1361,7 @@ function surfaceKind(project: Pick<Project, 'features'>, id: number, end = proje
 	if (isSurfaceFeature(owner) || owner.kind === 'unstitch' || owner.kind === 'offset_surface' || owner.kind === 'trim') kind = true;
 	else if (owner.kind === 'stitch' || owner.kind === 'step_import') kind = undefined;
 	else {
-		let sources: readonly number[] = [];
-		if (owner.kind === 'align' || (owner.kind === 'move' && owner.object === 'bodies')) {
-			if (owner.createCopy) sources = owner.bodies;
-		} else if (owner.kind === 'mirror' || owner.kind === 'rectangular_pattern' || owner.kind === 'circular_pattern' || owner.kind === 'path_pattern') {
-			if (owner.object === 'bodies' && owner.operation === 'new') sources = owner.bodies;
-		} else if (owner.kind === 'split_body') sources = owner.bodies;
-		const kinds = sources.filter(source => bodyOwner(source) !== owner.id).map(source => surfaceKind(project, source, index));
+		const kinds = copySources(owner).filter(source => bodyOwner(source) !== owner.id).map(source => surfaceKind(project, source, index));
 		if (kinds.length) kind = kinds.every(entry => entry === kinds[0]) ? kinds[0] : undefined;
 	}
 	for (const feature of project.features.slice(index + 1, end)) {
@@ -1222,7 +1384,7 @@ export function solidIdsBefore(
 	project: Project, end: number,
 	{ splitBodiesByFeature, bodies }: { splitBodiesByFeature: ReadonlyMap<number, number[]>; bodies: readonly Pick<BodySummary, 'id' | 'kind'>[] },
 ): number[] {
-	return bodyIdsBefore(project, end, splitBodiesByFeature).filter(id => !isSurfaceBody(project, id, end, bodies));
+	return bodyIdsBefore(project, end, splitBodiesByFeature).filter(id => !isSurfaceBody(project, id, end, bodies) && !isFlatPatternBody(project, id));
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -1476,6 +1638,21 @@ function readProjectScene(value: unknown): ProjectScene | undefined {
 	};
 }
 
+function readNest(value: unknown): Nest {
+	const { parts, size, gap, margin, turns, made } = object(value);
+	const from = (value: unknown, least: number) => typeof value === 'number' && Number.isFinite(value) && value >= least;
+	if (!Array.isArray(parts) || !Array.isArray(size) || size.length !== 2 || !size.every(side => from(side, 0) && side > 0) || !from(gap, 0) || !from(margin, 0)
+		|| typeof turns !== 'string' || !Object.hasOwn(nestTurns, turns) || typeof made !== 'string') throw new Error('Invalid nest.');
+	return {
+		parts: parts.map(entry => {
+			const { pattern, quantity } = object(entry);
+			if (!Number.isInteger(quantity) || !from(quantity, 0) || quantity as number > maxNestParts) throw new Error('Invalid nest.');
+			return { pattern: id(pattern), quantity: quantity as number };
+		}),
+		size: size as [number, number], gap: gap as number, margin: margin as number, turns: turns as NestTurns, made,
+	};
+}
+
 /** Parameters a sketch snapshot carries move to the project's. */
 function migrateParameters(project: ProjectFile): ProjectFile {
 	const local = project.sketches.map(sketch => {
@@ -1521,13 +1698,15 @@ export function readProjectData(value: unknown): ProjectFile {
 			support: reference ? {
 				feature: id(reference.feature), role: reference.role as string,
 				...(reference.z_up === true ? { z_up: true as const } : {}),
-			} : null, plane,
+			} : null, plane, ...(sketch.nest === undefined ? {} : { nest: readNest(sketch.nest) }),
 		};
 	});
 	const references = readMeshReferences(data.references, unique);
 	const construction = readConstruction(data.construction, unique, new Set(references.map(entry => entry.id)));
 	const sections = readSections(data.sections, unique, construction);
 	const priorFeatures = new Set<number>();
+	/** The body of each Unfold so far. */
+	const unfolded = new Map<number, number>();
 	const priorBodies = new Set<number>();
 	const priorSplitFeatures = new Set<number>();
 	function body(value: unknown): number {
@@ -1815,7 +1994,35 @@ export function readProjectData(value: unknown): ProjectFile {
 				support, plane, point: [point[0], point[1], point[2]], planePoint, pointOffset,
 				...(pointReference ? { pointReference } : {}) };
 		}
-		if (kind === 'fillet' || kind === 'chamfer') {
+		if (kind === 'flat_pattern') {
+			const ref = object(feature.face), { offset } = feature;
+			if (!Array.isArray(offset) || offset.length !== 2 || !offset.every(value => Number.isFinite(value))
+				|| (feature.kFactor !== null && !validKFactor(feature.kFactor))) throw new Error('Invalid Flat Pattern parameters.');
+			const face = { body: body(ref.body), face: readFace(ref.face) };
+			priorFeatures.add(featureId);
+			priorBodies.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), face, kFactor: feature.kFactor as FromRule, offset: [offset[0], offset[1]], suppressed };
+		}
+		if (kind === 'unfold') {
+			const { bends } = feature;
+			if ((bends !== null && (!Array.isArray(bends) || !bends.length)) || (feature.kFactor !== null && !validKFactor(feature.kFactor))) throw new Error('Invalid Unfold parameters.');
+			const pick = (value: unknown): FacePick => {
+				const ref = object(value);
+				return { body: body(ref.body), face: readFace(ref.face) };
+			};
+			const face = pick(feature.face), chosen = bends && (bends as unknown[]).map(pick);
+			if (chosen?.some(bend => bend.body !== face.body)) throw new Error('An Unfold takes bends of one sheet.');
+			priorFeatures.add(featureId);
+			unfolded.set(featureId, face.body);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), face, bends: chosen, kFactor: feature.kFactor as FromRule, suppressed };
+		}
+		if (kind === 'refold') {
+			const unfold = id(feature.unfold), sheet = unfolded.get(unfold);
+			if (sheet === undefined || feature.body !== sheet) throw new Error('A Refold needs an earlier Unfold.');
+			priorFeatures.add(featureId);
+			return { kind, id: featureId, ...(customName ? { name: customName } : {}), unfold, body: sheet, suppressed };
+		}
+		if (kind === 'fillet' || kind === 'chamfer' || kind === 'flange' || kind === 'hem') {
 			const refs = feature.edges ?? [{ body: feature.target, edge: feature.edge }];
 			if (!Array.isArray(refs) || !refs.length) throw new Error(`Select at least one ${kind} edge.`);
 			const edges: EdgePick[] = [];
@@ -1824,6 +2031,32 @@ export function readProjectData(value: unknown): ProjectFile {
 				const pick = { body: body(ref.body), edge: readEdge(ref.edge) };
 				if (edges.some(other => sameEdgePick(other, pick))) throw new Error(`Duplicate ${kind} edge.`);
 				edges.push(pick);
+			}
+			if (kind === 'hem') {
+				// Hems had their whole bend past the edge before there was a choice.
+				// They were all open before there were others.
+				const { type = 'open', length, angle = defaultHemAngle, position = 'adjacent', flip, offsets } = feature;
+				if (!isHemType(type) || !validSheetSize(length) || !validHemAngle(angle) || typeof flip !== 'boolean' || !isFlangePosition(position)
+					|| !Array.isArray(offsets) || offsets.length !== 2 || !offsets.every(validFlangeOffset)) throw new Error('Invalid Hem parameters.');
+				priorFeatures.add(featureId);
+				return {
+					kind, id: featureId, ...(customName ? { name: customName } : {}), edges, type, length, angle, radius: readFromRule(feature.radius),
+					position, flip, offsets: [offsets[0], offsets[1]], gap: readFromRule(feature.gap, 0), suppressed,
+				};
+			}
+			if (kind === 'flange') {
+				const { length, measure, angle, position, flip, offsets, corner } = feature;
+				if (!validSheetSize(length) || !validFlangeAngle(angle) || typeof flip !== 'boolean'
+					|| (measure !== 'outer' && measure !== 'inner' && measure !== 'wall')
+					|| !isFlangePosition(position)
+					|| (corner !== null && corner !== 'miter' && corner !== 'overlap' && corner !== 'open')
+					|| !Array.isArray(offsets) || offsets.length !== 2 || !offsets.every(validFlangeOffset)) throw new Error('Invalid Flange parameters.');
+				priorFeatures.add(featureId);
+				return {
+					kind, id: featureId, ...(customName ? { name: customName } : {}), edges, length, measure, angle,
+					radius: readFromRule(feature.radius), position, flip, offsets: [offsets[0], offsets[1]], gap: readFromRule(feature.gap, 0),
+					corner, cornerRelief: readReliefFromRule(feature.cornerRelief), bendRelief: readReliefFromRule(feature.bendRelief), suppressed,
+				};
 			}
 			if (kind === 'fillet') {
 				const spec = feature.parameters === undefined ? { type: 'constant', radius: feature.radius } : object(feature.parameters);
@@ -2503,7 +2736,7 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorFeatures.add(featureId);
 			return { kind, id: featureId, ...(customName ? { name: customName } : {}), sources, target, faces, ...settings, suppressed };
 		}
-		if (kind !== 'extrusion' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'ruled'
+		if (kind !== 'extrusion' && kind !== 'bend' && kind !== 'contour_flange' && kind !== 'surface_extrusion' && kind !== 'surface_revolution' && kind !== 'patch' && kind !== 'ruled'
 			&& kind !== 'surface_loft' && kind !== 'surface_sweep' && kind !== 'revolution' && kind !== 'loft' && kind !== 'sweep' && kind !== 'pipe') throw new Error('Invalid operation.');
 		function readSketch(value: unknown): number {
 			const sketch = id(value);
@@ -2586,11 +2819,34 @@ export function readProjectData(value: unknown): ProjectFile {
 			priorBodies.add(featureId);
 			return made;
 		}
-		if (kind === 'surface_extrusion' || kind === 'surface_revolution' || kind === 'surface_sweep') {
+		if (kind === 'bend') {
+			const { curve, angle, line, otherSide, flip } = feature;
+			if (typeof curve !== 'string' || !curve) throw new Error('Choose the line of the bend.');
+			if (!validFlangeAngle(angle) || (line !== 'start' && line !== 'center' && line !== 'end')
+				|| typeof otherSide !== 'boolean' || typeof flip !== 'boolean'
+				|| (feature.kFactor !== null && !validKFactor(feature.kFactor))) throw new Error('Invalid Bend parameters.');
+			const target = body(feature.body), sketch = readSketch(feature.sketch), radius = readFromRule(feature.radius);
+			priorFeatures.add(featureId);
+			return {
+				kind, id: featureId, ...(customName ? { name: customName } : {}), body: target, sketch, curve, angle, radius,
+				kFactor: feature.kFactor as FromRule, line, otherSide, flip, suppressed,
+			};
+		}
+		if (kind === 'contour_flange' || kind === 'surface_extrusion' || kind === 'surface_revolution' || kind === 'surface_sweep') {
 			const sketch = readSketch(feature.sketch);
 			const { curves } = feature;
 			if (!Array.isArray(curves) || !curves.length || !curves.every((curve): curve is string => typeof curve === 'string' && curve !== '')
-				|| new Set(curves).size !== curves.length) throw new Error('Choose the sketch curves of the surface.');
+				|| new Set(curves).size !== curves.length) throw new Error(kind === 'contour_flange' ? 'Choose the sketch curves of the sheet.' : 'Choose the sketch curves of the surface.');
+			if (kind === 'contour_flange') {
+				const { length, symmetric, flipSide, reverse } = feature;
+				if (!validSheetSize(length) || typeof symmetric !== 'boolean' || typeof flipSide !== 'boolean' || typeof reverse !== 'boolean') {
+					throw new Error('Invalid Contour Flange parameters.');
+				}
+				const thickness = readFromRule(feature.thickness), radius = readFromRule(feature.radius);
+				priorFeatures.add(featureId);
+				priorBodies.add(featureId);
+				return { kind, id: featureId, ...(customName ? { name: customName } : {}), sketch, curves, thickness, radius, length, symmetric, flipSide, reverse, suppressed };
+			}
 			if (kind === 'surface_revolution') {
 				const turn = readRevolution(feature);
 				priorFeatures.add(featureId);
@@ -2711,6 +2967,8 @@ export function readProjectData(value: unknown): ProjectFile {
 		let target: number | null = null;
 		if (operation !== 'new') target = body(feature.target);
 		else if (feature.target !== null) throw new Error('A new solid cannot target an existing body.');
+		const { sheet } = feature;
+		if (sheet !== undefined && ((sheet !== 'rule' && sheet !== 'own') || operation !== 'new')) throw new Error('Invalid Base Flange.');
 		priorFeatures.add(featureId);
 		priorBodies.add(featureId);
 		priorSplitFeatures.add(featureId);
@@ -2723,6 +2981,7 @@ export function readProjectData(value: unknown): ProjectFile {
 		return {
 			kind, id: featureId,
 			...(customName ? { name: customName } : {}),
+			...(sheet ? { sheet } : {}),
 			sketch: sketchId,
 			...(face ? { face } : {}),
 			...(sources ? { sources } : {}),
@@ -2776,13 +3035,17 @@ export function readProjectData(value: unknown): ProjectFile {
 			timelineOrder.push(entryId);
 		}
 	}
+	// Operations that follow the rule always have one to follow.
+	const sheetRule = readSheetRule(data.sheetRule) ?? (features.some(followsSheetRule) ? defaultSheetRule() : undefined);
 	const groups = data.groups !== undefined ? readItemGroups(data.groups) : undefined;
+	pruneNests({ sketches, features });
 	return migrateParameters({
 		...emptyProject(),
 		sketches,
 		features,
 		construction,
 		sections,
+		...(sheetRule ? { sheetRule } : {}),
 		...(references.length ? { references } : {}),
 		parameters: readParameters(data.parameters),
 		...(timelineOrder?.length ? { timelineOrder } : {}),

@@ -1,6 +1,6 @@
 import { Box3, Vector3, type Matrix4 } from 'three';
 import { poseMatrix } from '../assembly';
-import { resolveBodyMaterials } from '../materials';
+import { partBodyMaterials } from '../bodySources';
 import { fromBase64 } from './base64';
 import { editAssembly, tryPositions } from './assemblyEdit';
 import { bomReport } from './bomReport';
@@ -15,18 +15,20 @@ import { bodyChanges, draftContext, editPart, sizedBodies } from './partEdit';
 import { referenceReport, sectionReport, surfacesReport } from './referenceQuery';
 import { referenceAccuracy } from '../meshRecognition';
 import { isMeshFile } from '../meshImport';
+import { sheetRuleKeys } from './sheetReport';
 import { describeOperations } from './operationGuide';
 import { measureTargets, type MeasureSource } from './measureReport';
 import { tryMotion } from './motion';
+import { directionOf, layerChanges, viewDirections, viewReport, type ViewHost } from './viewEdit';
 import {
-	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUnits, fileUses, meshSurfaceTypes, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections,
+	AgentError, documentSections, dofNames, edgeTypes, exportFormats, faceTypes, fileUnits, fileUses, meshSurfaceTypes, itemKinds, jointAxisNames, jointTypeNames, screenshotViews, sectionPlanes, shownWorkspaces, usualSections, viewLayers, viewWorkspaces,
 	type AgentCommandName, type AgentCommands, type AssemblyEdit, type CheckRequest, type DocumentEdit, type DocumentQuery, type ExportRequest, type FileToOpen, type GeometryQuery, type GeometryRef, type HistoryRequest, type InterferenceCheck, type JointPosition, type MeasureTargetRef, type MotionRequest, type MotionWatch,
 	type PartEdit, type PartOperation, type ReferenceQuery,
-	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type ShownWorkspace, type Triple, type ZoomPlace,
+	type Screenshot, type ScreenshotOptions, type SeamCheck, type SectionCut, type LayerItems, type ShownWorkspace, type Triple, type ViewChange, type ViewLayer, type ZoomPlace,
 } from './protocol';
 
 /** What the commands need of the application. It keeps them free of the page, so that tests can run them. */
-export interface AutomationHost extends FileHost, CheckHost {
+export interface AutomationHost extends FileHost, CheckHost, ViewHost {
 	/** Opens a workspace, and waits until what it shows is built. Throws if it cannot. */
 	showWorkspace(workspace: ShownWorkspace): Promise<void>;
 	/** Resolves once the meshes that are to show are in the 3D view. */
@@ -108,6 +110,29 @@ function screenshotOptions(params: unknown): ScreenshotOptions {
 		...Object.fromEntries(Object.entries(lists).filter(([, list]) => list)),
 		...(place ? { zoom: place } : {}), ...(cut ? { section: cut } : {}), ...(sketches === undefined ? {} : { sketches }), ...(references === undefined ? {} : { references }),
 	};
+}
+
+function layerItems(value: unknown, name: string): LayerItems | undefined {
+	if (value === undefined) return undefined;
+	const layers = Object.entries(fields<Record<string, unknown>>(value)).filter(([, items]) => items !== undefined);
+	if (!layers.length || !layers.every(([layer]) => viewLayers.includes(layer as ViewLayer))) throw invalid(`${name} has some of: ${viewLayers.join(', ')}. Components of the assembly are hidden with edit_component.`);
+	return Object.fromEntries(layers.map(([layer, items]) => [layer, items === 'all' ? items : ids(items, `${name}.${layer}`)!]));
+}
+
+function viewChange(params: unknown): ViewChange {
+	const { workspace, view, fit = false, frame, show, hide } = fields<ViewChange>(params);
+	if (workspace !== undefined && !viewWorkspaces.includes(workspace)) throw invalid(`workspace is one of: ${viewWorkspaces.join(', ')}.`);
+	if (typeof view === 'string' ? !Object.hasOwn(viewDirections, view) : view !== undefined && !triple(view, 'view')!.some(value => value !== 0)) {
+		throw invalid(`view is one of: ${Object.keys(viewDirections).join(', ')}; or three numbers, not all 0, that point from the model to the viewer.`);
+	}
+	if (typeof fit !== 'boolean') throw invalid('fit is true or false.');
+	const change = { workspace, view, fit, frame: ids(frame, 'frame'), show: layerItems(show, 'show'), hide: layerItems(hide, 'hide') };
+	for (const layer of viewLayers) {
+		const [shown, hidden] = [change.show?.[layer], change.hide?.[layer]];
+		if (shown === undefined || hidden === undefined) continue;
+		if (shown === 'all' ? hidden === 'all' : hidden !== 'all' && shown.some(id => hidden.includes(id))) throw invalid(`The same ${layer} are to be shown and to be hidden.`);
+	}
+	return change;
 }
 
 function documentQuery(params: unknown): DocumentQuery {
@@ -260,6 +285,20 @@ function operation(value: unknown, index: number): PartOperation {
 			if (material === undefined || Array.isArray(material) || typeof material === 'boolean') throw wrong('material is the id or the name of one, { "name", "color", "density" }, or null.');
 			break;
 		}
+		case 'set_sheet_rule':
+			only(...sheetRuleKeys);
+			if (Array.isArray(source.material) || typeof source.material === 'boolean') throw wrong('material is the id or the name of one, { "name", "color", "density" }, or null.');
+			break;
+		case 'add_nest':
+			only('as', 'name', 'parts', 'size', 'gap', 'margin', 'turns');
+			named();
+			list('parts');
+			break;
+		case 'edit_nest':
+			only('id', 'parts', 'size', 'gap', 'margin', 'turns');
+			itemId();
+			list('parts');
+			break;
 		case 'set_marker':
 			if (source.after !== null && source.after !== 'end' && !isItem(source.after)) throw wrong('after is the id of a timeline item, null or "end".');
 			break;
@@ -487,12 +526,15 @@ function fileToOpen(params: unknown): { file: File } & Omit<FileToOpen, 'name' |
 }
 
 function exportRequest(params: unknown): ExportRequest {
-	const { format, part, assembly = false, bodies, plate = false } = fields<ExportRequest>(params);
+	const { format, part, assembly = false, bodies, plate = false, item } = fields<ExportRequest>(params);
 	if (!format || !exportFormats.includes(format)) throw invalid(`format is one of: ${exportFormats.join(', ')}.`);
 	if (typeof assembly !== 'boolean' || typeof plate !== 'boolean') throw invalid('assembly and plate are true or false.');
 	if (assembly && (part !== undefined || bodies !== undefined)) throw invalid('part and bodies are for the export of a part, not of the assembly.');
 	if (plate && format !== '3mf') throw invalid('plate is for 3MF files.');
-	return { format, assembly, plate, part: id(part, 'part'), bodies: ids(bodies, 'bodies') };
+	const flat = format === 'dxf' || format === 'csv';
+	if (flat && (assembly || bodies !== undefined)) throw invalid(`A ${format.toUpperCase()} file is of one flat pattern${format === 'dxf' ? ' or nest' : ''}: say which with item.`);
+	if (!flat && item !== undefined) throw invalid('item is for DXF and CSV files.');
+	return { format, assembly, plate, part: id(part, 'part'), bodies: ids(bodies, 'bodies'), ...(item === undefined ? {} : { item: id(item, 'item') }) };
 }
 
 /** Runs the commands of an agent. The list is closed: nothing else can be asked of the application. */
@@ -575,7 +617,7 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 	async function measureSource(ref: GeometryRef): Promise<MeasureSource> {
 		const { part, matrix } = await locate(ref);
 		const { bodies, records } = await built(part);
-		const materials = resolveBodyMaterials(part.project.bodyMaterials, part.project.materials);
+		const materials = partBodyMaterials(part.project);
 		return { bodies, records, matrix, density: body => materials?.[body]?.density };
 	}
 
@@ -638,6 +680,33 @@ export function createCommands(host: AutomationHost, timeout = buildTimeout): (c
 			const image = host.screenshot(options, place);
 			if (!image) throw new AgentError('unavailable', 'The 3D view is not on screen: a sketch is open, or the browser has no WebGL 2.');
 			return image;
+		},
+		setView: params => {
+			const { workspace, view, fit, frame, show, hide } = viewChange(params);
+			return inTurn(async () => {
+				readable();
+				const reason = host.blocked();
+				if (reason) throw new AgentError('busy', `${reason} The view stays as it is.`);
+				const source = () => partSource(host.document().activePart);
+				const { bodies, flats } = await built(source());
+				const { project: { sketches, construction, sections = [], references = [] } } = source();
+				const listed = (items: readonly { id: number }[]) => items.map(({ id }) => id);
+				const present = { bodies: [...listed(bodies), ...flats?.keys() ?? []], sketches: listed(sketches), construction: listed(construction), sections: listed(sections), references: listed(references) };
+				const changes = layerChanges(host.view(), present, show, hide);
+				if (frame) {
+					const inAssembly = (workspace ?? host.view().workspace) === 'assembly';
+					const framed = inAssembly ? listed(host.document().assembly?.occurrences ?? []) : present.bodies;
+					const unknown = frame.find(id => !framed.includes(id));
+					if (unknown !== undefined) throw new AgentError('not_found', `There is no ${inAssembly ? 'component' : 'body'} ${unknown} to frame. ${framed.length ? `These are: ${framed.join(', ')}.` : 'There are none.'}`);
+				}
+				if (workspace) await within(host.openWorkspace(workspace), timeout, 'The workspace is still building. Try again later.');
+				if (changes.length) host.setLayers(changes);
+				if (view || fit || frame) {
+					await within(host.whenShown(), timeout, 'The meshes are still loading. Try again later.');
+					if (!await host.lookFrom(directionOf(view), frame)) throw new AgentError('unavailable', 'The camera stays as it is: nothing shows, or the 3D view is not on screen.');
+				}
+				return viewReport(host.view(), present);
+			});
 		},
 		document: async params => {
 			const { part, include = usualSections, items = [] } = documentQuery(params);

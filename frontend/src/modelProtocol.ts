@@ -3,6 +3,7 @@ import type { Frame } from './assembly';
 import type { BodyPointReference, SurfacePoint } from './construction';
 import { Vector3 } from 'three';
 import type { MeasurePick, MeasurePlacement, MeasureReport, PlacedMeasurePick } from './measureProtocol';
+import type { Relief, SheetCorner } from './sheetRule';
 import type { Coordinates, FaceKey, NamedCircle, NamedCurve, NamedSide, Profile, ProjectedEdge, Segment, SketchDrawing } from './sketchProtocol';
 
 export type { FaceKey } from './sketchProtocol';
@@ -1131,6 +1132,181 @@ export interface SurfaceExtrusionStep extends Omit<ExtrusionExtents, 'taperAngle
 	reverse: boolean;
 }
 
+/** A sheet bent along the lines and arcs of one sketch, which join end to end in an open chain. */
+export interface ContourFlangeStep {
+	kind: 'contour_flange';
+	id: number;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	/** As those of `SurfaceExtrusionStep`. */
+	curves: NamedCurve[];
+	thickness: number;
+	/** The inner radius of the bend each corner gets. Arcs keep their own. */
+	radius: number;
+	/** How far the sheet goes along the normal of the sketch: the whole of it when `symmetric`. */
+	length: number;
+	symmetric: boolean;
+	/** The sheet lies on the right of the chain, as its first curve runs, and not on the left. */
+	flipSide: boolean;
+	reverse: boolean;
+}
+
+/** What the length of a Flange is measured from, up to the end of its wall. */
+export type FlangeMeasure = 'outer' | 'inner' | 'wall';
+
+/**
+ * Where the wall of a Flange stands: within the size the sheet had, with its inner side at the edge,
+ * or with the whole bend past the edge.
+ */
+export type FlangePosition = 'inside' | 'outside' | 'adjacent';
+export const isFlangePosition = (value: unknown): value is FlangePosition => value === 'inside' || value === 'outside' || value === 'adjacent';
+
+/**
+ * How an edge is folded over the sheet: down onto it, open by twice the radius, round alone, round until the end of
+ * the straight piece meets the sheet, or round a loop and down onto the sheet.
+ */
+export type HemType = 'flat' | 'open' | 'rolled' | 'teardrop' | 'rope';
+export const hemTypes: readonly HemType[] = ['flat', 'open', 'rolled', 'teardrop', 'rope'];
+export const isHemType = (value: unknown): value is HemType => hemTypes.includes(value as HemType);
+
+/** Walls bent up from straight edges of the large faces of a sheet, whose bodies keep their ids. */
+export interface FlangeStep {
+	kind: 'flange';
+	id: number;
+	edges: EdgePick[];
+	length: number;
+	measure: FlangeMeasure;
+	/** Between the sheet and the wall, in degrees: 90 stands up, more leans over the sheet. */
+	angle: number;
+	/** The inner radius of the bend. */
+	radius: number;
+	position: FlangePosition;
+	/** The walls go to the other side of the sheet, away from the faces of the edges. */
+	flip: boolean;
+	/** How far each wall stays from the ends of its edge. */
+	offsets: [number, number];
+	/** Between walls that meet at a corner. */
+	gap: number;
+	corner: SheetCorner;
+	cornerRelief: Relief;
+	bendRelief: Relief;
+	/** Makes the walls hems. `angle` then counts for a rolled one alone, and `length` is that of the straight piece. */
+	hem?: HemType;
+}
+
+export const minFlangeAngle = 5;
+export const maxFlangeAngle = 180;
+/** How far round a rolled hem goes, in degrees. */
+export const minHemAngle = 180;
+export const maxHemAngle = 345;
+export const defaultHemAngle = 270;
+
+/** Where the wall of a Flange is, or the part of a sheet that a Bend turns: `out` leads from the sheet and `up` to the side the wall goes to. */
+export interface FlangeFrame {
+	/** On the axis of the bend, half way along the wall. */
+	center: Point3;
+	along: Point3;
+	out: Point3;
+	up: Point3;
+	thickness: number;
+	/** The length of the flat part of the wall. */
+	straight: number;
+	/** Where the straight piece of a hem begins, in the middle of the sheet, and the way it goes. */
+	fold?: [Point3, Point3];
+}
+
+/** Which part of a bend is at its line, seen from the part of the sheet that stays. */
+export type BendLinePosition = 'start' | 'center' | 'end';
+
+/** A flat part of a sheet bent along a sketch line on it. Its body keeps its id. */
+export interface BendStep {
+	kind: 'bend';
+	id: number;
+	/** The sheet, or `null` in a preview to take the one the line is on. */
+	body: number | null;
+	support: FaceKey | null;
+	plane?: ProfilePlane;
+	/** The line alone. */
+	curves: NamedCurve[];
+	/** In degrees, as that of a Flange. */
+	angle: number;
+	/** The inner radius of the bend. */
+	radius: number;
+	kFactor: number;
+	line: BendLinePosition;
+	/** The larger part of the sheet turns, and not the smaller one. */
+	otherSide: boolean;
+	/** The sheet bends away from the side the line is on. */
+	flip: boolean;
+}
+
+/** A sheet laid flat beside the model: a body of its own, which no other operation changes. */
+export interface FlatPatternStep {
+	kind: 'flat_pattern';
+	id: number;
+	/** The flat face that stays as it is. */
+	face: FacePick;
+	kFactor: number;
+	/** Moves it along its axes from where it goes by itself. */
+	offset: [number, number];
+}
+
+/** Bends of a sheet laid flat where it is. Its body keeps its id. */
+export interface UnfoldStep {
+	kind: 'unfold';
+	id: number;
+	/** The flat face that stays as it is. */
+	face: FacePick;
+	/** A face of each bend to lay flat, or `null` for all of them. */
+	bends: FacePick[] | null;
+	kFactor: number;
+}
+
+/** A sheet bent back as it was before an Unfold, with all that was done to it since. */
+export interface RefoldStep {
+	kind: 'refold';
+	id: number;
+	/** The Unfold. */
+	unfold: number;
+}
+
+/** A line, an arc or a cubic of an outline, each from the end of the one before. */
+export type OutlineSegment =
+	| { type: 'line'; a: Coordinates; b: Coordinates }
+	| { type: 'arc'; center: Coordinates; radius: number; start: number; sweep: number }
+	| { type: 'cubic'; p0: Coordinates; p1: Coordinates; p2: Coordinates; p3: Coordinates };
+
+/** A bend on a flat sheet. */
+export interface FlatBend {
+	/** Along the middle of the bend. */
+	ends: [Coordinates, Coordinates];
+	/** How far the flat sheet is bent, in degrees. */
+	angle: number;
+	/** The inner radius. */
+	radius: number;
+	/** How much of the flat sheet it takes. */
+	width: number;
+	/** Towards the side of the face chosen. */
+	up: boolean;
+	/** The faces that go round it on the body the pattern is of, as it was before the pattern. */
+	faces: number[];
+}
+
+/** What there is to know of a body that is a flat pattern. */
+export interface FlatPattern {
+	/** The body laid flat. */
+	source: number;
+	/** The axes of the outline and the bends, on the side of the face chosen. */
+	plane: SketchPlane;
+	outline: { outer: { segs: OutlineSegment[] }; holes: { segs: OutlineSegment[] }[] };
+	/** The least and the greatest coordinates of the outline. */
+	bounds: [Coordinates, Coordinates];
+	thickness: number;
+	kFactor: number;
+	bends: FlatBend[];
+	warnings: string[];
+}
+
 /** Curves of one sketch turned about an axis in their plane into an open surface. */
 export interface SurfaceRevolutionStep {
 	kind: 'surface_revolution';
@@ -1211,6 +1387,9 @@ export const validSweepTwist = (twist: number): boolean => Number.isFinite(twist
 export const validSweepScale = (scale: number): boolean => Number.isFinite(scale) && scale >= 0.01 && scale <= 100;
 
 export type SurfaceStep = SurfaceExtrusionStep | SurfaceRevolutionStep | PatchStep | RuledStep | SurfaceLoftStep | SurfaceSweepStep;
+
+/** An operation that makes a body from curves alone, with no profile between them. */
+export type CurveStep = SurfaceStep | ContourFlangeStep;
 
 export type CellGridShape = 'hexagon' | 'square' | 'circle' | 'triangle' | 'polygon' | 'voronoi' | 'sketch';
 export type CellGridDirection = 'along' | 'reverse' | 'symmetric';
@@ -1469,6 +1648,12 @@ export type ModelStep =
 	| StepImportStep
 	| ExtrusionStep
 	| SurfaceStep
+	| ContourFlangeStep
+	| FlangeStep
+	| BendStep
+	| FlatPatternStep
+	| UnfoldStep
+	| RefoldStep
 	| SheetStep
 	| RevolutionStep
 	| LoftStep
@@ -1545,6 +1730,8 @@ export interface BodySummary {
 	threads?: ThreadGuide[];
 	id: number;
 	kind: BodyKind;
+	/** Of a body that is a flat pattern: it is not material of the part. */
+	flat?: FlatPattern;
 	/** Indices of the edges only one face uses: the borders of a surface. A solid has none. */
 	openEdges: number[];
 	sourceBody?: number;
@@ -1924,6 +2111,10 @@ export type ModelRequest =
 	| { type: 'combine-preview'; request: number; steps: ModelStep[]; step: CombineStep }
 	| { type: 'split-body-preview'; request: number; steps: ModelStep[]; step: SplitBodyStep }
 	| { type: 'sheet-preview'; request: number; steps: ModelStep[]; step: SheetStep }
+	| { type: 'flange-preview'; request: number; steps: ModelStep[]; step: FlangeStep }
+	| { type: 'bend-preview'; request: number; steps: ModelStep[]; step: BendStep }
+	| { type: 'flat-pattern-preview'; request: number; steps: ModelStep[]; step: FlatPatternStep }
+	| { type: 'unfold-preview'; request: number; steps: ModelStep[]; step: UnfoldStep | RefoldStep }
 	| { type: 'hole-preview'; request: number; steps: ModelStep[]; step: HoleStep }
 	| { type: 'cell-grid-preview'; request: number; steps: ModelStep[]; step: CellGridStep }
 	| { type: 'emboss-preview'; request: number; steps: ModelStep[]; step: EmbossStep }
@@ -1945,10 +2136,11 @@ export type ModelRequest =
 	| { type: 'revolve-preview'; request: number; steps: ModelStep[]; step: RevolutionStep }
 	| { type: 'loft-preview'; request: number; steps: ModelStep[]; step: LoftStep }
 	| { type: 'sweep-preview'; request: number; steps: ModelStep[]; step: SweepStep }
-	| { type: 'surface-preview'; request: number; steps: ModelStep[]; step: SurfaceStep }
+	| { type: 'surface-preview'; request: number; steps: ModelStep[]; step: CurveStep }
 	| { type: 'primitive-preview'; request: number; steps: ModelStep[]; step: PrimitiveStep | PipeStep }
 	| { type: 'edge-chain'; request: number; steps: ModelStep[]; edges: EdgePick[] }
-	| { type: 'export'; revision: number; format: ExportFormat; names?: Record<number, string> }
+	/** `only` writes one body alone: a flat pattern is in a file only then. */
+	| { type: 'export'; revision: number; format: ExportFormat; names?: Record<number, string>; only?: number }
 	| { type: 'clear' };
 
 export interface EdgeToolPreviewBody {
@@ -1995,6 +2187,12 @@ export type ModelResult =
 	| { type: 'split-body-preview'; request: number; bodies?: SplitBodyPreviewBody[]; failure?: string }
 	/** The pieces are those of a Trim and the cells those of a Boundary Fill, one for each body. */
 	| { type: 'sheet-preview'; request: number; bodies?: SplitBodyPreviewBody[]; pieces?: TrimPiece[]; cells?: FillCell[]; failure?: string }
+	| { type: 'flange-preview'; request: number; bodies?: EdgeToolPreviewBody[]; frame?: FlangeFrame; failure?: string }
+	| { type: 'bend-preview'; request: number; body?: EdgeToolPreviewBody; frame?: FlangeFrame; failure?: string }
+	/** `faces` are those of the sheet that a failure is about. */
+	| { type: 'flat-pattern-preview'; request: number; mesh?: ModelMesh; flat?: FlatPattern; failure?: string; faces?: number[] }
+	/** `faces` of the sheet stand in the way. */
+	| { type: 'unfold-preview'; request: number; body?: EdgeToolPreviewBody; failure?: string; faces?: number[] }
 	| { type: 'hole-preview'; request: number; mesh?: ModelMesh; failure?: string }
 	| { type: 'cell-grid-preview'; request: number; preview?: CellGridPreview; failure?: string }
 	| { type: 'emboss-preview'; request: number; preview?: EmbossPreview; failure?: string }

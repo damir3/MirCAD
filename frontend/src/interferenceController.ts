@@ -69,7 +69,7 @@ export class InterferenceController {
 		const chosen = new Set(this.workspace.selectedBodyIds());
 		const checked = modelBuild.bodies
 			.filter(({ id }) => visibility.bodies.group && !visibility.bodies.hidden.has(id) && (!selected || chosen.has(id)));
-		const ids = checked.filter(body => body.kind !== 'surface').map(body => body.id);
+		const ids = checked.filter(body => body.kind !== 'surface' && !body.flat).map(body => body.id);
 		if (ids.length < 2) return `${selected ? 'Select' : 'Show'} two or more ${checked.length > ids.length ? 'solids' : 'bodies'} to check.`;
 		const positions = ids.map(id => view?.bodyPositions(id));
 		const key = String(modelBuild.solidRevision);

@@ -188,8 +188,11 @@ export class WorkspaceViewport {
 			view?.fit([], direction);
 			return;
 		}
-		const results = new Set(feature.kind === 'fillet' || feature.kind === 'chamfer'
+		const results = new Set(feature.kind === 'fillet' || feature.kind === 'chamfer' || feature.kind === 'flange' || feature.kind === 'hem'
 			? feature.edges.map(edge => edge.body)
+			: feature.kind === 'flat_pattern' ? [feature.id]
+			: feature.kind === 'unfold' ? [feature.face.body]
+			: feature.kind === 'bend' || feature.kind === 'refold' ? [feature.body]
 			: feature.kind === 'pull' || feature.kind === 'thread'
 				? feature.faces.map(face => face.body)
 				: feature.kind === 'move'

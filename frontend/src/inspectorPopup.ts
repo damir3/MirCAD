@@ -3,12 +3,16 @@ import { createToolPopup } from './toolPopup';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Tool = WorkspaceBindings['tool'];
-export type PopupTool = 'extrude' | 'revolve' | 'surfaceExtrude' | 'surfaceRevolve' | 'fillet' | 'chamfer' | 'pull' | 'draft' | 'shell' | 'move' | 'scale' | 'align'
+export type PopupTool = 'extrude' | 'revolve' | 'surfaceExtrude' | 'contourFlange' | 'flange' | 'hem' | 'bend' | 'surfaceRevolve' | 'fillet' | 'chamfer' | 'pull' | 'draft' | 'shell' | 'move' | 'scale' | 'align'
 	| 'pattern' | 'circularPattern' | 'pathPattern';
 export type InspectorPopup = ReturnType<typeof createInspectorPopup>;
 
 export function createInspectorPopup(tool: () => Tool, parameters: () => ReadonlyMap<string, number>) {
 	let panel: HTMLFormElement | undefined;
+	/** The tool that the popup was last open for. */
+	let served: Tool | undefined;
+	/** Where its gizmo was last. */
+	let anchor: Point3 | undefined;
 	let scheduled = false;
 	let pending: AbortController | undefined;
 
@@ -43,22 +47,30 @@ export function createInspectorPopup(tool: () => Tool, parameters: () => Readonl
 	// Controllers update visibility, inputs and gizmos in several passes per interaction.
 	// Read the final state once, without reopening the editor between passes.
 	function schedule(host: HTMLElement, origins: Partial<Record<Tool, Point3>>, project: (point: Point3) => { x: number; y: number } | undefined): void {
-		if (scheduled || (!panel && !origins[tool()])) return;
+		if (scheduled || (!panel && !origins[tool()] && served === undefined)) return;
 		scheduled = true;
 		queueMicrotask(() => {
 			scheduled = false;
-			const origin = origins[tool()];
-			const form = origin ? host.ownerDocument.querySelector<HTMLFormElement>('form.inspector-card:not(.assembly-only):not([hidden])') : null;
+			const form = host.ownerDocument.querySelector<HTMLFormElement>('form.inspector-card:not(.assembly-only):not([hidden])');
+			// A tool has no gizmo for a value that is wrong, but the popup is where it gets corrected.
+			const wrong = panel && panel === form && tool() === served && form.querySelector('input.inspector-dim-input[aria-invalid="true"]');
+			const origin = origins[tool()] ?? (wrong ? anchor : undefined);
 			const position = origin && project(origin);
 			if (!origin || !form) {
 				pending?.abort();
 				panel = undefined;
-				popup.hide();
+				// Its gizmo goes away also while nothing is selected.
+				const returning = tool() === served;
+				popup.hide(returning);
+				if (!returning) served = undefined;
 				return;
 			}
 			panel = form;
+			if (served !== tool()) popup.hide();
+			served = tool();
+			anchor = origin;
 			const fields = Array.from(form.querySelectorAll<HTMLInputElement>('input.inspector-dim-input'))
-				.filter(field => !field.disabled && !field.closest('[hidden]:not(.inspector-inline-editor)'))
+				.filter(field => !field.disabled && field.dataset.popup !== 'off' && !field.closest('[hidden]:not(.inspector-inline-editor)'))
 				.map(field => ({
 					id: field.id,
 					label: field.labels?.[0]?.textContent?.trim() || field.id,
@@ -66,7 +78,7 @@ export function createInspectorPopup(tool: () => Tool, parameters: () => Readonl
 				}));
 			if (!fields.length) {
 				pending?.abort();
-				popup.hide();
+				popup.hide(true);
 				return;
 			}
 			popup.sync(fields);

@@ -31,7 +31,7 @@ export function initialPatternSelection(workspace: SelectionWorkspace, hasBodies
 		? [workspace.selectedFeatureId] : [];
 	const fromScene = useSelection && !constructionIds.length && !features.length;
 	const faces = fromScene && !workspace.sceneSelection.some(pick => pick.face === undefined) ? workspace.selectedFaceRefs() : [];
-	const bodies = fromScene && !faces.length ? workspace.selectedBodyIds() : [];
+	const bodies = fromScene && !faces.length ? workspace.selectedBodyIds(true) : [];
 	const object: PatternObjectType = constructionIds.length ? 'construction' : features.length ? 'features'
 		: faces.length ? 'faces' : bodies.length || hasBodies ? 'bodies' : 'construction';
 	const selection: PatternSelection = saved

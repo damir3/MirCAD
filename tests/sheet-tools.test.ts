@@ -14,7 +14,7 @@ import { exportStl } from '../frontend/src/printExport';
 import { PartBuildService } from '../frontend/src/partBuildService';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
 import { readProjectFile, writeProjectFile } from '../frontend/src/projectFile';
-import { bodyIdsBefore, emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, solidIdsBefore, type BoundaryFillFeature, type Feature, type Project, type ExtendFeature, type OffsetSurfaceFeature, type StitchFeature, type ThickenFeature, type TrimFeature, type UnstitchFeature, type UntrimFeature } from '../frontend/src/project';
+import { bodyIdsBefore, emptyProject, featureToolsets, isSurfaceBody, planDeletion, readProject, solidIdsBefore, type BoundaryFillFeature, type Feature, type Project, type ExtendFeature, type OffsetSurfaceFeature, type StitchFeature, type ThickenFeature, type TrimFeature, type UnstitchFeature, type UntrimFeature } from '../frontend/src/project';
 import { SceneVisibilityController } from '../frontend/src/sceneVisibilityController';
 import { stitchSummary } from '../frontend/src/sheetToolController';
 import type { SketchState } from '../frontend/src/sketchProtocol';
@@ -214,7 +214,7 @@ test('a project file keeps the operations on surfaces and refuses broken ones', 
 	];
 	const reopened = await readProjectFile(await writeProjectFile(withFeatures(...features)));
 	assert.deepEqual(JSON.parse(JSON.stringify(reopened.features)).slice(1), JSON.parse(JSON.stringify(features)).slice(1));
-	assert.deepEqual(reopened.features.map(featureToolset), ['solid', 'surface', 'surface', 'surface', undefined, undefined]);
+	assert.deepEqual(reopened.features.map(featureToolsets), [['solid'], ['surface'], ['surface'], ['surface'], ['solid', 'surface'], ['solid', 'surface']]);
 	const read = (...list: unknown[]) => readProject(JSON.stringify({ ...emptyProject(), features: [box, ...list] }));
 	const bad: unknown[] = [
 		{ ...stitch(2, [1]), tolerance: 0 }, stitch(2, []), stitch(2, [1, 1]), stitch(2, [7]), { ...stitch(2, [1]), tolerance: 11 },
@@ -428,7 +428,7 @@ test('a project file keeps Trim, Extend, Untrim and Offset and refuses broken on
 	const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 	const reopened = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(plain(reopened.features).slice(1), plain(project.features).slice(1));
-	assert.deepEqual(new Set(reopened.features.slice(1).map(featureToolset)), new Set(['surface']));
+	assert.deepEqual(new Set(reopened.features.slice(1).flatMap(featureToolsets)), new Set(['surface']));
 	assert.ok(planDeletion(project, { kind: 'construction', id: 20 }, new Map())!.features.has(4));
 
 	const read = (...list: unknown[]) => readProject(JSON.stringify({ ...emptyProject(), features: [box, ...list] }));
@@ -629,7 +629,7 @@ test('a project file keeps Boundary Fill and Split by a body, and refuses broken
 	const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 	const reopened = await readProjectFile(await writeProjectFile(project));
 	assert.deepEqual(plain(reopened.features).slice(2), plain(project.features).slice(2));
-	assert.deepEqual(reopened.features.slice(2).map(featureToolset), [undefined, undefined, undefined], 'both toolsets have them');
+	assert.deepEqual(reopened.features.slice(2).map(featureToolsets), [['solid', 'surface'], ['solid', 'surface'], ['solid', 'surface', 'sheet']]);
 	assert.deepEqual([...planDeletion(project, { kind: 'construction', id: 20 }, new Map())!.features], [3, 4, 5]);
 
 	const read = (feature: unknown) => readProject(JSON.stringify({ ...emptyProject(), features: [box, second, feature] }));

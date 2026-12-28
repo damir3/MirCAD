@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Box3, Vector3 } from 'three';
 import { constructionModes, type ConstructionInput, type ConstructionItem } from '../construction';
 import type { Assembly } from '../assembly';
 import { renamedProject } from '../documentInsert';
@@ -6,11 +6,14 @@ import { holeLocalPoint } from '../holeParameters';
 import { materialPresetById, nextMaterialId, presetMaterial, readMaterials, uniqueMaterialName, MATERIAL_PRESETS, type DocumentMaterial } from '../materials';
 import type { PartRecord } from '../mircadDocument';
 import { datumFrame, uprightPlane } from '../modelInputs';
-import { splitBodyOwner, type FaceProjection, type ImportedStepBody, type ProfilePlane, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
+import { splitBodyOwner, type FaceProjection, type FlatPattern, type ImportedStepBody, type ProfilePlane, type ProjectionSupport, type SheetPiece, type SketchPlane } from '../modelProtocol';
 import { mapSketchExpressions, parameterGraph, readParameters, renameExpression, usedParameters, type ProjectParameter } from '../parameters';
-import { nextItemId, planDeletion, readProjectData, type DeletionPlan, type Feature, type Project, type SketchFeature } from '../project';
+import { laidPatterns, nestDefaults, nestInput, nestPlane, nestProblem, nestSnapshot, nestStamp } from '../nestSketch';
+import type { NestInput, NestLayout } from '../nesting';
+import { isFlatPatternBody, nextItemId, openUnfolds, planDeletion, readProjectData, type DeletionPlan, type Feature, type Nest, type Project, type SketchFeature } from '../project';
+import { defaultSheetRule, ensureSheetRule, firstSheetRule, giveSheetMaterial, setSheetMaterial } from '../sheetRule';
 import { markerAfterDeletion, removeFromProject } from '../projectDeletion';
-import type { PlacedSketch, TimelineMarker } from '../partBuildService';
+import { activeFeatureCount, type PlacedSketch, type TimelineMarker } from '../partBuildService';
 import { meshSketchPlane } from '../meshInputs';
 import type { MeshPlacement } from '../meshReference';
 import { addFileReferences, fileReferences } from '../referenceFile';
@@ -23,15 +26,17 @@ import { insertTimelineItem, resolveTimelineEntries, timelineSlot } from '../tim
 import { constructionResolver, geometryReport } from './constructionGeometry';
 import { readConstructionInput } from './constructionInputs';
 import type { PartGeometry } from './documentReport';
+import { bodyBounds } from './geometryQuery';
 import { meshPlaneForms, MeshPlaces } from './meshPlaces';
 import type { MeshReader } from './meshReader';
 import { editFeature, fieldNames, unknownFields } from './featureEdit';
-import { checkNeeded, featureInputs, operationKinds, translateInput } from './featureInputs';
+import { checkNeeded, featureInputs, inputKind, operationKinds, translateInput } from './featureInputs';
 import { AgentError, sectionPlanes, type ItemKind, type MaterialChoice, type PartOperation, type SketchMeshCurves } from './protocol';
 import { editedReference } from './referenceEdit';
 import { curveName, loopName, referenceReport } from './referenceQuery';
 import { isFields, onlyFields, readDirection, References, type Fields, type ModelBefore } from './references';
 import { planeReport } from './planeReport';
+import { editedNest, editedSheetRule, layoutReport, nestSettings, sheetRuleReport } from './sheetReport';
 import { regionsReport } from './sketchView';
 
 /** Adds the bodies of a STEP file. The application makes it, when an agent opens a file; an agent cannot send it. */
@@ -58,6 +63,7 @@ export interface DraftBuilds {
 	projectFace(project: Project, marker: TimelineMarker, support: ProjectionSupport): Promise<FaceProjection>;
 	buildSketch(input: SketchBuildInput): Promise<BuiltSketch>;
 	pieces(project: Project, marker: TimelineMarker, id: number): Promise<SheetPiece[]>;
+	nest(input: NestInput): Promise<NestLayout | undefined>;
 	mesh: MeshReader;
 }
 
@@ -88,8 +94,8 @@ const maxMeshCurves = 200;
 const plainText = new Set(['as', 'name', 'comment', 'expression']);
 
 /** Every expression a part holds. */
-function partExpressions({ features, sections, sketches }: Pick<Project, 'features' | 'sections' | 'sketches'>): string[] {
-	const result = [...features, ...sections ?? []].flatMap(({ expressions }) => Object.values(expressions ?? {}));
+function partExpressions({ features, sections, sketches, sheetRule }: Pick<Project, 'features' | 'sections' | 'sketches' | 'sheetRule'>): string[] {
+	const result = [...features, ...sections ?? [], ...(sheetRule ? [sheetRule] : [])].flatMap(({ expressions }) => Object.values(expressions ?? {}));
 	for (const { snapshot } of sketches) {
 		mapSketchExpressions(snapshot, expression => {
 			result.push(expression);
@@ -109,6 +115,7 @@ export class PartDraft {
 	readonly changedParameters = new Set<string>();
 	/** What the operations made or drew, with what the agent needs to go on. */
 	private readonly made: ({ id: number; as?: string; edited?: true } & Fields)[] = [];
+	private ruled = false;
 	private readonly painted: { bodies: number[]; material: string | null }[] = [];
 	/** Items by the names this edit gave them. */
 	private readonly items = new Map<string, number>();
@@ -137,7 +144,7 @@ export class PartDraft {
 	}
 
 	/** What was made, with what the agent needs to go on, and what was changed. */
-	report(): { created?: Fields[]; edited?: Fields[]; materials?: Fields[] } {
+	report(): { created?: Fields[]; edited?: Fields[]; materials?: Fields[]; sheetRule?: Fields } {
 		const list = (edited: boolean) => this.made.filter(entry => Boolean(entry.edited) === edited).flatMap(({ edited: _edited, ...entry }) => {
 			const kind = this.project.sketches.some(({ id }) => id === entry.id) ? 'sketch' : this.project.construction.some(({ id }) => id === entry.id) ? 'construction'
 				: this.project.references?.some(({ id }) => id === entry.id) ? 'reference' : 'feature';
@@ -145,7 +152,8 @@ export class PartDraft {
 			return name === undefined ? [] : [{ ...entry, name }];
 		});
 		const [created, edited] = [list(false), list(true)];
-		return { ...(created.length ? { created } : {}), ...(edited.length ? { edited } : {}), ...(this.painted.length ? { materials: this.painted } : {}) };
+		return { ...(created.length ? { created } : {}), ...(edited.length ? { edited } : {}), ...(this.painted.length ? { materials: this.painted } : {}),
+			...(this.ruled && this.project.sheetRule ? { sheetRule: sheetRuleReport(this.project.sheetRule, this.values, this.project.materials) } : {}) };
 	}
 
 	/** Other parts and joints whose values the changed parameters set. */
@@ -191,6 +199,9 @@ export class PartDraft {
 			case 'rename_parameter': return this.renameParameter(operation.name, operation.to);
 			case 'delete_parameter': return this.deleteParameter(operation.name);
 			case 'edit_feature': return this.editFeature(operation);
+			case 'set_sheet_rule': return this.setSheetRule(operation);
+			case 'add_nest': return this.addNest(operation);
+			case 'edit_nest': return this.editNest(operation);
 			case 'add_construction': return this.addConstruction(operation);
 			case 'edit_construction': return this.editConstruction(operation);
 			case 'edit_reference': return this.editReference(operation);
@@ -282,6 +293,7 @@ export class PartDraft {
 			...this.project.parameters.filter(entry => mentions([entry.expression])).map(entry => `parameter ${entry.name}`),
 			...this.project.features.filter(feature => mentions(Object.values(feature.expressions ?? {}))).map(({ id }) => `“${this.context.featureName(this.project, id)}”`),
 			...(this.project.sections ?? []).filter(section => mentions(Object.values(section.expressions ?? {}))).map(section => `“${section.name}”`),
+			...(mentions(Object.values(this.project.sheetRule?.expressions ?? {})) ? ['the sheet metal rule'] : []),
 			...this.project.sketches.filter(sketch => mentions(partExpressions({ features: [], sketches: [sketch] }))).map(sketch => `“${sketch.name}”`),
 			...otherParts.filter(({ project }) => mentions(renamed(partExpressions(project)))).map(part => `part “${part.name}”`),
 			...(mentions(renamed(this.jointExpressions())) ? ['the joints of the assembly'] : []),
@@ -301,6 +313,7 @@ export class PartDraft {
 	private before(marker: TimelineMarker, features = this.project.features): ModelBefore {
 		const { project, context } = this;
 		return {
+			unfolds: () => openUnfolds({ features }, activeFeatureCount({ ...project, features }, marker)),
 			project: { ...project, features },
 			geometry: () => context.build(project, marker),
 			sketch: id => context.placeSketch(project, marker, id),
@@ -332,9 +345,11 @@ export class PartDraft {
 		const id = nextItemId(this.project);
 		const base = { kind, id, ...featureInputs[kind].base(input), ...(name ? { name: name.trim().slice(0, nameLimit) } : {}) };
 		const references = new References(this.before(this.marker));
-		const set = await translateInput(kind as Feature['kind'], input, references, base);
+		const set = await translateInput(kind, input, references, base);
 		const feature = editFeature(base as unknown as Feature, set, [], this.values);
 		this.insert({ kind: 'feature', item: feature });
+		ensureSheetRule(this.project);
+		giveSheetMaterial(this.project, feature);
 		this.check();
 		const unknown = unknownFields(this.project.features[this.featureIndex(id)], set);
 		if (unknown.length) throw new Error(`${kind} has no use for ${unknown.join(', ')} here. It takes: ${Object.keys(featureInputs[kind].fields).join(', ')}. describe_operations explains them.`);
@@ -380,7 +395,9 @@ export class PartDraft {
 
 	private async setMaterial({ bodies, material: choice }: Extract<PartOperation, { op: 'set_material' }>): Promise<void> {
 		// Bodies of the whole timeline: a material does not depend on the marker.
-		const ids = await new References(this.before(undefined)).bodies(bodies);
+		const isFlat = (body: unknown): body is number => typeof body === 'number' && isFlatPatternBody(this.project, body);
+		const solid = bodies.filter(body => !isFlat(body));
+		const ids = [...solid.length ? await new References(this.before(undefined)).bodies(solid) : [], ...new Set(bodies.filter(isFlat))];
 		const materials = structuredClone(this.project.materials ?? []);
 		const assigned = { ...this.project.bodyMaterials };
 		const material = choice === null ? undefined : chooseMaterial(materials, choice);
@@ -391,6 +408,69 @@ export class PartDraft {
 		this.project.materials = readMaterials(materials);
 		this.project.bodyMaterials = assigned;
 		this.painted.push({ bodies: ids, material: material?.name ?? null });
+	}
+
+	private setSheetRule({ op: _op, ...input }: Extract<PartOperation, { op: 'set_sheet_rule' }>): void {
+		const { material: choice } = input;
+		const before = this.project.sheetRule ?? (choice === undefined ? firstSheetRule(this.project) : defaultSheetRule());
+		this.project.sheetRule = editedSheetRule(before, input, this.values);
+		if (choice !== undefined) {
+			const materials = structuredClone(this.project.materials ?? []);
+			const material = choice === null ? undefined : chooseMaterial(materials, choice);
+			this.project.materials = readMaterials(materials);
+			setSheetMaterial(this.project, material?.id);
+		}
+		this.ruled = true;
+	}
+
+	private async addNest({ op: _op, as, name, ...input }: Extract<PartOperation, { op: 'add_nest' }>): Promise<void> {
+		const { bodies, flats } = await this.before(this.marker).geometry();
+		if (!flats?.size) throw new Error('There is no flat pattern to lay out here. Add a flat_pattern first.');
+		const nest = editedNest({ ...nestDefaults, parts: [...flats.keys()].map(pattern => ({ pattern, quantity: 1 })) }, input);
+		const model = bodies.reduce((box, body) => box.union(bodyBounds(body)), new Box3());
+		for (const { plane: { origin, x_dir, y_dir }, bounds } of flats.values()) {
+			for (const u of [bounds[0][0], bounds[1][0]]) for (const v of [bounds[0][1], bounds[1][1]]) {
+				model.expandByPoint(new Vector3(...origin).addScaledVector(new Vector3(...x_dir), u).addScaledVector(new Vector3(...y_dir), v));
+			}
+		}
+		const { sketches } = this.project;
+		const id = nextItemId(this.project);
+		const sketch: SketchFeature = {
+			id, name: name?.trim().slice(0, nameLimit) || `Nest ${sketches.filter(entry => entry.nest).length + 1}`, support: null,
+			plane: nestPlane({ right: model.max.x, front: model.min.y }, sketches), snapshot: undefined, links: [], constructionEdges: [],
+		};
+		const report = await this.layOut(sketch, nest, flats);
+		this.insert({ kind: 'sketch', item: sketch });
+		this.giveName(as, id);
+		this.made.push({ ...(as ? { as } : {}), id, kind: 'nest', plane: planeReport(sketch.plane as SketchPlane), ...report });
+	}
+
+	private async editNest({ op: _op, id: ref, ...input }: Extract<PartOperation, { op: 'edit_nest' }>): Promise<void> {
+		const sketch = this.project.sketches.find(({ id }) => id === ref);
+		if (!sketch?.nest) throw new Error(`There is no nest ${String(ref)} in this part.`);
+		const { flats = new Map() } = await this.before(undefined).geometry();
+		const report = await this.layOut(sketch, editedNest(nestSettings(sketch.nest), input), flats);
+		this.made.push({ id: sketch.id, edited: true, kind: 'nest', ...report });
+	}
+
+	/** Draws a sketch of flat patterns on a sheet. */
+	private async layOut(sketch: SketchFeature, wanted: Omit<Nest, 'made'>, flats: ReadonlyMap<number, FlatPattern>): Promise<Fields> {
+		const pattern = (id: number) => flats.get(id);
+		const known = [...flats.keys()].map(id => `${id} (${this.context.bodyName(this.project, id)})`).join(', ') || 'none';
+		const lost = wanted.parts.find(part => part.quantity > 0 && !flats.has(part.pattern));
+		if (lost) throw new Error(`There is no flat pattern ${lost.pattern} here. Flat patterns: ${known}.`);
+		const problem = nestProblem(wanted, pattern, String);
+		if (problem) throw new Error(problem);
+		const settings = { ...wanted, parts: wanted.parts.filter(({ quantity }) => quantity > 0) };
+		const laid = settings.parts.map(part => flats.get(part.pattern)!);
+		const layout = await this.context.nest(nestInput(settings, laid));
+		if (!layout) throw new Error('The layout was given up. Try again.');
+		const report = layoutReport(settings, layout);
+		if (!layout.places.length) throw new Error(`No part fits on this sheet. ${JSON.stringify(report.leftOver)}`);
+		const copy = { ...sketch, snapshot: nestSnapshot(laidPatterns(layout.places, laid), settings.size), links: [], constructionEdges: [] };
+		const { state } = await this.context.placeSketch({ ...this.project, sketches: [...this.project.sketches.filter(({ id }) => id !== sketch.id), copy] }, undefined, sketch.id);
+		Object.assign(sketch, copy, { snapshot: state.snapshot, nest: { ...settings, made: nestStamp(settings.parts, pattern)! } });
+		return report;
 	}
 
 	private setMarker(after: Extract<PartOperation, { op: 'set_marker' }>['after']): void {
@@ -407,7 +487,7 @@ export class PartDraft {
 		const entries = resolveTimelineEntries(this.project);
 		const place = entries.findIndex(entry => entry.id === id);
 		const references = new References(this.before(place > 0 ? entries[place - 1].id : null, features.slice(0, index)));
-		const change = await translateInput(features[index].kind, set, references, features[index] as unknown as Fields);
+		const change = await translateInput(inputKind(features[index]), set, references, features[index] as unknown as Fields);
 		features[index] = editFeature(features[index], change, unset, this.values);
 		this.check();
 		const feature = this.project.features[index];

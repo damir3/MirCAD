@@ -25,6 +25,7 @@ mod probe;
 mod pull;
 mod remove;
 mod scale;
+mod sheet_metal;
 mod shell;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod sketch_reference;
@@ -261,8 +262,11 @@ mod browser {
                 .map_err(js_error)
         }
 
-        pub fn step(&self) -> Result<String, JsError> {
-            self.part()?.step().map_err(js_error)
+        /// The model without its flat patterns, or one body alone.
+        pub fn step(&self, only: Option<BodyId>) -> Result<String, JsError> {
+            let part = self.part()?;
+            only.map_or_else(|| part.step(), |id| part.body_step(id))
+                .map_err(js_error)
         }
 
         /// The body as a native solid record, for a part that starts from a copy of it.
@@ -464,7 +468,7 @@ mod browser {
             })
         }
 
-        /// The bodies an operation on surfaces would make, and for Trim the pieces it cuts.
+        /// The bodies an operation on surfaces or sheets would make, and for Trim the pieces it cuts.
         pub fn preview_sheets(&self, step: &str) -> Result<Model, JsError> {
             let step: crate::Step = serde_json::from_str(step)
                 .map_err(model::at("Read surface operation"))
@@ -775,6 +779,26 @@ mod browser {
                 .map_err(js_error)
         }
 
+        /// Where the last wall of a Flange preview is, for its handles; `null` in any other.
+        pub fn flange_frame(&self) -> Result<String, JsError> {
+            serde_json::to_string(&self.part()?.flange_frame)
+                .map_err(model::at("Write flange frame"))
+                .map_err(js_error)
+        }
+
+        /// Why a Flat Pattern preview has no body: a message and the faces of the sheet it is
+        /// about; `null` if it has one.
+        pub fn flat_trouble(&self) -> Result<String, JsError> {
+            let trouble = self
+                .part()?
+                .flat_trouble
+                .as_ref()
+                .map(|trouble| (&trouble.message, &trouble.faces));
+            serde_json::to_string(&trouble)
+                .map_err(model::at("Write flat pattern"))
+                .map_err(js_error)
+        }
+
         /// What each body of a Trim preview is, in the order of the bodies.
         pub fn trim_pieces(&self) -> Result<String, JsError> {
             serde_json::to_string(&self.part()?.trim_pieces)
@@ -862,6 +886,9 @@ mod browser {
                 arc_normals: Vec<Option<solidcore_record::Vec3>>,
                 #[serde(skip_serializing_if = "Vec::is_empty")]
                 threads: Vec<crate::thread::ThreadSpan>,
+                /// Of a body that is a flat pattern.
+                #[serde(skip_serializing_if = "Option::is_none")]
+                flat: Option<&'a crate::timeline::FlatPattern>,
             }
             let part = self.part()?;
             let selected = only.map(|id| part.body(id)).transpose().map_err(js_error)?;
@@ -903,6 +930,7 @@ mod browser {
                         face_keys,
                         face_axes,
                         threads: part.thread_guides(body.id),
+                        flat: part.flat_patterns.get(&body.id),
                         round_centers: record
                             .faces
                             .iter()

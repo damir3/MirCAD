@@ -1,6 +1,6 @@
 import { resolveSweepPath } from './modelInputs';
-import { sketchCurves, sketchPoint, type FaceProjection, type PatchCurveStep, type Point3, type RevolveAxis, type SketchPlane, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
-import { originAxisLine, revolutionAngles, sketchAxis, type AxisRef, type SurfaceFeature, type SweepPathRef } from './project';
+import { sketchCurves, sketchPoint, type BendStep, type FaceProjection, type PatchCurveStep, type Point3, type CurveStep, type RevolveAxis, type SketchPlane, type SurfaceCurveStep, type SurfaceStep } from './modelProtocol';
+import { originAxisLine, revolutionAngles, sketchAxis, type AxisRef, type BendFeature, type CurveFeature, type SurfaceFeature, type SweepPathRef } from './project';
 import type { Coordinates, NamedCurve, Segment, SketchState } from './sketchProtocol';
 
 /** A solved sketch and its place in the model. */
@@ -20,7 +20,10 @@ export function surfaceSweepPath(path: readonly SweepPathRef[], chainSelection: 
 }
 
 /** The kernel's step for a surface made from curves, or why there is none. */
-export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => PlacedSketch | undefined): SurfaceStep | string {
+export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => PlacedSketch | undefined): SurfaceStep | string;
+/** As for a surface. A sheet needs its thickness and radius: its own, or already those of the rule. */
+export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined): CurveStep | string;
+export function surfaceStep(feature: CurveFeature, sketch: (id: number) => PlacedSketch | undefined): CurveStep | string {
 	const segments = (id: number, curve: string): { placed: PlacedSketch; segments: Segment[] } | undefined => {
 		const placed = sketch(id);
 		const found = placed && sketchCurves(placed.state.drawing, placed.projection).get(curve);
@@ -72,13 +75,18 @@ export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => Pla
 	}
 	const curves: NamedCurve[] = [];
 	const plane = sketch(feature.sketch)?.frame;
-	const act = feature.kind === 'surface_extrusion' ? 'extrude' : feature.kind === 'surface_revolution' ? 'revolve' : 'sweep';
+	const act = feature.kind === 'contour_flange' ? 'bend a sheet along' : feature.kind === 'surface_extrusion' ? 'extrude' : feature.kind === 'surface_revolution' ? 'revolve' : 'sweep';
 	for (const id of feature.curves) {
 		const found = segments(feature.sketch, id);
 		if (!found) return `A curve to ${act} is missing. Choose the curves again.`;
 		curves.push({ id, segments: found.segments });
 	}
 	if (!plane || !curves.length) return `Choose sketch curves to ${act}.`;
+	if (feature.kind === 'contour_flange') {
+		const { kind, id, thickness, radius, length, symmetric, flipSide, reverse } = feature;
+		if (thickness === null || radius === null) return 'The sheet metal rule has no value for this operation.';
+		return { kind, id, support: null, plane, curves, thickness, radius, length, symmetric, flipSide, reverse };
+	}
 	if (feature.kind === 'surface_extrusion') {
 		const { kind, id, depth, direction, depth2, offset, reverse } = feature;
 		return { kind, id, support: null, plane, curves, depth, direction, depth2, offset, reverse };
@@ -98,8 +106,20 @@ export function surfaceStep(feature: SurfaceFeature, sketch: (id: number) => Pla
 	return axis ? { kind: 'surface_revolution', id: feature.id, support: null, plane, curves, axis, ...angles } : lostAxis;
 }
 
+/** The kernel's step for a bend, whose radius and K factor are its own or already those of the rule, or why there is none. */
+export function bendStep(feature: Omit<BendFeature, 'body'> & { body: number | null }, sketch: (id: number) => PlacedSketch | undefined): BendStep | string {
+	const { kind, id, body, curve, angle, radius, line, otherSide, flip, kFactor } = feature;
+	const placed = sketch(feature.sketch);
+	const found = placed && sketchCurves(placed.state.drawing, placed.projection).get(curve);
+	if (!found) return 'The bend line is missing. Choose the line again.';
+	if (radius === null || kFactor === null) return 'The sheet metal rule has no value for this operation.';
+	return {
+		kind, id, body, support: null, plane: placed.frame, curves: [{ id: curve, segments: found.segments }], angle, radius, kFactor, line, otherSide, flip,
+	};
+}
+
 /** Whether a step reads the bodies made before it. */
-export function surfaceUsesBodies(step: SurfaceStep): boolean {
+export function surfaceUsesBodies(step: CurveStep): boolean {
 	const onEdge = (items: readonly { kind: string }[]) => items.some(item => item.kind === 'edge');
 	const onBody = (axis: RevolveAxis | undefined) => axis !== undefined && axis.kind !== 'line';
 	switch (step.kind) {
@@ -163,4 +183,57 @@ export function curvesAnchor(curves: readonly (readonly Coordinates[])[]): Coord
 		anchor = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 	}
 	return anchor;
+}
+
+/**
+ * The side of a chain of curves, as its first curve runs, on which a sheet has the curves for its
+ * outer side: true for the right one. The sheet lies where the chain turns to, or on the left of one
+ * that turns as much each way.
+ */
+export function outwardFlip(curves: readonly NamedCurve[]): boolean {
+	interface Link { from: Coordinates; to: Coordinates; start: number; end: number; turn: number }
+	const links = curves.map(({ segments }): Link | undefined => {
+		let link: Link | undefined;
+		for (const segment of segments) {
+			const next = segmentLink(segment);
+			if (!next) return undefined;
+			link = link ? { from: link.from, to: next.to, start: link.start, end: next.end, turn: link.turn + angleBetween(link.end, next.start) + next.turn } : next;
+		}
+		return link;
+	});
+	const [first, ...rest] = links;
+	if (!first || rest.some(link => !link)) return false;
+	const left = rest as Link[];
+	const reversed = (link: Link): Link => ({ from: link.to, to: link.from, start: link.end + Math.PI, end: link.start + Math.PI, turn: -link.turn });
+	let { turn } = first;
+	for (const forward of [true, false]) {
+		// Backwards the chain is walked from the start of its first curve, where turns count the other way.
+		let at = forward ? first : reversed(first);
+		for (;;) {
+			const index = left.findIndex(link => near(link.from, at.to) || near(link.to, at.to));
+			if (index < 0) break;
+			const [found] = left.splice(index, 1);
+			const next = near(found.from, at.to) ? found : reversed(found);
+			turn += (angleBetween(at.end, next.start) + next.turn) * (forward ? 1 : -1);
+			at = next;
+		}
+	}
+	return turn < -1e-6;
+}
+
+/** The turn from one direction to another, in radians: to the left when positive. */
+const angleBetween = (from: number, to: number): number => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** The ends of a line or an arc, the directions it has there, and how far it turns. */
+function segmentLink(segment: Segment) {
+	if (segment.type === 'line') {
+		const { a, b } = segment;
+		const way = Math.atan2(b[1] - a[1], b[0] - a[0]);
+		return { from: a, to: b, start: way, end: way, turn: 0 };
+	}
+	if (segment.type !== 'arc') return undefined;
+	const { center, radius, start, sweep } = segment;
+	const point = (angle: number): Coordinates => [center[0] + radius * Math.cos(angle), center[1] + radius * Math.sin(angle)];
+	const way = (angle: number) => angle + Math.sign(sweep) * Math.PI / 2;
+	return { from: point(start), to: point(start + sweep), start: way(start), end: way(start + sweep), turn: sweep };
 }

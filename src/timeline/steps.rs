@@ -15,6 +15,8 @@ use crate::pattern::{CircularPatternStep, PathPatternStep, RectangularPatternSte
 use crate::primitive::{PipeStep, PrimitiveStep};
 use crate::remove::RemoveStep;
 use crate::scale::ScaleStep;
+use crate::sheet_metal::bend::BendSizes;
+use crate::sheet_metal::flange::FlangeSizes;
 use crate::shell::ShellParameters;
 use crate::split_body::{SplitBodyStep, SplitTool};
 use crate::thread::ThreadOperation;
@@ -236,6 +238,93 @@ pub struct SurfaceExtrusionStep {
     pub offset: f64,
     #[serde(default)]
     pub reverse: bool,
+}
+
+/// A sheet bent along sketch lines and arcs that join end to end in an open chain.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContourFlangeStep {
+    pub id: u32,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    pub curves: Vec<CurveSide>,
+    pub thickness: f64,
+    /// The inner radius of the bend each corner gets. Arcs keep their own.
+    pub radius: f64,
+    /// How far the sheet goes along the normal of the sketch.
+    pub length: f64,
+    /// Half of the length goes to each side of the sketch.
+    #[serde(default)]
+    pub symmetric: bool,
+    /// Lays the sheet on the right of the chain, as its first curve runs, and not on the left.
+    #[serde(default)]
+    pub flip_side: bool,
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+/// Walls bent up from straight edges of sheets.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlangeStep {
+    pub id: u32,
+    pub edges: Vec<FilletEdge>,
+    /// Turns the walls to the other side of the sheet.
+    #[serde(default)]
+    pub flip: bool,
+    #[serde(flatten)]
+    pub sizes: FlangeSizes,
+}
+
+/// A flat wall of a sheet bent along a sketch line on it.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BendStep {
+    pub id: u32,
+    /// The sheet, or none to look for the one the line is on.
+    #[serde(default)]
+    pub body: Option<BodyId>,
+    pub support: Option<FaceKey>,
+    pub plane: Option<ProfilePlane>,
+    /// The line.
+    pub curves: Vec<CurveSide>,
+    #[serde(flatten)]
+    pub sizes: BendSizes,
+}
+
+/// A sheet laid flat beside the model, as a body of its own.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlatPatternStep {
+    pub id: u32,
+    /// The flat face that stays as it is.
+    pub face: FacePick,
+    /// Where across the thickness of a bend the sheet keeps its length, from its inner side.
+    pub k_factor: f64,
+    /// Moves it along the axes of the face from where it goes by itself.
+    #[serde(default)]
+    pub offset: [f64; 2],
+}
+
+/// Bends of a sheet laid flat where it is.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfoldStep {
+    pub id: u32,
+    /// The flat face that stays as it is.
+    pub face: FacePick,
+    /// A face of each bend to lay flat, or none for all of them.
+    pub bends: Option<Vec<FacePick>>,
+    /// As that of a Flat Pattern.
+    pub k_factor: f64,
+}
+
+/// A sheet bent back as it was before an Unfold.
+#[derive(Clone, Deserialize)]
+pub struct RefoldStep {
+    pub id: u32,
+    /// The Unfold.
+    pub unfold: u32,
 }
 
 /// A surface sketch curves that join end to end sweep about an axis in their plane.
@@ -700,6 +789,14 @@ pub enum Step {
         records: Vec<Vec<u8>>,
     },
     Extrusion(ExtrusionStep),
+    #[serde(rename = "contour_flange")]
+    ContourFlange(ContourFlangeStep),
+    Flange(FlangeStep),
+    Bend(BendStep),
+    #[serde(rename = "flat_pattern")]
+    FlatPattern(FlatPatternStep),
+    Unfold(UnfoldStep),
+    Refold(RefoldStep),
     #[serde(rename = "surface_extrusion")]
     SurfaceExtrusion(SurfaceExtrusionStep),
     #[serde(rename = "surface_revolution")]
@@ -762,6 +859,12 @@ impl Step {
         match self {
             Self::NativeImport { id, .. } => *id,
             Self::Extrusion(step) => step.id,
+            Self::ContourFlange(step) => step.id,
+            Self::Flange(step) => step.id,
+            Self::Bend(step) => step.id,
+            Self::FlatPattern(step) => step.id,
+            Self::Unfold(step) => step.id,
+            Self::Refold(step) => step.id,
             Self::SurfaceExtrusion(step) => step.id,
             Self::SurfaceRevolution(step) => step.id,
             Self::Patch(step) => step.id,

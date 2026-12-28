@@ -846,7 +846,7 @@ export class PrimitiveController {
 				const [label, unit] = primitiveDimensions[key];
 				return { id: dimensionId(key), label, unit };
 			}));
-		} else this.primitivePopup.hide();
+		} else this.primitivePopup.hide(true);
 		element('primitive-gear-pitch-type-row').hidden = !isGear || isDrive || mated;
 		element('primitive-gear-standard-row').hidden = !isGear || isDrive;
 		if (isGear) {

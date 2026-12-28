@@ -1,16 +1,18 @@
 import { explodeStepName, jointDofs, jointName, linkedValues, linkName, occurrenceName, poseAngles, rigidGroupName, type Assembly, type Explode } from '../assembly';
 import { projectBodyName } from '../featureParameters';
-import { resolveBodyMaterials } from '../materials';
+import { partBodyMaterials } from '../bodySources';
 import type { PartRecord } from '../mircadDocument';
 import type { SettledAssembly } from '../jointEvaluation';
-import type { DisplayBody } from '../modelProtocol';
+import type { DisplayBody, FlatPattern } from '../modelProtocol';
 import { parameterGraph } from '../parameters';
 import type { TimelineMarker } from '../partBuildService';
 import type { Feature, Project } from '../project';
 import { findTimelineEntry, resolveTimelineEntries } from '../timelineModel';
 import { readableFeature } from './featureEdit';
+import { inputKind } from './featureInputs';
 import { bodyBounds, boundsReport, seams } from './geometryQuery';
 import { AgentError, type DocumentSection } from './protocol';
+import { flatPatternReport, isOutdated, nestSettings, sheetRuleReport } from './sheetReport';
 import { sketchView } from './sketchView';
 
 export interface PartSource {
@@ -33,6 +35,8 @@ export interface PartGeometry {
 	bodies: readonly DisplayBody[];
 	/** The bodies' native records, for measuring. */
 	records(ids: readonly number[]): Promise<(Uint8Array | undefined)[]>;
+	/** The flat patterns, which are not among the bodies. */
+	flats?: ReadonlyMap<number, FlatPattern>;
 	/** Where the build stopped. */
 	failure?: string;
 	/** What is wrong with operations and sketches, by id. */
@@ -71,20 +75,21 @@ export function bodyNames(part: PartSource, bodies: readonly DisplayBody[]): (id
 	return id => projectBodyName(part.project, id, values, { activeFeatureIds: new Set(part.project.features.map(feature => feature.id)), bodies });
 }
 
-function timeline({ project, marker, problems }: PartSource, featureName: DocumentSource['featureName'], found?: PartGeometry['problems']) {
+function timeline({ project, marker, problems }: PartSource, featureName: DocumentSource['featureName'], found?: PartGeometry) {
 	const entries = resolveTimelineEntries(project);
 	const at = marker === null ? -1 : marker === undefined ? entries.length : entries.findIndex(({ id }) => id === marker);
 	const last = marker !== null && at < 0 ? entries.length : at;
 	return entries.map((entry, index) => {
 		const item = findTimelineEntry(project, entry)!;
-		const problem = problems?.get(entry.id) ?? found?.get(entry.id);
+		const problem = problems?.get(entry.id) ?? found?.problems?.get(entry.id);
 		return {
 			id: entry.id,
 			kind: item.kind,
 			name: item.kind === 'feature' ? featureName(item.item, project.features.indexOf(item.item)) : item.item.name,
-			...(item.kind === 'feature' ? { operation: item.item.kind } : {}),
+			...(item.kind === 'feature' ? { operation: inputKind(item.item) } : {}),
 			...(item.kind === 'feature' && item.item.suppressed ? { suppressed: true } : {}),
 			...(index > last ? { rolledBack: true } : {}),
+			...(item.kind === 'sketch' && item.item.nest ? { nest: true, ...(isOutdated(item.item, found?.flats) ? { outdated: true } : {}) } : {}),
 			...(problem ? { problem } : {}),
 		};
 	});
@@ -98,16 +103,16 @@ function details({ project }: PartSource, ids: readonly number[]) {
 		const found = entry && findTimelineEntry(project, entry);
 		if (!found) throw new AgentError('not_found', `This part has no timeline item ${id}.`);
 		if (found.kind === 'sketch') {
-			const { name, plane, support, snapshot } = found.item;
-			return { kind: found.kind, data: brief({ id, name, ...(support ? { face: support } : { plane }), ...sketchView(snapshot) }) };
+			const { name, plane, support, snapshot, nest } = found.item;
+			return { kind: found.kind, data: brief({ id, name, ...(support ? { face: support } : { plane }), ...(nest ? { nest: nestSettings(nest) } : {}), ...sketchView(snapshot) }) };
 		}
 		return { kind: found.kind, data: brief(found.kind === 'feature' ? readableFeature(found.item) : found.item) };
 	});
 }
 
-function bodies(part: PartSource, { bodies: shown, failure }: PartGeometry) {
+function bodies(part: PartSource, { bodies: shown, flats, failure }: PartGeometry) {
 	const name = bodyNames(part, shown);
-	const materials = resolveBodyMaterials(part.project.bodyMaterials, part.project.materials);
+	const materials = partBodyMaterials(part.project);
 	return {
 		bodies: shown.map(body => ({
 			id: body.id, name: name(body.id), kind: body.kind,
@@ -116,6 +121,7 @@ function bodies(part: PartSource, { bodies: shown, failure }: PartGeometry) {
 			...(materials?.[body.id] ? { material: materials[body.id].name } : {}),
 			...(part.hiddenBodies?.has(body.id) ? { hidden: true } : {}),
 		})),
+		...(flats?.size ? { flatPatterns: [...flats].map(([id, flat]) => flatPatternReport(id, name(id), flat, materials)) } : {}),
 		...(failure ? { buildFailure: failure } : {}),
 	};
 }
@@ -189,7 +195,8 @@ export function documentReport(source: DocumentSource, part: PartSource, geometr
 		part: {
 			id: part.id,
 			name: part.name,
-			...(include.has('timeline') ? { timeline: timeline(part, source.featureName, geometry?.problems) } : {}),
+			...(include.has('parameters') && project.sheetRule ? { sheetRule: sheetRuleReport(project.sheetRule, values, project.materials) } : {}),
+			...(include.has('timeline') ? { timeline: timeline(part, source.featureName, geometry) } : {}),
 			...(geometry ? bodies(part, geometry) : {}),
 			...(include.has('construction') && project.construction.length ? { construction: brief(project.construction) } : {}),
 			...(include.has('sections') && project.sections?.length ? { sections: brief(project.sections) } : {}),

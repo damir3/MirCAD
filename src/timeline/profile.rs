@@ -68,7 +68,7 @@ pub(super) fn coplanar_planes(a: Plane, b: Plane) -> bool {
     dot(na, nb).abs() > 1.0 - 1e-6 && dot(na, b.origin - a.origin).abs() <= 1e-4
 }
 
-pub(super) fn reverse_seg2(seg: Seg2) -> Seg2 {
+pub(crate) fn reverse_seg2(seg: Seg2) -> Seg2 {
     match seg {
         Seg2::Line { a, b } => Seg2::Line { a: b, b: a },
         Seg2::Arc {
@@ -240,7 +240,7 @@ fn normalize_loop(lp: Loop2) -> Loop2 {
     })
 }
 
-pub(super) fn normalize_region(region: Region2) -> Region2 {
+pub(crate) fn normalize_region(region: Region2) -> Region2 {
     Region2 {
         outer: normalize_loop(region.outer),
         holes: region.holes.into_iter().map(normalize_loop).collect(),
@@ -331,7 +331,7 @@ pub(super) fn same_line_segment(x: &Side, y: &Side) -> bool {
 }
 
 /// The point at `t` (0 to 1) along `seg`.
-pub(super) fn seg_point(seg: &Seg2, t: f64) -> Vec2 {
+pub(crate) fn seg_point(seg: &Seg2, t: f64) -> Vec2 {
     let s = 1.0 - t;
     match *seg {
         Seg2::Line { a, b } => a + (b - a) * t,

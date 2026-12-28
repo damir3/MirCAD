@@ -13,7 +13,7 @@ import {
 import { mircadIcons } from './icons';
 import { toothedFace } from './primitives';
 import { UNRESOLVED_REFERENCE } from './modelProtocol';
-import { isSheetFeature, isSurfaceFeature } from './project';
+import { isSheetFeature, isCurveFeature } from './project';
 import type { Feature, ProjectItem } from './project';
 import {
 	resolveFeatureHoverGeometry,
@@ -26,7 +26,7 @@ import { missingFillInput } from './boundaryFillController';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyName' | 'chooseSketch' | 'circularPatternToolController'
+	| 'nests' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyName' | 'chooseSketch' | 'circularPatternToolController'
 	| 'confirmDialog' | 'construction' | 'currentId' | 'currentUnion' | 'documents' | 'draftToolController'
 	| 'edgeTools' | 'editFeature' | 'editingFeatureId' | 'extrusion' | 'featureIndexById' | 'featureName'
 	| 'finishInlineRename' | 'holeToolController' | 'embossToolController' | 'threadToolController' | 'isFeatureRolledBackByMarker' | 'isTimelineRolledBack'
@@ -360,6 +360,9 @@ export class TimelineBarController {
 			case 'circular_pattern': return this.workspace.circularPatternToolController.missingReference;
 			case 'path_pattern': return this.workspace.pathPatternToolController.missingReference;
 			case 'move': return this.workspace.moveToolController.missingMoveFace;
+			case 'bend':
+			case 'refold':
+			case 'contour_flange':
 			case 'surface_extrusion':
 			case 'surface_revolution':
 			case 'patch':
@@ -372,7 +375,11 @@ export class TimelineBarController {
 			case 'unstitch':
 			case 'thicken':
 			case 'untrim':
+			case 'flat_pattern':
+			case 'unfold':
 			case 'offset_surface': return missingSheetFace;
+			case 'flange':
+			case 'hem':
 			case 'extend': return missingSheetEdge;
 			case 'trim': return missingTrimInput;
 			case 'boundary_fill': return missingFillInput;
@@ -392,7 +399,7 @@ export class TimelineBarController {
 		if (feature.kind === 'union') return this.workspace.currentUnion === feature;
 		if (feature.kind === 'revolution' && this.workspace.tool === 'revolve') return this.workspace.revolution.revolveFeatureId === feature.id;
 		if (feature.kind === 'loft' && this.workspace.tool === 'loft') return this.workspace.lofting.loftFeatureId === feature.id;
-		if (isSurfaceFeature(feature) && this.workspace.surfaceTools.feature) return this.workspace.surfaceTools.feature.id === feature.id;
+		if (isCurveFeature(feature) && this.workspace.surfaceTools.feature) return this.workspace.surfaceTools.feature.id === feature.id;
 		if (feature.kind === 'boundary_fill' && this.workspace.boundaryFill.feature) return this.workspace.boundaryFill.feature.id === feature.id;
 		if (feature.kind === 'trim' && this.workspace.trimTool.feature) return this.workspace.trimTool.feature.id === feature.id;
 		if (isSheetFeature(feature) && this.workspace.sheetTools.feature) return this.workspace.sheetTools.feature.id === feature.id;
@@ -459,7 +466,8 @@ export class TimelineBarController {
 		return feature ? { kind: 'feature', id: feature.id } : undefined;
 	}
 
-	private editEntry(entry: TimelineEntry): boolean {
+	/** With `drawing`, a sketch that Nest made opens in the sketch editor. */
+	private editEntry(entry: TimelineEntry, drawing = false): boolean {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return false;
 		if (entry.kind === 'feature') {
 			const feature = this.workspace.documents.project.features.find(f => f.id === entry.id);
@@ -478,6 +486,10 @@ export class TimelineBarController {
 			// It cannot be drawn on without its face: choose one first.
 			if (this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id)) {
 				this.workspace.beginNewSketch(sketch);
+				return true;
+			}
+			if (sketch.nest && !drawing) {
+				this.workspace.nests.begin(sketch);
 				return true;
 			}
 			if (this.workspace.selectedSketch() !== sketch.id) this.workspace.chooseSketch(sketch.id, 'all');
@@ -581,6 +593,15 @@ export class TimelineBarController {
 					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
 					onSelect: () => this.editEntry(entry),
 				},
+				...sketch.nest ? [{
+					kind: 'action' as const,
+					id: 'edit-sketch',
+					label: 'Edit Sketch',
+					icon: mircadIcons.sketch,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
+					title: 'Draw on the sheet. Laying the parts out again replaces the drawing',
+					onSelect: () => this.editEntry(entry, true),
+				}] : [],
 				{
 					kind: 'action',
 					id: 'change-sketch-plane',
@@ -877,6 +898,7 @@ export class TimelineBarController {
 
 	private presentationContext() {
 		return {
+			sheetRule: this.workspace.documents.project.sheetRule,
 			parameterValues: this.workspace.documents.parameterValues,
 			number: this.workspace.number,
 			featureName: (feature: Feature, index: number) => this.workspace.featureName(feature, index),
@@ -1002,7 +1024,7 @@ export class TimelineBarController {
 						if (sketch) {
 							hidden = !this.workspace.visibility.sketches.group || this.workspace.visibility.sketches.hidden.has(sketch.id);
 							info = describeSketch(sketch, this.workspace.number, this.workspace.sketchSession.states.get(sketch.id), hidden,
-								this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id));
+								this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id), this.workspace.nests.outdated(sketch));
 						}
 					} else {
 						const item = constructionMap.get(entry.id);

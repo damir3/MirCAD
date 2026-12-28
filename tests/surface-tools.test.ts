@@ -9,7 +9,7 @@ import { SketchDocument } from '../vendor/svg-sketcher/src/model/sketch.ts';
 import { sketchState } from '../integration/sketcher-bridge.ts';
 import { sketchCurves, type BodySummary, type EdgePick, type ModelStep, type Point3 } from '../frontend/src/modelProtocol';
 import { prepareModelSteps } from '../frontend/src/modelStepPlanner';
-import { emptyProject, featureToolset, isSurfaceBody, planDeletion, readProject, type AxisRef, type Feature, type PatchFeature, type Project, type RuledFeature, type SurfaceExtrusionFeature, type SurfaceRevolutionFeature } from '../frontend/src/project';
+import { emptyProject, featureToolsets, isSurfaceBody, planDeletion, readProject, type AxisRef, type Feature, type PatchFeature, type Project, type RuledFeature, type SurfaceExtrusionFeature, type SurfaceRevolutionFeature } from '../frontend/src/project';
 import { RevolveController } from '../frontend/src/revolveController';
 import type { SketchState } from '../frontend/src/sketchProtocol';
 import { curvesAnchor, isOneChain, joinedChain } from '../frontend/src/surfaceCurves';
@@ -201,7 +201,7 @@ test('a project file keeps revolved surfaces and patches and refuses broken ones
 	for (const feature of [revolve([curves[1]], curves[0], { extent: 'partial', direction: 'two', angle: 40, angle2: 20 }), patch(curves)]) {
 		assert.deepEqual(JSON.parse(JSON.stringify(readProject(saved(feature)).features[0])), JSON.parse(JSON.stringify(feature)));
 		assert.ok(isSurfaceBody(readProject(saved(feature)), 3));
-		assert.equal(featureToolset(feature), 'surface');
+		assert.deepEqual(featureToolsets(feature), ['surface']);
 	}
 	for (const broken of [{ curves: [] }, { axis: { kind: 'line', sketch: 9, line: 'a' } }, { angle: 'half' }, { extent: 'some' }]) {
 		assert.throws(() => readProject(saved({ ...revolve([curves[1]], curves[0]), ...broken })), JSON.stringify(broken));

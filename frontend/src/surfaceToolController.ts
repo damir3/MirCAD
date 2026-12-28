@@ -3,31 +3,34 @@ import { button, element, iconOptions, input, segmented } from './dom';
 import { patchContinuityIcons } from './icons';
 import { modelPreviewKey } from './modelStepEncoding';
 import { bodyOwner, sameEdgePick, sketchCurves, sketchCurveWorldEndpoints, sketchPoint, validExtrudeDistances, validPatchWeight, validRuled, validSweepScale, validSweepTwist } from './modelProtocol';
-import type { ExtrudeDirection, ModelResult, ModelStep, PatchContinuity, Point3, RuledMode, SurfaceStep, SweepOrientation } from './modelProtocol';
+import type { ExtrudeDirection, ModelResult, ModelStep, PatchContinuity, Point3, RuledMode, CurveStep, SweepOrientation } from './modelProtocol';
 import { renderOrderedList } from './orderedList';
+import { RuleField } from './ruleField';
+import { giveSheetMaterial, isSheetMetalFeature, minSheetSize, validSheetSize, withSheetRule } from './sheetRule';
 import { patchSideSettings } from './project';
 import { revolveAxisSourceControl } from './revolveController';
-import type { AxisRef, ExtentType, Feature, PatchFeature, PatchSide, RevolveDirection, RuledFeature, SketchFeature, SurfaceExtrusionFeature, SurfaceFeature, SurfaceLoftFeature, SurfaceRevolutionFeature, SurfaceSweepFeature, SweepPathRef } from './project';
+import type { AxisRef, ContourFlangeFeature, CurveFeature, ExtentType, Feature, PatchFeature, PatchSide, RevolveDirection, RuledFeature, SketchFeature, SurfaceExtrusionFeature, SurfaceLoftFeature, SurfaceRevolutionFeature, SurfaceSweepFeature, SweepPathRef } from './project';
 import type { ExtrudeSide } from './extrudeGizmo';
 import type { Coordinates, Segment } from './sketchProtocol';
-import { curvesAnchor, isOneChain, joinedChain, joins, surfaceStep, surfaceSweepPath, type PlacedSketch } from './surfaceCurves';
+import { curvesAnchor, isOneChain, joinedChain, joins, outwardFlip, surfaceStep, surfaceSweepPath, type PlacedSketch } from './surfaceCurves';
 import type { AxisPick, SweepPathPick } from './viewport';
 import type { WorkspaceBindings } from './workspaceBindings';
 
 type Workspace = Pick<WorkspaceBindings,
-	| 'bodyName' | 'canReferenceProfileFeature' | 'checkpoint' | 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber'
+	| 'bodyMaterials' | 'bodyName' | 'canReferenceProfileFeature' | 'checkpoint' | 'chooseSketch' | 'currentId' | 'currentUnion' | 'documents' | 'featureValueControls' | 'fieldNumber'
 	| 'history' | 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'previewHold'
 	| 'profileSelection' | 'profileSteps' | 'restoreFeatureExpressions' | 'revolution' | 'saveFeatureExpressions' | 'sceneSelection'
-	| 'selectedEdges' | 'selectedFeatureId' | 'selectedSketch' | 'selectedSketchLine' | 'show' | 'sketchPlaneFrame'
+	| 'selectedEdges' | 'selectedFeatureId' | 'selectedSketch' | 'selectedSketchLine' | 'sheetRules' | 'show' | 'sketchPlaneFrame'
 	| 'sketchProjection' | 'sketchSession' | 'tool' | 'updateInspector' | 'view' | 'visibility'
 >;
 
 const toolOf = {
+	contour_flange: 'contourFlange',
 	surface_extrusion: 'surfaceExtrude', surface_revolution: 'surfaceRevolve', surface_loft: 'surfaceLoft', surface_sweep: 'surfaceSweep',
 	ruled: 'ruled', patch: 'patch',
-} as const satisfies Record<SurfaceFeature['kind'], string>;
+} as const satisfies Record<CurveFeature['kind'], string>;
 
-export type SurfaceTool = typeof toolOf[SurfaceFeature['kind']];
+export type SurfaceTool = typeof toolOf[CurveFeature['kind']];
 
 const surfaceTools: ReadonlySet<string> = new Set<SurfaceTool>(Object.values(toolOf));
 
@@ -36,7 +39,7 @@ export function isSurfaceTool(tool: string): tool is SurfaceTool {
 }
 
 /** Tools that take curves of one sketch only. */
-const oneSketchTools: ReadonlySet<SurfaceTool> = new Set<SurfaceTool>(['surfaceExtrude', 'surfaceRevolve', 'surfaceSweep']);
+const oneSketchTools: ReadonlySet<SurfaceTool> = new Set<SurfaceTool>(['contourFlange', 'surfaceExtrude', 'surfaceRevolve', 'surfaceSweep']);
 
 const continuityNames: Record<PatchContinuity, string> = { g0: 'Touch (G0)', g1: 'Tangent (G1)', g2: 'Curvature (G2)' };
 
@@ -49,7 +52,7 @@ interface PickableCurve {
 interface SurfaceEdit {
 	tool: SurfaceTool;
 	/** The saved operation, unless a new one is made. */
-	feature?: SurfaceFeature;
+	feature?: CurveFeature;
 	/** The curves, but those of a Loft. Only the sides of a Patch have settings. */
 	curves: PatchSide[];
 	/** The profiles of a Loft. */
@@ -57,6 +60,8 @@ interface SurfaceEdit {
 	path: SweepPathRef[];
 	axis?: AxisRef;
 	picking: 'curves' | 'path' | 'axis';
+	/** The saved side of a Contour Flange, until its curves are placed and tell which side is the outer one. */
+	savedFlip?: boolean;
 }
 
 /** The controls every surface tool has. */
@@ -91,9 +96,10 @@ function showPick(control: HTMLButtonElement, clear: HTMLButtonElement, count: n
 
 const isSelected = (curves: readonly SweepPathRef[], ref: SweepPathRef): boolean => curves.some(item => sameCurve(item, ref));
 
-/** The tools of the Surface toolset that make a new surface from curves. */
+/** The tools that make a new body from curves: those of the Surface toolset, and Contour Flange of Sheet Metal. */
 export class SurfaceToolController {
 	readonly panels: Record<SurfaceTool, SurfacePanel> = {
+		contourFlange: new SurfacePanel('contourFlange', 'contour-flange'),
 		surfaceExtrude: new SurfacePanel('surfaceExtrude', 'surface-extrude'),
 		surfaceRevolve: new SurfacePanel('surfaceRevolve', 'surface-revolve'),
 		surfaceLoft: new SurfacePanel('surfaceLoft', 'surface-loft'),
@@ -125,13 +131,20 @@ export class SurfaceToolController {
 	private readonly ruledAngle = input('ruled-angle');
 	private readonly alternate = input('ruled-alternate');
 	private readonly patchSides = element<HTMLOListElement>('patch-side-list');
+	private readonly flangeLength = input('contour-flange-length');
+	private readonly flangeSymmetric = input('contour-flange-symmetric');
+	private readonly flangeFlip = input('contour-flange-flip');
+	private readonly flangeThicknessField = input('contour-flange-thickness');
+	private readonly flangeRadiusField = input('contour-flange-radius');
+	private readonly flangeThickness = new RuleField(this.flangeThicknessField, () => this.rule.rule.thickness, () => this.ruleSwitched());
+	private readonly flangeRadius = new RuleField(this.flangeRadiusField, () => this.rule.rule.radius, () => this.ruleSwitched());
 	private edit: SurfaceEdit | undefined;
 	private shown = false;
 	private previewKey = '';
 	private previewRequest = 0;
 	private previewTimer: number | undefined;
 	private previewInFlight = false;
-	private pendingPreview: { request: number; steps: ModelStep[]; step: SurfaceStep } | undefined;
+	private pendingPreview: { request: number; steps: ModelStep[]; step: CurveStep } | undefined;
 	private previewReady = false;
 	private previewFailure: string | undefined;
 	/** What the open tool still needs before it can have a preview. */
@@ -153,12 +166,18 @@ export class SurfaceToolController {
 				this.apply();
 			};
 		}
-		for (const field of [this.distance, this.distance2, this.offset, this.angle, this.angle2, this.twist, this.endScale, this.ruledDistance, this.ruledAngle]) {
+		for (const field of [this.flangeLength, this.flangeThicknessField, this.flangeRadiusField, this.distance, this.distance2, this.offset, this.angle, this.angle2, this.twist, this.endScale, this.ruledDistance, this.ruledAngle]) {
 			field.oninput = () => this.sync();
 			field.onchange = () => this.sync();
 		}
 		for (const control of [this.direction, this.extent, this.turnDirection, this.orientation]) control.onchange = () => this.sync();
 		this.alternate.onchange = () => this.sync();
+		this.flangeSymmetric.onchange = () => this.sync();
+		this.flangeFlip.onchange = () => {
+			if (this.edit?.savedFlip !== undefined) this.edit.savedFlip = !this.edit.savedFlip;
+			this.sync();
+			this.showHint();
+		};
 		// The path keeps its chain, while the other curves are chosen by it only when picked.
 		this.panels.surfaceSweep.chain.onchange = () => this.sync();
 		this.ruledMode.onchange = () => {
@@ -181,12 +200,33 @@ export class SurfaceToolController {
 	}
 
 	/** The saved operation being edited. */
-	get feature(): SurfaceFeature | undefined {
+	get feature(): CurveFeature | undefined {
 		return this.edit?.feature;
 	}
 
 	get pickingAxis(): boolean {
 		return this.edit?.picking === 'axis';
+	}
+
+	private ruleSwitched(): void {
+		this.workspace.featureValueControls.refresh();
+		this.sync();
+	}
+
+	/** The part's rule, in the panel of Contour Flange. */
+	private get rule() {
+		return this.workspace.sheetRules.section;
+	}
+
+	/** The rule in the panel shows what the operation takes from it, in place of the operation's own fields. */
+	private syncRule(): void {
+		this.rule.sync();
+		const own = [[this.flangeThickness, this.flangeThicknessField, 'sheet-rule-thickness'], [this.flangeRadius, this.flangeRadiusField, 'sheet-rule-radius']] as const;
+		for (const [value, field] of own) {
+			value.refresh();
+			field.closest<HTMLElement>('.inspector-param-row')!.hidden = value.following && this.rule.shown;
+		}
+		this.rule.inPopup(...own.flatMap(([value, , id]) => value.following && this.rule.shown ? [id] : []));
 	}
 
 	private pick(slot: SurfaceEdit['picking']): void {
@@ -242,7 +282,7 @@ export class SurfaceToolController {
 		return ref.kind === 'edge' ? this.workspace.view?.edgeEndpoints(ref) : this.curvesAround(ref).find(curve => sameCurve(curve.ref, ref))?.ends;
 	}
 
-	begin(tool: SurfaceTool, feature?: SurfaceFeature): void {
+	begin(tool: SurfaceTool, feature?: CurveFeature): void {
 		if (!this.workspace.modelTools.canOpen(tool, Boolean(feature)) || (!feature && this.workspace.tool === tool && !this.feature)) return;
 		const edit: SurfaceEdit = { tool, feature, curves: [], profiles: [], path: [], picking: 'curves' };
 		if (feature) {
@@ -263,7 +303,16 @@ export class SurfaceToolController {
 			else if (tool === 'surfaceSweep' && !edit.path.length) edit.picking = 'path';
 		}
 		this.panels[tool].chain.checked = feature?.kind === 'surface_sweep' ? feature.chainSelection : true;
-		if (tool === 'surfaceExtrude') {
+		if (tool === 'contourFlange') {
+			const saved = feature?.kind === 'contour_flange' ? feature : undefined;
+			this.rule.open(this.panels.contourFlange.form, { unfolded: !this.workspace.documents.project.features.some(isSheetMetalFeature) }, () => this.sync());
+			this.flangeLength.value = saved ? String(saved.reverse ? -saved.length : saved.length) : this.flangeLength.defaultValue;
+			this.flangeSymmetric.checked = saved?.symmetric ?? false;
+			this.flangeThickness.load(saved?.thickness ?? null);
+			this.flangeRadius.load(saved?.radius ?? null);
+			this.flangeFlip.checked = false;
+			edit.savedFlip = saved?.flipSide;
+		} else if (tool === 'surfaceExtrude') {
 			const saved = feature?.kind === 'surface_extrusion' ? feature : undefined;
 			this.direction.value = saved?.direction ?? 'one';
 			this.distance.value = String(saved ? (saved.reverse ? -saved.depth : saved.depth) : 10);
@@ -412,6 +461,12 @@ export class SurfaceToolController {
 	}
 
 	dragDistance(side: ExtrudeSide, value: number): void {
+		if (this.edit?.tool === 'contourFlange' && side === 1) {
+			const length = this.flangeSymmetric.checked ? 2 * Math.abs(value) : value;
+			this.flangeLength.value = String(Math.round(length * 1000) / 1000);
+			this.sync();
+			return;
+		}
 		if (this.edit?.tool !== 'surfaceExtrude' || (side === 2 && this.direction.value !== 'two')) return;
 		const field = side === 1 ? this.distance : this.distance2;
 		field.value = String(Math.round((side === 1 ? value : Math.max(0, value)) * 1000) / 1000);
@@ -427,7 +482,7 @@ export class SurfaceToolController {
 	}
 
 	/** The operation as the panel describes it, or what it lacks. */
-	private draft(edit: SurfaceEdit): SurfaceFeature | string {
+	private draft(edit: SurfaceEdit): CurveFeature | string {
 		const id = edit.feature?.id ?? this.workspace.newId();
 		const common = { ...(edit.feature?.name ? { name: edit.feature.name } : {}), suppressed: edit.feature?.suppressed };
 		if (edit.tool === 'patch') {
@@ -455,7 +510,24 @@ export class SurfaceToolController {
 		}
 		const curves = edit.curves.flatMap(item => item.kind === 'sketch' ? [item.curve] : []);
 		const sketch = edit.curves.find(item => item.kind === 'sketch')?.sketch;
-		if (sketch === undefined) return 'Select sketch curves that join end to end. A closed profile is not needed.';
+		if (sketch === undefined) return edit.tool === 'contourFlange'
+			? 'Select lines of a sketch that draw the sheet from its side, such as an L or a U. Each corner becomes a bend.'
+			: 'Select sketch curves that join end to end. A closed profile is not needed.';
+		if (edit.tool === 'contourFlange') {
+			const { error } = this.rule;
+			if (error) return error;
+			const length = this.workspace.fieldNumber(this.flangeLength);
+			if (!validSheetSize(Math.abs(length))) return 'Enter a length other than zero.';
+			const thickness = this.flangeThickness.following ? null : this.workspace.fieldNumber(this.flangeThicknessField);
+			const radius = this.flangeRadius.following ? null : this.workspace.fieldNumber(this.flangeRadiusField);
+			if ([thickness, radius].some(value => value !== null && !validSheetSize(value))) return `Enter a thickness and a bend radius of at least ${minSheetSize} mm.`;
+			const symmetric = this.flangeSymmetric.checked;
+			const feature: ContourFlangeFeature = {
+				kind: 'contour_flange', id, ...common, sketch, curves, thickness, radius, length: Math.abs(length), symmetric,
+				flipSide: edit.savedFlip ?? this.flangeFlip.checked !== this.outward(edit), reverse: length < 0,
+			};
+			return feature;
+		}
 		if (edit.tool === 'surfaceExtrude') {
 			const distance = this.workspace.fieldNumber(this.distance);
 			const direction = this.direction.value as ExtrudeDirection;
@@ -490,6 +562,15 @@ export class SurfaceToolController {
 		return feature;
 	}
 
+	/** The side of the curves the sheet takes so that they are its outer side. */
+	private outward(edit: SurfaceEdit): boolean {
+		const curves = edit.curves.flatMap(item => {
+			const found = this.sketchCurve(item);
+			return found ? [{ id: '', segments: found.curve.segments }] : [];
+		});
+		return curves.length === edit.curves.length && outwardFlip(curves);
+	}
+
 	/** Whether an edge has another face for the lines of a ruled surface to go by. */
 	private hasAlternate(edit: SurfaceEdit): boolean {
 		return edit.curves.some(item => item.kind === 'edge' && !('border' in item.edge));
@@ -500,6 +581,7 @@ export class SurfaceToolController {
 		if (!edit) return;
 		const draft = this.draft(edit);
 		if (typeof draft === 'string') this.workspace.show(draft);
+		else if (edit.tool === 'contourFlange') this.workspace.show(`The lines are the ${this.flangeFlip.checked ? 'inner' : 'outer'} side of the sheet. Drag the arrow or enter a length.`);
 		else if (edit.tool === 'surfaceExtrude') this.workspace.show('Drag the arrow or enter a distance. Click curves to add or remove them.');
 		else if (edit.tool === 'surfaceRevolve') this.workspace.show('Drag the angle handle or enter an angle, then select OK.');
 		else if (edit.tool === 'surfaceLoft') this.workspace.show('Select more profiles, or select OK.');
@@ -555,7 +637,16 @@ export class SurfaceToolController {
 		}
 		this.highlight(this.selection(edit));
 
-		if (edit.tool === 'surfaceExtrude') this.syncExtrude(plane, flat);
+		if (edit.tool === 'contourFlange') {
+			if (edit.savedFlip !== undefined && edit.curves.length && flat.length === edit.curves.length) {
+				this.flangeFlip.checked = edit.savedFlip !== this.outward(edit);
+				edit.savedFlip = undefined;
+			}
+			this.syncRule();
+			const symmetric = this.flangeSymmetric.checked;
+			const length = this.workspace.fieldNumber(this.flangeLength) || 0;
+			this.showArrow(plane, flat, symmetric ? { direction: 'symmetric', signedDistance: 0.5 * Math.abs(length) } : { direction: 'one', signedDistance: length });
+		} else if (edit.tool === 'surfaceExtrude') this.syncExtrude(plane, flat);
 		else if (edit.tool === 'surfaceRevolve') this.syncRevolve(edit, plane, flat);
 		else if (edit.tool === 'surfaceLoft') this.syncLoft(edit);
 		else if (edit.tool === 'surfaceSweep') showPick(this.pathPicker, this.clearPath, this.wholePath(edit).length, edit.picking === 'path');
@@ -563,7 +654,9 @@ export class SurfaceToolController {
 		else this.syncPatch(edit);
 
 		const draft = this.draft(edit);
-		const step = typeof draft === 'string' ? undefined : surfaceStep(draft, this.placedById);
+		const { project, parameterValues } = workspace.documents;
+		const ruled = typeof draft === 'string' ? undefined : withSheetRule(draft, edit.tool === 'contourFlange' ? this.rule.rule : project.sheetRule, parameterValues);
+		const step = ruled && (ruled.error ?? surfaceStep(ruled.feature as CurveFeature, this.placedById));
 		this.lacks = typeof draft === 'string' ? draft : typeof step === 'string' ? step : undefined;
 		if (typeof step === 'string') workspace.show(step, true);
 		this.preview(typeof step === 'string' ? undefined : step, immediate);
@@ -702,16 +795,24 @@ export class SurfaceToolController {
 		const twoSides = this.direction.value === 'two';
 		element('surface-extrude-distance-label').textContent = twoSides ? 'Distance 1' : 'Distance';
 		element('surface-extrude-distance-2-row').hidden = this.distance2.disabled = !twoSides;
-		const anchor = curvesAnchor(curves.map(curve => curve.points));
 		const number = (field: HTMLInputElement) => this.workspace.fieldNumber(field) || 0;
+		this.showArrow(plane, curves, {
+			direction: this.direction.value as ExtrudeDirection,
+			signedDistance: number(this.distance), distance2: Math.max(0, number(this.distance2)), offset: number(this.offset),
+		});
+	}
+
+	/** The arrow that drags how far the curves are extruded. */
+	private showArrow(plane: PlacedSketch['frame'] | undefined, curves: readonly { points: Coordinates[] }[],
+		extents: { direction: ExtrudeDirection; signedDistance: number; distance2?: number; offset?: number }): void {
+		const anchor = curvesAnchor(curves.map(curve => curve.points));
 		if (!plane || !anchor) {
 			this.workspace.view?.setExtrudeGizmo(undefined);
 			this.workspace.view?.setTransformGizmo(undefined);
 			return;
 		}
 		this.workspace.view?.setExtrudeGizmo({
-			plane, anchor, profiles: [], direction: this.direction.value as ExtrudeDirection,
-			signedDistance: number(this.distance), distance2: Math.max(0, number(this.distance2)), offset: number(this.offset),
+			plane, anchor, profiles: [], distance2: 0, offset: 0, ...extents,
 			taperAngle: 0, taperAngle2: 0, operation: 'new', selectedProfiles: [], selectedFaces: [],
 		});
 	}
@@ -743,7 +844,7 @@ export class SurfaceToolController {
 			: this.previewReady ? undefined : this.lacks ?? this.previewFailure ?? waitFor.preview);
 	}
 
-	private preview(step: SurfaceStep | undefined, immediate: boolean): void {
+	private preview(step: CurveStep | undefined, immediate: boolean): void {
 		const steps = step ? this.workspace.profileSteps() : [];
 		const key = step ? modelPreviewKey(steps, step) : '';
 		if (key === this.previewKey) {
@@ -770,7 +871,7 @@ export class SurfaceToolController {
 		}, 40);
 	}
 
-	private dispatch(payload: { request: number; steps: ModelStep[]; step: SurfaceStep }): void {
+	private dispatch(payload: { request: number; steps: ModelStep[]; step: CurveStep }): void {
 		window.clearTimeout(this.previewTimer);
 		this.previewTimer = undefined;
 		this.pendingPreview = undefined;
@@ -802,28 +903,38 @@ export class SurfaceToolController {
 	private apply(): void {
 		const { edit, workspace } = this;
 		if (!edit || workspace.tool !== edit.tool || this.panels[edit.tool].ok.disabled) return;
-		const updated = this.draft(edit) as Feature & SurfaceFeature | string;
+		const updated = this.draft(edit) as Feature & CurveFeature | string;
 		if (typeof updated === 'string') return;
 		workspace.saveFeatureExpressions(updated);
 		const { feature } = edit;
-		const changed = JSON.stringify(updated) !== JSON.stringify(feature);
-		if (changed) {
+		let changed = JSON.stringify(updated) !== JSON.stringify(feature);
+		const ruled = edit.tool === 'contourFlange' && this.rule.edited;
+		/** Whether the rule changes the other operations too. */
+		let others = false;
+		if (changed || ruled) {
 			const before = workspace.checkpoint();
-			const { features } = workspace.documents.project;
+			const { project } = workspace.documents;
+			const { features } = project;
+			if (ruled) others = this.rule.save();
 			if (feature) features[features.indexOf(feature)] = updated;
-			else workspace.insertFeature(updated);
+			else {
+				workspace.insertFeature(updated);
+				giveSheetMaterial(project, updated);
+			}
 			workspace.history.record(before);
+			if (edit.tool === 'contourFlange') workspace.bodyMaterials.syncViewportBodyMaterials();
+			changed ||= others;
 		}
 		const wasRolledBack = workspace.modelBuild.rolledBackFeatureId !== undefined;
 		if (changed || wasRolledBack) workspace.holdToolPreview('sweep');
 		workspace.tool = 'select';
 		workspace.selectedFeatureId = updated.id;
 		workspace.updateInspector();
-		if (changed && !wasRolledBack) void workspace.modelBuild.rebuild(feature ? undefined : updated);
+		if (changed && !wasRolledBack) void workspace.modelBuild.rebuild(feature || others ? undefined : updated);
 	}
 
 	/** Edit a saved surface. */
-	editFeature(feature: SurfaceFeature): void {
+	editFeature(feature: CurveFeature): void {
 		if (this.feature === feature && this.workspace.tool === toolOf[feature.kind]) return;
 		this.begin(toolOf[feature.kind], feature);
 	}

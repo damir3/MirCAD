@@ -1,12 +1,14 @@
 import { contentKey } from '../contentKey';
-import { resolveBodyMaterials } from '../materials';
+import { inheritMaterials, partBodyMaterials } from '../bodySources';
 import type { ProjectChange } from '../documentController';
 import { parameterGraph } from '../parameters';
 import type { BodySize, DisplayBody } from '../modelProtocol';
+import type { NestInput, NestLayout } from '../nesting';
 import type { TimelineMarker } from '../partBuildService';
 import { usesMeshes, type Project } from '../project';
 import { bodyNames, type DocumentSource, type PartGeometry, type PartSource } from './documentReport';
 import { bodyBounds, boundsReport } from './geometryQuery';
+import { flatPatternReport, isOutdated } from './sheetReport';
 import { MeshReader, type MeshHost } from './meshReader';
 import { PartDraft, type DraftBuilds, type DraftContext, type DraftOperation } from './partDraft';
 import { AgentError, type PartEdit } from './protocol';
@@ -20,6 +22,8 @@ export interface EditHost extends Omit<DraftBuilds, 'build' | 'mesh'> {
 	geometry(part: PartSource): Promise<PartGeometry>;
 	/** Builds a project apart from the one on screen, to a marker of its timeline or to its end. */
 	tryBuild(project: Project, marker?: TimelineMarker): Promise<PartGeometry>;
+	/** Lays flat patterns out on a sheet. Nothing when it was given up. */
+	nest(input: NestInput): Promise<NestLayout | undefined>;
 	sizes(records: Uint8Array[]): Promise<(BodySize | null)[]>;
 	/** Takes the change in as one undoable step, and waits for the build. False if it could not begin. */
 	apply(change: ProjectChange): Promise<boolean>;
@@ -46,7 +50,7 @@ export async function sizedBodies(host: Pick<EditHost, 'sizes'>, part: PartSourc
 
 /** What became of the bodies. */
 export function bodyChanges(before: ReadonlyMap<number, SizedBody>, after: ReadonlyMap<number, SizedBody>, project: Project) {
-	const materials = resolveBodyMaterials(project.bodyMaterials, project.materials);
+	const materials = partBodyMaterials(project);
 	const describe = ({ body, name, size }: SizedBody) => ({
 		id: body.id, name, kind: body.kind,
 		...rounded(size?.volume, 'volume'), ...rounded(size?.area, 'area'),
@@ -76,9 +80,9 @@ export function bodyChanges(before: ReadonlyMap<number, SizedBody>, after: Reado
 
 /** What the build depends on, without the names. */
 function shapeKey(project: Project): string {
-	const { features, sketches, construction, parameters, timelineOrder, references = [] } = project;
+	const { features, sketches, construction, parameters, sheetRule, timelineOrder, references = [] } = project;
 	return contentKey([features.map(({ name: _name, ...feature }) => feature), sketches.map(({ name: _name, ...sketch }) => sketch),
-		construction.map(({ name: _name, ...item }) => item), parameters.map(({ name, expression }) => [name, expression]), timelineOrder ?? null,
+		construction.map(({ name: _name, ...item }) => item), parameters.map(({ name, expression }) => [name, expression]), sheetRule ? { ...sheetRule, material: undefined } : null, timelineOrder ?? null,
 		usesMeshes(project) ? references.map(({ id, mesh, pose, scale }) => [id, mesh, pose, scale]) : null]);
 }
 
@@ -98,6 +102,7 @@ export function draftContext(host: EditHost, document: DocumentSource, part: Par
 		projectFace: (...args) => built(host.projectFace(...args)),
 		buildSketch: (...args) => built(host.buildSketch(...args)),
 		pieces: (...args) => built(host.pieces(...args)),
+		nest: input => built(host.nest(input)),
 		mesh: new MeshReader(host.meshes),
 	};
 }
@@ -147,6 +152,7 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 		throw new AgentError('build_failed', `The part would not build. ${cause} `
 			+ 'Nothing was changed. Correct the edit, or make it anyway with allowBroken: true.', { problems: fresh });
 	}
+	inheritMaterials(project, trial.bodies.filter(({ id }) => !before.has(id)));
 	const bodies = bodyChanges(before, reshaped ? await sizedBodies(host, next, trial) : before, project);
 	if (!dryRun) {
 		ready();
@@ -155,6 +161,10 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 		}
 	}
 	const { values } = parameterGraph(project.parameters);
+	const flatName = bodyNames(next, trial.bodies);
+	const materials = partBodyMaterials(project);
+	const flats = [...trial.flats ?? []].filter(([id, flat]) => JSON.stringify(known.flats?.get(id)) !== JSON.stringify(flat)).map(([id, flat]) => flatPatternReport(id, flatName(id), flat, materials));
+	const outdated = project.sketches.filter(sketch => isOutdated(sketch, trial.flats)).map(({ id, name }) => ({ id, name }));
 	const users = draft.usersOfChangedParameters();
 	return {
 		applied: !dryRun,
@@ -162,6 +172,8 @@ export async function editPart(host: EditHost, { expectedVersion, label, operati
 		...(draft.changedParameters.size ? { parameters: Object.fromEntries([...draft.changedParameters].map(name => [name, values.get(name)])) } : {}),
 		...draft.report(),
 		bodies,
+		...(flats.length ? { flatPatterns: flats } : {}),
+		...(outdated.length ? { outdatedNests: outdated } : {}),
 		...(draft.deleted.length ? { deleted: draft.deleted } : {}),
 		...(problems.length ? { problems } : {}),
 		...(users.length ? { alsoChanges: users } : {}),

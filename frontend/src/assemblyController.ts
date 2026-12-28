@@ -42,7 +42,8 @@ import { InterferenceTool, type InterferenceBodies } from './interferenceTool';
 import { changeAssembly, evaluatedJoint, savedValues, settledAssembly, type SettledAssembly } from './jointEvaluation';
 import { partSnaps, resolveSnap } from './jointSnaps';
 import { type MeasurePlacement, type MeasureReport, type PlacedMeasurePick } from './measureProtocol';
-import { resolveBodyMaterials, type DocumentMaterial } from './materials';
+import { partBodyMaterials } from './bodySources';
+import type { DocumentMaterial } from './materials';
 import type { PartRecord } from './mircadDocument';
 import { confirmPartDeletion, partDeletionBlocked } from './partDeletion';
 import type { PartBuild, PartBuildService, TimelineMarker } from './partBuildService';
@@ -710,9 +711,9 @@ export class AssemblyController {
 	/** Each body's material in a part. */
 	private partMaterials(id: number): Readonly<Record<number, DocumentMaterial>> | undefined {
 		const { documents } = this.workspace;
-		const refs = id === documents.activePartId ? documents.project.bodyMaterials
-			: documents.parts.find(part => part.id === id)?.project.bodyMaterials;
-		return resolveBodyMaterials(refs, documents.project.materials);
+		const { project } = documents;
+		const part = id === documents.activePartId ? project : documents.parts.find(part => part.id === id)?.project;
+		return part && partBodyMaterials({ ...part, materials: project.materials });
 	}
 
 	refresh(): void {

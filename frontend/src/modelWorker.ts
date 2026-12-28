@@ -1,4 +1,5 @@
 import type { BuildStage } from './buildProgress';
+import { withoutFlatPatterns } from './project';
 import { surfaceUsesBodies } from './surfaceCurves';
 import { bodySeams, pointSource, sheetPieces } from './modelQueries';
 import { isSheetKind, NO_SOLIDS_TO_EXPORT, UNRESOLVED_REFERENCE } from './modelProtocol';
@@ -12,7 +13,7 @@ import { appendStep, buildSize, ModelReplay, rebuildPart, replaySteps, type Buil
 import { readDisplayMesh, readMesh } from './readMesh';
 import type { MeasureReport } from './measureProtocol';
 import type { InterferenceResult } from './modelProtocol';
-import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
+import type { BodySize, BodySummary, CellGridPreview, EmbossPreview, ChamferFrame, DisplayBody, DraftPreview, EdgeToolPreviewBody, ExtrusionTargets, FaceProjection, FillCell, FlangeFrame, LostEdges, ModelRequest, ModelResult, PullFrame, PullPreviewBody, ProjectionSupport, ShellPreviewBody, SketchPlacement, SplitBodyPreviewBody, TrimPiece } from './modelProtocol';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 let initialization: ReturnType<typeof loadKernel> | undefined;
@@ -350,7 +351,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 		}
 		return;
 	}
-	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
+	if (data.type === 'extrusion-targets' || data.type === 'combine-preview' || data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview' || data.type === 'hole-preview' || data.type === 'cell-grid-preview' || data.type === 'emboss-preview' || data.type === 'thread-face' || data.type === 'thread-preview' || data.type === 'mirror-preview' || data.type === 'pattern-preview' || data.type === 'circular-pattern-preview' || data.type === 'path-pattern-preview') {
 		const { request } = data;
 		try {
 			await (initialization ??= loadKernel());
@@ -411,6 +412,65 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 							: data.type === 'sheet-preview' && data.step.kind === 'boundary_fill'
 								? { cells: JSON.parse(preview.fill_cells()) as FillCell[] } : {};
 						send({ type: data.type, request, bodies, ...pieces }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
+				if (data.type === 'flange-preview') {
+					const { step } = data;
+					const preview = part.preview_sheets(JSON.stringify(step));
+					try {
+						const transfer: Transferable[] = [];
+						const bodies = [...new Set(step.edges.map(({ body }) => body))].map(id => readEdgeToolBody(preview, id, step.id, transfer));
+						const frame = JSON.parse(preview.flange_frame()) as FlangeFrame | null;
+						send({ type: 'flange-preview', request, bodies, frame: frame ?? undefined }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
+				if (data.type === 'bend-preview') {
+					const preview = part.preview_sheets(JSON.stringify(data.step));
+					try {
+						const transfer: Transferable[] = [];
+						const [bent] = JSON.parse(preview.bodies(undefined)) as BodySummary[];
+						const frame = JSON.parse(preview.flange_frame()) as FlangeFrame;
+						send({ type: 'bend-preview', request, body: readEdgeToolBody(preview, bent.id, data.step.id, transfer), frame }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
+				if (data.type === 'flat-pattern-preview') {
+					const { step } = data;
+					const preview = part.preview_sheets(JSON.stringify(step));
+					try {
+						const trouble = JSON.parse(preview.flat_trouble()) as [string, number[]] | null;
+						if (trouble) {
+							send({ type: 'flat-pattern-preview', request, failure: trouble[0], faces: trouble[1] });
+							return;
+						}
+						const transfer: Transferable[] = [];
+						const { flat } = (JSON.parse(preview.bodies(undefined)) as BodySummary[]).find(({ id }) => id === step.id) ?? {};
+						if (!flat) throw new Error('Nothing was made.');
+						send({ type: 'flat-pattern-preview', request, mesh: readMesh(preview, step.id, transfer), flat }, transfer);
+					} finally {
+						preview.free();
+					}
+					return;
+				}
+				if (data.type === 'unfold-preview') {
+					const preview = part.preview_sheets(JSON.stringify(data.step));
+					try {
+						const trouble = JSON.parse(preview.flat_trouble()) as [string, number[]] | null;
+						if (trouble) {
+							send({ type: 'unfold-preview', request, failure: trouble[0], faces: trouble[1] });
+							return;
+						}
+						const transfer: Transferable[] = [];
+						const [sheet] = JSON.parse(preview.bodies(undefined)) as BodySummary[];
+						send({ type: 'unfold-preview', request, body: readEdgeToolBody(preview, sheet.id, data.step.id, transfer) }, transfer);
 					} finally {
 						preview.free();
 					}
@@ -478,7 +538,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 			}
 		} catch (error) {
 			if (data.type === 'extrusion-targets') send({ type: 'extrusion-targets', request });
-			else if (data.type === 'split-body-preview' || data.type === 'sheet-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
+			else if (data.type === 'split-body-preview' || data.type === 'sheet-preview' || data.type === 'flange-preview' || data.type === 'bend-preview' || data.type === 'flat-pattern-preview' || data.type === 'unfold-preview') send({ type: data.type, request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'cell-grid-preview') send({ type: 'cell-grid-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'emboss-preview') send({ type: 'emboss-preview', request, failure: error instanceof Error ? error.message : String(error) });
 			else if (data.type === 'hole-preview') send({ type: 'hole-preview', request, failure: error instanceof Error ? error.message : String(error) });
@@ -773,14 +833,15 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 	}
 	try {
 		if (data.type === 'export') {
-			const { revision, format, names } = data;
+			const { revision, format, names, only } = data;
 			if (current?.revision !== revision) throw new Error('The part has changed. Export again after it finishes rebuilding.');
 			const { part } = current;
 			if (format === 'step') {
-				send({ type: 'exported', revision, format, contents: part.step() });
+				send({ type: 'exported', revision, format, contents: part.step(only === undefined ? undefined : BigInt(only)) });
 				return;
 			}
-			const solids = current.bodies.filter(body => body.kind !== 'surface');
+			const material = withoutFlatPatterns(current.bodies);
+			const solids = material.filter(body => body.kind !== 'surface');
 			if (!solids.length) throw new Error(NO_SOLIDS_TO_EXPORT);
 			const bodies = solids.map(({ id }) => {
 				const mesh = part.print_mesh(BigInt(id));
@@ -791,7 +852,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 				}
 			});
 			const contents = format === 'stl' ? exportStl(bodies) : export3mf(bodies);
-			send({ type: 'exported', revision, format, contents, surfaces: current.bodies.length - solids.length }, [contents]);
+			send({ type: 'exported', revision, format, contents, surfaces: material.length - solids.length }, [contents]);
 			return;
 		}
 		const requested = ++generation;
@@ -823,7 +884,7 @@ scope.onmessage = async ({ data }: MessageEvent<ModelRequest>) => {
 
 			// Mesh buffers can be omitted only when the viewport has the same base revision.
 			const changed = appended && !operationFailure ? appended : undefined;
-			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid'
+			const isMultiBodyEdit = changed?.kind === 'fillet' || changed?.kind === 'chamfer' || changed?.kind === 'flange' || changed?.kind === 'bend' || changed?.kind === 'unfold' || changed?.kind === 'refold' || changed?.kind === 'pull' || changed?.kind === 'thread' || changed?.kind === 'move' || changed?.kind === 'scale' || changed?.kind === 'mirror' || changed?.kind === 'rectangular_pattern' || changed?.kind === 'circular_pattern' || changed?.kind === 'path_pattern' || changed?.kind === 'remove' || changed?.kind === 'split_body' || changed?.kind === 'cell_grid'
 				|| (changed !== undefined && isSheetKind(changed.kind));
 			const maySplit = (changed?.kind === 'combine' && changed.operation === 'intersect')
 				|| (changed?.kind === 'step_import' && changed.records.length > 1)

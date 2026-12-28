@@ -1,5 +1,5 @@
 import { withoutItems, type ItemGroup } from './itemGroups';
-import type { DeletionPlan, Project } from './project';
+import { pruneNests, type DeletionPlan, type Project } from './project';
 import { removeTimelineOrderIds, type TimelineEntry } from './timelineModel';
 
 const timelineIds = ({ features, sketches, construction }: DeletionPlan) => new Set<number>([...features, ...sketches, ...construction]);
@@ -17,6 +17,7 @@ export function removeFromProject(project: Project, deletion: DeletionPlan): voi
 	project.sketches = project.sketches.filter(sketch => !deletion.sketches.has(sketch.id));
 	project.features = project.features.filter(feature => !deletion.features.has(feature.id));
 	project.construction = project.construction.filter(entry => !deletion.construction.has(entry.id));
+	pruneNests(project);
 	removeTimelineOrderIds(project, timelineIds(deletion));
 	if (project.sections) project.sections = project.sections.filter(entry => !deletion.sections.has(entry.id));
 	if (project.references) {

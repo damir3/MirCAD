@@ -1,3 +1,4 @@
+import { partBodyMaterials } from './bodySources';
 import type { DocumentController } from './documentController';
 import type { ModelBuildCoordinator } from './modelBuildCoordinator';
 import type { ModelWorkerClient } from './modelWorkerClient';
@@ -29,7 +30,7 @@ export class BodyPartCommands {
 		return this.workspace.available() && !this.busy && ids.length > 0
 			&& modelBuild.solidRevision !== undefined && modelBuild.solidRevision === modelBuild.revision
 			&& modelBuild.rolledBackFeatureId === undefined
-			&& ids.every(id => modelBuild.bodies.some(body => body.id === id));
+			&& ids.every(id => modelBuild.bodies.some(body => body.id === id && !body.flat));
 	}
 
 	/**
@@ -55,12 +56,13 @@ export class BodyPartCommands {
 			this.workspace.show('The part changed before the bodies were copied. Try again.', true);
 			return [];
 		}
+		const materials = partBodyMaterials(project);
 		const entries = ids.map((id, index) => {
 			const name = this.workspace.bodyName(id);
 			const part = emptyProject();
 			part.features = [{ kind: 'step_import', id: 1, records: [records[index]] }];
 			part.bodyNames = { 1: name };
-			const material = project.bodyMaterials?.[id];
+			const material = materials?.[id]?.id;
 			if (material !== undefined) part.bodyMaterials = { 1: material };
 			return { name, project: part };
 		});

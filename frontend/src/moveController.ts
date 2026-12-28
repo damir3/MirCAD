@@ -16,7 +16,7 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'checkpoint' | 'constructionResolver' | 'currentId' | 'currentUnion' | 'documents' | 'fieldNumber' | 'hasFace' | 'history'
 	| 'holdToolPreview' | 'insertFeature' | 'modelBuild' | 'modelTools' | 'modelWorker' | 'newId' | 'number' | 'previewHold'
 	| 'profileRequestSeq' | 'profileSelection' | 'nextRequest' | 'resolveFacePicks' | 'restoreFeatureExpressions'
-	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedFeatureId' | 'show' | 'sketchSession'
+	| 'roundCoord' | 'saveFeatureExpressions' | 'sceneSelection' | 'selectedBodyIds' | 'selectedFeatureId' | 'show' | 'sketchSession'
 	| 'tool' | 'updateInspector' | 'view'
 >;
 
@@ -205,10 +205,8 @@ export class MoveController {
 			selectedFaces = feature.faces.map(pick => ({ body: pick.body, face: { ...pick.face } }));
 			pivot = [...feature.pivot];
 		} else {
-			const bodySet = new Set<number>();
-			for (const pick of this.workspace.sceneSelection) bodySet.add(pick.body);
-			selectedBodies = [...bodySet];
-			const lastPick = this.workspace.sceneSelection.at(-1);
+			selectedBodies = this.workspace.selectedBodyIds(true);
+			const lastPick = this.workspace.sceneSelection.filter(pick => selectedBodies.includes(pick.body)).at(-1);
 			if (lastPick) {
 				pivot = (lastPick.face !== undefined ? this.workspace.view?.faceCenter(lastPick) : undefined)
 					?? this.workspace.view?.bodyCenter(lastPick.body) ?? [0, 0, 0];
@@ -433,7 +431,7 @@ export class MoveController {
 			window.clearTimeout(this.movePreviewTimer);
 			this.movePreviewTimer = undefined;
 			this.movePreviewWanted = this.movePreviewReady = undefined;
-			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'surfaceExtrude' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view?.setTransformGizmo(undefined);
+			if (this.workspace.tool !== 'extrude' && this.workspace.tool !== 'surfaceExtrude' && this.workspace.tool !== 'contourFlange' && this.workspace.tool !== 'construct' && this.workspace.tool !== 'section' && this.workspace.tool !== 'emboss') this.workspace.view?.setTransformGizmo(undefined);
 			if (this.workspace.tool !== 'scale') {
 				if (!this.workspace.previewHold) this.workspace.view?.setMoveBodyPreview(undefined);
 				this.workspace.view?.setMovePointOverlay();

@@ -45,7 +45,7 @@ interface BuildDisplay {
 	revealUnusedSurfaces(steps: readonly ModelStep[]): void;
 	refresh(): void;
 	refreshConstruction(): void;
-	downloadModel(format: ExportFormat, contents: string | ArrayBuffer): void;
+	downloadModel(format: ExportFormat, contents: string | ArrayBuffer, fileName?: string): void;
 }
 
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
@@ -67,6 +67,7 @@ export class ModelBuildCoordinator {
 	private readonly settled: (() => void)[] = [];
 	private readonly meshes = new Map<number, ModelMesh>();
 	private exportingSequence: number | undefined;
+	private exportingName: string | undefined;
 	private steps: ModelStep[] = [];
 	private splitBodies = new Map<number, number[]>();
 	private currentBodies: BodySummary[] = [];
@@ -180,11 +181,13 @@ export class ModelBuildCoordinator {
 		return this.exportBlocked === undefined;
 	}
 
-	exportModel(format: ExportFormat, names?: Record<number, string>): void {
+	/** `only` writes that body alone, to a STEP file called `fileName`. */
+	exportModel(format: ExportFormat, names?: Record<number, string>, only?: { body: number; fileName: string }): void {
 		if (!this.canExport || this.completeRevision === undefined || this.isOpening()) return;
 		this.exportingSequence = this.sequence;
+		this.exportingName = only?.fileName;
 		this.display.setExportEnabled(false);
-		this.worker.send({ type: 'export', revision: this.completeRevision, format, names });
+		this.worker.send({ type: 'export', revision: this.completeRevision, format, names, ...(only ? { only: only.body } : {}) });
 	}
 
 	private featureIndexById(id: number | undefined): number {
@@ -217,7 +220,7 @@ export class ModelBuildCoordinator {
 			if (!current) return;
 			if (data.type === 'error') this.display.show(data.message, true);
 			else {
-				this.display.downloadModel(data.format, data.contents);
+				this.display.downloadModel(data.format, data.contents, this.exportingName);
 				this.display.show(exportStatus(data.format, data.surfaces));
 			}
 			return;
@@ -246,8 +249,8 @@ export class ModelBuildCoordinator {
 			if (!rolledBack) this.buildFailed = failure !== undefined;
 			this.completeRevision = failure || rolledBack ? undefined : data.revision;
 			this.baseRevision = failure ? undefined : data.revision;
-			this.currentBodies = data.bodies.map(({ id, kind, openEdges, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals }) => ({
-				id, kind, openEdges, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals,
+			this.currentBodies = data.bodies.map(({ id, kind, flat, openEdges, sourceBody, faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals }) => ({
+				id, kind, ...(flat ? { flat } : {}), openEdges, ...(sourceBody === undefined ? {} : { sourceBody }), faces, faceKeys, faceAxes, faceEdges, edges, straightEdges, arcCenters, roundCenters, roundSurfaces, arcNormals,
 			}));
 			if (!rolledBack) this.display.pruneEdgeSelection();
 			this.display.clearSelection();

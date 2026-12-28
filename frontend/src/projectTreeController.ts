@@ -5,7 +5,7 @@ import { defaultPlane } from './modelInputs';
 import { constructionModes, type ConstructionKind } from './construction';
 import { mircadIcons } from './icons';
 import { toothedFace } from './primitives';
-import { planDeletion } from './project';
+import { planDeletion, type SketchFeature } from './project';
 import { type ContextMenuEntry } from './contextMenu';
 import { button, element } from './dom';
 import type { WorkspaceBindings } from './workspaceBindings';
@@ -17,6 +17,7 @@ import {
 import { groupItems, groupKey, groupNameLimit, nextGroupId, type ItemGroup } from './itemGroups';
 import { selectionMenu, selectionNoun } from './browserSelectionMenu';
 import { BrowserTreeView } from './browserTreeView';
+import { resolveSheetRule, sheetRuleSummary } from './sheetRule';
 
 type Workspace = Pick<WorkspaceBindings,
 	| 'modalOpen' | 'sketchVisibilityOverrides' | 'applyRename' | 'beginNewSketch' | 'sketchOnFace' | 'bodyMaterials' | 'bodyName'
@@ -24,9 +25,9 @@ type Workspace = Pick<WorkspaceBindings,
 	| 'featureName' | 'mirrorToolController' | 'modelBuild' | 'modelShell' | 'splitBodyToolController'
 	| 'circularPatternToolController' | 'number' | 'pathPatternToolController' | 'patternToolController'
 	| 'removeToolController' | 'scaleToolController' | 'alignToolController' | 'sceneSelection' | 'references' | 'sections' | 'selectTreeTarget'
-	| 'selectedBody' | 'selectedSketch' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
+	| 'selectedBody' | 'selectedSketch' | 'sheetRules' | 'sheetTools' | 'boundaryFill' | 'trimTool' | 'shellToolController' | 'show' | 'sidebarTreePane' | 'sketchSession'
 	| 'timeline' | 'timelineBar' | 'tool' | 'treeContextMenu' | 'updateUnion' | 'updateVisibility' | 'view' | 'visibility'
-	| 'extrusion' | 'revolution' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
+	| 'extrusion' | 'revolution' | 'flatPatterns' | 'nests' | 'bodyPartCommands' | 'selectedBodyIds' | 'selectScenePicks'
 	| 'checkpoint' | 'history' | 'updateHistoryButtons'
 >;
 
@@ -72,6 +73,8 @@ export class ProjectTreeController {
 	private readonly analysisTreeSection = element('analysis-tree-section');
 	private readonly referenceTree = element('reference-tree');
 	private readonly referenceTreeSection = element('reference-tree-section');
+	private readonly sheetRuleTree = element('sheet-rule-tree');
+	private readonly sheetRuleTreeSection = element('sheet-rule-tree-section');
 	private readonly modelTree = element('model-tree');
 	private readonly treeVisibilityGroups = { body: 'bodies', sketch: 'sketches', construction: 'construction', section: 'sections', reference: 'references', feature: undefined } as const;
 	/** The tree's folders, keyboard and tab stop. */
@@ -176,7 +179,7 @@ export class ProjectTreeController {
 
 	private treeItem(
 		label: string,
-		icon: 'body' | 'surface' | 'sketch' | 'section' | 'reference' | 'folder' | ConstructionKind,
+		icon: 'sheetRule' | 'body' | 'surface' | 'flatPattern' | 'sketch' | 'nest' | 'section' | 'reference' | 'folder' | ConstructionKind,
 		active: boolean,
 		meta?: string,
 	): { item: HTMLDivElement; main: HTMLButtonElement } {
@@ -212,6 +215,17 @@ export class ProjectTreeController {
 			if (event.target === item && !main.hidden) main.click();
 		};
 		return { item, main };
+	}
+
+	/** Where a sketch lies, or what is wrong with it. */
+	private sketchNote(sketch: SketchFeature): string {
+		if (this.workspace.timeline.isItemRolledBackByMarker(sketch.id)) return 'Rolled back';
+		if (this.workspace.nests.outdated(sketch)) return 'Out of date';
+		const plane = sketch.plane ?? defaultPlane;
+		return sketch.support ? 'Face'
+			: 'axis' in plane
+				? plane.offset ? `${plane.axis} · ${this.workspace.number.format(plane.offset)} mm` : plane.axis
+				: 'Plane';
 	}
 
 	private setEye(control: HTMLButtonElement, name: string, visible: boolean): void {
@@ -279,6 +293,31 @@ export class ProjectTreeController {
 			main.onmouseleave = () => this.workspace.view?.showAlignHover(undefined);
 			return item;
 		}));
+	}
+
+	/** The sheet metal rule, a row of its own: it is not hidden, and a click opens it for editing. */
+	private updateSheetRule(): void {
+		const { project, parameterValues } = this.workspace.documents;
+		this.sheetRuleTreeSection.hidden = !project.sheetRule;
+		const { rule, error } = resolveSheetRule(project.sheetRule, parameterValues);
+		const summary = sheetRuleSummary(rule);
+		const material = project.materials?.find(({ id }) => id === rule.material)?.name;
+		const title = `${error ?? (material ? `${material} · ${summary}` : summary)}\nClick to edit the rule.`;
+		const shown = this.sheetRuleTree.querySelector<HTMLElement>('#sheet-rule-item');
+		if (shown?.dataset.summary === summary && shown.title === title) return;
+		const { item, main } = this.treeItem('Sheet Metal Rule', 'sheetRule', false, summary);
+		main.id = 'sheet-rule-item';
+		main.setAttribute('aria-level', '1');
+		main.dataset.summary = summary;
+		main.title = title;
+		main.onclick = () => this.workspace.sheetRules.begin();
+		main.onkeydown = event => {
+			if (event.key !== 'Enter' && event.key !== ' ') return;
+			event.preventDefault();
+			event.stopPropagation();
+			this.workspace.sheetRules.begin();
+		};
+		this.sheetRuleTree.replaceChildren(item);
 	}
 
 	private updateConstructionTree(): void {
@@ -498,6 +537,10 @@ export class ProjectTreeController {
 
 	private syncSelectionMarks(): void {
 		this.reconcileSelection();
+		const rule = this.sheetRuleTree.querySelector<HTMLButtonElement>('#sheet-rule-item');
+		const editingRule = this.workspace.tool === 'sheetRule';
+		rule?.closest('.tree-item')?.classList.toggle('selected', editingRule);
+		rule?.setAttribute('aria-selected', String(editingRule));
 		for (const main of Array.from(this.modelTree.querySelectorAll<HTMLButtonElement>('.tree-item-button'))) {
 			const item = this.treeTargetFromElement(main);
 			if (!item) continue;
@@ -753,7 +796,8 @@ export class ProjectTreeController {
 		return true;
 	}
 
-	private editTreeTarget(target: ProjectItem): boolean {
+	/** With `drawing`, a sketch that Nest made opens in the sketch editor. */
+	private editTreeTarget(target: ProjectItem, drawing = false): boolean {
 		if (!this.workspace.sketchSession.isReady || this.workspace.documents.isOpening) return false;
 		if (target.kind === 'section') {
 			const entry = this.workspace.sections.sectionEntry(target.id);
@@ -782,6 +826,10 @@ export class ProjectTreeController {
 			// It cannot be drawn on without its face: choose one first.
 			if (this.workspace.modelBuild.sketchesWithoutFace.has(sketch.id)) {
 				this.workspace.beginNewSketch(sketch);
+				return true;
+			}
+			if (sketch.nest && !drawing) {
+				this.workspace.nests.begin(sketch);
 				return true;
 			}
 			if (this.workspace.selectedSketch() !== sketch.id) this.workspace.chooseSketch(sketch.id, 'all');
@@ -1039,6 +1087,15 @@ export class ProjectTreeController {
 					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
 					onSelect: () => this.editTreeTarget(target),
 				},
+				...sketch.nest ? [{
+					kind: 'action' as const,
+					id: 'edit-sketch',
+					label: 'Edit Sketch',
+					icon: mircadIcons.sketch,
+					blocked: rolledBack ? 'Roll timeline marker past this sketch to edit' : sketch.snapshot === undefined && 'Wait until the sketch is loaded.',
+					title: 'Draw on the sheet. Laying the parts out again replaces the drawing',
+					onSelect: () => this.editTreeTarget(target, true),
+				}] : [],
 				{
 					kind: 'action',
 					id: 'change-sketch-plane',
@@ -1122,7 +1179,20 @@ export class ProjectTreeController {
 					onSelect: () => this.workspace.sketchOnFace(face, true),
 				});
 			}
-			if (target.kind === 'body') {
+			const flat = target.kind === 'body' && this.workspace.modelBuild.bodies.some(body => body.id === target.id && body.flat);
+			if (flat) {
+				const { flatPatterns } = this.workspace;
+				const blocked = flatPatterns.fileBlocked(target.id);
+				const save = (kind: 'dxf' | 'csv' | 'step', label: string, title: string) => ({
+					kind: 'action' as const, id: `save-flat-${kind}`, label, title, icon: mircadIcons.export, blocked, onSelect: () => flatPatterns.saveBody(kind, target.id),
+				});
+				items.push(
+					save('dxf', 'Export DXF', 'The outline and the bend lines, to cut the part from a sheet'),
+					save('csv', 'Export Bend Table', 'The angles, radii and lengths of the bends as CSV'),
+					save('step', 'Export STEP', 'The flat sheet alone. The export of the part leaves it out'),
+					{ kind: 'separator' },
+				);
+			} else if (target.kind === 'body') {
 				// A body in a multi-body selection copies the whole selection.
 				const selected = this.workspace.sceneSelection.some(pick => pick.body === target.id);
 				const ids = selected ? this.workspace.selectedBodyIds() : [target.id];
@@ -1375,15 +1445,17 @@ export class ProjectTreeController {
 		try {
 			this.reconcileSelection();
 			this.updateOriginTree();
+			this.updateSheetRule();
 			this.bodyTreeSection.hidden = !this.workspace.modelBuild.bodies.length;
 			this.sketchTreeSection.hidden = !this.workspace.documents.project.sketches.length;
 			this.setEye(this.bodyVisibility, 'bodies', this.workspace.visibility.bodies.group);
 			this.setEye(this.sketchVisibility, 'sketches', this.workspace.visibility.sketches.group);
 			const surfaces = new Set(this.workspace.modelBuild.bodies.flatMap(body => body.kind === 'surface' ? [body.id] : []));
+			const flats = new Set(this.workspace.modelBuild.bodies.flatMap(body => body.flat ? [body.id] : []));
 			const bodyRow = ({ id }: ProjectItem, level: number) => {
 				const name = this.workspace.bodyName(id);
 				const toolBody = this.workspace.combine.selection?.tools.includes(id) ?? false;
-				const { item, main } = this.treeItem(name, surfaces.has(id) ? 'surface' : 'body', this.itemSelected({ kind: 'body', id }));
+				const { item, main } = this.treeItem(name, surfaces.has(id) ? 'surface' : flats.has(id) ? 'flatPattern' : 'body', this.itemSelected({ kind: 'body', id }));
 				if (toolBody) item.dataset.combineTool = this.workspace.combine.operation;
 				main.id = `body-item-${id}`;
 				main.dataset.body = String(id);
@@ -1399,17 +1471,14 @@ export class ProjectTreeController {
 				for (const sketch of this.workspace.documents.project.sketches) {
 					const row = this.sketchTree.querySelector<HTMLElement>(`[data-sketch="${sketch.id}"]`)?.closest<HTMLElement>('.mircad-tree-row');
 					row?.toggleAttribute('data-rolled-back', this.workspace.timeline.isItemRolledBackByMarker(sketch.id));
+					// A build can change this alone.
+					const note = row?.querySelector('.tree-meta');
+					if (sketch.nest && note) note.textContent = this.sketchNote(sketch);
 				}
 			} else {
 				this.sketchTree.replaceChildren(...this.workspace.documents.project.sketches.map(sketch => {
 					const rolledBack = this.workspace.timeline.isItemRolledBackByMarker(sketch.id);
-					const plane = sketch.plane ?? defaultPlane;
-					const placement = rolledBack ? 'Rolled back'
-						: sketch.support ? 'Face'
-						: 'axis' in plane
-							? plane.offset ? `${plane.axis} · ${this.workspace.number.format(plane.offset)} mm` : plane.axis
-							: 'Plane';
-					const { item, main } = this.treeItem(sketch.name, 'sketch', this.itemSelected({ kind: 'sketch', id: sketch.id }), placement);
+					const { item, main } = this.treeItem(sketch.name, sketch.nest ? 'nest' : 'sketch', this.itemSelected({ kind: 'sketch', id: sketch.id }), this.sketchNote(sketch));
 					main.id = `sketch-item-${sketch.id}`;
 					main.dataset.sketch = String(sketch.id);
 					main.onclick = event => this.clickItem({ kind: 'sketch', id: sketch.id }, event);

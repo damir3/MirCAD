@@ -9,6 +9,7 @@ import { box, operationFields, pick, solidOperation, without, type OperationInpu
 import { sectionPlanes } from './protocol';
 import { isFields, type Fields, type References } from './references';
 import { solidInputs } from './solidInputs';
+import { sheetInputs } from './sheetInputs';
 import { surfaceInputs } from './surfaceInputs';
 
 const selectionFields = {
@@ -395,7 +396,10 @@ const basicInputs: Record<string, OperationInput> = {
 };
 
 /** Every operation that an agent can add. */
-export const featureInputs: Record<string, OperationInput> = { ...basicInputs, ...solidInputs, ...surfaceInputs };
+export const featureInputs: Record<string, OperationInput> = { ...basicInputs, ...solidInputs, ...surfaceInputs, ...sheetInputs };
+
+/** What an operation is called here: a Base Flange is kept as an extrusion. */
+export const inputKind = (feature: Feature): string => feature.kind === 'extrusion' && feature.sheet ? 'base_flange' : feature.kind;
 
 export const operationKinds = Object.keys(featureInputs);
 
@@ -406,6 +410,6 @@ export function checkNeeded(kind: string, input: Fields): void {
 }
 
 /** What an agent gave for an operation, as the operation keeps it. An operation that is not described takes its own fields only. */
-export async function translateInput(kind: Feature['kind'], input: Fields, refs: References, current: Fields): Promise<Fields> {
+export async function translateInput(kind: string, input: Fields, refs: References, current: Fields): Promise<Fields> {
 	return Object.hasOwn(featureInputs, kind) ? featureInputs[kind].translate(input, refs, current) : input;
 }

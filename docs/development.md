@@ -36,4 +36,4 @@ To build with another compatible SVG Sketcher revision, set `SVG_SKETCHER_SOURCE
 
 ## Example models
 
-The assemblies in [`tests/assets`](../tests/assets) include a hinged box, a gear train, a row of robot arms, a four-bar linkage, and an excavator with hydraulic linkages. For surfaces, there is a vase (revolved, patched, stitched, and thickened), a computer mouse filled between its walls and crown, and a panel with one hole patched three ways to compare in Surface Analysis.
+The assemblies in [`tests/assets`](../tests/assets) include a hinged box, a gear train, a row of robot arms, a four-bar linkage, and an excavator with hydraulic linkages. For surfaces, there is a vase (revolved, patched, stitched, and thickened), a computer mouse filled between its walls and crown, and a panel with one hole patched three ways to compare in Surface Analysis. For sheet metal, there is an enclosure with flanges, hems, a slot across a bend, a flat pattern, and four of them nested on a sheet. A tool holder starts with a contour flange and adds side flanges with offsets, a hem, a bend along a sketch line, holes, and a flat pattern.

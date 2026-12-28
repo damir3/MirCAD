@@ -1,4 +1,6 @@
-import { emptyAssembly, type Assembly } from '../assembly';
+import { Box3 } from 'three';
+import { emptyAssembly, poseMatrix, type Assembly } from '../assembly';
+import type { ModelCameraState } from '../camera';
 import { DocumentController } from '../documentController';
 import { defaultFeatureName } from '../featureName';
 import { settledAssembly, type SettledAssembly } from '../jointEvaluation';
@@ -6,15 +8,20 @@ import { createMeshOperations } from '../meshOperations';
 import type { MeshOperations } from '../meshProtocol';
 import type { ModelWorkerClient } from '../modelWorkerClient';
 import { partProject, usedMeshes } from '../mircadDocument';
+import { nest } from '../nesting';
 import { PartBuildService, type PartBuild, type TimelineMarker } from '../partBuildService';
 import { splitBodyOwner } from '../modelProtocol';
-import type { Project, ProjectScene } from '../project';
+import type { Point3 } from '../modelProtocol';
+import { featureSketchIds, type Project, type ProjectScene } from '../project';
 import type { ResolvedSketch } from '../sketchResolver';
+import { hidesItsSketches } from '../visibility';
 import type { PointLink, ProjectedEdge, SketchBuildInput, SketchBuildReport, SketchState } from '../sketchProtocol';
 import { normalizedMarker, resolveTimelineEntries } from '../timelineModel';
 import { createCommands, type AutomationHost } from './commands';
 import type { DocumentSource, PartGeometry, PartSource } from './documentReport';
-import { AgentError, type AgentStatus } from './protocol';
+import { bodyBounds } from './geometryQuery';
+import { AgentError, type AgentStatus, type ViewLayer, type ViewState, type ViewWorkspace } from './protocol';
+import { cameraFor, viewDirections, type LayerChange } from './viewEdit';
 
 /** The kernel, as the application reaches it: its worker answers without a model on screen. */
 export type HeadlessKernel = Pick<ModelWorkerClient, 'buildPart' | 'pointSource' | 'projectFace' | 'bodyIds' | 'sheetPieces' | 'stepSeams'
@@ -54,6 +61,7 @@ export class HeadlessDocument {
 	private message = '';
 	/** What the file said of the active part's view. It goes back into the file. */
 	private scene = emptyScene();
+	private assemblyCamera: ModelCameraState | undefined;
 	/** The active part as it was built last. */
 	private built: { key: string; build: PartBuild } | undefined;
 	private requests = 0;
@@ -65,14 +73,19 @@ export class HeadlessDocument {
 			editorReady: () => true, inModelMode: () => true, canSave: () => true, canRestore: () => true,
 			closeInteractions: nothing, beginSave: () => nothing, selectedSketch: () => undefined, changed: nothing,
 			created: () => {
-				[this.message, this.scene, this.marker] = ['', emptyScene(), undefined];
+				[this.message, this.scene, this.assemblyCamera, this.marker] = ['', emptyScene(), undefined, undefined];
 			},
 			setName: name => { this.name = name; },
 			// With nobody to ask, openFile refuses to lose changes before it comes to this.
 			confirmReplace: async action => confirmReplace ? await confirmReplace(action) : 'discard',
 			captureScene: () => this.captureScene(),
-			opened: ({ restore, applied, scene, partChanged, fileName }) => {
-				if (fileName !== undefined) void this.meshes.keep([...usedMeshes(this.documents.snapshot().parts)]);
+			captureAssemblyCamera: () => this.assemblyCamera,
+			opened: source => {
+				const { restore, applied, scene, partChanged, fileName } = source;
+				if (fileName !== undefined) {
+					this.assemblyCamera = source.assemblyCamera;
+					void this.meshes.keep([...usedMeshes(this.documents.snapshot().parts)]);
+				}
 				this.message = '';
 				if (applied) this.marker = applied.marker;
 				else if (!restore || partChanged) {
@@ -99,15 +112,88 @@ export class HeadlessDocument {
 	}
 
 	private captureScene(): ProjectScene {
-		const { features } = this.documents.project;
-		const present = new Set(features.map(({ id }) => id));
-		const { bodies, ...rest } = this.scene;
-		return { ...rest, bodies: { ...bodies, hidden: bodies.hidden.filter(id => present.has(splitBodyOwner(id) ?? id)) }, timelineMarkerAfterId: this.marker };
+		const { features, sketches, sections: cuts = [], references: drawnAfter = [] } = this.documents.project;
+		const { bodies, sketches: drawn, sections, references, sketchVisibilityOverrides, ...rest } = this.scene;
+		/** What was deleted is not hidden any more: a new item may get the same id. */
+		const kept = (ids: readonly number[], items: readonly { id: number }[]) => ids.filter(id => items.some(item => item.id === (splitBodyOwner(id) ?? id)));
+		return {
+			...rest, bodies: { ...bodies, hidden: kept(bodies.hidden, features) }, sketches: { ...drawn, hidden: kept(drawn.hidden, sketches) },
+			...(sections ? { sections: { ...sections, hidden: kept(sections.hidden, cuts) } } : {}),
+			...(references && drawnAfter.length ? { references: { ...references, hidden: kept(references.hidden, drawnAfter) } } : {}),
+			sketchVisibilityOverrides: kept(sketchVisibilityOverrides, sketches), timelineMarkerAfterId: this.marker,
+		};
+	}
+
+	private view(): ViewState {
+		const { mode, toolset } = this.documents;
+		const scene = this.captureScene();
+		const layer = (name: Exclude<ViewLayer, 'construction'>) => ({ group: scene[name]?.group ?? true, hidden: new Set(scene[name]?.hidden) });
+		const sketches = layer('sketches');
+		// The application does the same with the file: a sketch hides once an operation uses it, unless someone chose otherwise.
+		for (const id of this.documents.project.features.flatMap(feature => hidesItsSketches(feature) ? [...featureSketchIds(feature)] : [])) {
+			if (!scene.sketchVisibilityOverrides.includes(id)) sketches.hidden.add(id);
+		}
+		return {
+			workspace: mode === 'assembly' ? mode : toolset === 'solid' ? 'model' : toolset === 'sheet' ? 'sheet_metal' : toolset,
+			layers: { bodies: layer('bodies'), sketches, construction: { group: true, hidden: new Set() }, sections: layer('sections'), references: layer('references') },
+		};
+	}
+
+	/** The workspace that the file opens in. */
+	private openWorkspace(workspace: ViewWorkspace): void {
+		const { documents } = this;
+		if (workspace === 'assembly') {
+			if (!documents.assembly) throw new AgentError('not_found', 'The document has no assembly yet. Place parts with edit_assembly.');
+			documents.mode = 'assembly';
+			return;
+		}
+		documents.mode = 'model';
+		documents.toolset = workspace === 'model' ? 'solid' : workspace === 'sheet_metal' ? 'sheet' : workspace;
+	}
+
+	private setLayers(changes: readonly LayerChange[]): void {
+		if (changes.some(({ layer }) => layer === 'construction')) throw new AgentError('unavailable', 'Files do not keep which construction geometry is hidden, and there is no window here to hide it in.');
+		for (const { layer, hidden, chosen } of changes) {
+			this.scene = {
+				...this.scene, [layer]: { group: true, hidden: [...hidden] },
+				...(layer === 'sketches' ? { sketchVisibilityOverrides: [...new Set([...this.scene.sketchVisibilityOverrides, ...chosen])] } : {}),
+			};
+		}
+	}
+
+	/** Sets the camera that the file opens with. False when there is nothing to look at. */
+	private async lookFrom(direction: Point3 | undefined, frame: readonly number[] | undefined): Promise<boolean> {
+		const { documents } = this;
+		const inAssembly = documents.mode === 'assembly';
+		const box = new Box3();
+		if (inAssembly) {
+			const { poses } = await this.settledAssembly();
+			for (const { id, part, hidden, suppressed } of documents.assembly?.occurrences ?? []) {
+				const source = (frame ? frame.includes(id) : !hidden && !suppressed) && this.part(part);
+				const pose = poses.get(id);
+				if (!source || !pose) continue;
+				const { bodies } = await this.builds.build(source.project, source.marker);
+				for (const body of bodies) box.union(bodyBounds(body, poseMatrix(pose)));
+			}
+		} else {
+			const { layers: { bodies: { group, hidden } } } = this.view();
+			const { bodies, flatBodies = [] } = await this.settle();
+			for (const body of [...bodies, ...flatBodies]) {
+				if (frame ? frame.includes(body.id) : group && !hidden.has(body.id)) box.union(bodyBounds(body));
+			}
+		}
+		if (box.isEmpty()) return false;
+		const before = inAssembly ? this.assemblyCamera : this.scene.camera;
+		const [x, y, z] = [0, 1, 2].map(axis => before ? before.position[axis] - before.target[axis] : viewDirections.home[axis]);
+		const camera = cameraFor(box, direction ?? [x, y, z]);
+		if (inAssembly) this.assemblyCamera = camera;
+		else this.scene = { ...this.scene, camera };
+		return true;
 	}
 
 	private async build(project: Project, marker?: TimelineMarker): Promise<PartGeometry> {
-		const { bodies, records, failure, problems } = await this.builds.build(project, marker);
-		return { bodies, records: async ids => ids.map(id => records?.get(id)), failure, problems };
+		const { bodies, flats, records, failure, problems } = await this.builds.build(project, marker);
+		return { bodies, flats, records: async ids => ids.map(id => records?.get(id)), failure, problems };
 	}
 
 	/** Builds the active part, so that what is wrong with it is known. */
@@ -182,6 +268,10 @@ export class HeadlessDocument {
 			showWorkspace: async () => {},
 			whenShown: async () => {},
 			screenshot: () => undefined,
+			view: () => this.view(),
+			openWorkspace: async workspace => this.openWorkspace(workspace),
+			setLayers: changes => this.setLayers(changes),
+			lookFrom: (direction, frame) => this.lookFrom(direction, frame),
 			meshes: { operations: this.meshes, get: hash => documents.meshes.get(hash), set: (hash, data) => documents.meshes.set(hash, data) },
 			unreadable: () => documents.isOpening ? 'A document is opening.' : undefined,
 			blocked: () => documents.isOpening ? 'A document is opening.' : undefined,
@@ -195,6 +285,7 @@ export class HeadlessDocument {
 			pieces: (...args) => builds.pieces(...args),
 			seams: (...args) => builds.seams(...args),
 			buildSketch: input => sketcher.build(input),
+			nest: async input => nest(input),
 			measure: (...args) => kernel.measureAssembly(...args),
 			sizes: records => kernel.bodySizes(records),
 			interference: (records, pairs, signal) => kernel.interference(records, pairs, { signal }),

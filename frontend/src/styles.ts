@@ -107,6 +107,17 @@ export const VIEWPORT_STYLES = {
 				linewidth: 2,
 			},
 		},
+		/** The bend lines of a flat pattern; `dash` is that of the bends down, in mm. */
+		flat: {
+			up: { light: '#1d4ed8', dark: '#74a9ff' },
+			down: { light: '#c92a2a', dark: '#ff8787' },
+			dash: [3, 1.5],
+			linewidth: 2,
+			hoverLinewidth: 3.5,
+			/** The parts of a sheet being laid out, and its sides. */
+			outline: { light: '#1f2937', dark: '#e2e8f0' },
+			sheet: { light: '#64748b', dark: '#94a3b8' },
+		},
 		/** A hovered or selected body, in Model and in Assembly, whatever its material. */
 		highlight: {
 			color: '#0ea5e9',
@@ -363,6 +374,11 @@ export const VIEWPORT_STYLES = {
 		},
 		sweep: {
 			color: OPERATION_COLORS.default,
+			edgeOpacity: 0.9,
+		},
+		unfold: {
+			color: OPERATION_COLORS.default,
+			opacity: 0.35,
 			edgeOpacity: 0.9,
 		},
 		/** Suppressed cells of a Cell Grid preview: neutral, so they read as left uncut. */

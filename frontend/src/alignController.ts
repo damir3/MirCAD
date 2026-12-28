@@ -113,7 +113,7 @@ export class AlignController {
 	beginAlign(feature?: AlignFeature): void {
 		if (!this.workspace.modelTools.canOpen('align', Boolean(feature))
 			|| (this.workspace.tool === 'align' && this.alignEdit?.feature === feature)) return;
-		const bodies = feature ? [...feature.bodies] : this.workspace.selectedBodyIds();
+		const bodies = feature ? [...feature.bodies] : this.workspace.selectedBodyIds(true);
 		this.alignEdit = { feature, bodies, from: feature?.from, to: feature?.to, pickSlot: feature ? undefined : 'from' };
 		this.stopSettle();
 		this.workspace.profileRequestSeq++;
