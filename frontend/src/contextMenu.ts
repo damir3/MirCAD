@@ -21,7 +21,12 @@ export interface ContextMenuSeparator {
 	kind: 'separator';
 }
 
-export type ContextMenuEntry = ContextMenuAction | ContextMenuSeparator;
+interface ContextSubmenu extends Pick<ContextMenuAction, 'id' | 'label' | 'icon' | 'blocked' | 'title' | 'tone'> {
+	kind: 'submenu';
+	items: readonly (ContextMenuAction | ContextMenuSeparator)[];
+}
+
+export type ContextMenuEntry = ContextMenuAction | ContextMenuSeparator | ContextSubmenu;
 
 export interface ContextMenuOpenOptions {
 	x: number;
@@ -45,7 +50,10 @@ export class ContextMenu {
 	private highlightEl: HTMLElement | null = null;
 	private itemButtons: HTMLButtonElement[] = [];
 
-	constructor(host: HTMLElement = document.body) {
+	private submenu?: ContextMenu;
+	private hoverTimer?: number;
+
+	constructor(host: HTMLElement = document.body, private readonly parent?: ContextMenu) {
 		this.menu = document.createElement('div');
 		this.menu.className = 'mircad-context-menu';
 		this.menu.setAttribute('role', 'menu');
@@ -57,6 +65,7 @@ export class ContextMenu {
 		this.menu.hidden = true;
 		this.menu.addEventListener('keydown', this.handleMenuKeydown);
 		this.menu.addEventListener('contextmenu', event => event.preventDefault());
+		if (parent) this.menu.addEventListener('pointerenter', () => clearTimeout(parent.hoverTimer));
 		host.append(this.menu);
 	}
 
@@ -104,7 +113,11 @@ export class ContextMenu {
 			btn.type = 'button';
 			btn.className = 'mircad-context-menu-item';
 			if (entry.tone === 'danger') btn.classList.add('danger');
-			if (field) {
+			if (entry.kind === 'submenu') {
+				btn.setAttribute('role', 'menuitem');
+				btn.setAttribute('aria-haspopup', 'menu');
+				btn.setAttribute('aria-expanded', 'false');
+			} else if (field) {
 				btn.setAttribute('role', 'menuitemradio');
 				btn.setAttribute('aria-label', entry.label);
 				btn.setAttribute('aria-checked', String(entry.id === options.selectedId));
@@ -126,10 +139,11 @@ export class ContextMenu {
 			labelEl.textContent = entry.label;
 
 			btn.append(iconWrap, labelEl);
-			if (entry.shortcut) {
+			const shortcut = entry.kind === 'submenu' ? '›' : entry.shortcut;
+			if (shortcut) {
 				const shortcutEl = document.createElement('span');
 				shortcutEl.className = 'mircad-context-menu-shortcut';
-				shortcutEl.textContent = entry.shortcut;
+				shortcutEl.textContent = shortcut;
 				shortcutEl.setAttribute('aria-hidden', 'true');
 				btn.append(shortcutEl);
 			}
@@ -137,11 +151,23 @@ export class ContextMenu {
 			btn.addEventListener('click', event => {
 				event.stopPropagation();
 				if (btn.disabled) return;
-				if (!entry.checked) this.close(false);
+				if (entry.kind === 'submenu') {
+					this.openSubmenu(btn, entry, true);
+					return;
+				}
+				if (!entry.checked) (this.parent ?? this).close();
 				entry.onSelect();
 				if (entry.checked) btn.setAttribute('aria-checked', String(entry.checked()));
 			});
-			btn.addEventListener('pointerenter', () => {
+			// A submenu can appear under a stationary pointer during keyboard navigation.
+			btn.addEventListener(this.parent ? 'pointermove' : 'pointerenter', event => {
+				if (event.pointerType === 'touch') return;
+				clearTimeout(this.hoverTimer);
+				if (entry.kind === 'submenu' && !btn.disabled) {
+					this.hoverTimer = window.setTimeout(() => this.openSubmenu(btn, entry, false), 120);
+				} else if (this.submenu?.isOpen) {
+					this.hoverTimer = window.setTimeout(() => this.submenu?.close(), 180);
+				}
 				if (!btn.disabled && document.activeElement !== btn) {
 					btn.focus({ preventScroll: true });
 				}
@@ -166,13 +192,13 @@ export class ContextMenu {
 
 		this.positionAt(options.x, options.y, field);
 		this.openState = true;
-		this.attachGlobalListeners();
+		if (!this.parent) this.attachGlobalListeners();
 
 		if (options.focusFirst) {
 			const enabled = this.enabledButtons();
 			const selected = enabled.find(btn => btn.dataset.action === options.selectedId);
 			(selected ?? enabled[0] ?? this.menu).focus({ preventScroll: true });
-		} else {
+		} else if (!this.parent) {
 			this.menu.focus({ preventScroll: true });
 		}
 	}
@@ -180,7 +206,9 @@ export class ContextMenu {
 	close(restoreFocus = false): void {
 		if (!this.openState) return;
 		this.openState = false;
-		this.detachGlobalListeners();
+		clearTimeout(this.hoverTimer);
+		this.submenu?.close();
+		if (!this.parent) this.detachGlobalListeners();
 		this.highlightEl?.classList.remove('is-context-open');
 		const anchor = this.anchorEl;
 		if (anchor?.hasAttribute('aria-expanded')) anchor.setAttribute('aria-expanded', 'false');
@@ -205,7 +233,18 @@ export class ContextMenu {
 
 	dispose(): void {
 		this.close(false);
+		this.submenu?.dispose();
 		this.menu.remove();
+	}
+
+	private openSubmenu(button: HTMLButtonElement, entry: ContextSubmenu, focus: boolean): void {
+		clearTimeout(this.hoverTimer);
+		this.submenu ??= new ContextMenu(this.menu.parentElement!, this);
+		if (this.submenu.anchorEl !== button) {
+			const bounds = button.getBoundingClientRect();
+			this.submenu.open({ anchorEl: button, label: entry.label, items: entry.items, x: bounds.right, y: bounds.top - 5 });
+		}
+		if (focus) this.submenu.enabledButtons()[0]?.focus();
 	}
 
 	private normalizeEntries(items: readonly ContextMenuEntry[]): ContextMenuEntry[] {
@@ -234,12 +273,12 @@ export class ContextMenu {
 		const bounds = field?.getBoundingClientRect();
 		let left = bounds ? bounds.right - width : x;
 		if (!bounds && left + width > window.innerWidth - VIEWPORT_MARGIN) {
-			left = x - width;
+			left = (this.parent ? this.anchorEl!.getBoundingClientRect().left : x) - width;
 		}
 		left = Math.min(Math.max(left, VIEWPORT_MARGIN), maxLeft);
 
 		let top = y;
-		if (top + height > window.innerHeight - VIEWPORT_MARGIN) {
+		if (!this.parent && top + height > window.innerHeight - VIEWPORT_MARGIN) {
 			top = (bounds ? bounds.top - 4 : y) - height;
 		}
 		top = Math.min(Math.max(top, VIEWPORT_MARGIN), maxTop);
@@ -254,7 +293,7 @@ export class ContextMenu {
 
 	private handleMenuKeydown = (event: KeyboardEvent): void => {
 		if (!this.openState) return;
-		if (event.key === 'Escape') {
+		if (event.key === 'Escape' || (this.parent && event.key === 'ArrowLeft')) {
 			event.preventDefault();
 			event.stopPropagation();
 			this.close(true);
@@ -262,9 +301,17 @@ export class ContextMenu {
 		}
 		if (event.key === 'Tab') {
 			event.preventDefault();
-			this.close(true);
+			(this.parent ?? this).close(true);
 			return;
 		}
+		clearTimeout(this.hoverTimer);
+		if (event.key === 'ArrowRight' && document.activeElement instanceof HTMLButtonElement && document.activeElement.hasAttribute('aria-haspopup')) {
+			event.preventDefault();
+			event.stopPropagation();
+			document.activeElement.click();
+			return;
+		}
+		if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) this.submenu?.close();
 		const enabled = this.enabledButtons();
 		if (!enabled.length) return;
 		const currentIndex = enabled.indexOf(document.activeElement as HTMLButtonElement);
@@ -272,26 +319,26 @@ export class ContextMenu {
 			event.preventDefault();
 			event.stopPropagation();
 			const next = currentIndex < 0 ? 0 : (currentIndex + 1) % enabled.length;
-			enabled[next].focus({ preventScroll: true });
+			enabled[next].focus();
 		} else if (event.key === 'ArrowUp') {
 			event.preventDefault();
 			event.stopPropagation();
 			const next = currentIndex < 0 ? enabled.length - 1 : (currentIndex - 1 + enabled.length) % enabled.length;
-			enabled[next].focus({ preventScroll: true });
+			enabled[next].focus();
 		} else if (event.key === 'Home') {
 			event.preventDefault();
 			event.stopPropagation();
-			enabled[0].focus({ preventScroll: true });
+			enabled[0].focus();
 		} else if (event.key === 'End') {
 			event.preventDefault();
 			event.stopPropagation();
-			enabled[enabled.length - 1].focus({ preventScroll: true });
+			enabled[enabled.length - 1].focus();
 		}
 	};
 
 	private handleWindowPointerDown = (event: PointerEvent): void => {
 		if (!this.openState) return;
-		if (event.target instanceof Node && this.menu.contains(event.target)) return;
+		if (event.target instanceof Node && (this.menu.contains(event.target) || this.submenu?.menu.contains(event.target))) return;
 		if (this.menu.classList.contains('mircad-option-menu') && event.target instanceof Node && this.anchorEl?.contains(event.target)) return;
 		this.close(false);
 	};
@@ -301,11 +348,17 @@ export class ContextMenu {
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
-			this.close(true);
+			if (this.submenu?.isOpen) this.submenu.close(true);
+			else this.close(true);
 		}
 	};
 
-	private handleDismiss = (): void => {
+	private handleDismiss = (event: Event): void => {
+		if (event.target === this.submenu?.menu) return;
+		if (event.target === this.menu) {
+			this.submenu?.close();
+			return;
+		}
 		if (this.openState) this.close(false);
 	};
 

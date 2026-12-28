@@ -1544,11 +1544,38 @@ const shortcut = (key: string, shift = false) => mac
 	: (shift ? 'Ctrl+Shift+' : 'Ctrl+') + key;
 const shiftKey = (key: string) => (mac ? '⇧' : 'Shift+') + key;
 
+const examples = import.meta.glob<string>([
+	'../../tests/assets/*.mircad',
+	'!../../tests/assets/patched-panel.mircad',
+	'!../../tests/assets/robot-arms.mircad',
+], {
+	query: '?url&no-inline', import: 'default', eager: true,
+});
+
+async function openExample(name: string, url: string): Promise<void> {
+	try {
+		const response = await fetch(url);
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		openDocument(new File([await response.blob()], name));
+	} catch (error) {
+		show(`Could not load ${name}: ${error instanceof Error ? error.message : String(error)}`, true);
+	}
+}
+
+function exampleItems() {
+	return Object.entries(examples).map(([path, url]) => {
+		const name = path.slice(path.lastIndexOf('/') + 1);
+		const label = name.replace(/\.mircad$/, '').replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+		return { kind: 'action' as const, id: name, label, icon: mircadIcons.body, onSelect: () => openExample(name, url) };
+	});
+}
+
 fileMenu.onclick = () => {
 	showHeaderMenu(fileMenu, 'File', [
 		{ kind: 'action', id: 'new-document', label: 'New', icon: mircadIcons.newDocument, shortcut: shortcut('N'), onSelect: documentCommands.new },
 		{ kind: 'action', id: 'open', label: 'Open…', icon: mircadIcons.open, shortcut: shortcut('O'), onSelect: documentCommands.open },
 		{ kind: 'action', id: 'import', label: 'Import…', icon: mircadIcons.insertFile, shortcut: shortcut('I'), blocked: importBlocked(), onSelect: documentCommands.import },
+		{ kind: 'submenu', id: 'examples', label: 'Examples', icon: mircadIcons.folder, items: exampleItems() },
 		{ kind: 'separator' },
 		{ kind: 'action', id: 'save', label: 'Save', icon: mircadIcons.save, shortcut: shortcut('S'), blocked: saveBlocked(), onSelect: documentCommands.save },
 		// Without a file to write to again, every save is a new download, and Save As would be the same command.
