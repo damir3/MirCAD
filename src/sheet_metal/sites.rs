@@ -6,7 +6,7 @@ use solidcore_ops::Body;
 use solidcore_record::Vec3;
 use solidcore_record::brep::{Curve, Loop};
 
-use super::flange::{End, Next, Site};
+use super::flange::{End, Facing, Next, Site};
 use super::reader::{EdgeCurve, Reader};
 use super::{SMOOTH, TOUCH};
 use crate::emboss::Wall;
@@ -18,6 +18,9 @@ const NOT_A_SHEET: &str = "There is no sheet at this edge. Choose an edge betwee
 const NOT_SQUARE: &str =
     "The narrow side of the sheet is not square to its large face at this edge.";
 const TWICE: &str = "Two of the edges are on one narrow side of the sheet. Leave one of them out.";
+
+/// The least cosine of the angle between the sheets at two edges that meet, one of them mirrored.
+const ALIKE: f64 = 0.9;
 
 /// An edge before its neighbours are known.
 struct Edge {
@@ -64,7 +67,72 @@ pub(crate) fn sites(body: &Body, edges: &[usize], flip: bool) -> Result<Vec<Site
             return Err(TWICE.into());
         }
     }
-    Ok(found.into_iter().map(|edge| edge.site).collect())
+    let mut sites: Vec<Site> = found.into_iter().map(|edge| edge.site).collect();
+    face(&mut sites);
+    Ok(sites)
+}
+
+/// Finds the ends that come up to one another over a gap in the sheet: each is the nearest to the
+/// other of those it could meet.
+fn face(sites: &mut [Site]) {
+    let free: Vec<[usize; 2]> = (0..sites.len())
+        .flat_map(|site| [[site, 0], [site, 1]])
+        .filter(|&[site, end]| {
+            let end = &sites[site].ends[end];
+            end.next.is_none() && !end.joined
+        })
+        .collect();
+    let nearest: Vec<Option<(usize, Facing)>> = free
+        .iter()
+        .map(|&own| {
+            free.iter()
+                .enumerate()
+                .filter(|&(_, other)| other[0] != own[0])
+                .filter_map(|(index, &other)| {
+                    let (facing, distance) = between(sites, own, other)?;
+                    Some((index, facing, distance))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .map(|(index, facing, _)| (index, facing))
+        })
+        .collect();
+    for (index, &[site, end]) in free.iter().enumerate() {
+        sites[site].ends[end].facing = nearest[index]
+            .filter(|&(other, _)| nearest[other].is_some_and(|(back, _)| back == index))
+            .map(|(_, facing)| facing);
+    }
+}
+
+/// The plane half way between two ends of edges, seen from the first, and how far apart they are.
+/// None if walls on them would not be about the mirror images of each other in it.
+fn between(sites: &[Site], own: [usize; 2], other: [usize; 2]) -> Option<(Facing, f64)> {
+    let [(a, from, into), (b, to, back)] = [own, other].map(|[site, end]| {
+        let site = &sites[site];
+        let corner = site.origin + site.along * (site.length * end as f64);
+        (site, corner, site.along * if end == 0 { 1.0 } else { -1.0 })
+    });
+    let normal = into - back;
+    // Edges in one line, or side by side, have no corner between them.
+    if !(0.1..1.995).contains(&magnitude(normal)) {
+        return None;
+    }
+    let normal = unit(normal)?;
+    let half_way = unit(into + back)?;
+    let gap = from - to;
+    let apart = dot(gap, normal);
+    let slid = dot(gap, half_way);
+    let raised = dot(gap, cross(normal, half_way));
+    // One wall may have gone over the end of the other. More than that, and they pass by.
+    let most = 2.0 * a.thickness.max(b.thickness);
+    if apart < -most || slid.abs() > most + apart.abs() || raised.abs() > most {
+        return None;
+    }
+    let mirrored = |v: Vec3| v - normal * (2.0 * dot(v, normal));
+    if dot(mirrored(a.up), b.up) < ALIKE || dot(mirrored(a.out), b.out) < ALIKE {
+        return None;
+    }
+    let point = (from + to) * 0.5;
+    Some((Facing { point, normal }, magnitude(gap)))
 }
 
 impl Edge {
@@ -139,6 +207,7 @@ fn read(reader: &mut Reader, edge: usize, flip: bool) -> Result<Edge, String> {
         angle: 0.0,
         joined: false,
         next: None,
+        facing: None,
     }; 2];
     let mut beyond = [None; 2];
     for (index, (vertex, corner)) in vertices.into_iter().zip([start, end]).enumerate() {

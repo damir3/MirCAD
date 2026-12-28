@@ -86,7 +86,7 @@ export const sheetInputs: Record<string, OperationInput> = {
 		},
 	},
 	flange: {
-		summary: 'Sheet metal: walls bent up from straight edges of a sheet. Walls of one operation meet at the corners.',
+		summary: 'Sheet metal: walls bent up from straight edges of a sheet. Walls of one operation meet at the corners, so give all edges round a box at once. That holds for the tips of its walls too: where lips on them would run into each other, they are mitered with the gap.',
 		fields: {
 			edges: wallEdges, length: 'The height of the wall, by measure.',
 			measure: 'What length counts: outer (default) is the whole height from the outer side of the sheet, inner is from its inner side, wall is the straight piece alone.',

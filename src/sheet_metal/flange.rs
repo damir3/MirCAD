@@ -10,8 +10,9 @@ use solidcore_ops::boolean::union_all;
 use solidcore_ops::prism::extrude_planar_regions;
 use solidcore_record::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 
+use super::recognize::Bend;
 use crate::model::at;
-use crate::timeline::{cross, dot};
+use crate::timeline::{cross, dot, reverse_seg2};
 
 /// What is shorter, in mm, is no length.
 pub(super) const SHORT: f64 = 1e-3;
@@ -137,6 +138,17 @@ pub(crate) struct End {
     pub joined: bool,
     /// The wall on the next edge.
     pub next: Option<Next>,
+    /// Where there is none, but a wall on another part of the sheet comes up to this one.
+    pub facing: Option<Facing>,
+}
+
+/// The plane half way between two walls whose edges do not touch, as those on the ends of walls
+/// that are mitered themselves.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Facing {
+    pub point: Vec3,
+    /// To the side this wall is on.
+    pub normal: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +182,8 @@ pub(crate) struct Made {
     pub wall: Body,
     pub frame: FlangeFrame,
     section: Section,
+    /// The angles round the bend where the pieces of its two ends meet.
+    cuts: [Vec<f64>; 2],
 }
 
 /// A bound of the wall at one end, as far from there as `at + slope * v`.
@@ -185,10 +199,112 @@ impl Bound {
     }
 }
 
+/// A bound of the bend, by the angle round it: `a + b cos + c sin`.
+#[derive(Clone, Copy, Debug)]
+struct Wave([f64; 3]);
+
+impl Wave {
+    fn at(&self, angle: f64) -> f64 {
+        self.0[0] + self.turned(angle)
+    }
+
+    fn turned(&self, angle: f64) -> f64 {
+        let (sin, cos) = angle.sin_cos();
+        self.0[1] * cos + self.0[2] * sin
+    }
+}
+
+/// A piece of the end of a bend that is cut at a slant.
+#[derive(Clone, Copy, Debug)]
+struct Slant {
+    /// The angles round the bend it is between, and where it begins at each.
+    span: [f64; 2],
+    ends: [f64; 2],
+    wave: Wave,
+}
+
+impl Slant {
+    /// The one that goes evenly from the start of `slants` to their end, and is nowhere before
+    /// them.
+    fn even(slants: &[Self]) -> Self {
+        const STEPS: usize = 64;
+        let (first, last) = (slants[0], slants[slants.len() - 1]);
+        let (span, ends) = ([first.span[0], last.span[1]], [first.ends[0], last.ends[1]]);
+        let short = slants
+            .iter()
+            .flat_map(|slant| {
+                let [from, to] = slant.span;
+                (1..STEPS).map(move |i| {
+                    let angle = from + (to - from) * i as f64 / STEPS as f64;
+                    let part = (angle - span[0]) / (span[1] - span[0]);
+                    slant.wave.at(angle) - ends[0] - (ends[1] - ends[0]) * part
+                })
+            })
+            .fold(0.0, f64::max);
+        Self {
+            span,
+            ends: ends.map(|at| at + short),
+            wave: Wave([ends[0] + short, 0.0, 0.0]),
+        }
+    }
+
+    /// The curve, with `place` of its points: the angle, and how far from the end of the edge.
+    /// Its first four derivatives at both ends are those of the wave, which leaves less than
+    /// 1e-4 of the height of the wave between them.
+    fn curve(&self, place: impl Fn(Vec2) -> Vec2) -> Seg2 {
+        const DEGREE: usize = 9;
+        let [from, to] = self.span;
+        let mut heights = [0.0; DEGREE + 1];
+        for (angle, way) in [(from, 1.0), (to, -1.0)] {
+            let step = way * (to - from);
+            let mut differences = [0.0; 5];
+            let mut scale = 1.0;
+            for (order, difference) in differences.iter_mut().enumerate() {
+                *difference = if order == 0 {
+                    self.wave.at(angle)
+                } else {
+                    scale *= step / (DEGREE + 1 - order) as f64;
+                    scale * self.wave.turned(angle + order as f64 * FRAC_PI_2)
+                };
+            }
+            // The points of the curve from their differences at this end.
+            for index in 0..5 {
+                let mut choose = 1.0;
+                let mut height = 0.0;
+                for (order, difference) in differences.iter().enumerate().take(index + 1) {
+                    height += choose * difference;
+                    choose *= (index - order) as f64 / (order + 1) as f64;
+                }
+                heights[if way > 0.0 { index } else { DEGREE - index }] = height;
+            }
+        }
+        // What little the ends are off is spread along the curve.
+        let off = [self.ends[0] - heights[0], self.ends[1] - heights[DEGREE]];
+        let mut points = [Vec2::ZERO; DEGREE + 1];
+        for (index, point) in points.iter_mut().enumerate() {
+            let t = index as f64 / DEGREE as f64;
+            let height = heights[index] + off[0] * (1.0 - t) + off[1] * t;
+            *point = place(Vec2::new(from + (to - from) * t, height));
+        }
+        if heights
+            .iter()
+            .all(|height| (height - heights[0]).abs() < EVEN)
+        {
+            return line(points[0], points[DEGREE]);
+        }
+        Seg2::Bezier {
+            n: DEGREE as u8,
+            p: points,
+        }
+    }
+}
+
 /// One end of a wall, measured from that end of the edge.
 struct Finish {
-    /// Where the bend begins.
-    bend: f64,
+    /// Where the bend begins: at the sheet, and at its other end.
+    bend: [f64; 2],
+    /// The way between the two, if it is not straight along the bend.
+    slants: Vec<Slant>,
     wall: Vec<Bound>,
     /// Where the strip taken off the sheet begins, over the way into the sheet.
     trim: Bound,
@@ -371,6 +487,144 @@ impl Section {
         }
     }
 
+    /// The most that `least`, linear in the place it is given, comes to on the bend.
+    fn most(&self, least: impl Fn([f64; 2]) -> f64) -> f64 {
+        let zero = least([0.0, 0.0]);
+        // Out over the edge and up.
+        let slope = Vec2::new(zero - least([1.0, 0.0]), least([0.0, 1.0]) - zero);
+        let steepest = slope.y.atan2(slope.x);
+        let [center, other] = self.centers();
+        let past = self.angle - FRAC_PI_2;
+        let mut most = f64::NEG_INFINITY;
+        for (center, from, to) in [
+            (center, -FRAC_PI_2, past),
+            (other, past + PI - self.back, past + PI),
+        ]
+        .into_iter()
+        .take(if self.back > 0.0 { 2 } else { 1 })
+        {
+            let steepest = from + (steepest - from).rem_euclid(2.0 * PI);
+            for angle in [from, to, steepest].into_iter().filter(|&at| at <= to) {
+                for radius in [self.radius, self.radius + self.thickness] {
+                    let p = center + Vec2::new(angle.cos(), angle.sin()) * radius;
+                    most = most.max(least([-p.x, p.y]));
+                }
+            }
+        }
+        most
+    }
+
+    /// Where the bend begins all the way round it: past `least`, which must be linear in the place
+    /// it is given, and not before `start`. It goes on from a sheet that ends at `least` as well.
+    fn slant(&self, start: f64, least: impl Fn([f64; 2]) -> f64) -> Vec<Slant> {
+        const STEPS: usize = 256;
+        /// Pieces of the bend shorter than this, in radians, go with the next one.
+        const BRIEF: f64 = 1e-3;
+        /// How far round one curve goes at most.
+        const FAR: f64 = 0.8 * PI;
+        let zero = least([0.0, 0.0]);
+        let slope = Vec2::new(zero - least([1.0, 0.0]), least([0.0, 1.0]) - zero);
+        let [center, _] = self.centers();
+        let flat = Wave([start, 0.0, 0.0]);
+        let mut waves = [self.radius, self.radius + self.thickness]
+            .map(|radius| {
+                Wave([
+                    zero + slope.x * center.x + slope.y * center.y,
+                    -radius * slope.y,
+                    radius * slope.x,
+                ])
+            })
+            .to_vec();
+        let most = |waves: &[Wave], angle: f64| {
+            let values = waves.iter().map(|wave| wave.at(angle));
+            values
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap_or((0, start))
+        };
+        let on = (most(&waves, 0.0).1 - start).abs() < EVEN;
+        if !on || most(&waves, self.angle).1 < start + EVEN {
+            waves.push(flat);
+        }
+
+        // Where another of the waves becomes the highest.
+        let mut cuts = vec![(0.0, most(&waves, 0.5 * self.angle / STEPS as f64).0)];
+        for step in 1..STEPS {
+            let at = |step: f64| self.angle * (step + 0.5) / STEPS as f64;
+            let (mut low, mut high) = (at(step as f64 - 1.0), at(step as f64));
+            let (before, after) = (most(&waves, low).0, most(&waves, high).0);
+            if before == after {
+                continue;
+            }
+            for _ in 0..50 {
+                let middle = 0.5 * (low + high);
+                if most(&waves, middle).0 == before {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            if high - cuts[cuts.len() - 1].0 < BRIEF {
+                cuts.pop();
+                cuts.push((if cuts.is_empty() { 0.0 } else { high }, after));
+            } else if self.angle - high > BRIEF {
+                cuts.push((high, after));
+            }
+        }
+        let mut slants = Vec::new();
+        for (index, &(from, wave)) in cuts.iter().enumerate() {
+            let to = cuts.get(index + 1).map_or(self.angle, |&(to, _)| to);
+            let parts = ((to - from) / FAR).ceil().max(1.0);
+            for part in 0..parts as usize {
+                let span = [0.0, 1.0].map(|i| from + (to - from) * (part as f64 + i) / parts);
+                slants.push(Slant {
+                    span,
+                    ends: span.map(|angle| most(&waves, angle).1),
+                    wave: waves[wave],
+                });
+            }
+        }
+        slants
+    }
+
+    /// The bend with ends that begin where `ends` say, each from its own end of the edge. They
+    /// are square to the sheet all the way, as if they were cut while it was flat.
+    fn strip(&self, site: &Site, ends: [&[Slant]; 2]) -> Result<Body, String> {
+        let [center, _] = self.centers();
+        let radius = self.radius + self.thickness;
+        let axis = cross(site.out, site.up);
+        let bend = Bend {
+            origin: site.origin + site.out * center.x + site.up * center.y,
+            axis,
+            out: site.up * -1.0,
+            radius,
+            inner: self.radius,
+            neutral: radius,
+            open: 1.0,
+            turn: self.angle,
+            span: [0.0, site.length],
+            seam: Vec2::ZERO,
+            across: Vec2::X,
+            along: Vec2::Y * dot(axis, site.along).signum(),
+            middle: 0.5 * self.angle,
+        };
+        let place = |p: Vec2| Vec2::new(p.x * radius, p.y);
+        let other = |p: Vec2| Vec2::new(p.x * radius, site.length - p.y);
+        let from: Vec<Seg2> = ends[0].iter().map(|slant| slant.curve(place)).collect();
+        let to = ends[1].iter().rev().map(|slant| slant.curve(other));
+        let corner = |end: usize, last: bool| {
+            let slants = ends[end];
+            let slant = &slants[if last { slants.len() - 1 } else { 0 }];
+            let p = Vec2::new(slant.span[usize::from(last)], slant.ends[usize::from(last)]);
+            if end == 0 { place(p) } else { other(p) }
+        };
+        let mut segs = from;
+        segs.push(line(corner(0, true), corner(1, true)));
+        segs.extend(to.map(reverse_seg2));
+        segs.push(line(corner(1, false), corner(0, false)));
+        bend.solid(&region(segs), self.thickness)
+    }
+
     /// The bend, with the wall on it if it is as wide: across the edge and up.
     fn outline(&self, straight: f64) -> Region2 {
         let [center, other] = self.centers();
@@ -469,19 +723,22 @@ pub(crate) fn check(sizes: &FlangeSizes) -> Result<(), String> {
     Ok(())
 }
 
-/// Lays out the end `end` of the wall on `sites[index]`.
+/// Lays out the end `end` of the wall on `sites[index]`. An `even` one of a bend cut at a slant is
+/// a straight cut of the flat sheet.
 fn finish(
     sizes: &FlangeSizes,
     section: &Section,
     sites: &[Site],
     index: usize,
     end: usize,
+    even: bool,
 ) -> Finish {
     let site = &sites[index];
     let End {
         angle,
         joined,
         next,
+        facing,
     } = site.ends[end];
     let offset = sizes.offsets[end];
     let over = 0.25 * site.thickness;
@@ -500,19 +757,74 @@ fn finish(
             0.0
         };
         let mut start = offset.max(reach);
-        let beside = joined || angle > FRAC_PI_2 + EVEN || offset > reach + EVEN;
+        let mut beside = joined || angle > FRAC_PI_2 + EVEN || offset > reach + EVEN;
+        let mut wall = Vec::new();
+        let mut slants = Vec::new();
+        let mut aside = 0.0;
+        // Only what would go past the plane between the two walls is taken off.
+        if let Some(Facing { point, normal }) = facing {
+            let sign = if end == 0 { 1.0 } else { -1.0 };
+            let from = site.origin + site.along * (site.length * end as f64) - point;
+            let least = |[w, z]: [f64; 2]| {
+                let p = from - site.out * w + site.up * z;
+                (0.5 * sizes.gap - dot(p, normal)) / (sign * dot(site.along, normal))
+            };
+            wall.push(section.bound(least));
+            let from = if section.back > 0.0 {
+                // Each of two bends in a row would need a slant of its own.
+                start.max(section.most(least))
+            } else {
+                slants = section.slant(start, least);
+                if even {
+                    slants = vec![Slant::even(&slants)];
+                }
+                if slants
+                    .iter()
+                    .all(|slant| slant.wave.0[1..] == [0.0, 0.0] && slant.ends[0] == slant.ends[1])
+                {
+                    slants.clear();
+                }
+                slants.first().map_or(start, |slant| slant.ends[0])
+            };
+            if from > start + EVEN {
+                start = from;
+                // No tooth is left in the corner, unless the edge was to be bent in part.
+                beside = angle > 0.75 * PI
+                    || offset > reach + EVEN
+                    || beside && sizes.bend_relief.width().is_some();
+                aside = cot(angle).min(0.0);
+            }
+        }
         let mut slot = None;
-        let mut trim = if beside { start } else { -over };
+        let mut trim = if beside {
+            Bound::square(start)
+        } else {
+            // Along the end of the sheet, where it gets wider.
+            Bound {
+                at: -over,
+                slope: aside,
+            }
+        };
         if let Some(width) = sizes.bend_relief.width().filter(|_| beside) {
             start = start.max(width);
             slot = Some([start - width, start]);
             // Into the slot, so that the two are cut as one.
-            trim = start - 0.5 * width;
+            trim = Bound::square(start - 0.5 * width);
         }
+        // A slot moves all of the end.
+        if let Some(first) = slants.first().map(|slant| slant.ends[0]) {
+            for slant in &mut slants {
+                slant.ends = slant.ends.map(|at| at + start - first);
+                slant.wave.0[0] += start - first;
+            }
+        }
+        let tip = slants.last().map_or(start, |slant| slant.ends[1]);
+        wall.push(Bound::square(tip));
         return Finish {
-            bend: start,
-            wall: vec![Bound::square(start)],
-            trim: Bound::square(trim),
+            bend: [start, tip],
+            slants,
+            wall,
+            trim,
             slot,
             corner: false,
         };
@@ -567,7 +879,8 @@ fn finish(
         wall.push(Bound::square(start));
     }
     Finish {
-        bend: start,
+        bend: [start; 2],
+        slants: Vec::new(),
         wall,
         // Where the corner goes in, the two strips meet at the plane between them.
         trim: if angle > PI {
@@ -615,17 +928,27 @@ fn clipped(points: &[Vec2], keep: impl Fn(Vec2) -> f64) -> Vec<Vec2> {
 
 /// The wall on `sites[index]`.
 pub(crate) fn wall(sizes: &FlangeSizes, sites: &[Site], index: usize) -> Result<Made, String> {
+    // Round a tight bend, as that of a flat hem, the kernel may not take the exact ends.
+    laid_out(sizes, sites, index, false)
+        .or_else(|error| laid_out(sizes, sites, index, true).map_err(|_| error))
+}
+
+fn laid_out(sizes: &FlangeSizes, sites: &[Site], index: usize, even: bool) -> Result<Made, String> {
     let site = &sites[index];
     let section = Section::new(sizes, site.thickness)?;
-    let ends = [0, 1].map(|end| finish(sizes, &section, sites, index, end));
-    let (from, to) = (ends[0].bend, site.length - ends[1].bend);
-    if to - from < SHORT {
+    let ends = [0, 1].map(|end| finish(sizes, &section, sites, index, end, even));
+    // Each at the sheet and at the other end of the bend.
+    let from = ends[0].bend;
+    let to = ends[1].bend.map(|bend| site.length - bend);
+    let taken = [0, 1].map(|i| ends[0].bend[i] + ends[1].bend[i]);
+    let taken = taken[0].max(taken[1]);
+    if site.length - taken < SHORT {
         return Err(format!(
-            "An edge {:.3} mm long is too short to bend: its ends take {:.3} mm.",
-            site.length,
-            ends[0].bend + ends[1].bend
+            "An edge {:.3} mm long is too short to bend: its ends take {taken:.3} mm.",
+            site.length
         ));
     }
+    let straight = ends.iter().all(|end| end.slants.is_empty());
 
     // The straight part, along the edge and up the wall.
     let far = site.length + 4.0 * (section.straight + section.radius + section.thickness);
@@ -648,13 +971,14 @@ pub(crate) fn wall(sizes: &FlangeSizes, sites: &[Site], index: usize) -> Result<
             [low.min(p.x), high.max(p.x)]
         });
     let rolled = section.straight == 0.0;
-    if !rolled && (face.len() < 3 || foot[1].min(to) - foot[0].max(from) < SHORT) {
+    if !rolled && (face.len() < 3 || foot[1].min(to[1]) - foot[0].max(from[1]) < SHORT) {
         return Err("The walls leave no room for each other. Make the edge longer, the gap smaller or the angle less.".into());
     }
     let square = rolled
-        || face.len() == 4
+        || straight
+            && face.len() == 4
             && face.iter().all(|p| {
-                ((p.x - from).abs() < 1e-7 || (p.x - to).abs() < 1e-7)
+                ((p.x - from[0]).abs() < 1e-7 || (p.x - to[0]).abs() < 1e-7)
                     && (p.y < 1e-7 || (p.y - section.straight).abs() < 1e-7)
             });
 
@@ -664,15 +988,31 @@ pub(crate) fn wall(sizes: &FlangeSizes, sites: &[Site], index: usize) -> Result<
         let [a, b] = span.map(|value| value * hand);
         extrude_planar_regions(&Plane { origin, x, y }, &[region], a.min(b), a.max(b))
     };
-    let bend = raise(
-        site.origin,
-        site.out,
-        site.up,
-        site.along,
-        section.outline(if square { section.straight } else { 0.0 }),
-        [from, to],
-    )
-    .map_err(at("Build the bend"))?;
+    let bend = if straight {
+        raise(
+            site.origin,
+            site.out,
+            site.up,
+            site.along,
+            section.outline(if square { section.straight } else { 0.0 }),
+            [from[0], to[0]],
+        )
+        .map_err(at("Build the bend"))?
+    } else {
+        let slants = [0, 1].map(|end| {
+            let Finish { bend, slants, .. } = &ends[end];
+            if slants.is_empty() {
+                vec![Slant {
+                    span: [0.0, section.angle],
+                    ends: *bend,
+                    wave: Wave([bend[0], 0.0, 0.0]),
+                }]
+            } else {
+                slants.clone()
+            }
+        });
+        section.strip(site, [&slants[0], &slants[1]])?
+    };
     let place = |p: Vec2| site.origin + site.out * p.x + site.up * p.y;
     let [center, _] = section.centers().map(place);
     let foot = place(section.foot(false));
@@ -768,11 +1108,18 @@ pub(crate) fn wall(sizes: &FlangeSizes, sites: &[Site], index: usize) -> Result<
         }
     }
 
-    let middle = site.along * (0.5 * (from + to));
+    let middle = site.along * (0.5 * (from[0] + to[0]));
     Ok(Made {
         cutters,
         wall: body,
         section,
+        cuts: ends.map(|end| {
+            end.slants
+                .iter()
+                .skip(1)
+                .map(|slant| slant.span[0])
+                .collect()
+        }),
         frame: FlangeFrame {
             center: center + middle,
             along: site.along,
@@ -796,8 +1143,13 @@ impl Made {
         site: &Site,
         (point, normal): (Vec3, Vec3),
         round: &[Vec3],
-    ) -> Option<&'static str> {
-        let Self { section, frame, .. } = self;
+    ) -> Option<String> {
+        let Self {
+            section,
+            frame,
+            cuts,
+            ..
+        } = self;
         let from = point - frame.center;
         let near = |a: Vec3, b: Vec3| dot(a, b) > 1.0 - 1e-9;
         if near(normal, site.out * -1.0)
@@ -819,11 +1171,19 @@ impl Made {
                 dot(p, way) > 1e-6 && (-1e-6..section.thickness + 1e-6).contains(&dot(p, away))
             };
             let bent = section.straight == 0.0 || !round.iter().any(|&point| straight(point));
-            return Some(match (bent, half[1]) {
-                (true, true) => "bend/start",
-                (true, false) => "bend/end",
-                (false, true) => "start",
-                (false, false) => "end",
+            let name = if half[1] { "start" } else { "end" };
+            if !bent {
+                return Some(name.into());
+            }
+            let round = dot(from, site.out).atan2(-dot(from, site.up));
+            let round = round.rem_euclid(2.0 * PI);
+            let piece = cuts[usize::from(!half[1])]
+                .iter()
+                .filter(|&&cut| cut < round)
+                .count();
+            return Some(match piece {
+                0 => format!("bend/{name}"),
+                _ => format!("bend/{name}/{}", piece + 1),
             });
         }
         // Only the sides of a bend look straight at its axis or away from it, off its ends.
@@ -841,10 +1201,10 @@ impl Made {
                 .iter()
                 .any(|radius| (distance - radius).abs() < 1e-6);
             if on && side.abs() > 1.0 - 1e-9 {
-                return Some(names[usize::from(side > 0.0)]);
+                return Some(names[usize::from(side > 0.0)].into());
             }
         }
-        Some(if near(normal, away) {
+        let name = if near(normal, away) {
             "wall/back"
         } else if near(normal, away * -1.0) {
             "wall"
@@ -854,7 +1214,8 @@ impl Made {
             "foot/start"
         } else {
             "foot/end"
-        })
+        };
+        Some(name.into())
     }
 
     /// Where the inner side of the wall lies: along the edge from its start, and up from the bend.

@@ -429,6 +429,310 @@ fn a_flange_on_a_flange_outlives_new_sizes() {
     }
 }
 
+/// The edges at the tips of the walls of operation 2, on their inner side or the outer one.
+fn tips(count: usize, side: &str) -> Vec<Value> {
+    (0..count)
+        .map(|i| {
+            let wall = format!("edge:1:end|1:side:{i}");
+            edge((2, &format!("{wall}/tip")), (2, &format!("{wall}/{side}")))
+        })
+        .collect()
+}
+
+/// How far the flat faces of operation 3 at the ends of its walls are from the nearest other one
+/// that faces them.
+fn clearances(body: &ModelBody) -> Vec<f64> {
+    let (record, order) = body.solid.body.to_record().unwrap();
+    let ends: Vec<_> = body
+        .face_keys()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, key)| {
+            key.as_ref().is_some_and(|key| {
+                key.feature == 3
+                    && !key.role.contains("/bend/")
+                    && (key.role.ends_with("/start") || key.role.ends_with("/end"))
+            })
+        })
+        .map(|(face, _)| {
+            let normal = body.solid.body.face_plane_normal(&order, face);
+            let normal: [f64; 3] = normal.unwrap().unwrap().value;
+            let solidcore_record::brep::Loop::Edges { edges } = &record.faces[face].loops[0] else {
+                panic!("a face of a wall has edges");
+            };
+            let vertex = record.edges[edges[0].edge as usize].vertices[0] as usize;
+            (normal, record.vertices[vertex].point)
+        })
+        .collect();
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    ends.iter()
+        .map(|&(normal, point)| {
+            ends.iter()
+                .filter(|&&(other, _)| dot(normal, other) < -1.0 + 1e-9)
+                .map(|&(_, at)| dot(normal, at) - dot(normal, point))
+                .filter(|&gap| gap > 0.0)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect()
+}
+
+#[test]
+fn lips_of_mitered_walls_are_mitered_too() {
+    let (x, y) = (111.5, 67.0);
+    let walls = flange(
+        2,
+        &[top(0), top(1), top(2), top(3)],
+        json!({ "length": 30.0, "angle": 60.0 }),
+    );
+    for (length, gap) in [(10.0, 1.0), (30.0, 1.0), (30.0, 3.0), (30.0, 0.2)] {
+        let lips = json!({ "length": length, "angle": 120.0, "gap": gap });
+        let body = one(vec![
+            plate(x, y),
+            walls.clone(),
+            flange(3, &tips(4, "wall"), lips),
+        ]);
+        // Level, over the sheet, and as far from each other as the gap says.
+        let gaps = clearances(&body);
+        assert_eq!(gaps.len(), 8);
+        for own in gaps {
+            close(own, gap);
+        }
+        assert_eq!(flat(&body, "start").1, 8);
+    }
+}
+
+/// Points all along the edges of the faces of operation 3 whose names go on from `name`.
+fn along(body: &ModelBody, name: &str) -> Vec<[f64; 3]> {
+    let (record, _) = body.solid.body.to_record().unwrap();
+    let faces: Vec<bool> = body
+        .face_keys()
+        .iter()
+        .map(|key| {
+            key.as_ref()
+                .is_some_and(|key| key.feature == 3 && key.role.contains(name))
+        })
+        .collect();
+    let mut points = Vec::new();
+    for edge in &record.edges {
+        if !edge.uses.iter().any(|used| faces[used.face as usize]) {
+            continue;
+        }
+        let curve = solidcore_convert::curve(edge.nurbs.as_ref().unwrap_or(&edge.curve)).unwrap();
+        let curve = solidcore::eval::CurveEval::new(&curve).unwrap();
+        let [a, b] = edge.interval;
+        points.extend((0..=32).map(|i| {
+            let point = curve.point(a + (b - a) * f64::from(i) / 32.0).unwrap();
+            <[f64; 3]>::from(solidcore_convert::record_vec3(point))
+        }));
+    }
+    points
+}
+
+#[test]
+fn the_bends_of_lips_go_from_the_walls_to_the_miter() {
+    for (first, turn, position) in [
+        (60.0, 120.0, "inside"),
+        (60.0, 120.0, "outside"),
+        (90.0, 90.0, "inside"),
+        (90.0, 90.0, "adjacent"),
+        (75.0, 60.0, "inside"),
+    ] {
+        let body = one(vec![
+            plate(100.0, 60.0),
+            flange(
+                2,
+                &[top(0), top(1), top(2), top(3)],
+                json!({ "length": 30.0, "angle": first }),
+            ),
+            flange(
+                3,
+                &tips(4, "wall"),
+                json!({ "length": 20.0, "angle": turn, "position": position }),
+            ),
+        ]);
+        // Nowhere nearer to the plane through the corner than half of the gap, and as near
+        // somewhere along the bend and along the wall.
+        for role in ["side:0/wall/bend/start", "side:0/wall/start"] {
+            let least = along(&body, role)
+                .into_iter()
+                .map(|[x, y, _]| (x - y) * 0.5_f64.sqrt())
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (least - 0.5).abs() < 2e-3,
+                "{first} {turn} {position}: {least}"
+            );
+        }
+        // The gap is even all along the inner side of the bend.
+        let even = along(&body, "side:0/wall/bend/start")
+            .into_iter()
+            .filter(|[x, y, _]| ((x - y) * 0.5_f64.sqrt() - 0.5).abs() < 1e-4)
+            .count();
+        assert!(even >= 33, "{first} {turn} {position}: {even}");
+        // The bends are as wide as the walls they stand on: nothing is left of the tips.
+        let steps = roles(&body)
+            .into_iter()
+            .filter(|role| role.starts_with("edge:1:") && role.contains("/tip"))
+            .count();
+        assert_eq!(steps, 0, "{first} {turn} {position}");
+        assert_eq!(flat(&body, "start").1, 8);
+    }
+}
+
+#[test]
+fn lips_that_do_not_meet_stay_whole() {
+    let walls = |angle: f64| {
+        flange(
+            2,
+            &[top(0), top(1), top(2), top(3)],
+            json!({ "length": 30.0, "angle": angle }),
+        )
+    };
+    // Out of a box, lips go away from each other: each is as wide as its wall.
+    let body = one(vec![
+        plate(100.0, 60.0),
+        walls(90.0),
+        flange(3, &tips(4, "wall/back"), json!({ "length": 10.0 })),
+    ]);
+    let wide = 320.0 - 8.0 * (T + 0.5_f64.sqrt());
+    let sheet = 92.0 * 52.0 * T + 288.0 * BEND;
+    close(volume(&body), sheet + wide * ((22.0 + 6.0) * T + BEND));
+    assert_eq!(flat(&body, "start").1, 8);
+    // On two walls that face each other there is no corner to miter.
+    let opposite = [tips(4, "wall").remove(0), tips(4, "wall").remove(2)];
+    let body = one(vec![
+        plate(100.0, 60.0),
+        walls(90.0),
+        flange(3, &opposite, json!({ "length": 20.0 })),
+    ]);
+    assert_eq!(flat(&body, "start").1, 6);
+}
+
+#[test]
+fn hems_of_mitered_walls_do_not_run_into_each_other() {
+    std::thread::scope(|scope| {
+        for (shape, radius) in [
+            ("flat", 2.0),
+            ("open", 1.0),
+            ("rolled", 3.0),
+            ("teardrop", 1.0),
+            ("rope", 2.0),
+        ] {
+            scope.spawn(move || {
+                for angle in [60.0, 90.0] {
+                    for position in ["inside", "outside", "adjacent"] {
+                        hems_round_a_box(shape, radius, angle, position);
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn hems_round_a_box(shape: &str, radius: f64, angle: f64, position: &str) {
+    let name = format!("{shape} {position} on {angle}°");
+    let hem = json!({
+        "length": 8.0, "angle": 270.0, "hem": shape, "radius": radius, "position": position,
+    });
+    let walls = json!({ "length": 30.0, "angle": angle });
+    let steps = vec![
+        plate(100.0, 60.0),
+        flange(2, &[top(0), top(1), top(2), top(3)], walls),
+        flange(3, &tips(4, "wall"), hem),
+    ];
+    let part = build(steps).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let report = part.bodies[0].solid.body.check(CheckLevel::All).unwrap();
+    assert!(report.is_valid(), "{name}");
+    // Past the inner side of a hem, its outer side keeps the gap.
+    if shape != "flat" {
+        let second = roles(&part.bodies[0])
+            .iter()
+            .any(|role| role.contains("/wall/bend/start/2"));
+        assert_eq!(second, shape != "rope", "{name}");
+    }
+}
+
+/// Lips on the tips of the walls of a box with this outline, whichever way they go.
+fn lips_all_round(points: &[[f64; 2]]) {
+    std::thread::scope(|scope| {
+        for corner in ["miter", "overlap", "open"] {
+            scope.spawn(move || lips_all_round_with(points, corner));
+        }
+    });
+}
+
+fn lips_all_round_with(points: &[[f64; 2]], corner: &str) {
+    let mut failures = Vec::new();
+    let mut tried = 0;
+    for angle in [60.0, 90.0, 110.0] {
+        let walls = flange(
+            2,
+            &(0..points.len()).map(top).collect::<Vec<_>>(),
+            json!({ "length": 20.0, "angle": angle, "corner": corner }),
+        );
+        let part = build(vec![sheet(points), walls]).unwrap();
+        for (side, turn, position) in [
+            ("wall", 60.0, "inside"),
+            ("wall", 90.0, "inside"),
+            ("wall", 90.0, "outside"),
+            ("wall", 120.0, "adjacent"),
+            ("wall/back", 60.0, "inside"),
+            ("wall/back", 90.0, "inside"),
+        ] {
+            let lips = flange(
+                3,
+                &tips(points.len(), side),
+                json!({ "length": 10.0, "angle": turn, "position": position }),
+            );
+            tried += 1;
+            let made = part
+                .preview_sheets(&serde_json::from_value(lips).unwrap())
+                .and_then(|made| {
+                    let body = &made.bodies[0].solid.body;
+                    let report = body.check(CheckLevel::All).map_err(|e| e.to_string())?;
+                    report
+                        .is_valid()
+                        .then_some(())
+                        .ok_or_else(|| "not valid".to_owned())
+                });
+            if let Err(error) = made {
+                failures.push(format!(
+                    "{} edges, {corner} {angle}°, {side} {turn}° {position}: {error}",
+                    points.len()
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {tried}:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn lips_go_round_a_square_box() {
+    lips_all_round(&[[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0]]);
+}
+
+#[test]
+fn lips_go_round_a_box_with_sharp_and_blunt_corners() {
+    let h = 40.0 * 0.75_f64.sqrt();
+    lips_all_round(&[[0.0, 0.0], [130.0, 0.0], [110.0, h], [20.0, h]]);
+}
+
+#[test]
+fn lips_go_round_a_box_with_an_inward_corner() {
+    lips_all_round(&[
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 50.0],
+        [50.0, 50.0],
+        [50.0, 100.0],
+        [0.0, 100.0],
+    ]);
+}
+
 #[test]
 fn a_wall_can_stand_beside_a_bend() {
     // On the next edge of the sheet, after the first wall is there.

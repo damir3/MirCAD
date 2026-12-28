@@ -26,8 +26,7 @@ use crate::sheet_metal::flange::{self, FlangeFrame};
 use crate::sheet_metal::unfold::moved;
 use crate::sheet_metal::{Strip, bent, sites};
 
-const RUNS_IN: &str =
-    "The bent wall runs into the sheet or into another wall. Change its sizes or offsets.";
+const RUNS_IN: &str = "The bent wall runs into the sheet or into another wall. Change its sizes or offsets, or bend walls that meet at a corner in one operation.";
 
 const TURNS_IN: &str = "The part that turns runs into the rest of the sheet. Change the angle, the radius or the line.";
 const IN_THE_WAY: &str = "The bend needs a strip of flat sheet of one thickness. Another bend, a chamfer or a pocket is in its way.";
@@ -193,7 +192,7 @@ impl ModelBody {
                         feature: step.id,
                         role: format!("{edge}/{role}"),
                     };
-                    let frame = matches!(role, "wall" | "wall/back")
+                    let frame = matches!(role.as_str(), "wall" | "wall/back")
                         .then(|| made.wall_plane(&sites[index]));
                     Some((key, frame))
                 })?;

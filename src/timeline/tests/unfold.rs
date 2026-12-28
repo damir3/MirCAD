@@ -325,6 +325,41 @@ fn walls_on_walls_hems_and_bent_plates_fold_back() {
 }
 
 #[test]
+fn a_box_with_mitered_lips_folds_back() {
+    let lips = with(
+        walls(&[], json!({ "length": 20.0, "angle": 120.0, "gap": 1.0 })),
+        json!({
+            "id": 3,
+            "edges": (0..4)
+                .map(|side| json!({ "body": 1, "edge": {
+                    "faces": [of(side, "tip"), of(side, "wall")],
+                } }))
+                .collect::<Vec<_>>(),
+        }),
+    );
+    let sizes = json!({ "angle": 60.0, "gap": 1.0, "corner": "miter" });
+    let list = [plate(100.0, 60.0), walls(&[0, 1, 2, 3], sizes), lips];
+    let before = one(&list);
+    let there = [&list[..], &[unfold(20, end(), json!({}))]].concat();
+    let back = [&there[..], &[refold(21, 20)]].concat();
+    keys(&one(&there));
+    // The slanted ends of the bends come back in pieces, as other curved cuts do, but where they
+    // were.
+    let after = one(&back);
+    keys(&after);
+    assert!((volume(&after) - volume(&before)).abs() < 1e-2);
+    let [now, then] = [&after, &before].map(|body| body.solid.body.bounds().unwrap());
+    for (a, b) in now
+        .0
+        .into_iter()
+        .chain(now.1)
+        .zip(then.0.into_iter().chain(then.1))
+    {
+        close(a, b);
+    }
+}
+
+#[test]
 fn a_narrow_wall_beside_its_plate_folds_back() {
     for relief in ["none", "square", "round"] {
         let sizes =
